@@ -17,6 +17,11 @@ Connect/Reconnect/Bind handlers apply their existing participant checks at a
 nonzero epoch. Re-closing the database stops new Test reservations and
 preserves the settled or ambiguous evidence under the separate operator plan.
 
+An unarmed process from this build checks the validated physical closure using
+the PostgreSQL catalog before its legacy transaction can contact a provider.
+It refuses after that closure is removed, including on restart after emergency
+close. Pre-store schemas remain supported when both store tables are absent.
+
 All old or unarmed server and operator paths must be independently retired
 before any opening. Keep the route armed on every active process after the
 first epoch; the database close procedure is the brake. A production cutover
@@ -27,7 +32,8 @@ parameter to the choice.
 The real-route test uses a disposable PostgreSQL 17 database, a generated
 fixture key, and fake source fetch. It proves one legacy result at epoch zero,
 a blocked exclusivity attempt during that request, one durable result at an
-admitted fixture epoch and a no-send response after closure. It invokes the
+admitted fixture epoch, and no-send responses after closure from both an
+armed process and a fresh unarmed process. It invokes the
 existing route, standing checks, decryptor, GPEXE adapter and result sink.
 
 ```text
