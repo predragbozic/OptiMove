@@ -614,7 +614,7 @@ function renderSourceCardHtml(source, gx, status) {
              ${status.viewer?.canCheck === false ? `<p class="muted">Ask your club administrator to find new sessions.</p>` : `<div class="imports-actions"><button type="button" class="${groupLeads(gx, status) ? "plain-button" : "primary-button"} gpexe-button imports-find-phone" data-action="training-load-gpexe-period-toggle" aria-expanded="${open ? "true" : "false"}" aria-controls="imports-period" ${canFind ? "" : "disabled"}>${running ? "Finding..." : "Find new sessions"}</button></div>`}`
           : `<p class="gpexe-warning">This team is not connected to a data source yet. A platform admin connects it in Settings &gt; Data sources.</p>`}
       </div>
-      ${gx.checkError ? `<div class="gpexe-error" role="alert"><p>${escapeHtml(checkErrorText(gx.checkError))}</p>${errorTech(gx.checkError)}</div>` : ""}
+      ${gx.checkError ? renderCheckErrorHtml(gx.checkError, status, running) : ""}
       ${check && check.status !== "succeeded" ? renderCheckSummaryHtml(check, source) : ""}
     </section>
     ${connected && gx.candidates && !listsAllStates(status) ? renderMonthLineHtml(gx, suggested?.to || "", open) : ""}
@@ -810,7 +810,17 @@ export function datesNeededFor(list, gx) {
 
 
 // Why finding could not start, and the one thing to do.
+function renderCheckErrorHtml(error, status, running) {
+  const retry = error.retryWindow;
+  const retryButton = retry && status.viewer?.canCheck !== false && status.settings && !running
+    ? `<button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-check"${retry.from ? ` data-from="${escapeAttr(retry.from)}"` : ""}${retry.to ? ` data-to="${escapeAttr(retry.to)}"` : ""}>Try again</button>`
+    : "";
+  return `<div class="gpexe-error" role="alert"><p>${escapeHtml(checkErrorText(error))}</p>${retryButton}${errorTech(error)}</div>`;
+}
+
 export function checkErrorText(error) {
+  if (error.status === 409 && error.code === "gpexe_change_busy") return "This team is busy. Try again when the current check, import or connection change finishes.";
+  if (error.status === 404) return "This search is unavailable for this team.";
   if (error.code === "check_already_running") return "Sessions are already being found for this team. Wait for it to finish.";
   // The team's source connection (F3c2g / F3c3): the server's own sentence
   // already says what a coach may know - contact an administrator.

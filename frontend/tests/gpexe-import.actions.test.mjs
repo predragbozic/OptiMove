@@ -3210,3 +3210,26 @@ test("staged Check and Link affordances are independent and denied Link reads st
     assert.equal(state.trainingLoad.gpexe.status.viewer.canApprove, true);
   }
 });
+test("a busy Check can retry its own date range without affecting another team", async () => {
+  resetState();
+  const ordinary = gpexeServer({});
+  const attempts = [];
+  installFetchMock(call => {
+    if (!call.url.endsWith("/checks") || call.method !== "POST") return ordinary(call);
+    attempts.push(call);
+    return call.url.includes(TEAM_A)
+      ? { status: 409, body: { error: "gpexe_change_busy" } }
+      : { status: 202, body: { check: { id: "check-new", status: "succeeded" } } };
+  });
+  await openImports();
+  const range = { from: "2026-09-01", to: "2026-09-02" };
+  await handleTrainingLoadAction(fakeAction({ action: "training-load-gpexe-check", ...range }), { renderTrainingLoad: render });
+  assert.match(renderTrainingLoadCoachHtml(), /This team is busy/);
+  assert.match(renderTrainingLoadCoachHtml(), /data-from="2026-09-01" data-to="2026-09-02">Try again/);
+  assert.doesNotMatch(renderTrainingLoadCoachHtml(), /role="progressbar" aria-label="Finding sessions"/);
+  await handleTrainingLoadAction(fakeAction({ action: "training-load-gpexe-team" }, { value: TEAM_B }), { renderTrainingLoad: render });
+  assert.doesNotMatch(renderTrainingLoadCoachHtml(), /This team is busy/);
+  await handleTrainingLoadAction(fakeAction({ action: "training-load-gpexe-check", ...range }), { renderTrainingLoad: render });
+  assert.equal(state.trainingLoad.gpexe.check.id, "check-new");
+  assert.deepEqual(attempts.map(attempt => attempt.body), [range, range]);
+});
