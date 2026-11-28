@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { test } from "node:test";
+import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
+import { fixtures, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
+import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
+import { reclaimStaleImportCheckFixture, runImportTeamEffectFixture } from "./support/import-check-link-transaction-fixture.mjs";
+
+test("only freshly authorized Imports Check and Link fixture writes may effect a team", async t => {
+  const originalUrl = process.env.DATABASE_URL;
+  const lab = await createPagesDatabase({ through: "202612211000", label: "imports_check_link" });
+  const { client } = lab;
+  let server;
+  try {
+    const f = fixtures(client);
+    const club = await f.club("Owning club");
+    const secondClub = await f.club("Other club");
+    const team = await f.team(club, "Own team");
+    const neighbor = await f.team(club, "Neighbor");
+    const foreign = await f.team(secondClub, "Foreign team");
+    const coach = await f.user("Coach");
+    const outsider = await f.user("Outsider");
+    const athleteUser = await f.user("Athlete");
+    await f.grantTeam(coach, team);
+    await f.grantTeam(outsider, foreign);
+    await f.makeAthlete(athleteUser);
+    const { id: athlete } = await f.one("select id from public.athletes where user_id=$1", [athleteUser]);
+    await client.query(
+      "insert into public.athlete_memberships(athlete_id,club_id,team_id,membership_type) values($1,$2,$3,'team')",
+      [athlete, club, team],
+    );
+    await client.query(
+      "insert into public.user_workspace_preferences(user_id,workspace_type,scope_id) values($1,'team',$2),($3,'team',$4)",
+      [coach, team, outsider, foreign],
+    );
+    await client.query(
+      "insert into training_load.gpexe_team_settings(owner_team_id,gpexe_team_id,configured_by_user_id) values($1,'755',$2),($3,'756',$2)",
+      [team, coach, neighbor],
+    );
+    const stale = async teamId => (await f.one(`
+      insert into training_load.gpexe_import_checks(owner_team_id,requested_by_user_id,window_from,window_to,heartbeat_at,gpexe_team_id)
+      values($1,$2,current_date-1,current_date-1,now()-interval '1 hour',$3) returning id`, [teamId, coach, teamId === team ? "755" : "756"])).id;
+    const staleId = await stale(team);
+    const neighborStale = await stale(neighbor);
+    const status = checkId => f.one("select status,error_code from training_load.gpexe_import_checks where id=$1", [checkId]);
+
+    server = await startServer(lab.url);
+    const { lockTeamForImport } = await import("../src/gpexeImportWriter.js");
+    const { CHECK_STALE_AFTER_MINUTES } = await import("../src/gpexeImportService.js");
+    const [coachCookie, outsiderCookie] = await Promise.all([coach, outsider].map(server.cookieFor));
+    const ctx = { userId: coach, token: coachCookie.slice("optimove_session=".length), clubId: club, teamId: team, scopeType: "team", scopeId: team };
+    const write = (word, effect, overrides) => runImportTeamEffectFixture(server.pool, lockTeamForImport,
+      { ...ctx, ...overrides }, word, effect);
+    const cleanup = k => reclaimStaleImportCheckFixture(k, team, CHECK_STALE_AFTER_MINUTES);
+
+    await t.test("mounted legacy access distinguishes no team and does not expose a foreign team", async () => {
+      const url = id => "/api/training-load/gpexe/teams/" + id + "/status";
+      const own = await server.api(coachCookie, url(team));
+      assert.equal(own.status, 200, own.text);
+      const wrong = await server.api(outsiderCookie, url(team));
+      const unknown = await server.api(outsiderCookie, url(randomUUID()));
+      assert.equal(wrong.status, 404);
+      assert.equal(wrong.text, unknown.text);
+      const linkRoute = "/api/training-load/gpexe/teams/" + team + "/athlete-links";
+      const legacyLink = await server.api(coachCookie, linkRoute,
+        { method: "POST", body: { gpexeAthleteId: "103", athleteId: athlete } });
+      assert.equal(legacyLink.status, 201, legacyLink.text);
+      const unlinkRoute = linkRoute + "/" + legacyLink.body.link.id + "/unlink";
+      const legacyUnlink = await server.api(coachCookie, unlinkRoute, { method: "POST", body: {} });
+      assert.equal(legacyUnlink.status, 200, legacyUnlink.text);
+      assert.deepEqual(legacyUnlink.body, { ok: true });
+    });
+
+    await t.test("unstaged and separately removed words refuse before invoking the effect", async () => {
+      let effects = 0;
+      const effect = async k => { effects++; return cleanup(k); };
+      assert.deepEqual(await write("import.check", effect), { status: "missing" });
+      assert.equal(effects, 0);
+      assert.deepEqual(await status(staleId), { status: "running", error_code: null });
+      const { evaluator } = await f.one("select pg_get_functiondef('public.permission_word_honoured(text)'::regprocedure) as evaluator");
+      const stage = evaluator.replace("'variables.view'", "'variables.view', 'import.check', 'import.link'");
+      assert.notEqual(stage, evaluator);
+      await client.query(stage);
+      await editVariablesManageTestRole(client, "import.check", true, ROLE_IDS.club_admin);
+      await editVariablesManageTestRole(client, "import.check", true, ROLE_IDS.team_coach);
+      assert.deepEqual(await write("import.link", effect), { status: "missing" });
+      assert.equal(effects, 0);
+      assert.deepEqual(await write("import.check", effect, { clubId: secondClub }), { status: "missing" });
+      assert.deepEqual(await status(staleId), { status: "running", error_code: null });
+    });
+
+    await t.test("a revoke while waiting at the actual team advisory prevents stale-check cleanup", async () => {
+      const holder = await server.pool.connect();
+      let pending;
+      try {
+        await holder.query("begin");
+        const { rows: [{ pid }] } = await holder.query("select pg_backend_pid() as pid");
+        await lockTeamForImport(holder, team);
+        pending = write("import.check", cleanup);
+        const deadline = Date.now() + 2_200;
+        let waiting = false;
+        while (!waiting && Date.now() < deadline) {
+          ({ waiting } = await f.one(`
+            select exists(select 1 from pg_stat_activity a where a.datname=current_database()
+                and $1 = any(pg_blocking_pids(a.pid))) as waiting`, [pid]));
+          if (!waiting) await delay(20);
+        }
+        assert.equal(waiting, true);
+        await holder.query("update public.user_team_roles set is_active=false where user_id=$1 and team_id=$2", [coach, team]);
+        await holder.query("commit");
+        assert.deepEqual(await pending, { status: "missing" });
+      } finally {
+        await holder.query("rollback");
+        holder.release();
+        await pending?.catch(() => {});
+      }
+      assert.deepEqual(await status(staleId), { status: "running", error_code: null });
+      await client.query("update public.user_team_roles set is_active=true where user_id=$1 and team_id=$2", [coach, team]);
+      assert.deepEqual(await write("import.check", cleanup), { status: "ok", result: [staleId] });
+      assert.deepEqual(await status(staleId), { status: "failed", error_code: "abandoned" });
+      assert.deepEqual(await status(neighborStale), { status: "running", error_code: null });
+    });
+
+    await t.test("Link has its own word and existing database history rules", async () => {
+      await editVariablesManageTestRole(client, "import.link", true, ROLE_IDS.club_admin);
+      await editVariablesManageTestRole(client, "import.link", true, ROLE_IDS.team_coach);
+      const add = k => k.query(`insert into training_load.gpexe_athlete_links
+        (owner_team_id,gpexe_athlete_id,athlete_id,linked_by_user_id) values($1,'104',$2,$3) returning id`,
+        [team, athlete, coach]).then(({ rows }) => rows[0].id);
+      const added = await write("import.link", add);
+      assert.equal(added.status, "ok");
+      const linkId = added.result;
+      const unlink = k => k.query(`update training_load.gpexe_athlete_links set unlinked_at=now(),unlinked_by_user_id=$3
+        where id=$1 and owner_team_id=$2 and unlinked_at is null returning id`, [linkId, team, coach]).then(result => result.rowCount);
+      const beforeRevocation = await write("import.link", unlink, { token: "invalid-session" });
+      assert.deepEqual(beforeRevocation, { status: "missing" });
+      assert.deepEqual(await write("import.link", unlink), { status: "ok", result: 1 });
+      assert.deepEqual(await write("import.link", unlink), { status: "ok", result: 0 });
+      assert.equal((await f.one("select unlinked_by_user_id from training_load.gpexe_athlete_links where id=$1", [linkId])).unlinked_by_user_id, coach);
+    });
+  } finally {
+    try { await server?.stop(); }
+    finally { await lab.drop(); process.env.DATABASE_URL = originalUrl; }
+  }
+});
