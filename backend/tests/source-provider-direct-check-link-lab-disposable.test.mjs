@@ -111,7 +111,7 @@ test("direct Check and athlete Link use the scoped durable team guard while keep
     const archivedPath = process.env.OPTIMOVE_SOURCES_RAW_ADOPTION_PREVIOUS_SERVER;
     if (archivedPath) {
       assert.equal(execFileSync("git", ["-C", archivedPath, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
-        "be36492fc5070c58c28b5d107a32a4538f60e97c");
+        "77a521a1c978f808998ea3f0837b0a5f2a33c2bb");
       const { startServer } = await import(pathToFileURL(path.join(archivedPath, "backend/tests/support/permission-roles-world.mjs")).href);
       const archive = await startServer(lab.url);
       try {
