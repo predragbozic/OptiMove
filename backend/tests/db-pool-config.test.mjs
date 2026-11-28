@@ -56,6 +56,7 @@ test("database build tags are opt-in and exactly fit PostgreSQL's application na
     { DATABASE_URL: url + "?application_name=operator-choice" },
     { DATABASE_URL: url + "?fallback_application_name=operator-choice" },
     { DATABASE_URL: url + "?options=-c%20application_name%3Doperator-choice" },
+    { DATABASE_URL: url + "?options=-cstatement_timeout%3D1500&options=-capplication_name%3Doperator-choice" },
   ]) {
     assert.throws(() => poolApplicationNameFromEnv({ ...env, ...change }), /conflicts with an existing application_name/);
   }

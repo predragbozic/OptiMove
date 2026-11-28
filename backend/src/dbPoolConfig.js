@@ -48,8 +48,9 @@ export function poolApplicationNameFromEnv(env = process.env) {
   const configured = url.searchParams.getAll("application_name");
   if (configured.length === 0 && env.PGAPPNAME) configured.push(env.PGAPPNAME);
   configured.push(...url.searchParams.getAll("fallback_application_name"));
-  const startupOptions = url.searchParams.get("options") ?? env.PGOPTIONS ?? "";
-  if (configured.some(value => value !== name) || /application[_-]name\s*=/i.test(startupOptions)) {
+  const startupOptions = url.searchParams.getAll("options");
+  if (startupOptions.length === 0 && env.PGOPTIONS) startupOptions.push(env.PGOPTIONS);
+  if (configured.some(value => value !== name) || startupOptions.some(value => /application[_-]name\s*=/i.test(value))) {
     throw new Error("Database build tagging conflicts with an existing application_name setting.");
   }
   return name;
