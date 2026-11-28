@@ -2,18 +2,20 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import express from "express";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
 import { test } from "node:test";
+import { encryptCredential, parseKeyring } from "../src/sourceCredentialCrypto.js";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { fixtures } from "./support/permission-roles-world.mjs";
 import { openClaimStoreFixture } from "./support/source-provider-v121-lab-admission.mjs";
 import { readBasisRunbook } from "./support/source-provider-platform-owning-club-fixture.mjs";
 
-const previousBuild = "93e0c1bf2488a578a3e444cb8318f6e143ce5b43";
+const v122Previous = "93e0c1bf2488a578a3e444cb8318f6e143ce5b43";
+const darkPrevious = "20a76dc8dc3e9270144351f87e8e114ad9e0ee01";
 const attempts = "training_load.source_provider_attempts";
 
 test("a platform grant in the owning club stays distinct from native Sources authority",async t => {
@@ -68,9 +70,11 @@ test("a platform grant in the owning club stays distinct from native Sources aut
       select training_load.source_provider_claim_command($1,$2,$3,$4,$5,$6,$7,$8,$9,'test',null,null,5000,100,$10) as status
     `,[action,input.id,input.digest,input.actor,input.session,input.club,input.connection,input.workspace,input.basis,outcome])).rows[0].status;
 
-    const priorPath = process.env.OPTIMOVE_SOURCES_PLATFORM_PREVIOUS_SERVER;
+    const darkPreviousPath = process.env.OPTIMOVE_SOURCES_DARK_PREVIOUS_SERVER;
+    const priorPath = darkPreviousPath ?? process.env.OPTIMOVE_SOURCES_PLATFORM_PREVIOUS_SERVER;
+    const previousBuild = darkPreviousPath ? darkPrevious : v122Previous;
     await t.test("the exact mounted legacy Test reaches its normal no-credential response only in the owning club",{
-      skip:!priorPath && "Set OPTIMOVE_SOURCES_PLATFORM_PREVIOUS_SERVER to exact #832",
+      skip:!priorPath && "Set the exact v125 dark predecessor or the historical v122 predecessor",
     },async () => {
       const location = path.resolve(priorPath);
       const previousGit = (...args) => execFileSync("git",["-C",location,...args],{encoding:"utf8"}).trim();
@@ -198,11 +202,13 @@ test("a platform grant in the owning club stays distinct from native Sources aut
 
     await t.test("internal HTTP harness uses the real Sources resolver and persists the verified platform basis",async () => {
       process.env.DATABASE_URL = lab.url;
-      const [{authMiddleware,attachAuthorizationContext,requireAuth,createSession},{createSourceProviderTestEntry},database] =
-        await Promise.all([import("../src/auth.js"),import("../src/sourceProviderTestEntry.js"),import("../src/db.js")]);
+      const [{authMiddleware,attachAuthorizationContext,requireAuth,createSession},{createSourceProviderTestEntry},{sourceConnectionTestRoute,sourceConnectionLegacyTransportRoute},{createSourceTestParityAdapter,setSourceFetchForTests,setSourceConnectionTimingForTests},database] =
+        await Promise.all([import("../src/auth.js"),import("../src/sourceProviderTestEntry.js"),import("../src/routes/sourceConnections.js"),import("../src/sourceConnectionService.js"),import("../src/db.js")]);
       currentPool=database.pool;
       const app=express();
       let sent=0;
+      let checkedCalls=0;
+      let selected=false;
       let storedAttempt;
       const entry=createSourceProviderTestEntry({
         enabled:true,pool,loadTransport:async () => ({fixture:true}),
@@ -219,8 +225,61 @@ test("a platform grant in the owning club stays distinct from native Sources aut
           return {recorded:true};
         },
       });
-      app.post("/_test/:source/:id",authMiddleware,attachAuthorizationContext,requireAuth,
-        async (req,res) => res.json(await entry(req)));
+      let rejectCredential=false;
+      let useParity=false;
+      let parityCalls=0;
+      const fixtureKeySpec = "1:" + randomBytes(32).toString("base64");
+      const fixtureKeyring = parseKeyring(fixtureKeySpec);
+      const fixtureToken = "disposable-provider-token";
+      const parityAdapter=createSourceTestParityAdapter({
+          readKeyring: () => fixtureKeyring,
+          fetchImpl: async (url, init) => {
+            assert.match(String(url), /\/team\/$/);
+            assert.equal(init.headers.Authorization,"Token " + fixtureToken);
+            parityCalls++;
+            return new Response(JSON.stringify(rejectCredential
+              ? {error:"fixture rejection"} : [{id:111,name:"Fixture team"}]), {
+                status:rejectCredential ? 401 : 200,
+                headers:{"content-type":"application/json","x-total-count":"1"},
+              });
+          },
+      });
+      let loseCommitResponse=false;
+      const parityPool = {
+        async connect() {
+          const client=await pool.connect();
+          let hasSinkWrite=false;
+          const wrapped={
+            async query(...args) {
+              const result=await client.query(...args);
+              if (String(args[0]).includes("insert into training_load.source_connection_audit")) hasSinkWrite=true;
+              if (args[0] === "commit" && hasSinkWrite && loseCommitResponse) {
+                loseCommitResponse=false;
+                throw new Error("Disposable lost Test settlement acknowledgement");
+              }
+              return result;
+            },
+            release: destroy => client.release(destroy),
+          };
+          return wrapped;
+        },
+      };
+      const parityEntry=createSourceProviderTestEntry({
+        enabled:true,pool:parityPool,...parityAdapter,
+      });
+      app.use(express.json());
+      app.post("/api/training-load/sources/:source/connections/:id/test",authMiddleware,
+        attachAuthorizationContext,requireAuth,sourceConnectionTestRoute({
+          admissionSelected: async () => selected,
+          run: req => {
+            checkedCalls++;
+            return (useParity ? parityEntry : entry)(req);
+          },
+        }));
+      for (const [path,action] of [["connect","connect"],["reconnect","reconnect"],["bindings","bindTeam"]]) {
+        app.post("/api/training-load/sources/:source/connections/:id/"+path,authMiddleware,
+          attachAuthorizationContext,requireAuth,sourceConnectionLegacyTransportRoute(action,{durableFence:true}));
+      }
       const http=createServer(app);
       await new Promise((resolve,reject) => {
         http.once("error",reject);
@@ -228,14 +287,214 @@ test("a platform grant in the owning club stays distinct from native Sources aut
       });
       try {
         const cookie="optimove_session="+await createSession(platform);
-        const call=async id => (await fetch("http://127.0.0.1:"+http.address().port+"/_test/gpexe/"+id,
-          {method:"POST",headers:{Cookie:cookie}})).json();
-        assert.deepEqual(await call(outside),{status:"missing"});
-        assert.deepEqual(await call(randomUUID()),{status:"missing"});
+        const call=async (id, selectedCookie=cookie, body={}) => (await fetch("http://127.0.0.1:"+http.address().port+"/api/training-load/sources/gpexe/connections/"+id+"/test",
+          {method:"POST",headers:{Cookie:selectedCookie,"Content-Type":"application/json"},body:JSON.stringify(body)})).json();
+        assert.equal((await call(owned)).error,"not_connected");
+        assert.equal(checkedCalls,0,"closed server selection uses the routed legacy handler");
         assert.equal(sent,0);
-        assert.deepEqual(await call(owned),{status:"succeeded",value:{recorded:true}});
+
+        selected=true;
+        assert.equal((await call(owned,cookie,{unused:true})).error,"invalid_body");
+        assert.equal(checkedCalls,0);
+        await client.query("update training_load.source_provider_admission set enabled=false,epoch=0 where singleton");
+        try {
+          assert.equal((await call(owned)).error,"try_again");
+          assert.equal(checkedCalls,1);
+          assert.equal(sent,0,"the database denied dispatch after the route selected the checked attempt");
+        } finally {
+          await client.query("update training_load.source_provider_admission set enabled=true,epoch=1 where singleton");
+        }
+        assert.deepEqual(await call(outside),{error:"notFound"});
+        assert.deepEqual(await call(randomUUID()),{error:"notFound"});
+        assert.equal(sent,0);
+        assert.deepEqual(await call(owned),{recorded:true});
         assert.equal(sent,1);
         assert.equal((await row(storedAttempt)).state,"succeeded");
+        const pendingTest = request();
+        assert.equal(await invoke(client,"reserve",pendingTest),"reserved");
+        const target = await connection(club);
+        const team = await world.team(club,"Test fence chosen team");
+        await client.query(`
+          insert into training_load.gpexe_team_settings(owner_team_id,gpexe_team_id,configured_by_user_id)
+          values($1,'111',$2)
+        `,[team,platform]);
+        // Seed a separate verified connection for Reconnect/Bind. Updating
+        // the actual reserved connection would invalidate its witness.
+        const ready = await connection(club);
+        const readyCredential = encryptCredential(fixtureToken,{
+          connectionId:ready,ownerScope:"club",ownerClubId:club,ownerTeamId:null,
+          sourceSystem:"gpexe",hostKey:"server3",credentialKind:"exchanged_token",
+        },fixtureKeyring);
+        await client.query(`
+          update training_load.source_credential_connections set state='verified',last_verified_at=clock_timestamp(),
+            credential_ciphertext=$2,credential_nonce=$3,credential_auth_tag=$4,credential_key_version=$5 where id=$1
+        `,[ready,readyCredential.ciphertext,readyCredential.nonce,readyCredential.authTag,readyCredential.keyVersion]);
+        let legacyCalls=0;
+        setSourceFetchForTests(async () => {
+          legacyCalls++;
+          throw new Error("Legacy endpoint sent during checked Test");
+        });
+        setSourceConnectionTimingForTests({userLockWait:200});
+        const postLegacy=async (id,operation,body,selectedCookie=cookie) => (await fetch(
+          "http://127.0.0.1:"+http.address().port+"/api/training-load/sources/gpexe/connections/"+id+"/"+operation,
+          {method:"POST",headers:{Cookie:selectedCookie,"Content-Type":"application/json"},body:JSON.stringify(body)},
+        )).json();
+        const pair={username:"fixture-user",password:"fixture-password"};
+        try {
+          assert.equal((await postLegacy(target,"connect",pair)).error,"try_again");
+          assert.equal((await postLegacy(ready,"reconnect",{
+            ...pair,confirmation:{sourceSystem:"gpexe",ownerClubId:club,affectedTeamCount:0},
+          })).error,"try_again");
+          assert.equal((await postLegacy(ready,"bindings",{teamId:team,sourceTeamId:"111"})).error,"try_again");
+          assert.equal(legacyCalls,0);
+          assert.deepEqual(await postLegacy(outside,"connect",pair),{error:"notFound"});
+          assert.deepEqual(await postLegacy(randomUUID(),"connect",pair),{error:"notFound"});
+          const differentActor=await world.user("Other legacy connection operator");
+          await world.grantPlatform(differentActor);
+          await world.grantClub(differentActor,club);
+          await preference(differentActor,"club",club);
+          const secondCookie="optimove_session="+await createSession(differentActor);
+          const previousKey=process.env.SOURCE_CREDENTIAL_KEYS;
+          const previousActive=process.env.SOURCE_CREDENTIAL_ACTIVE_KEY_VERSION;
+          process.env.SOURCE_CREDENTIAL_KEYS=fixtureKeySpec;
+          process.env.SOURCE_CREDENTIAL_ACTIVE_KEY_VERSION="1";
+          setSourceFetchForTests(async (url,init) => {
+            legacyCalls++;
+            if (init.method==="POST") {
+              assert.equal(String(url),"https://server3.gpexe.com/api-token-auth/");
+              return new Response(JSON.stringify({token:fixtureToken}),{headers:{"content-type":"application/json"}});
+            }
+            assert.equal(String(url),"https://server3.gpexe.com/rest/v1/team/");
+            return new Response(JSON.stringify([{id:111,name:"Fixture team"}]),{
+              headers:{"content-type":"application/json","x-total-count":"1"},
+            });
+          });
+          const waiting=postLegacy(owned,"connect",pair,secondCookie);
+          try {
+            await delay(65);
+            assert.equal(legacyCalls,0,"a different actor waits for the reserved connection");
+            assert.equal(await invoke(client,"consume",pendingTest),"dispatching");
+            assert.equal(await invoke(client,"finalize",pendingTest,"not_sent"),"not_sent");
+            assert.equal((await waiting).result.state,"verified");
+            assert.equal(legacyCalls,2,"the existing exchange and read each run once after release");
+            const expiredActor=await world.user("Legacy operator expires during provider read");
+            await world.grantPlatform(expiredActor);
+            await world.grantClub(expiredActor,club);
+            await preference(expiredActor,"club",club);
+            const expiringToken=await createSession(expiredActor);
+            const expiresConnection=await connection(club);
+            await client.query(`
+              update public.auth_sessions set expires_at=clock_timestamp()+interval '500 milliseconds'
+              where user_id=$1 and token_hash=$2
+            `,[expiredActor,createHash("sha256").update(expiringToken).digest("base64url")]);
+            setSourceFetchForTests(async (url,init) => {
+              legacyCalls++;
+              if (init.method==="POST") {
+                return new Response(JSON.stringify({token:fixtureToken}),{headers:{"content-type":"application/json"}});
+              }
+              assert.equal(String(url),"https://server3.gpexe.com/rest/v1/team/");
+              await delay(650);
+              return new Response(JSON.stringify([{id:111,name:"Fixture team"}]),{
+                headers:{"content-type":"application/json","x-total-count":"1"},
+              });
+            });
+            const refused=await postLegacy(expiresConnection,"connect",pair,"optimove_session="+expiringToken);
+            assert.equal(legacyCalls,4);
+            assert.equal(refused.error,"rights_changed");
+            const {rows:[record]}=await client.query(`
+              select c.state,a.outcome,a.error_code,a.metadata->>'counted' as counted
+              from training_load.source_credential_connections c
+              join training_load.source_connection_audit a on a.connection_id=c.id
+              where c.id=$1 and a.action='connect'
+            `,[expiresConnection]);
+            assert.deepEqual(record,{state:"not_connected",outcome:"failed",error_code:"rights_changed",counted:"true"});
+          } finally {
+            await waiting.catch(()=>{});
+            if (previousKey === undefined) delete process.env.SOURCE_CREDENTIAL_KEYS;
+            else process.env.SOURCE_CREDENTIAL_KEYS=previousKey;
+            if (previousActive === undefined) delete process.env.SOURCE_CREDENTIAL_ACTIVE_KEY_VERSION;
+            else process.env.SOURCE_CREDENTIAL_ACTIVE_KEY_VERSION=previousActive;
+          }
+        } finally {
+          setSourceFetchForTests(null);
+          setSourceConnectionTimingForTests();
+        }
+
+        useParity=true;
+        const fixtureConnection = await connection(club);
+        const fixtureCredential = encryptCredential(fixtureToken, {
+          connectionId: fixtureConnection, ownerScope: "club", ownerClubId: club, ownerTeamId: null,
+          sourceSystem: "gpexe", hostKey: "server3", credentialKind: "exchanged_token",
+        }, fixtureKeyring);
+        await client.query(`
+          update training_load.source_credential_connections set state='verified',last_verified_at=clock_timestamp(),
+            credential_ciphertext=$2,credential_nonce=$3,credential_auth_tag=$4,credential_key_version=$5 where id=$1
+        `,[fixtureConnection,fixtureCredential.ciphertext,fixtureCredential.nonce,fixtureCredential.authTag,fixtureCredential.keyVersion]);
+        const success=await call(fixtureConnection);
+        assert.equal(success.result.state,"verified");
+        assert.equal(success.connection.state,"verified");
+        assert.equal(success.result.outcome,"ok");
+        assert.equal(success.result.sourceTeams[0].sourceTeamId,"111");
+        assert.equal(parityCalls,1);
+        rejectCredential=true;
+        const rejected=await call(fixtureConnection);
+        assert.equal(rejected.result.state,"needs_reconnect");
+        assert.equal(rejected.result.outcome,"refused");
+        assert.equal(rejected.connection.state,"needs_reconnect");
+        assert.equal(parityCalls,2);
+        const {rows: audit}=await client.query(`
+          select a.outcome,a.error_code,p.state,p.counted
+          from training_load.source_connection_audit a
+          join training_load.source_provider_attempts p on p.id::text=a.metadata->>'attempt_id'
+          where a.connection_id=$1 order by a.performed_at
+        `,[fixtureConnection]);
+        assert.deepEqual(audit,[
+          {outcome:"ok",error_code:null,state:"succeeded",counted:true},
+          {outcome:"refused",error_code:"source_auth_rejected",state:"failed",counted:true},
+        ]);
+        rejectCredential=false;
+        loseCommitResponse=true;
+        const reconciled = await call(fixtureConnection);
+        assert.equal(reconciled.result.commitConfirmation,"verified_after_commit_error");
+        assert.equal(parityCalls,3,"a lost settlement acknowledgement never sends again");
+        assert.equal(loseCommitResponse,false);
+        assert.equal((await client.query("select state from training_load.source_credential_connections where id=$1",[fixtureConnection])).rows[0].state,"verified");
+        const {rows: ordinals} = await client.query(`
+          select (metadata->>'attempt_no')::int as ordinal from training_load.source_connection_audit
+          where connection_id=$1 order by performed_at
+        `,[fixtureConnection]);
+        assert.equal(ordinals.length,3);
+        assert.ok(ordinals[0].ordinal>=1);
+        assert.deepEqual(ordinals.map(item=>item.ordinal),[ordinals[0].ordinal,ordinals[0].ordinal+1,ordinals[0].ordinal+2]);
+        assert.equal((await client.query(`
+          select count(*)::int as n from training_load.source_connection_audit a
+          join training_load.source_provider_attempts p on p.id::text=a.metadata->>'attempt_id'
+          where a.connection_id=$1 and p.counted
+        `,[fixtureConnection])).rows[0].n,3);
+
+        async function debit(actor, connectionId, number) {
+          await client.query(`
+            insert into training_load.source_connection_audit(connection_id,action,outcome,performed_by_user_id,basis,metadata)
+            select $1,'test','ok',$2,'platform_admin',jsonb_build_object('attempt_id',gen_random_uuid()::text,'counted',true)
+            from generate_series(1,$3::int)
+          `,[connectionId,actor,number]);
+        }
+        const actorLimited=await world.user("Actor-only Test quota");
+        await world.grantPlatform(actorLimited);
+        await world.grantClub(actorLimited,club);
+        await preference(actorLimited,"club",club);
+        await debit(actorLimited,fixtureConnection,5);
+        const actorCookie="optimove_session="+await createSession(actorLimited);
+        const emptyConnection=await connection(club);
+        assert.equal((await call(emptyConnection,actorCookie)).error,"source_auth_throttled");
+
+        const connectionLimited=await world.user("Connection-only Test quota");
+        await world.grantPlatform(connectionLimited);
+        await world.grantClub(connectionLimited,club);
+        await preference(connectionLimited,"club",club);
+        const connectionCookie="optimove_session="+await createSession(connectionLimited);
+        assert.equal((await call(fixtureConnection,connectionCookie)).error,"source_auth_throttled");
+        assert.equal(parityCalls,3,"both throttle axes refuse before provider dispatch");
       } finally {
         http.closeAllConnections();
         await new Promise(resolve=>http.close(resolve));
