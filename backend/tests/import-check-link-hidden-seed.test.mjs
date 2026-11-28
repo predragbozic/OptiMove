@@ -55,7 +55,7 @@ const roleSnapshot = f => f.one(`select
 
 test("hidden Check and Link seed preserves native scope, rollback and existing Settings", async t => {
   const originalUrl = process.env.DATABASE_URL;
-  const lab = await createPagesDatabase({ through: "202612261000", label: "imports_hidden_seed" });
+  const lab = await createPagesDatabase({ through: "202612281000", label: "imports_hidden_seed" });
   const { client } = lab;
   let server;
   try {
@@ -172,7 +172,7 @@ test("hidden Check and Link seed preserves native scope, rollback and existing S
     });
 
     await t.test("the unnumbered operator draft applies, rolls back exactly, reapplies and refuses after evidence", async () => {
-      const operator = await createPagesDatabase({ through: "202612261000", label: "imports_operator_draft" });
+      const operator = await createPagesDatabase({ through: "202612281000", label: "imports_operator_draft" });
       const { client } = operator;
       const f = fixtures(client);
       try {

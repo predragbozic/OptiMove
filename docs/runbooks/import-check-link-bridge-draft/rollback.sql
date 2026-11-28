@@ -59,7 +59,7 @@ begin
          where oid=to_regprocedure('training_load.keep_import_check_link_bridge_use()'))='4198c9ce164bbd1bb720304bc1cd9307') is distinct from true then
     raise exception 'Imports bridge rollback refused: first-use evidence guard changed';
   end if;
-  if (select md5(prosrc) from pg_proc where oid = to_regprocedure('public.permission_word_honoured(text)')) is distinct from '7186e5aa9e8bc5d55e9a6623cdecb1f9' then
+  if (select md5(prosrc) from pg_proc where oid = to_regprocedure('public.permission_word_honoured(text)')) is distinct from '@@STAGED_EVALUATOR_MD5@@' then
     raise exception 'Imports bridge rollback refused: the permission body changed';
   end if;
   if exists (select 1 from (values
@@ -187,7 +187,7 @@ do $$ begin
   ) x(tbl,name) left join pg_trigger t on t.tgrelid=to_regclass(x.tbl) and t.tgname=x.name where t.tgenabled is distinct from 'O') then
     raise exception 'Imports bridge rollback refused: an audited trigger was not restored';
   end if;
-  if (select md5(prosrc) from pg_proc where oid = to_regprocedure('public.permission_word_honoured(text)')) is distinct from '6a30d1efc10f2e065c5a53ab570c82c9' then
+  if (select md5(prosrc) from pg_proc where oid = to_regprocedure('public.permission_word_honoured(text)')) is distinct from '31bede557dcc8efa2f27c04764083cc3' then
     raise exception 'Imports bridge rollback refused: original body restoration differs';
   end if;
 end $$;

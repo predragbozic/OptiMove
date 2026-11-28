@@ -20,10 +20,10 @@ lock table public.permission_roles, public.permission_role_items, public.permiss
   public.permission_custom_roles, public.permission_custom_role_items, public.permission_custom_role_changes in share row exclusive mode;
 
 do $$ begin
-  if not exists (select 1 from public.schema_migrations where migration_name='migrations_v2/202612261000_training_load_v124_sources_closed_participants.sql' and checksum='661ed721a59c5257a3868939d8d33d48031d29ca11b09091ad1908f3e7421cdc') or exists (select 1 from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_' and migration_name > 'migrations_v2/202612261000_training_load_v124_sources_closed_participants.sql') then
+  if not exists (select 1 from public.schema_migrations where migration_name='@@PREDECESSOR_MIGRATION_NAME@@' and checksum='@@PREDECESSOR_MIGRATION_SHA256@@') or exists (select 1 from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_' and migration_name > '@@PREDECESSOR_MIGRATION_NAME@@') then
     raise exception 'Imports bridge expects the exact registry predecessor';
   end if;
-  if (select md5(prosrc) from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)')) is distinct from '6a30d1efc10f2e065c5a53ab570c82c9' then
+  if (select md5(prosrc) from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)')) is distinct from '31bede557dcc8efa2f27c04764083cc3' then
     raise exception 'Imports bridge expects the approved permission evaluator';
   end if;
   if to_regclass('plans.program_manage_v109_use') is null

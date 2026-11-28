@@ -30,8 +30,8 @@ end $privacy$;
 -- Read-only.
 select (select count(*) from public.schema_migrations where migration_name='@@MIGRATION_NAME@@'
          and checksum='@@MIGRATION_SHA256@@')=1 as bridge_exact,
-       (select md5(prosrc) from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)'))='7186e5aa9e8bc5d55e9a6623cdecb1f9' as permission_body_exact,
-       public.permission_word_honoured('variables.view') and public.permission_word_honoured('import.check') and public.permission_word_honoured('import.link')
+       (select md5(prosrc) from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)'))='@@STAGED_EVALUATOR_MD5@@' as permission_body_exact,
+       public.permission_word_honoured('messages.send') and public.permission_word_honoured('variables.view') and public.permission_word_honoured('import.check') and public.permission_word_honoured('import.link')
          and public.permission_word_honoured('tests.schedule.manage') and public.permission_word_honoured('variables.rename_archive')
          and public.permission_word_honoured('variables.manage') and public.permission_word_honoured('mappings.manage') as required_words_staged,
        to_regclass('plans.program_manage_v109_use') is not null
