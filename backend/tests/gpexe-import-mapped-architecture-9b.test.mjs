@@ -594,8 +594,8 @@ test("6. the six surfaces take the request's one audience level: the router comp
   // every level; the approval's own answer carries no preview.
   assert.match(service.code, /const \{ reviewAgain: again, changesToImported, reasons, blockedCode \} = details;/);
   assert.match(service.text, /refusedResult\(candidateId, "blocked", \{ blockedCode: candidateReasons\([^;]*\)\.blockedCode \}\)/);
-  const approve = functionsOf(service).find((fn) => fn.name === "approveCandidate");
-  assert.ok(approve, "approveCandidate is found");
+  const approve = functionsOf(service).find((fn) => fn.name === "approveCandidateOnce");
+  assert.ok(approve, "the approval transaction is found");
   const result = /const result = (\{)/.exec(bodyOf(service, approve));
   assert.ok(result, "the approval's answer is found");
   const start = approve.bodyStart + result.index + result[0].length - 1;
@@ -603,7 +603,17 @@ test("6. the six surfaces take the request's one audience level: the router comp
 });
 
 test("7. DB review F2: the approval, the check-time preview and the writer's own entry each open their transaction with READ COMMITTED pinned (steps 4-5 read, lock, read again and compare, which needs a fresh snapshot per statement), and none opens a plain begin", () => {
-  const cases = [["gpexeImportService.js", "approveCandidate"], ["gpexeImportPreview.js", "buildCandidatePreview"], ["gpexeImportWriter.js", "importGpexeBundle"]];
+  const service = source("gpexeImportService.js");
+  const wrapper = functionsOf(service).find((fn) => fn.name === "approveCandidate");
+  assert.ok(wrapper, "the approval entrypoint is found");
+  const delegated = callsOf(service, "approveCandidateOnce");
+  assert.equal(delegated.length, 2, "legacy and fenced approval delegate to the same transaction");
+  for (const call of delegated) {
+    assert.equal(enclosing(service, call.index, { named: true })?.name, wrapper.name);
+  }
+  assert.doesNotMatch(bodyOf(service, wrapper), /\b(?:pool\.connect|client\.query)\s*\(/,
+    "the outer retry wrapper holds no database connection or transaction");
+  const cases = [["gpexeImportService.js", "approveCandidateOnce"], ["gpexeImportPreview.js", "buildCandidatePreview"], ["gpexeImportWriter.js", "importGpexeBundle"]];
   for (const [rel, name] of cases) {
     const f = source(rel);
     const fn = functionsOf(f).find((x) => x.name === name);

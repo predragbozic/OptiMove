@@ -3,14 +3,14 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { previousDashboardServer } from "./support/dashboard-pages-old-server.mjs";
-import { applyCheckLinkOperator, PREVIOUS_CHECK_LINK_BUILD, readCheckLinkOperator } from "./support/import-check-link-v122-operator-fixture.mjs";
+import { applyCheckLinkOperator, PREVIOUS_CHECK_LINK_BUILD, readCheckLinkOperator } from "./support/import-check-link-operator-fixture.mjs";
 import { enableTeamImportSwitch } from "./support/team-import-switch.mjs";
 import { fixtures, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
 import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
 
-test("exact v122 and checked Imports overlap on the real staged Check and Link operator SQL", async () => {
+test("exact v124 and checked Imports overlap on the real staged Check and Link operator SQL", async () => {
   const original = process.env.DATABASE_URL;
-  const lab = await createPagesDatabase({ through: "202612241000", label: "imports_overlap" });
+  const lab = await createPagesDatabase({ through: "202612261000", label: "imports_overlap" });
   const { client } = lab;
   let previous;
   let current;

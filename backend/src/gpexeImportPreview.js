@@ -83,12 +83,12 @@ export function importTransactionBounds() {
 // outcomes point to an occasion that was there before.
 const WRITES_AN_OCCASION = new Set(["created", "corrected", "supplemented", "needs_review", "stale_resend_ignored", "manual_kept", "manual_replaced"]);
 
-export async function setImportTransactionBounds(client) {
+export async function setImportTransactionBounds(client, remainingMs = null) {
   const b = importBounds;
   await client.query(
     `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true),
             set_config('idle_in_transaction_session_timeout', $3, true)`,
-    [`${b.lockTimeoutMs}ms`, `${b.statementTimeoutMs}ms`, `${b.idleInTransactionMs}ms`],
+    [`${Math.min(b.lockTimeoutMs, remainingMs ?? b.lockTimeoutMs)}ms`, `${b.statementTimeoutMs}ms`, `${b.idleInTransactionMs}ms`],
   );
 }
 // A bounded wait before a COMMIT: a lock not granted in time, a statement

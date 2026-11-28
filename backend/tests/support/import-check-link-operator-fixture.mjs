@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
-export const PREVIOUS_CHECK_LINK_BUILD = "dfac51f0a4565ec224b8b82c65409408fd5062d5";
+export const PREVIOUS_CHECK_LINK_BUILD = "76919be6556a80dad29911cf18680c1c5649629a";
 
 export async function readCheckLinkOperator(client) {
   const root = new URL("../../../docs/runbooks/import-check-link-bridge-draft/", import.meta.url);

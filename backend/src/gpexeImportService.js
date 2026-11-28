@@ -15,7 +15,7 @@
 // backup.
 import { isPoolCheckoutTimeout, pool, query } from "./db.js";
 import { assertSourceTeamUnfenced, DurableSourceWriteBusy, waitForSourceTeam } from "./sourceLocalWriteFence.js";
-import { ApprovalTeamGoneError, canApproveGpexeImport, lockApprovalTeam } from "./gpexeImportAccess.js";
+import { ApprovalTeamGoneError, canApproveGpexeImport, lockApprovalTeam, lockFencedGpexeTeamAuthority } from "./gpexeImportAccess.js";
 import { createGpexeClient, GpexeClientError } from "./gpexeClient.js";
 import {
   resolveImportSourceFacts, preflightImportSource, openImportSource, importClientFor, legacyImportClientFor, sameImportSource,
@@ -34,7 +34,7 @@ import { PinnedFieldsError, PINNED_FIELDS_SQL, pinnedFieldsFromKeys, readPinnedF
 import { candidateState } from "./gpexeImportState.js";
 import { normalizeImportAudience, projectBlockedCodes, projectPreview } from "./gpexeImportAudience.js";
 import {
-  blockedByMapping, buildCandidatePreview, canonicalJson, isImportWaitError, isSessionEndedError, previewLocked, setImportTransactionBounds, sha256Hex,
+  blockedByMapping, buildCandidatePreview, canonicalJson, importTransactionBounds, isImportWaitError, isSessionEndedError, previewLocked, setImportTransactionBounds, sha256Hex,
 } from "./gpexeImportPreview.js";
 import { nativeSourceConnectionStanding, recordNativeSourceConnectUse } from "./sourceConnectionService.js";
 import { lockClubCeiling } from "./clubCeilingLock.js";
@@ -270,7 +270,25 @@ function takenError(clubAdminClubId) {
   return new GpexeImportServiceError(409, "gpexe_team_taken", "This GPEXE team is already connected to another OptiMove team.");
 }
 
-export async function setTeamSettings(teamId, { gpexeTeamId, reason, userId, clubAdminClubId = null, sessionToken = null }) {
+export async function setTeamSettings(teamId, input, { fencedAuthority } = {}) {
+  if (!fencedAuthority) return setTeamSettingsOnce(teamId, input);
+  if (String(fencedAuthority.access?.teamId) !== String(teamId)) throw refusal(404, "notFound", "Not found.");
+  try {
+    return await waitForSourceTeam(
+      (remainingTime) => setTeamSettingsOnce(teamId, input, { fencedAuthority, remainingTime }),
+      SETTINGS_LOCK_TIMEOUT_MS,
+    );
+  } catch (error) {
+    if (error instanceof DurableSourceWriteBusy) {
+      throw refusal(409, "gpexe_change_busy", "A GPEXE check, import or connection change is running for this team. Try again when it has finished.");
+    }
+    throw error;
+  }
+}
+
+async function setTeamSettingsOnce(teamId, { gpexeTeamId, reason, userId, clubAdminClubId = null, sessionToken = null }, {
+  fencedAuthority, remainingTime = () => SETTINGS_LOCK_TIMEOUT_MS,
+} = {}) {
   if (typeof gpexeTeamId !== "string" || !/^[0-9]{1,12}$/.test(gpexeTeamId)) {
     throw new GpexeImportServiceError(400, "invalid_gpexe_team_id", "gpexeTeamId must be a numeric GPEXE team id.");
   }
@@ -278,10 +296,18 @@ export async function setTeamSettings(teamId, { gpexeTeamId, reason, userId, clu
   try {
     await client.query("begin");
     // A team whose import or check is running must not make this wait forever.
-    await client.query(`set local lock_timeout = '${SETTINGS_LOCK_TIMEOUT_MS}ms'`);
+    await client.query(`set local lock_timeout = '${remainingTime()}ms'`);
     if (clubAdminClubId) await lockClubCeiling(client, [clubAdminClubId], "shared");
+    const confirmAccess = fencedAuthority
+      ? await lockFencedGpexeTeamAuthority(client, { ...fencedAuthority, userId })
+      : null;
     await lockTeamForImport(client, teamId);
+    if (confirmAccess) await confirmAccess();
     if (clubAdminClubId) await assertClubAdminMayApprovePair(client, { userId, clubId: clubAdminClubId, teamId, sessionToken });
+    if (fencedAuthority) {
+      remainingTime();
+      await assertSourceTeamUnfenced(client, teamId);
+    }
     const current = (await client.query(
       `select gpexe_team_id from training_load.gpexe_team_settings where owner_team_id = $1 for update`,
       [teamId],
@@ -355,7 +381,8 @@ export async function setTeamSettings(teamId, { gpexeTeamId, reason, userId, clu
     if (error.code === "55P03" || error.code === "40P01") {
       throw new GpexeImportServiceError(409, "gpexe_change_busy", "A GPEXE check, import or connection change is running for this team. Try again when it has finished.");
     }
-    if (error instanceof GpexeImportServiceError) throw error;
+    if (error instanceof ApprovalTeamGoneError) throw refusal(404, "notFound", "Not found.");
+    if (error instanceof DurableSourceWriteBusy || error instanceof GpexeImportServiceError) throw error;
     // Anything else (a database guard firing, a bug): a stable code, and the
     // database's own text never reaches the caller.
     console.error(`[gpexe] the GPEXE team of ${teamId} could not be set: ${formatDbError(error)}`);
@@ -974,11 +1001,14 @@ async function recordImportCheckLinkUse(client) {
   if (!row.available) throw new Error("Imports Check and Link bridge evidence is missing");
 }
 
-export async function startCheck(teamId, input, { useDurableSourceFence = false } = {}) {
-  if (!useDurableSourceFence || !input.staffAccess) return startCheckOnce(teamId, input);
+export async function startCheck(teamId, input, { useDurableSourceFence = false, fencedCheckAuthority } = {}) {
+  if (fencedCheckAuthority && String(fencedCheckAuthority.access?.teamId) !== String(teamId)) {
+    throw refusal(404, "notFound", "Not found.");
+  }
+  if (!fencedCheckAuthority && (!useDurableSourceFence || !input.staffAccess)) return startCheckOnce(teamId, input);
   try {
     return await waitForSourceTeam(
-      remainingTime => startCheckOnce(teamId, input, remainingTime),
+      remainingTime => startCheckOnce(teamId, input, { remainingTime, fencedCheckAuthority }),
       SETTINGS_LOCK_TIMEOUT_MS,
     );
   } catch (error) {
@@ -987,7 +1017,7 @@ export async function startCheck(teamId, input, { useDurableSourceFence = false 
   }
 }
 
-async function startCheckOnce(teamId, { userId, window, wait = false, adminViewer = false, staffAccess = null }, remainingTime = null) {
+async function startCheckOnce(teamId, { userId, window, wait = false, adminViewer = false, staffAccess = null }, { remainingTime, fencedCheckAuthority } = {}) {
   // The check's timing (P0): in memory, one closed-grammar line when the check
   // ends; a start refused before the check row exists writes no line.
   const meter = createCheckMeter();
@@ -997,7 +1027,7 @@ async function startCheckOnce(teamId, { userId, window, wait = false, adminViewe
   if (!staffAccess) ({ gpexeTeamId, preFacts, client } = await preflightCheckSource(pool, teamId));
 
   if (preReadHold) await preReadHold();
-  if (!staffAccess) await abandonStaleChecks({ query }, teamId);
+  if (!staffAccess && !fencedCheckAuthority) await abandonStaleChecks({ query }, teamId);
   // The check's own GPEXE team is decided here, in a short transaction under
   // the same team import lock a settings change takes, and written on the
   // check row. So a check and a change of the connection can never overlap:
@@ -1018,7 +1048,11 @@ async function startCheckOnce(teamId, { userId, window, wait = false, adminViewe
     // after the advisory wait, not at the transaction's first statement.
     await lockClient.query("begin isolation level read committed");
     await lockClient.query(`set local lock_timeout = '${remainingTime?.() ?? SETTINGS_LOCK_TIMEOUT_MS}ms'`);
+    const confirmSourcesAccess = !staffAccess && fencedCheckAuthority
+      ? await lockFencedGpexeTeamAuthority(lockClient, { ...fencedCheckAuthority, userId })
+      : null;
     const requireCurrentSession = await lockCheckLinkWriter(lockClient, teamId, userId, staffAccess, "import.check");
+    if (confirmSourcesAccess) await confirmSourcesAccess();
     if (remainingTime) {
       remainingTime();
       await assertSourceTeamUnfenced(lockClient, teamId);
@@ -1056,8 +1090,8 @@ async function startCheckOnce(teamId, { userId, window, wait = false, adminViewe
     // this same locked INSERT, final from creation. Never a credential.
     if (staffAccess) {
       await requireCurrentSession();
-      await abandonStaleChecks(lockClient, teamId);
     }
+    if (staffAccess || fencedCheckAuthority) await abandonStaleChecks(lockClient, teamId);
     const onConnection = facts.path === PATH_SOURCE_CONNECTION;
     row = (await lockClient.query(
       `insert into training_load.gpexe_import_checks
@@ -1089,6 +1123,8 @@ async function startCheckOnce(teamId, { userId, window, wait = false, adminViewe
       console.error(`[gpexe] the COMMIT of check ${row.id} (team ${teamId}) was not confirmed (${error?.code ?? error?.name ?? ""}); looking for the row`);
     } else {
       await lockClient.query("rollback").catch(() => {});
+      if (error instanceof DurableSourceWriteBusy) throw error;
+      if (error instanceof ApprovalTeamGoneError) throw refusal(404, "notFound", "Not found.");
       if (error.code === "23505") throw new GpexeImportServiceError(409, "check_already_running", "A check is already running for this team.");
       if (error.code === "55P03" || error.code === "40P01") {
         throw new GpexeImportServiceError(409, "gpexe_change_busy", "A GPEXE check, import or connection change is running for this team. Try again when it has finished.");
@@ -2731,7 +2767,20 @@ function sessionTypeRefusal(code) {
 }
 const SESSION_TYPE_REQUIRED = "Choose the session type before importing this session.";
 
-export async function approveCandidate(teamId, candidateId, { userId, previewHash, acceptChanges, expectedClubId = undefined, excludedAthleteIds = undefined, subsetHash = undefined, activityTypeKey = undefined, replaceManualAthleteIds = undefined }) {
+export async function approveCandidate(teamId, candidateId, input, { checkDurableFence = false } = {}) {
+  if (!checkDurableFence) return approveCandidateOnce(teamId, candidateId, input);
+  try {
+    return await waitForSourceTeam(
+      (remainingTime) => approveCandidateOnce(teamId, candidateId, input, remainingTime),
+      importTransactionBounds().lockTimeoutMs,
+    );
+  } catch (error) {
+    if (error instanceof DurableSourceWriteBusy) throw refusal(409, "try_again", APPROVAL_TRY_AGAIN);
+    throw error;
+  }
+}
+
+async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, acceptChanges, expectedClubId = undefined, excludedAthleteIds = undefined, subsetHash = undefined, activityTypeKey = undefined, replaceManualAthleteIds = undefined }, remainingTime = null) {
   if (typeof previewHash !== "string" || !HASH.test(previewHash)) {
     throw refusal(400, "invalid_preview_hash", "previewHash must be the hash of the preview you reviewed.");
   }
@@ -2779,7 +2828,7 @@ export async function approveCandidate(teamId, candidateId, { userId, previewHas
     // server (lock, statement, idle in transaction), set before the first
     // lock; the COMMIT keeps only its own 15 s client bound (COMMIT_ANSWER_TIMEOUT_MS), and its deferred work is
     // fired before it by SET CONSTRAINTS ALL IMMEDIATE (below).
-    await setImportTransactionBounds(client);
+    await setImportTransactionBounds(client, remainingTime?.() ?? null);
     // J17 step 1: the approver's right, UNLOCKED, for the early 403. The
     // role, grant and user rows are locked only at step 6b, after every
     // registry row (R5).
@@ -2887,6 +2936,10 @@ export async function approveCandidate(teamId, candidateId, { userId, previewHas
         throw teamSwitchRefusal();
       }
       throw error;
+    }
+    if (remainingTime) {
+      remainingTime();
+      await assertSourceTeamUnfenced(client, teamId);
     }
     // Steps 7-11: the plan, the classification and the import, inside the
     // preview (previewLocked); a block there is a blocked preview, refused at
@@ -3021,7 +3074,7 @@ export async function approveCandidate(teamId, candidateId, { userId, previewHas
       await storeRefreshedPreview(candidateId, refreshed)
         .catch((e) => console.error(`[gpexe] storing the refreshed preview of ${candidateId} failed: ${formatDbError(e)}`));
     }
-    if (error instanceof GpexeImportServiceError) throw error;
+    if (error instanceof DurableSourceWriteBusy || error instanceof GpexeImportServiceError) throw error;
     if (error instanceof ApprovalTeamGoneError) throw refusal(404, "notFound", "Not found.");
     // Switch condition 2: a wait the server bounded before the COMMIT (a lock
     // not granted in time, a statement ended by its bound, a deadlock), or a

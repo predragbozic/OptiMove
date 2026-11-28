@@ -12,8 +12,8 @@ begin
   ) then raise exception 'Imports Check and Link standing functions changed'; end if;
 end $standing$;
 -- Read-only. Pin the previous deployed build independently.
-select exists (select 1 from public.schema_migrations where migration_name='migrations_v2/202612241000_training_load_v122_sources_provider_platform_basis.sql' and checksum='5305f20ae0c33aef85fe5defef8853735b3117faefb6f13d0c49d18f5dd3421d') as predecessor_exact,
-       not exists (select 1 from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_' and migration_name > 'migrations_v2/202612241000_training_load_v122_sources_provider_platform_basis.sql') as registry_matches,
+select exists (select 1 from public.schema_migrations where migration_name='migrations_v2/202612261000_training_load_v124_sources_closed_participants.sql' and checksum='661ed721a59c5257a3868939d8d33d48031d29ca11b09091ad1908f3e7421cdc') as predecessor_exact,
+       not exists (select 1 from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_' and migration_name > 'migrations_v2/202612261000_training_load_v124_sources_closed_participants.sql') as registry_matches,
        (select md5(prosrc) from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)'))='6a30d1efc10f2e065c5a53ab570c82c9' as permission_body_exact,
        (select count(*) from public.permission_roles r where owner_scope='system' and basic_key in ('club_admin','team_coach') and archived_at is null)=2 as exact_native_seed_roles,
        not (exists (select 1 from public.permission_role_items where permission_word in ('import.check','import.link'))

@@ -9,7 +9,7 @@ import { launch, openAs, openImportsTab, openTrainingLoad, WIDTHS } from "../lib
 import { prepareImports } from "../lib/imports-setup.mjs";
 import { startWorld } from "../lib/world.mjs";
 
-const previousBuild = "b8d845bf6cf10ff67e156a46513f9cb8d0ea7739";
+const previousBuild = "76919be6556a80dad29911cf18680c1c5649629a";
 
 test("real Imports browser controls follow separate staged Check and Link rights", async t => {
   const browser = await launch();
