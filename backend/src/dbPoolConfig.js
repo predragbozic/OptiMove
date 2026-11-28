@@ -23,3 +23,34 @@ export function poolMaxFromEnv(env = process.env) {
   }
   return value;
 }
+
+// An opt-in deployment tag for operational pool inventory. PostgreSQL stores
+// up to 63 bytes in application_name, exactly this prefix plus a full SHA.
+export function poolApplicationNameFromEnv(env = process.env) {
+  const setting = env.OPTIMOVE_DB_BUILD_TAGS;
+  if (setting === undefined || setting === "" || setting === "false") return undefined;
+  if (setting !== "true") throw new Error("OPTIMOVE_DB_BUILD_TAGS must be true or false.");
+
+  const build = env.RENDER_GIT_COMMIT;
+  if (typeof build !== "string" || !/^[0-9a-f]{40}$/.test(build)) {
+    throw new Error("Database build tagging requires the full lowercase Render build SHA.");
+  }
+  const name = "optimove-sources-build:" + build;
+  let url;
+  try {
+    url = new URL(env.DATABASE_URL);
+    if (!["postgres:","postgresql:"].includes(url.protocol)) throw new Error();
+  } catch {
+    // Do not attach the URL or its parse error to a startup message.
+    throw new Error("Database build tagging requires a PostgreSQL connection URL.");
+  }
+
+  const configured = url.searchParams.getAll("application_name");
+  if (configured.length === 0 && env.PGAPPNAME) configured.push(env.PGAPPNAME);
+  configured.push(...url.searchParams.getAll("fallback_application_name"));
+  const startupOptions = url.searchParams.get("options") ?? env.PGOPTIONS ?? "";
+  if (configured.some(value => value !== name) || /application[_-]name\s*=/i.test(startupOptions)) {
+    throw new Error("Database build tagging conflicts with an existing application_name setting.");
+  }
+  return name;
+}
