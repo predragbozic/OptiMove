@@ -219,15 +219,39 @@ test("only freshly authorized Imports Check and Link fixture writes may effect a
       const service = await import("../src/gpexeImportService.js");
       const previous = await stale(team);
       const window = { from: "2026-10-10", to: "2026-10-10" };
-      // Model the boolean returned by the separate Sources operator rehearsal.
-      // This scoped fixture probes the Check caller, not the provider protocol.
+      // Exact v122 Sources draft checker, with a real persisted lease in a
+      // disposable store. Provider reservation protocol is tested separately.
+      const { openClaimStoreFixture } = await import("./support/source-provider-v121-lab-admission.mjs");
+      await openClaimStoreFixture(client);
       await client.query(`
-        create table training_load.imports_test_fenced_team(team_id uuid primary key);
         create function training_load.source_provider_team_is_fenced(p_team uuid)
-        returns boolean language sql stable
-        as $fence$ select exists(select from training_load.imports_test_fenced_team where team_id=p_team) $fence$;
+        returns boolean language sql volatile security definer set search_path=pg_catalog as $checker$
+  select exists (
+    select from training_load.source_provider_attempt_teams t
+    join training_load.source_provider_attempts a on a.id=t.attempt_id
+    where t.team_id=p_team and a.state in ('reserved','dispatching','unknown')
+      and a.expires_at>clock_timestamp()
+  )
+$checker$;
+        revoke all on function training_load.source_provider_team_is_fenced(uuid) from public;
       `);
-      await client.query("insert into training_load.imports_test_fenced_team values($1)", [team]);
+      const { id: source } = await f.one(`
+        insert into training_load.source_credential_connections
+          (source_system,owner_scope,owner_club_id,host_key,account_label,credential_kind,created_by_user_id)
+        values('gpexe','club',$1,'server3','Disposable lease','exchanged_token',$2) returning id
+      `, [club, coach]);
+      const lease = await f.one(`
+        insert into training_load.source_provider_attempts
+          (id,nonce_digest,actor_id,club_id,connection_id,workspace_type,workspace_club_id,actor_basis,
+           admission_epoch,operation,target_team_id,target_source_team,host_key,connection_generation,
+           host_generation,binding_generation,reserved_at,expires_at)
+        values(gen_random_uuid(),decode(repeat('ab',32),'hex'),$1,$2,$3,'club',$2,'club_admin',
+               1,'bind',$4,'755','server3',0,0,0,now(),now()+interval '30 seconds') returning id
+      `, [coach, club, source, team]);
+      await client.query("insert into training_load.source_provider_attempt_teams values($1,$2,0,0)", [lease.id, team]);
+      const checkFence = teamId => f.one("select training_load.source_provider_team_is_fenced($1) as fenced", [teamId]);
+      assert.deepEqual(await checkFence(team), { fenced: true });
+      assert.deepEqual(await checkFence(neighbor), { fenced: false });
       const run = (staffAccess = ctx) => service.startCheck(team, {
         userId: coach, window, wait: true, staffAccess,
       }, { useDurableSourceFence: true });
@@ -258,7 +282,8 @@ test("only freshly authorized Imports Check and Link fixture writes may effect a
         assert.deepEqual(await f.one("select count(*)::int as count from training_load.gpexe_import_checks where owner_team_id=$1", [team]), before);
         assert.equal(factoryCalls, 0);
         assert.equal(providerCalls, 0);
-        await client.query("delete from training_load.imports_test_fenced_team where team_id=$1", [team]);
+        await client.query("update training_load.source_provider_attempts set state='not_sent', settled_at=now(), counted=false where id=$1", [lease.id]);
+        assert.deepEqual(await checkFence(team), { fenced: false });
         assert.deepEqual(await status(previous), { status: "running", error_code: null });
         assert.equal(factoryCalls, 0);
         assert.equal(providerCalls, 0);
