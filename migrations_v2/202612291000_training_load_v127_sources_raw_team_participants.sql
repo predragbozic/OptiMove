@@ -1,9 +1,8 @@
--- Unnumbered draft. Rehearse only until an exact slot and operator order are approved.
+-- Add raw team participants without opening Sources provider admission.
 set local search_path=pg_catalog;
 set local lock_timeout='5s';
 do $guard$
 declare
-  restore constant boolean := false;
   routine regprocedure := 'training_load.hold_gpexe_team_lock(uuid,text)'::regprocedure;
   original text := '(''connection change'',''first connection'',''session time zone change'')';
   checked text := '(''connection change'',''first connection'',''session time zone change'',''athlete link'',''check'',''check source'',''binding'',''ending a binding'',''moving the team to another club'',''ending a source instance'')';
@@ -45,23 +44,12 @@ begin
 
   select pg_get_functiondef(oid),prosrc into strict definition,body from pg_proc
     where oid=routine and proowner=current_user::regrole and not prosecdef;
-  if restore then
-    if md5(body)<>checked_hash or cardinality(string_to_array(definition,checked))<>2
-      or md5(replace(body,checked,original))<>original_hash then
-      raise exception 'Raw participants restore refused: guard fingerprint changed';
-    end if;
-    execute replace(definition,checked,original);
-    if (select md5(prosrc) from pg_proc where oid=routine) is distinct from original_hash then
-      raise exception 'Raw participants restore refused: v124 body mismatch';
-    end if;
-  else
-    if md5(body)<>original_hash or cardinality(string_to_array(definition,original))<>2 then
-      raise exception 'Raw participants adoption refused: v124 guard fingerprint changed';
-    end if;
-    execute replace(definition,original,checked);
-    if (select md5(prosrc) from pg_proc where oid=routine) is distinct from checked_hash then
-      raise exception 'Raw participants adoption refused: installed body mismatch';
-    end if;
+  if md5(body)<>original_hash or cardinality(string_to_array(definition,original))<>2 then
+    raise exception 'Raw participants adoption refused: v124 guard fingerprint changed';
+  end if;
+  execute replace(definition,original,checked);
+  if (select md5(prosrc) from pg_proc where oid=routine) is distinct from checked_hash then
+    raise exception 'Raw participants adoption refused: installed body mismatch';
   end if;
 end
 $guard$;

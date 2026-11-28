@@ -23,7 +23,7 @@ test("direct Check and athlete Link use the scoped durable team guard while keep
     assert.deepEqual(closure.rows, [{ closed: true }]);
     const report = await runRawParticipantsSql(client, "preflight");
     assert.ok(Object.values(report).every(value => value === true));
-    const apply = restore => runRawParticipantsSql(client, restore ? "rollback" : "apply");
+    const apply = restore => restore ? runRawParticipantsSql(client, "rollback") : lab.applyThrough("202612291000");
     const guardMeta = async () => (await client.query(`
       select proowner::text,proacl::text,prosecdef,provolatile,proconfig,md5(prosrc) as body
       from pg_proc where oid=$1::regprocedure
@@ -48,7 +48,7 @@ test("direct Check and athlete Link use the scoped durable team guard while keep
       await client.query("begin");
       try {
         await client.query(drift);
-        await assert.rejects(client.query(driftRollback), /requires the exact closed and unused Sources store/);
+        await assert.rejects(client.query(driftRollback.replace(/^begin;\s*/i,"").replace(/commit;\s*$/i,"")), /requires the exact closed and unused Sources store/);
       } finally {
         await client.query("rollback");
       }

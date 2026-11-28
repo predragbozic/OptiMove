@@ -1,4 +1,4 @@
-# Sources raw team participants, closed successor draft
+# Sources raw team participants v127
 
 This single-function draft uses exact staged Identity v126 as the predecessor.
 It preserves the original team advisory lock and the v124 closed-store bypass.
@@ -16,13 +16,16 @@ The inverse restores that exact old body and refuses a changed catalogue,
 registry, open store or durable attempt evidence.
 
 Run preflight and postcheck with every field true at its named phase.
-The numbered release will record its own migration entry and checksum in the
-postcheck and inverse; the draft assigns neither. In the private rehearsal,
-the runner supplies the transaction. The archived #840 process exercises the
+Provisional v127 uses migration file
+`202612291000_training_load_v127_sources_raw_team_participants.sql` with SHA-256
+`c0040f6761bb28ea86a8d19a818771001e7b63bb2d2393d201fefc5ed6ff3248`.
+The postcheck and inverse verify that exact registry record. The migration
+runner owns the apply transaction. The inverse owns its own transaction. The archived #840 process exercises the
 old closed HTTP behavior on the staged v126 database. For release, repeat that
 proof with the exact deployed v126 predecessor.
 
-Run both private PostgreSQL 17 files with Node 22:
+Run the packaged .sh or .ps1 rehearsal with Node 20+ and private PostgreSQL 17.
+It prints `RESULT: PASS` only after both files pass. The underlying command is:
 
 ```text
 node scripts/test-runner.mjs --project backend --kind disposable --file source-provider-direct-check-link-lab-disposable.test.mjs --file source-provider-direct-bind-end-lab-disposable.test.mjs

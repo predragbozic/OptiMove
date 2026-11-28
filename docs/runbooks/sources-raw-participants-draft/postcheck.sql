@@ -14,7 +14,8 @@ select
     ('migrations_v2/202612271000_messages_v125_closed_send.sql','a22ef283b943f39820beb8df43d512125c3723fc18fc25a26da4f8434c93c509'),
     ('migrations_v2/202612281000_training_load_v126_sources_closed_identity.sql','f9bc274cf20acf63d07cbf62963e967a9f145183d484a9704bf36cf95b3d8368')
   )) and not exists (select from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_'
-    and migration_name>'migrations_v2/202612271000_messages_v125_closed_send.sql' and migration_name<>'migrations_v2/202612281000_training_load_v126_sources_closed_identity.sql') as registry_ok,
+    and migration_name>'migrations_v2/202612271000_messages_v125_closed_send.sql' and migration_name not in ('migrations_v2/202612281000_training_load_v126_sources_closed_identity.sql','migrations_v2/202612291000_training_load_v127_sources_raw_team_participants.sql'))
+    and exists (select from public.schema_migrations where migration_name='migrations_v2/202612291000_training_load_v127_sources_raw_team_participants.sql' and checksum='c0040f6761bb28ea86a8d19a818771001e7b63bb2d2393d201fefc5ed6ff3248') as registry_ok,
   coalesce((select md5(prosrc)='11a33e7da5f7a9d60c2eb94235c32c32' from command),false) as command_body,
   coalesce((select not prosecdef and provolatile='v' and proowner=nspowner
     and proconfig=array['search_path=pg_catalog','lock_timeout=2s']
