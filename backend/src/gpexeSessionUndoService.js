@@ -107,15 +107,43 @@ export function mapDatabaseError(error) {
   return null;
 }
 
-async function inTransaction(fn, { keep }) {
+const undoLockBudgetMs = 5000;
+
+async function runUndoTransaction(fn, options) {
+  const deadline = performance.now() + undoLockBudgetMs;
+  let fenced;
+  const lockTimeout = () => {
+    if (!fenced) return undoLockBudgetMs;
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) throw fenced;
+    return remaining;
+  };
+  while (true) {
+    try {
+      lockTimeout();
+      return await inTransaction(fn, { ...options, lockTimeout });
+    } catch (error) {
+      // The SQL fence unwinds and releases the client before waiting.
+      // Legacy lock failures and uncertain commits are never retried.
+      if (error?.code !== "55P03" || error.message !== "source_provider:undo_team_fenced") throw error;
+      fenced = error;
+      const delay = Math.min(40, deadline - performance.now());
+      if (delay <= 0) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
+async function inTransaction(fn, { keep, lockTimeout }) {
   const client = await pool.connect();
   let released = false;
   const onError = () => {};
   client.on("error", onError);
   try {
+    const lockTimeoutMs = lockTimeout();
     await client.query("begin isolation level read committed");
     // Bounded before the first lock (the importer's own bounds are 5 s / 10 s / 10 s).
-    await client.query("select set_config('lock_timeout', '5s', true), set_config('statement_timeout', '20s', true), set_config('idle_in_transaction_session_timeout', '15s', true)");
+    await client.query("select set_config('lock_timeout', $1, true), set_config('statement_timeout', '20s', true), set_config('idle_in_transaction_session_timeout', '15s', true)", [`${lockTimeoutMs}ms`]);
     const result = await fn(client);
     if (!keep) {
       await client.query("rollback");
@@ -300,7 +328,7 @@ export async function importCandidateOfActivity(teamId, activityId) {
 export async function undoPreview(teamId, candidateId, { userId }) {
   let preview;
   try {
-    preview = await inTransaction(async (client) => {
+    preview = await runUndoTransaction(async (client) => {
       if (previewFault) await previewFault(client);
       const sql = undoCall("gen_random_uuid(), 'preview', null, $4", "$5");
       let row;
@@ -418,7 +446,7 @@ export async function undoImport(teamId, candidateId, { userId, requestKey, reas
   try {
     const sql = undoCall("$4, $5, $6, $7", "$8");
     const confirmManual = manualValuesFingerprint !== undefined && manualValuesFingerprint !== null;
-    row = await inTransaction(async (client) => (await client.query(
+    row = await runUndoTransaction(async (client) => (await client.query(
       confirmManual ? sql.eight : sql.seven,
       [userId, teamId, candidateId, requestKey, reason, expectedEventId, laterRosterFingerprint ?? null, ...(confirmManual ? [manualValuesFingerprint] : [])],
     )).rows[0], { keep: true });

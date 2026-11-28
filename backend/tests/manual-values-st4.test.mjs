@@ -16,6 +16,7 @@ import { enableTeamImportSwitch } from "./support/team-import-switch.mjs";
 import { activateBinding } from "./support/mapped-world.mjs";
 
 const MIGRATIONS = GPEXE_TEST_MIGRATIONS.filter((m) => !m.includes("app_error_events"));
+const sourceFenceDraft = process.env.OPTIMOVE_SOURCES_UNDO_CHECK_DRAFT === "1";
 const V88_FILE = "202611221300_training_load_v88_manual_values.sql";
 
 if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL must be set (see backend/.env.example) to run this test.");
@@ -39,11 +40,16 @@ let appPool;
 
 before(async () => {
   assert.ok(MIGRATIONS.includes(V88_FILE), "v88 is in this suite's migrations");
-  db = await createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "st4", roleRead: true, migrations: MIGRATIONS });
+  if (sourceFenceDraft) {
+    const { createPagesDatabase } = await import("./support/dashboard-pages-db.mjs");
+    db = await createPagesDatabase({ through: "202612251000", label: "undo_check" });
+  } else db = await createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "st4", roleRead: true, migrations: MIGRATIONS });
   admin = new pg.Client({ connectionString: db.url });
   await admin.connect();
   assert.equal((await admin.query("select current_database() as db")).rows[0].db, db.name, "SAFETY: unexpected database");
-  await applyEstimateBridgeForCuratedFixture(db.url);
+  if (sourceFenceDraft) {
+    await admin.query("alter table public.users alter column first_name set default 'Fixture', alter column last_name set default 'User'; alter table public.athletes alter column athlete_id set default gen_random_uuid()::text, alter column first_name set default 'Fixture', alter column last_name set default 'Athlete'");
+  } else await applyEstimateBridgeForCuratedFixture(db.url);
   process.env.DATABASE_URL = db.url;
   delete process.env.GPEXE_IMPORT_APPLY_ENABLED;
   delete process.env.MANUAL_VALUES_ENABLED;
@@ -1465,4 +1471,374 @@ test("20. a typed value outside its variable version's limits is refused with va
     await client.query("rollback").catch(() => {});
     await client.end();
   }
+});
+
+if (sourceFenceDraft) test("Sources draft: running Check refuses a reserve and Undo waits, removes once, and replays under a later fence; opted-in Check and Approve honor the same team fences", async (t) => {
+  const team = await setupTeam();
+  const imported = await importSession(team, bundleOf({ sessionId: 9777, ids: [101, 102] }));
+  const runbook = (direction) => fs.readFileSync(new URL(
+    "../../docs/runbooks/sources-provider-v124-" + direction + ".sql", import.meta.url,
+  ), "utf8");
+  const allTrue = async (direction) => {
+    const results = await admin.query(runbook(direction));
+    const row = results.find((result) => result.command === "SELECT").rows[0];
+    assert.ok(Object.keys(row).length > 0);
+    assert.deepEqual(Object.entries(row).filter(([, value]) => value !== true), []);
+  };
+  await allTrue("preflight");
+  await db.applyThrough("202612261000");
+  await allTrue("postcheck");
+  await admin.query(runbook("rollback"));
+  await allTrue("preflight");
+  await db.applyThrough("202612261000");
+  await allTrue("postcheck");
+
+
+  const priorPath = process.env.OPTIMOVE_SOURCES_PARTICIPANTS_PREVIOUS_SERVER;
+  if (priorPath) {
+    const { execFileSync } = await import("node:child_process");
+    const { pathToFileURL } = await import("node:url");
+    const path = await import("node:path");
+    const readGit = (...args) => execFileSync("git", ["-C", priorPath, ...args], { encoding: "utf8" }).trim();
+    const priorSha = "b8d845bf6cf10ff67e156a46513f9cb8d0ea7739";
+    assert.equal(readGit("rev-parse", "HEAD"), priorSha);
+    assert.equal(readGit("status", "--porcelain", "--untracked-files=no"), "");
+    const previousImport = (file) => import(pathToFileURL(path.resolve(priorPath, file)).href);
+    const { startServer } = await previousImport("backend/tests/support/permission-roles-world.mjs");
+    const archived = await startServer(db.url);
+    try {
+      const { setImportSourceFetchForTests } = await previousImport("backend/src/sourceImportCredentialResolver.js");
+      setImportSourceFetchForTests(src.fetchImpl);
+      const priorCookie = await archived.cookieFor(team.padmin.id);
+      const priorApi = (path, method, body) => archived.api(priorCookie, "/api/training-load/gpexe/teams/" + path, { method, body });
+      const unrelated = (await admin.query(
+        "insert into public.teams(club_id,name) values($1,'Previous runtime settings fixture') returning id", [team.clubId],
+      )).rows[0].id;
+      assert.equal((await priorApi(unrelated + "/settings", "PUT", { gpexeTeamId: "8590" })).status, 200);
+      assert.equal((await priorApi(unrelated + "/session-timezone", "PUT", {
+        timezone: "Europe/Sarajevo", reason: "Exact previous server",
+      })).status, 200);
+      const started = await priorApi(team.teamId + "/checks", "POST", { from: D1, to: D1 });
+      assert.equal(started.status, 202, started.text);
+      let status;
+      for (let i = 0; i < 200; i++) {
+        const check = await priorApi(team.teamId + "/checks/" + started.body.check.id);
+        status = check.body.check?.status;
+        if (status !== "running") break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.equal(status, "succeeded");
+      const originalSource = bundleOf({ sessionId: 9788, hour: 15, ids: [101, 102] });
+      const toUndo = await importSession(team, originalSource);
+      const request = { requestKey: key(), reason: "Closed overlap rehearsal", expected: { eventId: toUndo.eventId } };
+      const undoPath = team.teamId + "/candidates/" + toUndo.candidateId + "/undo-import";
+      const undone = await priorApi(undoPath, "POST", request);
+      assert.equal(undone.status, 200, undone.text);
+      assert.equal(undone.body.undo.replayed, false);
+      const replayed = await priorApi(undoPath, "POST", request);
+      assert.equal(replayed.status, 200, replayed.text);
+      assert.equal(replayed.body.undo.replayed, true);
+      assert.equal((await admin.query("select count(*)::int n from training_load.source_provider_attempts")).rows[0].n, 0);
+      console.log("Exact previous server " + priorSha + ": Settings, timezone, Check, Undo and replay PASS");
+    } finally {
+      await archived.stop();
+      src.serve(team.sourceTeamId, [bundleOf({ sessionId: 9777, ids: [101, 102] })]);
+    }
+  } else {
+    console.log("Previous-server overlap not requested. Operator wrappers require the exact checkout.");
+  }
+
+  const directUndoAsRestrictedApp = async (expected, grantChecker = false) => {
+    await admin.query("begin");
+    try {
+      await admin.query(`
+        create role opt_undo_rehearsal_app;
+        grant usage on schema training_load,public to opt_undo_rehearsal_app;
+        grant select,update on public.users,public.user_global_roles,public.teams,public.clubs,
+          training_load.gpexe_team_import_switch,training_load.gpexe_import_candidates to opt_undo_rehearsal_app;
+        grant select on training_load.gpexe_session_undo_requests,training_load.gpexe_import_approvals to opt_undo_rehearsal_app;
+        ${grantChecker ? "grant execute on function training_load.source_provider_team_is_fenced(uuid) to opt_undo_rehearsal_app;" : ""}
+        set local role opt_undo_rehearsal_app;
+      `);
+      const { rows: [privilege] } = await admin.query(`
+        select
+          has_table_privilege(current_user,'training_load.source_provider_attempts','SELECT') as attempts,
+          has_table_privilege(current_user,'training_load.source_provider_attempt_teams','SELECT') as teams,
+          has_function_privilege(current_user,'training_load.source_provider_team_is_fenced(uuid)','EXECUTE') as checker
+      `);
+      assert.deepEqual(privilege, { attempts: false, teams: false, checker: grantChecker });
+      await assert.rejects(admin.query(
+        "select * from training_load.undo_imported_session($1,$2,$3,$4,$5,$6,$7)",
+        [team.padmin.id, team.teamId, imported.candidateId, key(), "fixture wrong event", key(), null],
+      ), expected);
+    } finally {
+      await admin.query("rollback");
+    }
+  };
+  await directUndoAsRestrictedApp({ code: "55000", message: "session_undo:event_mismatch" });
+  const { openClaimStoreFixture } = await import("./support/source-provider-v121-lab-admission.mjs");
+  await openClaimStoreFixture(admin);
+  await assert.rejects(admin.query(runbook("rollback")), /rollback requires exact closed/);
+  await admin.query("rollback");
+  const actor = team.padmin.id;
+  const session = (await admin.query("select id from public.auth_sessions where user_id=$1", [actor])).rows[0].id;
+  const connection = (await admin.query("select connection_id from training_load.source_team_bindings where id=$1", [team.bindingId])).rows[0].connection_id;
+  const attempt = () => [key(), crypto.randomBytes(32), actor, session, team.clubId, connection, team.teamId, team.sourceTeamId];
+  const command = async (action, request, outcome = null) => (await admin.query(
+    "select training_load.source_provider_claim_command($1,$2,$3,$4,$5,$6,$7,'platform','platform_admin','bind',$8,$9,15000,5000,$10) status",
+    [action, ...request, outcome],
+  )).rows[0].status;
+  const settle = async (request) => {
+    for (let i = 0; i < 100; i++) {
+      const result = await command("finalize", request, "not_sent");
+      if (result !== "busy") return result;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    assert.fail("the fake settlement could not obtain the team try-lock");
+  };
+  const gate = { reached: false, p: null };
+  let releaseCheck;
+  gate.p = new Promise((resolve) => { releaseCheck = resolve; });
+  src.state.gates.list = gate;
+  try {
+    const started = await api("/teams/" + team.teamId + "/checks", {
+      method: "POST", cookie: team.coach.cookie, body: { from: D1, to: D1 },
+    });
+    assert.equal(started.status, 202, started.text);
+    for (let i = 0; i < 100 && !gate.reached; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(gate.reached, true, "real Check reached the isolated provider after committing the running row");
+    const rejected = attempt();
+    assert.equal(await command("reserve", rejected), "busy");
+    assert.equal((await admin.query("select count(*)::int n from training_load.source_provider_attempts")).rows[0].n, 0);
+  } finally {
+    delete src.state.gates.list;
+    releaseCheck();
+  }
+  for (let i = 0; i < 100; i++) {
+    const running = (await admin.query(
+      "select exists(select from training_load.gpexe_import_checks where owner_team_id=$1 and status='running') as active", [team.teamId],
+    )).rows[0].active;
+    if (!running) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  const pending = attempt();
+  assert.equal(await command("reserve", pending), "reserved");
+  assert.equal(await command("consume", pending), "dispatching");
+  await directUndoAsRestrictedApp({ code: "55P03", message: "source_provider:undo_team_fenced" }, true);
+  const requestKey = key();
+  const reason = "incorrect session selected";
+  const input = [actor, team.teamId, imported.candidateId, requestKey, reason, imported.eventId, null];
+  const noUndoRight = await makeUser("No Undo authority");
+  for (const lastArgument of ["", ",null::text"]) {
+    await assert.rejects(admin.query(
+      "select * from training_load.undo_imported_session($1,$2,$3,$4,$5,$6,$7" + lastArgument + ")",
+      input,
+    ), { code: "55P03", message: "source_provider:undo_team_fenced" });
+    await assert.rejects(admin.query(
+      "select * from training_load.undo_imported_session($1,$2,$3,$4,$5,$6,$7" + lastArgument + ")",
+      [noUndoRight, ...input.slice(1)],
+    ), { code: "42501" });
+  }
+  const exists = async () => (await admin.query(
+    "select exists(select from training_load.metric_events where id=$1) as event", [imported.eventId],
+  )).rows[0].event;
+  assert.equal(await exists(), true);
+  const post = () => api("/teams/" + team.teamId + "/candidates/" + imported.candidateId + "/undo-import", {
+    method: "POST", cookie: team.padmin.cookie,
+    body: { requestKey, reason, expected: { eventId: imported.eventId } },
+  });
+  let completed = false;
+  const request = post().finally(() => { completed = true; });
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(completed, false);
+  assert.equal(await exists(), true);
+  assert.equal(await settle(pending), "not_sent");
+  const result = await request;
+  assert.equal(result.status, 200, result.text);
+  assert.equal(await exists(), false);
+  const second = attempt();
+  assert.equal(await command("reserve", second), "reserved");
+  assert.equal(await command("consume", second), "dispatching");
+  const replay = await post();
+  assert.equal(replay.status, 200, replay.text);
+  assert.equal(replay.body.undo.replayed, true, replay.text);
+  assert.equal(await settle(second), "not_sent");
+
+  const following = bundleOf({ sessionId: 9778, hour: 13, ids: [101, 102] });
+  await checkNow(team, [following]);
+  const listed = await api("/teams/" + team.teamId + "/candidates", { cookie: team.padmin.cookie });
+  const candidate = listed.body.candidates.find((item) => item.gpexeTeamSessionId === "9778" && item.status === "pending");
+  assert.ok(candidate);
+  const checkCount = async () => (await admin.query(
+    "select count(*)::int n from training_load.gpexe_import_checks where owner_team_id=$1", [team.teamId],
+  )).rows[0].n;
+  const checkFence = attempt();
+  assert.equal(await command("reserve", checkFence), "reserved");
+  assert.equal(await command("consume", checkFence), "dispatching");
+  const staleCheck = (await admin.query(`
+    insert into training_load.gpexe_import_checks
+      (owner_team_id,requested_by_user_id,window_from,window_to,gpexe_team_id,
+       source_path,source_connection_id,source_binding_id,source_team_id,source_host_key,heartbeat_at)
+    select owner_team_id,requested_by_user_id,window_from,window_to,gpexe_team_id,
+       source_path,source_connection_id,source_binding_id,source_team_id,source_host_key,
+       clock_timestamp()-interval '1 hour'
+    from training_load.gpexe_import_checks where owner_team_id=$1
+    order by started_at desc limit 1 returning id
+  `, [team.teamId])).rows[0].id;
+  const staleStatus = async () => (await admin.query(
+    "select status,error_code from training_load.gpexe_import_checks where id=$1", [staleCheck],
+  )).rows[0];
+  const count = await checkCount();
+  const previousCalls = src.calls.length;
+  const { default: express } = await import("express");
+  const { createGpexeCheckStartHandler, createGpexeTeamSettingsHandler, createGpexeSessionTimezoneWriteHandler } = await import("../src/routes/gpexeImport.js");
+  const { authMiddleware, attachAuthorizationContext, requireAuth } = await import("../src/auth.js");
+  const rehearsal = express();
+  rehearsal.use(express.json(), authMiddleware, requireAuth, attachAuthorizationContext);
+  rehearsal.post("/teams/:teamId/checks", createGpexeCheckStartHandler({ useDurableSourceFence: true }));
+  rehearsal.put("/teams/:teamId/settings", createGpexeTeamSettingsHandler({ useDurableSourceFence: true }));
+  rehearsal.put("/teams/:teamId/session-timezone", createGpexeSessionTimezoneWriteHandler({ useDurableSourceFence: true }));
+  const rehearsalServer = http.createServer(rehearsal);
+  await new Promise((resolve) => rehearsalServer.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    service.setImportSourcePreReadHoldForTests(null);
+    rehearsalServer.closeAllConnections();
+    await new Promise((resolve) => rehearsalServer.close(resolve));
+  });
+  const mountedCheck = async (cookie, teamId = team.teamId) => {
+    const response = await fetch("http://127.0.0.1:" + rehearsalServer.address().port + "/teams/" + teamId + "/checks", {
+      method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: D1, to: D1 }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const mountedWrite = async (cookie, teamId, path, body) => {
+    const response = await fetch("http://127.0.0.1:" + rehearsalServer.address().port + "/teams/" + teamId + "/" + path, {
+      method: "PUT", headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const fencedAt = performance.now();
+  assert.deepEqual(await mountedCheck(team.coach.cookie), {
+    status: 409,
+    body: { error: "gpexe_change_busy", message: "A GPEXE check, import or connection change is running for this team. Try again when it has finished." },
+  });
+  const fencedFor = performance.now() - fencedAt;
+  assert.ok(fencedFor >= 2750 && fencedFor < 6000, "local fenced Check elapsed " + fencedFor + " ms");
+  const ownPreference = () => setWorkspace(team.coach.id, "team", team.teamId);
+  service.setImportSourcePreReadHoldForTests(async () => {
+    await admin.query("delete from public.user_workspace_preferences where user_id=$1", [team.coach.id]);
+  });
+  const afterPreferenceLost = await mountedCheck(team.coach.cookie);
+  assert.deepEqual(afterPreferenceLost, await mountedCheck(team.coach.cookie, key()));
+  assert.deepEqual(afterPreferenceLost, { status: 404, body: { error: "notFound" } });
+  service.setImportSourcePreReadHoldForTests(null);
+  await ownPreference();
+  service.setImportSourcePreReadHoldForTests(async () => {
+    await admin.query("delete from public.auth_sessions where user_id=$1", [team.coach.id]);
+  });
+  assert.deepEqual(await mountedCheck(team.coach.cookie), afterPreferenceLost);
+  service.setImportSourcePreReadHoldForTests(null);
+  team.coach.cookie = "optimove_session=" + await createSession(team.coach.id);
+  assert.equal(await checkCount(), count);
+  assert.equal(src.calls.length, previousCalls);
+  assert.deepEqual(await staleStatus(), { status: "running", error_code: null });
+  assert.equal(await settle(checkFence), "not_sent");
+  const recovery = await mountedCheck(team.coach.cookie);
+  assert.equal(recovery.status, 202, JSON.stringify(recovery.body));
+  assert.deepEqual(await staleStatus(), { status: "failed", error_code: "abandoned" });
+  const recoveryId = recovery.body.check.id;
+  for (let i = 0; i < 200; i++) {
+    const state = (await admin.query("select status from training_load.gpexe_import_checks where id=$1", [recoveryId])).rows[0].status;
+    if (state !== "running") {
+      assert.equal(state, "succeeded");
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+
+  const approvalFence = attempt();
+  assert.equal(await command("reserve", approvalFence), "reserved");
+  assert.equal(await command("consume", approvalFence), "dispatching");
+  process.env.GPEXE_IMPORT_APPLY_ENABLED = "true";
+  try {
+    const approve = (actor) => service.approveCandidate(team.teamId, candidate.id, {
+      userId: actor, previewHash: candidate.previewHash, expectedClubId: team.clubId,
+    }, { checkDurableFence: true });
+    await assert.rejects(approve(await makeUser("No approval authority")), { status: 403, code: "not_an_approver" });
+    let approved = false;
+    const approval = approve(actor).finally(() => { approved = true; });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(approved, false);
+    const approvals = async () => (await admin.query(
+      "select count(*)::int n from training_load.gpexe_import_approvals where candidate_id=$1", [candidate.id],
+    )).rows[0].n;
+    assert.equal(await approvals(), 0);
+    assert.equal(await settle(approvalFence), "not_sent");
+    assert.ok((await approval).approval.id);
+    assert.equal(await approvals(), 1);
+  } finally {
+    delete process.env.GPEXE_IMPORT_APPLY_ENABLED;
+  }
+
+  const side = (await admin.query(
+    "insert into public.teams(club_id,name) values($1,'Settings fence team') returning id", [team.clubId],
+  )).rows[0].id;
+  const initialPair = "8510";
+  assert.equal((await api("/teams/" + side + "/settings", {
+    method: "PUT", cookie: team.padmin.cookie, body: { gpexeTeamId: initialPair },
+  })).status, 200);
+  const zone = (cookie, timezone) => mountedWrite(cookie, side, "session-timezone", { timezone, reason: "Confirm field time" });
+  const pointer = (cookie, gpexeTeamId) => mountedWrite(cookie, side, "settings", { gpexeTeamId, reason: "Correct approved pair" });
+  const sideAttempt = attempt();
+  sideAttempt[6] = side;
+  sideAttempt[7] = initialPair;
+  assert.equal(await command("reserve", sideAttempt), "reserved");
+  assert.equal(await command("consume", sideAttempt), "dispatching");
+  const directBusy = { code: "P0001", message: /a GPEXE check, import or connection change is running/ };
+  await assert.rejects(admin.query(
+    "update training_load.gpexe_team_settings set gpexe_team_id='8512',change_reason='Old direct writer' where owner_team_id=$1", [side],
+  ), directBusy);
+  await assert.rejects(admin.query(
+    "insert into training_load.gpexe_team_session_timezones(owner_team_id,timezone,set_by_user_id,reason) values($1,'Europe/Sarajevo',$2,'Old direct writer')",
+    [side, actor],
+  ), directBusy);
+  const unaffected = (await admin.query(
+    "insert into public.teams(club_id,name) values($1,'Unrelated time zone') returning id", [team.clubId],
+  )).rows[0].id;
+  assert.equal((await admin.query(
+    "insert into training_load.gpexe_team_session_timezones(owner_team_id,timezone,set_by_user_id,reason) values($1,'Europe/Sarajevo',$2,'Unrelated old direct writer')",
+    [unaffected, actor],
+  )).rowCount, 1);
+
+
+  const grantRole = await admin.query("insert into public.user_team_roles(user_id,team_id,role,is_active) values($1,$2,'team_coach',true)", [team.coach.id, side]);
+  assert.equal(grantRole.rowCount, 1);
+  await setWorkspace(team.coach.id, "team", side);
+  assert.equal((await zone(team.coach.cookie, "Europe/Sarajevo")).status, 403);
+  assert.equal((await pointer(team.coach.cookie, initialPair)).status, 403);
+  await ownPreference();
+  assert.equal((await zone(team.cadmin.cookie, "Europe/Sarajevo")).body.error, "gpexe_change_busy");
+  const zoneHistory = async () => (await admin.query(
+    "select count(*)::int n from training_load.gpexe_team_session_timezone_history where owner_team_id=$1", [side],
+  )).rows[0].n;
+  const storedPointer = async () => (await admin.query(
+    "select gpexe_team_id from training_load.gpexe_team_settings where owner_team_id=$1", [side],
+  )).rows[0].gpexe_team_id;
+  assert.equal(await zoneHistory(), 0);
+  assert.equal(await storedPointer(), initialPair);
+  let pointerChanged = false;
+  const changing = pointer(team.padmin.cookie, "8511").finally(() => { pointerChanged = true; });
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(pointerChanged, false);
+  assert.equal(await storedPointer(), initialPair);
+  assert.equal(await settle(sideAttempt), "not_sent");
+  assert.equal((await changing).status, 200);
+  assert.equal(await storedPointer(), "8511");
+  assert.equal((await zone(team.cadmin.cookie, "Europe/Sarajevo")).status, 200);
+  assert.equal((await zone(team.cadmin.cookie, "Europe/Sarajevo")).status, 200);
+  assert.equal(await zoneHistory(), 1);
 });
