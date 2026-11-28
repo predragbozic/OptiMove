@@ -550,12 +550,29 @@ test("Sources Identity Load and provider Test fence each other across real commi
 
   const { readFile } = await import("node:fs/promises");
   const { previousDashboardServer } = await import("./support/dashboard-pages-old-server.mjs");
-  const stage = async name => admin.query(await readFile(new URL(
-    "../../docs/runbooks/sources-identity-coordination-" + name + ".draft.sql", import.meta.url), "utf8"));
-  const hash = async () => (await q("select md5(prosrc) as hash from pg_proc where oid=" +
-    "'training_load.source_provider_claim_command(text,uuid,bytea,uuid,uuid,uuid,uuid,text,text,text,uuid,text,integer,integer,text)'::regprocedure"))[0].hash;
-  const originalHash = "7317867b2c029535d06a5d4167b98568";
-  const stagedHash = "11a33e7da5f7a9d60c2eb94235c32c32";
+  const stageSql = name => readFile(new URL(
+    "../../docs/runbooks/sources-identity-coordination-" + name + ".draft.sql", import.meta.url), "utf8");
+  const stage = async name => admin.query(await stageSql(name));
+  const assertClosedPhase = async phase => {
+    const [report] = await q(await stageSql("report"));
+    assert.deepEqual(report, {
+      command_phase: phase, owner_only_invoker: true, three_closed_triggers: true,
+      closed_constraint: true, closed_and_unused: true,
+    });
+  };
+  const assertRestrictedRoleCannotReserve = async () => {
+    await admin.query("begin");
+    try {
+      await admin.query("create role identity_coordination_reader nologin");
+      await admin.query("grant usage on schema training_load to identity_coordination_reader");
+      await admin.query("set local role identity_coordination_reader");
+      await assert.rejects(admin.query(`select training_load.source_provider_claim_command(
+        'reserve',null,null,null,null,null,null,'platform','platform_admin','test',null,null,20000,5000,null)`),
+      { code: "42501" });
+    } finally {
+      await admin.query("rollback");
+    }
+  };
   const previous = await previousDashboardServer(db.url, {}, "20a76dc8dc3e9270144351f87e8e114ad9e0ee01");
   try {
     const oldRead = async () => {
@@ -565,10 +582,12 @@ test("Sources Identity Load and provider Test fence each other across real commi
     };
     const oldResult = await oldRead();
     assert.equal(oldResult[0], 200);
-    assert.equal(await hash(), originalHash);
-    for (const [name, expected] of [["up", stagedHash], ["down", originalHash], ["up", stagedHash]]) {
+    await assertClosedPhase("previous");
+    await assertRestrictedRoleCannotReserve();
+    for (const [name, expected] of [["up", "staged"], ["down", "previous"], ["up", "staged"]]) {
       await stage(name);
-      assert.equal(await hash(), expected);
+      await assertClosedPhase(expected);
+      await assertRestrictedRoleCannotReserve();
       assert.deepEqual(await oldRead(), oldResult);
     }
   } finally {

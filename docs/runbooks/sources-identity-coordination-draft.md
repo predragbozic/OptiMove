@@ -14,7 +14,7 @@ attempt evidence exists, or the migration registry advances.
 
 The isolated fixture runs apply, down and reapply against PostgreSQL 17, while
 the archived v125 server returns the same authenticated Identity list. It
-checks the command body digest after each transition and tests refusal of down
+runs the read-only report before and after each transition and checks command phase, owner-only execution and closure. It invokes the private command as a temporary schema-reader role to verify its execute denial and tests refusal of down
 after the disposable admission is opened. After those checks the fixture uses
 an in-process fake provider and exercises both directions of contention,
 including a failed Check whose repair races with a new provider reservation
