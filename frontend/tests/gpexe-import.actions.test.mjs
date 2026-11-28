@@ -44,7 +44,7 @@ function renderTrainingLoadCoachHtml() {
   const shown = page.match(/data-imports-tab="(\w+)"/)?.[1];
   const panels = [];
   for (const tab of IMPORT_TABS_IN_ORDER) {
-    if (tab === shown) continue;
+    if (tab === shown || (tab === "athletes" && gx.status?.viewer?.canLink === false)) continue;
     gx.tab = tab;
     const other = renderTrainingLoadPage();
     const at = other.indexOf('<div class="imports-tab-panel"');
@@ -140,13 +140,13 @@ let adminViewOn = false;
 let platformViewOn = false;
 function platformView() { adminViewOn = true; platformViewOn = true; }
 function adminView() { adminViewOn = true; }
-function status({ enabled = false, canApprove = true, settings = { gpexeTeamId: "980" }, lastCheck = null, identityAdmin = adminViewOn } = {}) {
+function status({ enabled = false, canApprove = true, settings = { gpexeTeamId: "980" }, lastCheck = null, identityAdmin = adminViewOn, canCheck, canLink } = {}) {
   return {
     settings,
     importSwitch: { enabled, message: enabled ? "Approved imports can write results and activities in this environment." : "Import writing is switched off in this environment: checks and previews are saved, but no result or activity can be written." },
     lastCheck,
     // The team's own coach gets identityNames from the real server (plan coach-gpexe-name); the J20-A2 coach tests model it.
-    viewer: { canApprove, approvalBasis: canApprove ? "team_grant" : null, isPlatformAdmin: platformViewOn, ...(identityAdmin ? { identityAdmin: true } : { identityNames: true }) },
+    viewer: { canApprove, canCheck, canLink, approvalBasis: canApprove ? "team_grant" : null, isPlatformAdmin: platformViewOn, ...(identityAdmin ? { identityAdmin: true } : { identityNames: true }) },
     approvalAvailable: true,
   };
 }
@@ -3194,4 +3194,42 @@ test("Imports (code review): the imported line names the approval basis only to 
     assert.match(html, re, as ? "platform admin" : "coach");
     if (!as) assert.ok(!/approver grant| :|\s\.<\/p>/.test(html.match(/Imported \d{2}\.[^<]*<\/p>/)[0]), "coach: no basis, no stray space");
   }
+});
+
+test("staged Check and Link affordances are independent and denied Link reads stay out of the inbox", async () => {
+  for (const [canCheck, canLink] of [[true, false], [false, true], [false, false]]) {
+    resetState();
+    installFetchMock(gpexeServer({ teamStatus: { [TEAM_A]: { canCheck, canLink, canApprove: true } } }));
+    await openImports();
+    const html = renderTrainingLoadCoachHtml();
+    assert.equal(state.trainingLoad.gpexe.status.viewer.canCheck, canCheck);
+    assert.equal(html.includes('data-action="training-load-gpexe-check"'), canCheck, html.match(/<button[^>]*data-action="training-load-gpexe-check"[^>]*>/)?.[0]);
+    assert.equal(html.includes('data-action="training-load-gpexe-map-open"'), canLink);
+    assert.equal(fetchCalls.some(c => c.url.endsWith("/athlete-links")), canLink);
+    assert.equal(fetchCalls.some(c => c.url.endsWith("/source-athletes")), canLink);
+    assert.equal(state.trainingLoad.gpexe.status.viewer.canApprove, true);
+  }
+});
+test("a busy Check can retry its own date range without affecting another team", async () => {
+  resetState();
+  const ordinary = gpexeServer({});
+  const attempts = [];
+  installFetchMock(call => {
+    if (!call.url.endsWith("/checks") || call.method !== "POST") return ordinary(call);
+    attempts.push(call);
+    return call.url.includes(TEAM_A)
+      ? { status: 409, body: { error: "gpexe_change_busy" } }
+      : { status: 202, body: { check: { id: "check-new", status: "succeeded" } } };
+  });
+  await openImports();
+  const range = { from: "2026-09-01", to: "2026-09-02" };
+  await handleTrainingLoadAction(fakeAction({ action: "training-load-gpexe-check", ...range }), { renderTrainingLoad: render });
+  assert.match(renderTrainingLoadCoachHtml(), /This team is busy/);
+  assert.match(renderTrainingLoadCoachHtml(), /data-from="2026-09-01" data-to="2026-09-02">Try again/);
+  assert.doesNotMatch(renderTrainingLoadCoachHtml(), /role="progressbar" aria-label="Finding sessions"/);
+  await handleTrainingLoadAction(fakeAction({ action: "training-load-gpexe-team" }, { value: TEAM_B }), { renderTrainingLoad: render });
+  assert.doesNotMatch(renderTrainingLoadCoachHtml(), /This team is busy/);
+  await handleTrainingLoadAction(fakeAction({ action: "training-load-gpexe-check", ...range }), { renderTrainingLoad: render });
+  assert.equal(state.trainingLoad.gpexe.check.id, "check-new");
+  assert.deepEqual(attempts.map(attempt => attempt.body), [range, range]);
 });

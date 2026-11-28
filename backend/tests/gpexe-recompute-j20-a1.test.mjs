@@ -1,3 +1,6 @@
+import { readFile as readSeed } from "node:fs/promises";
+import { ROLE_IDS } from "./support/permission-roles-world.mjs";
+import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
 // J20-A1 (contract docs/ai/j20-session-review-contract.md section 5.0): the
 // whole candidate's preview recomputed on demand.
 //   1  a link does not change the stored preview; the recompute stores the new
@@ -499,4 +502,74 @@ test("12. a failed read of the candidate AFTER the commit still answers 200 with
   assert.equal(r.body.candidate, null);
   assert.equal(r.body.candidateReadError.error, "candidate_read_failed");
   assert.notEqual((await candidateRow(t)).preview_hash, c.preview_hash, "stored");
+});
+
+test("staged Check guards the real recompute while subset preview keeps its legacy policy", async () => {
+  const t = await team();
+  await check(t);
+  const before = await candidateRow(t);
+  const path = "/gpexe/teams/" + t.teamId + "/candidates/" + before.id + "/preview";
+  const subsetPreview = () => api(path, { method: "POST", cookie: t.coach.cookie, body: { excludedAthleteIds: [] } });
+  const subsetBefore = await subsetPreview();
+
+  await admin.query("begin");
+  try {
+    await admin.query(await readSeed(new URL("./support/import-check-link-hidden-seed-fixture.sql", import.meta.url), "utf8"));
+    await admin.query("commit");
+  } catch (error) {
+    await admin.query("rollback");
+    throw error;
+  }
+  await editVariablesManageTestRole(admin, "import.check", false, ROLE_IDS.team_coach);
+  assert.equal((await linkThird(t)).status, 201);
+  const denied = await recompute(t, before.id);
+  assert.equal(denied.status, 404, denied.text);
+  assert.equal(denied.headers.get("cache-control"), "no-store");
+  assert.equal((await candidateRow(t)).preview_hash, before.preview_hash);
+  assert.equal((await subsetPreview()).status, subsetBefore.status, "subset access belongs to its existing operation");
+
+  await editVariablesManageTestRole(admin, "import.check", true, ROLE_IDS.team_coach);
+  // Hold real Recompute after it expanded its stored source preview under the
+  // candidate/team locks, until the selected cookie expires.
+  const token = await createSession(t.coach.id);
+  const expiryCookie = `optimove_session=${token}`;
+  const tokenHash = crypto.createHash("sha256").update(token).digest("base64url");
+  await q("update public.auth_sessions set expires_at=clock_timestamp()+interval '1.5 seconds' where token_hash=$1", [tokenHash]);
+  let observedCandidate;
+  service.setRecomputeObserverForTests(async ({ candidateId, client }) => {
+    observedCandidate = candidateId;
+    const { rows: [{ locked }] } = await client.query(`select exists(
+      select from pg_locks where pid=pg_backend_pid() and locktype='advisory' and granted
+    ) as locked`);
+    assert.equal(locked, true);
+    while (!(await q("select expires_at <= clock_timestamp() as expired from public.auth_sessions where token_hash=$1", [tokenHash]))[0].expired) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  });
+  const snapshot = async () => ({
+    candidate: await candidateRow(t),
+    firstUse: (await q("select first_checked_write_at from training_load.import_check_link_bridge_use"))[0],
+    values: await valueCount(t.teamId),
+  });
+  const unchanged = await snapshot();
+  let expired;
+  try {
+    expired = await recompute(t, before.id, expiryCookie);
+  } finally {
+    service.setRecomputeObserverForTests(null);
+  }
+  assert.equal(observedCandidate, before.id, "the request held the candidate when its session expired");
+  const missing = await recompute(t, crypto.randomUUID());
+  assert.deepEqual([expired.status, expired.text], [missing.status, missing.text]);
+  assert.equal(expired.status, 404);
+  assert.deepEqual(await snapshot(), unchanged);
+
+  const refreshed = await recompute(t, before.id);
+  assert.equal(refreshed.status, 200, refreshed.text);
+  const after = await candidateRow(t);
+  assert.notEqual(after.preview_hash, before.preview_hash);
+  assert.equal(after.preview_hash, refreshed.body.candidate.previewHash);
+  assert.ok(importedAthletes(after).includes(athleteId(3)));
+  assert.equal(await valueCount(t.teamId), 0, "recompute commits no import");
+  assert.equal((await check(t)).status, "succeeded", "mounted Check uses the staged writer and real fake transport");
 });
