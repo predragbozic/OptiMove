@@ -1,0 +1,39 @@
+import { createHash } from "node:crypto";
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const fields = new Set(["recipientUserId", "conversationId", "body"]);
+
+export function scopedMessageSendHandler(query) {
+  return async (req, res, next) => {
+    const unavailable = () => res.status(404).json({ error: "Conversation not found." });
+    const input = req.body;
+    if (!input || Object.keys(input).some((key) => !fields.has(key))
+      || typeof input.recipientUserId !== "string" || !uuid.test(input.recipientUserId)
+      || (input.conversationId != null && (typeof input.conversationId !== "string" || !uuid.test(input.conversationId)))
+      || typeof input.body !== "string" || !input.body.trim()) {
+      return res.status(400).json({ error: "Choose a recipient and enter a message." });
+    }
+    if (!req.user?.id || !req.sessionToken) return unavailable();
+
+    const sessionHash = createHash("sha256").update(req.sessionToken).digest("base64url");
+    try {
+      const { rows: [receipt] } = await query(
+        `with workspace as materialized (
+           select workspace_type, scope_id from public.user_workspace_preferences
+           where user_id=$1 and workspace_type in ('club','team')
+         )
+         select sent.* from workspace w cross join lateral
+           messages_staff.send($1,$2,w.workspace_type,w.scope_id,$3,$4,$5) sent`,
+        [req.user.id, sessionHash, input.recipientUserId, input.conversationId ?? null, input.body],
+      );
+      if (!receipt) return unavailable();
+      return res.status(201).json({ conversationId: receipt.conversation_id, messageId: receipt.message_id });
+    } catch (error) {
+      if (error.code === "55000" || error.code === "P0002") return unavailable();
+      if (error.code === "42501" && error.message === "This conversation is blocked") {
+        return res.status(403).json({ error: "This conversation is blocked." });
+      }
+      return next(error);
+    }
+  };
+}
