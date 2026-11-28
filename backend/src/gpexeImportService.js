@@ -3038,19 +3038,19 @@ async function storeRefreshedPreviewOn(client, candidateId, { expectedPreviewHas
 // pool and the approvers' waits). Answered before a connection is taken.
 const recomputeInFlight = new Set();
 
-export async function recomputeCandidatePreview(teamId, candidateId, { userId, expectedClubId = undefined }) {
+export async function recomputeCandidatePreview(teamId, candidateId, { userId, expectedClubId = undefined, staffAccess = null }) {
   if (recomputeInFlight.has(String(teamId))) {
     throw refusal(409, "try_again", "The review of this team is being updated right now; try again in a moment.");
   }
   recomputeInFlight.add(String(teamId));
   try {
-    return await recomputeCandidatePreviewOnce(teamId, candidateId, { userId, expectedClubId });
+    return await recomputeCandidatePreviewOnce(teamId, candidateId, { userId, expectedClubId, staffAccess });
   } finally {
     recomputeInFlight.delete(String(teamId));
   }
 }
 
-async function recomputeCandidatePreviewOnce(teamId, candidateId, { userId, expectedClubId = undefined }) {
+async function recomputeCandidatePreviewOnce(teamId, candidateId, { userId, expectedClubId = undefined, staffAccess = null }) {
   const client = await pool.connect();
   let commitSent = false;
   let commitUncertain = false;
@@ -3081,12 +3081,14 @@ async function recomputeCandidatePreviewOnce(teamId, candidateId, { userId, expe
     const key = `${candidateId}:${early.preview_hash}:${linkSet}:${choiceSet}`;
     const nowMs = Date.now();
     const last = recomputeSeen.get(key);
-    if (last !== undefined && nowMs - last < recomputeMinIntervalMs) {
+    const throttled = last !== undefined && nowMs - last < recomputeMinIntervalMs;
+    if (!staffAccess && throttled) {
       throw refusal(409, "try_again", "The review was updated a moment ago; try again in a few seconds.");
     }
 
     await client.query("begin isolation level read committed");
     await setImportTransactionBounds(client);
+    if (staffAccess) await lockClubCeiling(client, [staffAccess.clubId], "shared");
     const row = (await client.query(
       `select id, gpexe_team_session_id, bundle_hash, raw_bundle, raw_expires_at, raw_purged_at, status,
               superseded_by_candidate_id, preview, preview_hash, last_seen_check_id, drill_parameter_effect, import_undone_at
@@ -3094,6 +3096,10 @@ async function recomputeCandidatePreviewOnce(teamId, candidateId, { userId, expe
       [candidateId, teamId],
     )).rows[0];
     if (!row) throw refusal(404, "notFound", "Not found.");
+    if (staffAccess) {
+      await lockCheckLinkWriter(client, teamId, userId, staffAccess, "import.check");
+      if (throttled) throw refusal(409, "try_again", "The review was updated a moment ago; try again in a few seconds.");
+    }
     if (row.status === "imported") throw refusal(409, row.import_undone_at ? "import_undone" : "already_imported", row.import_undone_at
       ? "The import of this session was undone; find new sessions again to review it."
       : "This candidate has already been imported.");
@@ -3111,7 +3117,7 @@ async function recomputeCandidatePreviewOnce(teamId, candidateId, { userId, expe
       throw refusal(409, "snapshot_expired_check_again", "The GPEXE data of this candidate has expired; press \"Check now\" again.");
     }
 
-    await lockTeamForImport(client, teamId);
+    if (!staffAccess) await lockTeamForImport(client, teamId);
     await lockApprovalTeam(client, teamId, expectedClubId);
     const lastCheck = (await client.query(
       `select source_path, source_binding_id from training_load.gpexe_import_checks where id = $1 and owner_team_id = $2`,

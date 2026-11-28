@@ -1,3 +1,6 @@
+import { readFile as readSeed } from "node:fs/promises";
+import { ROLE_IDS } from "./support/permission-roles-world.mjs";
+import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
 // J20-A1 (contract docs/ai/j20-session-review-contract.md section 5.0): the
 // whole candidate's preview recomputed on demand.
 //   1  a link does not change the stored preview; the recompute stores the new
@@ -499,4 +502,39 @@ test("12. a failed read of the candidate AFTER the commit still answers 200 with
   assert.equal(r.body.candidate, null);
   assert.equal(r.body.candidateReadError.error, "candidate_read_failed");
   assert.notEqual((await candidateRow(t)).preview_hash, c.preview_hash, "stored");
+});
+
+test("staged Check guards the real recompute while subset preview keeps its legacy policy", async () => {
+  const t = await team();
+  await check(t);
+  const before = await candidateRow(t);
+  const path = "/gpexe/teams/" + t.teamId + "/candidates/" + before.id + "/preview";
+  const subsetPreview = () => api(path, { method: "POST", cookie: t.coach.cookie, body: { excludedAthleteIds: [] } });
+  const subsetBefore = await subsetPreview();
+
+  await admin.query("begin");
+  try {
+    await admin.query(await readSeed(new URL("./support/import-check-link-hidden-seed-fixture.sql", import.meta.url), "utf8"));
+    await admin.query("commit");
+  } catch (error) {
+    await admin.query("rollback");
+    throw error;
+  }
+  await editVariablesManageTestRole(admin, "import.check", false, ROLE_IDS.team_coach);
+  assert.equal((await linkThird(t)).status, 201);
+  const denied = await recompute(t, before.id);
+  assert.equal(denied.status, 404, denied.text);
+  assert.equal(denied.headers.get("cache-control"), "no-store");
+  assert.equal((await candidateRow(t)).preview_hash, before.preview_hash);
+  assert.equal((await subsetPreview()).status, subsetBefore.status, "subset access belongs to its existing operation");
+
+  await editVariablesManageTestRole(admin, "import.check", true, ROLE_IDS.team_coach);
+  const refreshed = await recompute(t, before.id);
+  assert.equal(refreshed.status, 200, refreshed.text);
+  const after = await candidateRow(t);
+  assert.notEqual(after.preview_hash, before.preview_hash);
+  assert.equal(after.preview_hash, refreshed.body.candidate.previewHash);
+  assert.ok(importedAthletes(after).includes(athleteId(3)));
+  assert.equal(await valueCount(t.teamId), 0, "recompute commits no import");
+  assert.equal((await check(t)).status, "succeeded", "mounted Check uses the staged writer and real fake transport");
 });

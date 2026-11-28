@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
+import { previousDashboardServer } from "./support/dashboard-pages-old-server.mjs";
 import { fixtures, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
 import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
 import { reclaimStaleImportCheckFixture, runImportTeamEffectFixture } from "./support/import-check-link-transaction-fixture.mjs";
@@ -138,6 +139,74 @@ test("only freshly authorized Imports Check and Link fixture writes may effect a
       assert.deepEqual(await write("import.link", unlink), { status: "ok", result: 1 });
       assert.deepEqual(await write("import.link", unlink), { status: "ok", result: 0 });
       assert.equal((await f.one("select unlinked_by_user_id from training_load.gpexe_athlete_links where id=$1", [linkId])).unlinked_by_user_id, coach);
+    });
+
+
+    await t.test("staged mounted routes keep the independent Check and Link read/write boundaries", async () => {
+      await client.query("create table training_load.import_check_link_bridge_use (singleton boolean primary key check (singleton))");
+      await client.query("insert into training_load.import_check_link_bridge_use values (true)");
+      const base = "/api/training-load/gpexe/teams/" + team;
+      const fetch = (tail, method = "GET", body) => server.api(coachCookie, base + tail, { method, body });
+      const missing = await server.api(coachCookie, "/api/training-load/gpexe/teams/" + randomUUID() + "/status");
+      const sameMissing = async promise => {
+        const answer = await promise;
+        assert.equal(answer.status, 404, answer.text);
+        assert.equal(answer.text, missing.text);
+      };
+      const put = (word, add) => editVariablesManageTestRole(client, word, add, ROLE_IDS.team_coach);
+      await put("import.check", false);
+      const shared = ["/status", "/candidates", "/calendar?from=2026-10-10&to=2026-10-10"];
+      for (const tail of shared) assert.equal((await fetch(tail)).status, 200, tail);
+      assert.equal((await fetch("/athlete-links")).status, 200);
+      assert.equal((await fetch("/source-athletes")).status, 200);
+      await sameMissing(fetch("/checks/" + staleId));
+      await sameMissing(fetch("/checks", "POST", {}));
+      const candidate = randomUUID();
+      await sameMissing(fetch("/candidates/" + candidate + "/preview", "POST", {}));
+      const subset = await fetch("/candidates/" + candidate + "/preview", "POST", { excludedAthleteIds: [] });
+      assert.equal(subset.status, 400, subset.text);
+      const mountedLink = await fetch("/athlete-links", "POST", { athleteId: athlete, gpexeAthleteId: "108" });
+      assert.equal(mountedLink.status, 201, mountedLink.text);
+      const mountedUnlink = await fetch("/athlete-links/" + mountedLink.body.link.id + "/unlink", "POST", {});
+      assert.equal(mountedUnlink.status, 200, mountedUnlink.text);
+      assert.deepEqual(mountedUnlink.body, { ok: true });
+
+      await put("import.link", false);
+      for (const tail of shared) await sameMissing(fetch(tail));
+      await sameMissing(fetch("/athlete-links"));
+      const self = await fetch("/athlete-identities");
+      const selfForeign = await server.api(coachCookie, "/api/training-load/gpexe/teams/" + foreign + "/athlete-identities");
+      assert.equal(self.status, selfForeign.status);
+      assert.equal(self.text, selfForeign.text);
+
+      await put("import.check", true);
+      assert.equal((await fetch("/checks/" + staleId)).status, 200);
+      for (const tail of shared) assert.equal((await fetch(tail)).status, 200, tail);
+      await sameMissing(fetch("/athlete-links"));
+      await sameMissing(fetch("/source-athletes"));
+      await sameMissing(fetch("/athlete-links", "POST", { athleteId: athlete, gpexeAthleteId: "109" }));
+      const prior = await previousDashboardServer(lab.url, {}, "2cd4d6da5269b3e3adcc69ffa44b5892c1073380");
+      try {
+        const previousLink = await globalThis.fetch(prior.baseUrl + base + "/athlete-links", {
+          method: "POST",
+          headers: { cookie: coachCookie, "content-type": "application/json" },
+          body: JSON.stringify({ athleteId: athlete, gpexeAthleteId: "109" }),
+        });
+        const previousBody = await previousLink.text();
+        assert.equal(previousLink.status, 201, previousBody);
+        const linkId = JSON.parse(previousBody).link.id;
+        await sameMissing(fetch("/athlete-links/" + linkId + "/unlink", "POST", {}));
+        const previousUnlink = await globalThis.fetch(prior.baseUrl + base + "/athlete-links/" + linkId + "/unlink", {
+          method: "POST",
+          headers: { cookie: coachCookie, "content-type": "application/json" },
+          body: "{}",
+        });
+        assert.equal(previousUnlink.status, 200, await previousUnlink.text());
+        assert.equal((await fetch("/checks/" + staleId)).status, 200);
+      } finally {
+        await prior.stop();
+      }
+      await put("import.link", true);
     });
 
     await t.test("opt-in real Check transaction admits provider I/O only after cleanup and insertion commit", async () => {

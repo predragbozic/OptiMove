@@ -25,6 +25,9 @@ begin
 end
 $evaluator$;
 
+create table training_load.import_check_link_bridge_use (singleton boolean primary key check (singleton));
+insert into training_load.import_check_link_bridge_use values (true);
+
 create temp table imports_check_link_fixture_seed (
   layer text not null, id uuid not null, revision_before int not null,
   based_before int, answered_before int, primary key(layer,id)

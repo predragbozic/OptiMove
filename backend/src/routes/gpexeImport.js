@@ -147,8 +147,39 @@ async function teamAccess(req, res) {
   return access;
 }
 
-router.get("/teams/:teamId/status", handle(async (req, res) => {
+// Only these named routes participate. A previous build still uses its old
+// access path while the bridge words are absent. Approval and Undo keep their
+// existing shared reads and their independent operation checks.
+async function checkLinkRouteAccess(req, res, words, { shared = false } = {}) {
   const access = await teamAccess(req, res);
+  if (!access) return null;
+  return checkLinkAccessForTeam(req, res, access, words, { shared });
+}
+
+async function checkLinkAccessForTeam(req, res, access, words, { shared = false } = {}) {
+  if (access.platformAdmin) return access;
+  const { rows: [{ staged }] } = await query(
+    "select to_regclass('training_load.import_check_link_bridge_use') is not null as staged",
+  );
+  if (!staged) return access;
+  const { type, scopeId } = access.workspace;
+  const { rows: [gate] } = await query(`
+    select exists(select from unnest($1::text[]) as x(word)
+        where public.permission_word_honoured(word) and public.user_has_permission($2,word,$3,$4)) as allowed`,
+    [words, req.user.id, type, scopeId],
+  );
+  if (gate.allowed) {
+    return { ...access, staffAccess: {
+      userId: req.user.id, token: req.sessionToken, clubId: access.clubId, teamId: access.teamId, scopeType: type, scopeId,
+    } };
+  }
+  if (shared && (await canApproveGpexeImport({ query }, req.user.id, access.teamId)).basis) return access;
+  notFound(res);
+  return null;
+}
+
+router.get("/teams/:teamId/status", handle(async (req, res) => {
+  const access = await checkLinkRouteAccess(req, res, ["import.check", "import.link"], { shared: true });
   if (!access) return;
   // The change reason is an admin's own audit note (it may name another club
   // or team), so only a platform admin gets it back.
@@ -293,15 +324,15 @@ router.put("/teams/:teamId/session-timezone", handle(async (req, res) => {
 }));
 
 router.post("/teams/:teamId/checks", handle(async (req, res) => {
-  const access = await teamAccess(req, res);
+  const access = await checkLinkRouteAccess(req, res, ["import.check"]);
   if (!access) return;
   const window = service.resolveCheckWindow({ from: req.body?.from, to: req.body?.to });
-  const check = await service.startCheck(access.teamId, { userId: req.user.id, window, adminViewer: adminViewerOf(req) });
+  const check = await service.startCheck(access.teamId, { userId: req.user.id, window, adminViewer: adminViewerOf(req), staffAccess: access.staffAccess });
   res.status(202).json({ check, importSwitch: service.applySwitchInfo() });
 }));
 
 router.get("/teams/:teamId/checks/:checkId", handle(async (req, res) => {
-  const access = await teamAccess(req, res);
+  const access = await checkLinkRouteAccess(req, res, ["import.check"]);
   if (!access) return;
   if (!UUID.test(req.params.checkId)) return notFound(res);
   const check = await service.getCheck(access.teamId, req.params.checkId, { adminViewer: adminViewerOf(req) });
@@ -312,7 +343,7 @@ router.get("/teams/:teamId/checks/:checkId", handle(async (req, res) => {
 // Optional from / to (YYYY-MM-DD, both or neither, at most 31 UTC days); truncated when more rows match than the list
 // returns. The window is checked after the access check, so a team the caller may not see is the same 404 whatever it is.
 router.get("/teams/:teamId/candidates", handle(async (req, res) => {
-  const access = await teamAccess(req, res);
+  const access = await checkLinkRouteAccess(req, res, ["import.check", "import.link"], { shared: true });
   if (!access) return;
   const window = service.parseDayWindow(req.query.from, req.query.to, service.CANDIDATE_LIST_WINDOW_MAX_DAYS);
   const { candidates, truncated } = await service.readCandidateList(access.teamId, {
@@ -324,14 +355,14 @@ router.get("/teams/:teamId/candidates", handle(async (req, res) => {
 // The Imports calendar: per UTC day of the window (from and to required, at most 42 days) the first three sessions'
 // states and each state's count. The same audience and 404 as the candidates.
 router.get("/teams/:teamId/calendar", handle(async (req, res) => {
-  const access = await teamAccess(req, res);
+  const access = await checkLinkRouteAccess(req, res, ["import.check", "import.link"], { shared: true });
   if (!access) return;
   const window = service.parseDayWindow(req.query.from, req.query.to, service.CALENDAR_WINDOW_MAX_DAYS, { required: true });
   res.json(await service.readCandidateCalendar(access.teamId, window, { audience: req.gpexeImportAudience }));
 }));
 
 router.get("/teams/:teamId/candidates/:candidateId", handle(async (req, res) => {
-  const access = await teamAccess(req, res);
+  const access = await checkLinkRouteAccess(req, res, ["import.check", "import.link"], { shared: true });
   if (!access) return;
   if (!UUID.test(req.params.candidateId)) return notFound(res);
   const candidate = await service.getCandidate(access.teamId, req.params.candidateId, {
@@ -446,7 +477,11 @@ router.post("/teams/:teamId/candidates/:candidateId/preview", handle(async (req,
       importSwitch: service.applySwitchInfo(),
     });
   }
-  await service.recomputeCandidatePreview(access.teamId, req.params.candidateId, { userId: req.user.id, expectedClubId: access.clubId });
+  const check = await checkLinkAccessForTeam(req, res, access, ["import.check"]);
+  if (!check) return;
+  await service.recomputeCandidatePreview(access.teamId, req.params.candidateId, {
+    userId: req.user.id, expectedClubId: access.clubId, staffAccess: check.staffAccess,
+  });
   // The update is committed. Reading the candidate afterwards is only the
   // answer's convenience: if it fails, the answer still says it was stored.
   let candidate = null;
@@ -537,7 +572,7 @@ router.post("/teams/:teamId/approvals/:approvalId/states", async (req, res, next
 // for a whole-team linking screen. Same readers as the candidates; nothing
 // is fetched from GPEXE, nothing is written.
 router.get("/teams/:teamId/source-athletes", handle(async (req, res) => {
-  const access = await teamAccess(req, res);
+  const access = await checkLinkRouteAccess(req, res, ["import.link"]);
   if (!access) return;
   res.json({
     athletes: await service.listSourceAthletes(access.teamId),
@@ -605,7 +640,7 @@ router.post("/teams/:teamId/athlete-identities/loads", identityHandle(async (req
 router.get("/teams/:teamId/athlete-pair-suggestions", async (req, res, next) => {
   res.set("Cache-Control", "no-store");
   try {
-    const access = await teamAccess(req, res);
+    const access = await checkLinkRouteAccess(req, res, ["import.link"]);
     if (!access) return;
     const basis = identity.pairSuggestionBasis(req, access);
     if (!basis) return notFound(res);
@@ -671,25 +706,25 @@ router.post("/teams/:teamId/candidates/:candidateId/undo-import", handle(async (
 }));
 
 router.get("/teams/:teamId/athlete-links", handle(async (req, res) => {
-  const access = await teamAccess(req, res);
+  const access = await checkLinkRouteAccess(req, res, ["import.link"]);
   if (!access) return;
   res.json({ links: await service.listAthleteLinks(access.teamId) });
 }));
 
 router.post("/teams/:teamId/athlete-links", handle(async (req, res) => {
-  const access = await teamAccess(req, res);
+  const access = await checkLinkRouteAccess(req, res, ["import.link"]);
   if (!access) return;
   const athleteId = req.body?.athleteId;
   if (typeof athleteId !== "string" || !UUID.test(athleteId)) return res.status(400).json({ error: "invalid_athlete_id" });
-  const link = await service.linkAthlete(access.teamId, { gpexeAthleteId: req.body?.gpexeAthleteId, athleteId, userId: req.user.id });
+  const link = await service.linkAthlete(access.teamId, { gpexeAthleteId: req.body?.gpexeAthleteId, athleteId, userId: req.user.id, staffAccess: access.staffAccess });
   res.status(201).json({ link });
 }));
 
 router.post("/teams/:teamId/athlete-links/:linkId/unlink", handle(async (req, res) => {
-  const access = await teamAccess(req, res);
+  const access = await checkLinkRouteAccess(req, res, ["import.link"]);
   if (!access) return;
   if (!UUID.test(req.params.linkId)) return notFound(res);
-  const ok = await service.unlinkAthlete(access.teamId, { linkId: req.params.linkId, userId: req.user.id });
+  const ok = await service.unlinkAthlete(access.teamId, { linkId: req.params.linkId, userId: req.user.id, staffAccess: access.staffAccess });
   if (!ok) return notFound(res);
   res.json({ ok: true });
 }));
