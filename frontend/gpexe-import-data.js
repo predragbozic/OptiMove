@@ -122,6 +122,11 @@ function resetGpexeTeamState(teamId) {
   gx.candidatesCheckId = null;
   gx.links = null;
   gx.check = null;
+  gx.checkError = null;
+  gx.checkStarting = false;
+  gx.pollFailures = 0;
+  gx.pollNote = "";
+  gx.pollStopped = false;
   gx.error = null;
   gx.detail = null;
   gx.undo = null;
@@ -396,10 +401,10 @@ export async function startGpexeCheck({ from, to }, render) {
   gx.pollStopped = false;
   gx.checkStarting = true;
   render();
+  const body = {};
+  if (from) body.from = from;
+  if (to) body.to = to;
   try {
-    const body = {};
-    if (from) body.from = from;
-    if (to) body.to = to;
     const linkSeq = gx.linkSeq;
     const { check } = await api(teamPath(gx.teamId, "/checks"), { method: "POST", body: JSON.stringify(body) });
     if (generation !== gx.generation) return;
@@ -408,6 +413,7 @@ export async function startGpexeCheck({ from, to }, render) {
   } catch (error) {
     if (generation !== gx.generation) return;
     gx.checkError = errorInfo(error);
+    if (gx.checkError.status === 409 && gx.checkError.code === "gpexe_change_busy") gx.checkError.retryWindow = body;
   } finally {
     if (generation === gx.generation) {
       gx.checkStarting = false;
