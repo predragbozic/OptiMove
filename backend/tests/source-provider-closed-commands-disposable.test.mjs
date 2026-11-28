@@ -103,7 +103,34 @@ test("closed private Sources SQL commands rehearse against the actual v119 store
         await assert.rejects(lab.applyThrough("202612231000"),/requires v119 and the original closed store/);
         assert.equal((await client.query("select to_regprocedure($1) as installed",[signature])).rows[0].installed,null);
         await client.query("delete from public.schema_migrations where migration_name=$1",[unsanctioned]);
-        await client.query(await readRunbook("preflight"));
+        const preflight = await readRunbook("preflight");
+        const closedMessage = /requires v119 and the original closed store/;
+        await client.query(`alter table ${admission} drop constraint source_provider_admission_closed;
+          alter table ${admission} add constraint source_provider_admission_closed check (true)`);
+        await assert.rejects(client.query(preflight),closedMessage);
+        await client.query("rollback");
+        await assert.rejects(lab.applyThrough("202612231000"),closedMessage);
+        await client.query(`alter table ${admission} drop constraint source_provider_admission_closed;
+          alter table ${admission} add constraint source_provider_admission_closed check (not enabled and epoch=0)`);
+        await client.query(`create trigger extra_store_guard before update on ${attempts}
+          for each statement execute function training_load.source_provider_store_closed()`);
+        await assert.rejects(client.query(preflight),closedMessage);
+        await client.query("rollback");
+        await assert.rejects(lab.applyThrough("202612231000"),closedMessage);
+        await client.query(`drop trigger extra_store_guard on ${attempts}`);
+        const owner = (await client.query("select quote_ident(current_user) as name")).rows[0].name;
+        const driftedOwner = "command_fixture_owner_" + randomUUID().replaceAll("-","");
+        await client.query("create role " + driftedOwner + " nologin");
+        try {
+          await client.query(`alter table ${admission} owner to ${driftedOwner}`);
+          await assert.rejects(client.query(preflight),/existing Sources store owner/);
+          await client.query("rollback");
+          await assert.rejects(lab.applyThrough("202612231000"),/existing Sources store owner/);
+        } finally {
+          await client.query(`alter table ${admission} owner to ${owner}`);
+          await client.query("drop role " + driftedOwner);
+        }
+        await client.query(preflight);
         await lab.applyThrough("202612231000");
         await client.query(await readRunbook("postcheck"));
       } finally {

@@ -16,7 +16,12 @@ begin
     or exists (select from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_'
       and migration_name>'migrations_v2/202612211000_training_load_v119_sources_provider_team_pointer_generations.sql' and migration_name<>'migrations_v2/202612231000_training_load_v121_sources_provider_closed_claim_commands.sql')
     or not exists (select from pg_constraint where conrelid='training_load.source_provider_admission'::regclass
-      and conname='source_provider_admission_closed' and contype='c' and convalidated)
+      and conname='source_provider_admission_closed' and contype='c' and convalidated
+      and pg_get_expr(conbin,conrelid)='((NOT enabled) AND (epoch = 0))')
+    or (select count(*) from pg_trigger where not tgisinternal and tgrelid in (
+      'training_load.source_provider_admission'::regclass,
+      'training_load.source_provider_attempts'::regclass,
+      'training_load.source_provider_attempt_teams'::regclass)) <> 3
     or (select count(*)=1 and bool_and(singleton and not enabled and epoch=0)
       from training_load.source_provider_admission) is distinct from true
     or exists(select from training_load.source_provider_attempts)
@@ -32,7 +37,7 @@ begin
       is distinct from '952568303b4b671a17dd04ced6660840' then
     raise exception 'closed Sources command requires v119 and the original closed store';
   end if;
-  select applied_at into installed from public.schema_migrations where migration_name='migrations_v2/202612231000_training_load_v121_sources_provider_closed_claim_commands.sql' and checksum='54cf6516dfb69b6243383a7b374b2489e9409a2c7e224bbed4f3c7840a1a26a5';
+  select applied_at into installed from public.schema_migrations where migration_name='migrations_v2/202612231000_training_load_v121_sources_provider_closed_claim_commands.sql' and checksum='232c3e048bbfb6512c90491499864077f075a0557b1b118128b4f0c610e28f4f';
   if installed is null or exists (select from public.schema_migrations
     where migration_name ~ '^migrations_v2/[0-9]{12}_' and migration_name<>'migrations_v2/202612231000_training_load_v121_sources_provider_closed_claim_commands.sql'
       and (migration_name>'migrations_v2/202612231000_training_load_v121_sources_provider_closed_claim_commands.sql' or applied_at>=installed)) then
@@ -57,5 +62,5 @@ $v121$;
 drop function training_load.source_provider_claim_command(text,uuid,bytea,uuid,uuid,uuid,uuid,text,text,uuid,text,integer,integer,text);
 drop function training_load.source_provider_claim_witness(uuid,uuid,uuid,text);
 drop function training_load.source_provider_claim_standing(uuid,uuid,text,uuid);
-delete from public.schema_migrations where migration_name='migrations_v2/202612231000_training_load_v121_sources_provider_closed_claim_commands.sql' and checksum='54cf6516dfb69b6243383a7b374b2489e9409a2c7e224bbed4f3c7840a1a26a5';
+delete from public.schema_migrations where migration_name='migrations_v2/202612231000_training_load_v121_sources_provider_closed_claim_commands.sql' and checksum='232c3e048bbfb6512c90491499864077f075a0557b1b118128b4f0c610e28f4f';
 commit;
