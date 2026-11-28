@@ -573,22 +573,31 @@ test("Sources Identity Load and provider Test fence each other across real commi
       await admin.query("rollback");
     }
   };
-  const previous = await previousDashboardServer(db.url, {}, "20a76dc8dc3e9270144351f87e8e114ad9e0ee01");
+  const previous = await previousDashboardServer(db.url, {}, "55760e899d31f2610403e10c7af5a75ae92ab460");
   try {
-    const oldRead = async () => {
-      const response = await fetch(previous.baseUrl + "/api/training-load/gpexe/teams/" + o.teamId + "/athlete-identities",
-        { headers: { cookie: o.coach.cookie } });
+    const path = "/api/training-load/gpexe/teams/" + o.teamId + "/athlete-identities";
+    const archivedRequest = async (url, init) => {
+      const response = await fetch(previous.baseUrl + url, init);
       return [response.status, await response.text()];
     };
-    const oldResult = await oldRead();
+    const read = () => archivedRequest(path, { headers: { cookie: o.coach.cookie } });
+    const invalidLoad = () => archivedRequest(path + "/loads", {
+      method: "POST", headers: { cookie: o.coach.cookie, "content-type": "application/json" },
+      body: JSON.stringify({ bogus: 1 }),
+    });
+    const oldResult = await read();
+    const oldRefusal = await invalidLoad();
     assert.equal(oldResult[0], 200);
+    assert.deepEqual([oldRefusal[0], JSON.parse(oldRefusal[1]).error], [400, "invalid_body"]);
     await assertClosedPhase("previous");
     await assertRestrictedRoleCannotReserve();
     for (const [name, expected] of [["up", "staged"], ["down", "previous"], ["up", "staged"]]) {
       await stage(name);
       await assertClosedPhase(expected);
       await assertRestrictedRoleCannotReserve();
-      assert.deepEqual(await oldRead(), oldResult);
+      assert.deepEqual(await read(), oldResult);
+      assert.deepEqual(await invalidLoad(), oldRefusal);
+      assert.deepEqual(await requestsOf(o.teamId), []);
     }
   } finally {
     await previous.stop();
