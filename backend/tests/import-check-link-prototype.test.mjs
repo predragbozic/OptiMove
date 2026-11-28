@@ -219,7 +219,18 @@ test("only freshly authorized Imports Check and Link fixture writes may effect a
       const service = await import("../src/gpexeImportService.js");
       const previous = await stale(team);
       const window = { from: "2026-10-10", to: "2026-10-10" };
-      const run = (staffAccess = ctx) => service.startCheck(team, { userId: coach, window, wait: true, staffAccess });
+      // Model the boolean returned by the separate Sources operator rehearsal.
+      // This scoped fixture probes the Check caller, not the provider protocol.
+      await client.query(`
+        create table training_load.imports_test_fenced_team(team_id uuid primary key);
+        create function training_load.source_provider_team_is_fenced(p_team uuid)
+        returns boolean language sql stable
+        as $fence$ select exists(select from training_load.imports_test_fenced_team where team_id=p_team) $fence$;
+      `);
+      await client.query("insert into training_load.imports_test_fenced_team values($1)", [team]);
+      const run = (staffAccess = ctx) => service.startCheck(team, {
+        userId: coach, window, wait: true, staffAccess,
+      }, { useDurableSourceFence: true });
       let factoryCalls = 0;
       let providerCalls = 0;
       let observedCheck;
@@ -241,6 +252,13 @@ test("only freshly authorized Imports Check and Link fixture writes may effect a
       const rejected = { ...ctx, token: "invalid-session" };
       try {
         await assert.rejects(run(rejected), { status: 404, code: "notFound" });
+        const before = await f.one("select count(*)::int as count from training_load.gpexe_import_checks where owner_team_id=$1", [team]);
+        await assert.rejects(run(), { status: 409, code: "gpexe_change_busy" });
+        assert.deepEqual(await status(previous), { status: "running", error_code: null });
+        assert.deepEqual(await f.one("select count(*)::int as count from training_load.gpexe_import_checks where owner_team_id=$1", [team]), before);
+        assert.equal(factoryCalls, 0);
+        assert.equal(providerCalls, 0);
+        await client.query("delete from training_load.imports_test_fenced_team where team_id=$1", [team]);
         assert.deepEqual(await status(previous), { status: "running", error_code: null });
         assert.equal(factoryCalls, 0);
         assert.equal(providerCalls, 0);

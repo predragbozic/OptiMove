@@ -17,3 +17,36 @@ node scripts/test-runner.mjs --project backend --kind disposable --file import-c
 ```
 
 Use a temporary loopback cluster in its own terminal. The archived server fixture resolves the exact preceding Git object and verifies its backend dependency lock. Only the test creates its staging migration record.
+
+## Gate after Sources readiness
+
+Use the final deployed Sources commit as the archived predecessor. The current
+v122 overlap test proves old/new Check validation and Link/Unlink behavior. The
+isolated Sources draft proves forward and reverse contention on one team. Those
+are separate proofs. Both drafts wrap the same Check route and transaction, so
+rerun the following on the actual combined binary before releasing Imports.
+
+1. Keep the adopted Sources protection on the pre-Imports branch, including
+   actors on the existing platform path. On the staged native Check branch,
+   recheck the exact permission and workspace on the same client under the
+   established team lock. Check the active Sources attempt under that lock
+   before abandoning stale rows or inserting a new row. After a busy retry,
+   recheck authority before re-evaluating the attempt. Start provider I/O only
+   after the Check row commits.
+2. Start both exact server builds on one disposable database with fake provider
+   I/O. On the new server hold a same-team attempt and verify the existing busy
+   response with no stale-row update, new Check, first-use stamp or provider
+   call. Commit a permission revocation while a separate request waits. It
+   should return the same 404 as a missing team with the same unchanged state.
+   A different team must still run independently. With permission restored and
+   the hold resolved, expect one Check and one first-use stamp.
+3. Exercise the actual archived Sources server while Imports words are staged.
+   It should preserve its own fence and legacy role behavior. Verify a running
+   Check on either server makes Sources reserve return busy, then completes
+   normally. Repeat for the adopted Link fence if the predecessor has one.
+   Verify staged Link/Unlink and stored Recompute preserve their own exact
+   authority, scope, transaction ordering and prior Sources protections.
+4. Keep the words hidden until the preceding binary is drained. Pin current SQL
+   bodies and registry, run draft apply/down/reapply on the combined database,
+   and prove down refuses after the first checked write. Use fake provider
+   credentials and isolated test databases throughout.

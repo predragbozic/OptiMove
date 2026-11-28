@@ -14,6 +14,7 @@
 // docs/runbooks/gpexe-in-app-import.md); nothing here checks or claims a
 // backup.
 import { isPoolCheckoutTimeout, pool, query } from "./db.js";
+import { assertSourceTeamUnfenced, DurableSourceWriteBusy, waitForSourceTeam } from "./sourceLocalWriteFence.js";
 import { ApprovalTeamGoneError, canApproveGpexeImport, lockApprovalTeam } from "./gpexeImportAccess.js";
 import { createGpexeClient, GpexeClientError } from "./gpexeClient.js";
 import {
@@ -958,7 +959,20 @@ async function recordImportCheckLinkUse(client) {
   if (!row.available) throw new Error("Imports Check and Link bridge evidence is missing");
 }
 
-export async function startCheck(teamId, { userId, window, wait = false, adminViewer = false, staffAccess = null }) {
+export async function startCheck(teamId, input, { useDurableSourceFence = false } = {}) {
+  if (!useDurableSourceFence || !input.staffAccess) return startCheckOnce(teamId, input);
+  try {
+    return await waitForSourceTeam(
+      remainingTime => startCheckOnce(teamId, input, remainingTime),
+      SETTINGS_LOCK_TIMEOUT_MS,
+    );
+  } catch (error) {
+    if (!(error instanceof DurableSourceWriteBusy)) throw error;
+    throw new GpexeImportServiceError(409, "gpexe_change_busy", "A GPEXE check, import or connection change is running for this team. Try again when it has finished.");
+  }
+}
+
+async function startCheckOnce(teamId, { userId, window, wait = false, adminViewer = false, staffAccess = null }, remainingTime = null) {
   // The check's timing (P0): in memory, one closed-grammar line when the check
   // ends; a start refused before the check row exists writes no line.
   const meter = createCheckMeter();
@@ -988,8 +1002,12 @@ export async function startCheck(teamId, { userId, window, wait = false, adminVi
     // READ COMMITTED is pinned: the locked read below must take its snapshot
     // after the advisory wait, not at the transaction's first statement.
     await lockClient.query("begin isolation level read committed");
-    await lockClient.query(`set local lock_timeout = '${SETTINGS_LOCK_TIMEOUT_MS}ms'`);
+    await lockClient.query(`set local lock_timeout = '${remainingTime?.() ?? SETTINGS_LOCK_TIMEOUT_MS}ms'`);
     await lockCheckLinkWriter(lockClient, teamId, userId, staffAccess, "import.check");
+    if (remainingTime) {
+      remainingTime();
+      await assertSourceTeamUnfenced(lockClient, teamId);
+    }
     if (staffAccess) ({ gpexeTeamId, preFacts, client } = await preflightCheckSource(lockClient, teamId));
     const locked = (await lockClient.query(
       `select gpexe_team_id from training_load.gpexe_team_settings where owner_team_id = $1`,
@@ -1063,7 +1081,7 @@ export async function startCheck(teamId, { userId, window, wait = false, adminVi
       if (error.code === "23514" && error.constraint === "gpexe_import_checks_legacy_path_never_bound") {
         throw new GpexeImportServiceError(409, "gpexe_change_busy", "The team's source binding changed while the check was being started. Try again.");
       }
-      if (error instanceof GpexeImportServiceError) throw error;
+      if (error instanceof GpexeImportServiceError || error instanceof DurableSourceWriteBusy) throw error;
       console.error(`[gpexe] the check of ${teamId} could not be started: ${formatDbError(error)}`);
       throw new GpexeImportServiceError(500, "internal_error", "The check could not be started; nothing was written.");
     }
