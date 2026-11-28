@@ -50,7 +50,7 @@ test("only freshly authorized Imports Check and Link fixture writes may effect a
     const { CHECK_STALE_AFTER_MINUTES } = await import("../src/gpexeImportService.js");
     const [coachCookie, outsiderCookie] = await Promise.all([coach, outsider].map(server.cookieFor));
     const ctx = { userId: coach, token: coachCookie.slice("optimove_session=".length), clubId: club, teamId: team, scopeType: "team", scopeId: team };
-    const write = (word, effect, overrides) => runImportTeamEffectFixture(server.pool, lockTeamForImport,
+    const write = (word, effect, overrides) => runImportTeamEffectFixture(server.pool,
       { ...ctx, ...overrides }, word, effect);
     const cleanup = k => reclaimStaleImportCheckFixture(k, team, CHECK_STALE_AFTER_MINUTES);
 
