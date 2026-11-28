@@ -41,6 +41,7 @@ import { lockClubCeiling } from "./clubCeilingLock.js";
 import { resolveApprovedSourceHost, sourceExchange, sourceHost, isAllowedHostKey } from "./sourceHosts.js";
 import { adapterFamilies, createSourceAdapter } from "./sourceAdapters.js";
 import { encryptCredential, decryptCredential, keyringFromEnv } from "./sourceCredentialCrypto.js";
+import { readSourceProviderQuota } from "./sourceProviderQuota.js";
 
 export class SourceConnectionError extends Error {
   constructor(status, code, message, details = undefined) {
@@ -514,6 +515,7 @@ export async function createConnection({ ctx, sourceSystem, body }) {
 export function connect(args) { return attempt({ ...args, action: "connect" }); }
 export function reconnect(args) { return attempt({ ...args, action: "reconnect" }); }
 export function testConnection(args) { return attempt({ ...args, action: "test" }); }
+export function validateSourceTestBody(body) { plainBody(body ?? {}, []); }
 // F3c2e: bind one OptiMove team of the owning club to one chosen source team,
 // after that team's own read with the stored credential succeeded.
 export function bindTeam(args) { return attempt({ ...args, action: "bind" }); }
@@ -812,7 +814,223 @@ function readConfirmation(body) {
   return { sourceSystem: c.sourceSystem, ownerClubId: c.ownerClubId, affectedTeamCount: c.affectedTeamCount };
 }
 
-async function attempt({ ctx, sourceSystem, id, body, action }) {
+async function presentTestTeams(client, row, read, ctx) {
+  // What the administrator may see of the teams the credential sees (owner
+  // decision 2026-10-04): every visible team is matched against the
+  // approved pairs of the owning club (the gpexe_team_settings rows of its
+  // active teams). A platform admin gets the bounded list with the match
+  // per row (support, setting the allowlist); since J19 U2a (owner decision D2,
+  // 2026-11-04) a club admin gets the whole list of THEIR club's own credential too,
+  // annotated with the owning club's own pairs only - never another club's.
+  // The truncation of the source list is reported to both.
+
+  if (read.ok && Array.isArray(read.sourceTeams)) {
+    // Two settings rows anywhere in the database that are one GPEXE team in
+    // canonical form ("981" in club A, "0981" in club B) make the allowlist
+    // ambiguous: the v30 unique index refuses that state, and should it exist
+    // anyway (the index missing), the list is withheld fail-closed — for
+    // every basis — when any such duplicate names a team the source offers or
+    // a team of the owning club's own pairs. The check is GLOBAL (every club),
+    // not scoped to the owning club, and no row ever wins over another.
+    const duplicated = new Set((await client.query(
+      `select training_load.gpexe_team_id_canonical(gpexe_team_id) as canonical
+         from training_load.gpexe_team_settings
+        group by 1 having count(*) > 1`,
+    )).rows.map((r) => r.canonical));
+    const own = (await client.query(
+      `select s.owner_team_id as team_id, s.gpexe_team_id, t.name as team_name
+         from training_load.gpexe_team_settings s join public.teams t on t.id = s.owner_team_id
+        where t.club_id = $1 and coalesce(t.is_active, true)`,
+      [row.owner_club_id],
+    )).rows;
+    const ownKeys = own.map((r) => canonicalGpexeTeamId(r.gpexe_team_id));
+    const ambiguous = (duplicated.size > 0 && (
+      read.sourceTeams.some((t) => duplicated.has(t.sourceTeamId))
+      || ownKeys.some((key) => duplicated.has(key))))
+      // The two reads above are two statements: a duplicate committed between
+      // them would be in `own` but not in `duplicated`, so the club's own rows
+      // are checked in memory as well — never one row over another.
+      || new Set(ownKeys).size !== ownKeys.length;
+    const approved = new Map(own.map((r) => [canonicalGpexeTeamId(r.gpexe_team_id), r]));
+    if (ambiguous) {
+      return { unavailable: "approved_pairs_ambiguous" };
+    } else {
+      const annotated = read.sourceTeams.map((t) => {
+        const pair = row.source_system === "gpexe" ? approved.get(t.sourceTeamId) : undefined;
+        return { sourceTeamId: t.sourceTeamId, name: t.name, approvedTeamId: pair?.team_id ?? null, approvedTeamName: pair?.team_name ?? null };
+      });
+      // J19 U2a (owner decision D2, 2026-11-04): the club admin chooses the pair among the teams
+      // THEIR club's own credential sees, so the platform admin and the club admin get the whole
+      // list. Fail closed for any other basis: only the intersection with the approved pairs.
+      // (Releasing this to a second club needs that club's own GPEXE account first: the boundary
+      // is what the club's credential can see.)
+      const whole = ctx.basis === "platform_admin" || ctx.basis === "club_admin";
+      const teams = whole ? annotated : annotated.filter((t) => t.approvedTeamId !== null);
+      return { teams, count: whole ? read.sourceTeamCount : teams.length, truncated: read.sourceTeamsTruncated === true };
+    }
+  }
+  return null;
+}
+
+async function persistCredentialAttempt(client, { row, ctx, action, state, errorCode, parts, read, metadata }) {
+  const written = (await client.query(
+    `update training_load.source_credential_connections
+        set credential_ciphertext = coalesce($2::bytea, credential_ciphertext), credential_nonce = coalesce($3::bytea, credential_nonce),
+            credential_auth_tag = coalesce($4::bytea, credential_auth_tag), credential_key_version = coalesce($5::integer, credential_key_version),
+            state = $6::text, last_verified_at = case when $6::text = 'verified' then coalesce($7::timestamptz, now()) else last_verified_at end,
+            last_error_code = $8::text, last_error_at = case when $8::text is null then null else coalesce($7::timestamptz, now()) end,
+            updated_by_user_id = $9::uuid, updated_at = coalesce($7::timestamptz, now())
+      where id = $1::uuid
+      returning last_verified_at`,
+    [row.id, parts?.ciphertext ?? null, parts?.nonce ?? null, parts?.authTag ?? null, parts?.keyVersion ?? null, state, testClock(), errorCode, ctx.userId],
+  )).rows[0];
+  const outcome = read.ok ? "ok" : (read.code === "source_auth_rejected" ? "refused" : "failed");
+  const auditId = await insertAudit(client, { connectionId: row.id, action, outcome, errorCode, userId: ctx.userId, basis: ctx.basis, metadata });
+  return { written, outcome, auditId };
+}
+
+function credentialAttemptResult({ row, action, outcome, state, errorCode, written, read, presented, exchangeStatusClass, confirmation }) {
+  return {
+    connectionId: row.id, action, outcome, state, code: errorCode, lastVerifiedAt: state === "verified" ? written.last_verified_at : null,
+    boundTeamsChecked: read.boundTeamsChecked, sourceTeamCount: presented?.count ?? null, exchangeStatusClass,
+    // The teams this administrator may choose from (id, name and the
+    // approved OptiMove team of the pair); nothing is preselected or bound.
+    // sourceTeamsTruncated is false only when the source list was complete.
+    sourceTeams: presented?.teams ?? null,
+    sourceTeamsTruncated: presented?.truncated ?? null,
+    ...(presented?.unavailable ? { sourceTeamsUnavailable: presented.unavailable } : {}),
+    ...(confirmation ? { commitConfirmation: confirmation } : {}),
+  };
+}
+
+// Local rehearsal adapter. The caller must supply a fake transport and
+// fixture keyring. The application does not construct this adapter.
+export function createSourceTestParityAdapter({ fetchImpl, readKeyring }) {
+  if (typeof fetchImpl !== "function" || typeof readKeyring !== "function") {
+    throw new TypeError("Sources Test rehearsal requires injected transport and fixture credentials");
+  }
+  return {
+    captureOrdinal: true,
+    reconcileReceipt: true,
+    async loadTransport(client, { connectionId, clubId }) {
+      const { rows: [row] } = await client.query(
+        'select c.id,c.state,c.credential_kind,c.source_system,c.host_key,c.owner_club_id from training_load.source_credential_connections c where c.id=$1 and c.owner_club_id=$2',
+        [connectionId, clubId],
+      );
+      if (!row) return null;
+      if (row.state === "not_connected") {
+        return { refusal: refusal(409, "not_connected", "This connection holds no credential yet; use Connect first.") };
+      }
+      if (row.credential_kind !== SUPPORTED_CREDENTIAL_KIND) {
+        return { refusal: refusal(409, "credential_kind_unsupported", "This connection's credential kind is not supported by this step.") };
+      }
+      const { rows: [catalog] } = await client.query(
+        'select source_system,host_key,state from training_load.source_host_catalog where source_system=$1 and host_key=$2',
+        [row.source_system, row.host_key],
+      );
+      try {
+        resolveApprovedSourceHost(row.source_system, row.host_key, catalog);
+      } catch {
+        return { refusal: refusal(409, "host_not_allowed", "The host of this connection is not approved; nothing was sent to it.") };
+      }
+      let keyring;
+      try {
+        keyring = readKeyring();
+      } catch {
+        return { refusal: refusal(503, "key_missing", "The server has no credential key configured; nothing was sent to the source.") };
+      }
+      const { rows: [credential] } = await client.query(
+        'select credential_ciphertext as ciphertext,credential_nonce as nonce,credential_auth_tag as "authTag",credential_key_version as "keyVersion" from training_load.source_credential_connections where id=$1 and owner_club_id=$2',
+        [connectionId, clubId],
+      );
+      let token;
+      try {
+        token = decryptCredential(credential, {
+          connectionId: row.id, ownerScope: "club", ownerClubId: row.owner_club_id,
+          ownerTeamId: null, sourceSystem: row.source_system, hostKey: row.host_key, credentialKind: row.credential_kind,
+        }, keyring);
+      } catch (error) {
+        const missing = error?.code === "key_version_unknown";
+        return { refusal: refusal(503, missing ? "key_missing" : "credential_unreadable",
+          missing ? "The server has no key for this connection's credential; nothing was sent to the source."
+            : "The stored credential could not be read; reconnect to store a new one.") };
+      }
+      return { row, catalog, token, bindings: await bindingsOf(client, row.id) };
+    },
+    async invokeTransport({ row, catalog, token, bindings }, { signal, budgetMs }) {
+      let sent = false;
+      const read = await testReads({ row, catalog, token, bindings, deadline: Date.now() + budgetMs,
+        fetchImpl: (url, init = {}) => {
+          signal.throwIfAborted();
+          sent = true;
+          const requestSignal = init.signal ? AbortSignal.any([signal, init.signal]) : signal;
+          return fetchImpl(url, { ...init, signal: requestSignal });
+        },
+      });
+      return { sent, ok: read.ok, value: { read, bindingCount: bindings.length } };
+    },
+    async applyResult(client, { attemptId, connectionId, clubId, context, attemptNo }, { value }) {
+      const { read, bindingCount } = value;
+      const { rows: [row] } = await client.query(
+        'select c.id,c.host_key,c.credential_kind,c.owner_club_id,c.source_system from training_load.source_credential_connections c where c.id=$1 and c.owner_club_id=$2',
+        [connectionId, clubId],
+      );
+      if (!row) throw new Error("Sources Test lost its locked connection");
+      const action = "test";
+      const state = read.ok ? "verified" : read.code === "source_auth_rejected" ? "needs_reconnect" : "source_unavailable";
+      const errorCode = read.code;
+      const presented = await presentTestTeams(client, row, read, context);
+      const metadata = {
+        host_key: row.host_key, credential_kind: row.credential_kind,
+        attempt_no: attemptNo, bound_team_count: bindingCount, attempt_id: attemptId,
+        status_class: read.ok ? "2xx" : read.statusClass, counted: true,
+        ...(read.sourceTeamCount === null ? {} : { source_team_count: read.sourceTeamCount }),
+      };
+      const { written, outcome } = await persistCredentialAttempt(client, {
+        row, ctx: context, action, state, errorCode, parts: null, read, metadata,
+      });
+      const result = credentialAttemptResult({
+        row, action, outcome, state, errorCode, written, read, presented, exchangeStatusClass: "none",
+      });
+      const connection = await getConnection({ ctx: context, sourceSystem: row.source_system, id: row.id, executor: client });
+      return { result, connection };
+    },
+  };
+}
+
+async function lockLegacyTransportStanding(client, ctx, clubId, sessionToken) {
+  if (typeof sessionToken !== "string" || !sessionToken) return false;
+  const hash = crypto.createHash("sha256").update(sessionToken).digest("base64url");
+  const result = await client.query(`
+    select training_load.source_provider_claim_standing($1,$2,$3,$4,s.id) as allowed
+    from public.auth_sessions s where s.user_id=$1 and s.token_hash=$5 and s.expires_at>clock_timestamp()
+  `, [ctx.userId,clubId,ctx.workspace?.type,ctx.basis,hash]);
+  return result.rows[0]?.allowed === true;
+}
+
+async function pendingLegacyTransport(client, actorId, connectionId, teamIds) {
+  const {rows:[row]} = await client.query(`
+    select coalesce(bool_or(a.actor_id=$1),false) as actor,
+           coalesce(bool_or(a.connection_id=$2),false) as connection,
+           coalesce(bool_or(exists(select from training_load.source_provider_attempt_teams b
+                     where b.attempt_id=a.id and b.team_id=any($3::uuid[]))),false) as team
+    from training_load.source_provider_attempts a
+    where a.state in ('reserved','dispatching','unknown') and a.expires_at>clock_timestamp()
+      and (a.actor_id=$1 or a.connection_id=$2 or exists(
+        select from training_load.source_provider_attempt_teams b where b.attempt_id=a.id and b.team_id=any($3::uuid[])
+      ))
+  `, [actorId,connectionId,teamIds]);
+  return row;
+}
+
+class DurableLegacyTransportBusy extends Error {
+  constructor(axis) {
+    super("A checked Test is still active");
+    this.axis=axis;
+  }
+}
+
+async function attempt({ ctx, sourceSystem, id, body, action, durableFence = false, sessionToken }) {
   if (!SOURCE_SYSTEM.test(sourceSystem ?? "") || typeof id !== "string" || !UUID.test(id)) return null;
   // Body validation before anything is locked or read: a malformed request is
   // not an attempt and is not audited.
@@ -820,7 +1038,7 @@ async function attempt({ ctx, sourceSystem, id, body, action }) {
   let confirmation = null;
   let bindBody = null;
   if (action === "test") {
-    plainBody(body ?? {}, []);
+    validateSourceTestBody(body);
   } else if (action === "bind") {
     bindBody = readBindBody(plainBody(body, ["teamId", "sourceTeamId"]), sourceSystem);
   } else {
@@ -831,6 +1049,28 @@ async function attempt({ ctx, sourceSystem, id, body, action }) {
     if (action === "reconnect") confirmation = readConfirmation(body);
     scrubCredentialFields(body);
   }
+  const starting = performance.now();
+  try {
+    while (true) {
+      try {
+        return await legacyAttempt({ ctx,sourceSystem,id,action,pair,confirmation,bindBody,durableFence,sessionToken,dropPair: () => { pair=null; } });
+      } catch (error) {
+        if (!(error instanceof DurableLegacyTransportBusy)) throw error;
+        const limit = error.axis === "actor" ? userLockWaitMs : ROW_LOCK_TIMEOUT_MS;
+        const remaining = limit-(performance.now()-starting);
+        if (error.axis === "team" || remaining<=0) {
+          throw refusal(409,"try_again","Another change of this connection, its host, its club or a team is running. Try again when it has finished.",{ connectionId:id });
+        }
+        // The refused transaction ended, including all target/team locks.
+        await new Promise(resolve => setTimeout(resolve,Math.min(remaining,35)));
+      }
+    }
+  } finally {
+    pair=null;
+  }
+}
+
+async function legacyAttempt({ ctx, sourceSystem, id, action, pair, confirmation, bindBody, durableFence, sessionToken, dropPair }) {
   // One logical attempt: every audit row it writes carries this id, and the
   // throttle counts distinct ids, so a committed row plus a later "unknown"
   // row of the same attempt count once.
@@ -898,6 +1138,12 @@ async function attempt({ ctx, sourceSystem, id, body, action }) {
     }
     await client.query(`set local statement_timeout = '${statementTimeoutMs}ms'`);
     await client.query(`set local lock_timeout = '${ROW_LOCK_TIMEOUT_MS}ms'`);
+    if (durableFence && !(await lockLegacyTransportStanding(client,ctx,pre.owner_club_id,sessionToken))) {
+      await client.query("rollback"); released=true; release(); return null;
+    }
+    if (durableFence && (await pendingLegacyTransport(client,ctx.userId,null,[])).actor) {
+      throw new DurableLegacyTransportBusy("actor");
+    }
     // 3. The connection row, FOR NO KEY UPDATE: attempts on one connection
     //    are serialized (a second one answers try_again after lock_timeout),
     //    while the audit row of a refused attempt, whose foreign key only
@@ -926,6 +1172,9 @@ async function attempt({ ctx, sourceSystem, id, body, action }) {
         await client.query("rollback"); released = true; release();
         return { connectionId: row.id, action, outcome: "ok", idempotent: true, binding: publicBinding(same) };
       }
+    }
+    if (durableFence && (await pendingLegacyTransport(client,null,row.id,[])).connection) {
+      throw new DurableLegacyTransportBusy("connection");
     }
     // The state precondition.
     if (action === "connect" && row.state !== "not_connected") throw refusal(409, "already_connected", "This connection already holds a credential; use Reconnect to replace it.");
@@ -1001,6 +1250,10 @@ async function attempt({ ctx, sourceSystem, id, body, action }) {
         }
       }
     }
+    if (durableFence) {
+      const teams = [...new Set([...bindings.map(binding => binding.team_id), ...(bindBody ? [bindBody.teamId] : [])])];
+      if ((await pendingLegacyTransport(client,null,null,teams)).team) throw new DurableLegacyTransportBusy("team");
+    }
     // 6. The throttle (condition 4): attempts that reached the source in the
     //    window, per connection and per user; a refusal below never counts.
     //    The window is measured by the database's own clock (a test may move
@@ -1012,7 +1265,7 @@ async function attempt({ ctx, sourceSystem, id, body, action }) {
     const COUNTED = `performed_at > coalesce($2::timestamptz, now()) - make_interval(mins => $3)
         and ((action in ('connect', 'reconnect', 'test') and (outcome in ('ok', 'failed', 'unknown') or (outcome = 'refused' and error_code = 'source_auth_rejected')))
           or (action = 'bind' and (outcome in ('failed', 'unknown') or (outcome = 'refused' and error_code = 'source_auth_rejected'))))`;
-    const counts = {
+    const counts = durableFence ? await readSourceProviderQuota(client,{ actor:ctx.userId,connection:row.id }) : {
       // One logical attempt counts once, however many rows it left (its
       // committed row and a later "unknown" row share the attempt id).
       per_connection: (await client.query(`select count(distinct coalesce(metadata->>'attempt_id', id::text))::int as n from training_load.source_connection_audit where connection_id = $1 and ${COUNTED}`, [row.id, testClock(), THROTTLE_WINDOW_MINUTES])).rows[0].n,
@@ -1021,6 +1274,9 @@ async function attempt({ ctx, sourceSystem, id, body, action }) {
     const attemptNo = Math.max(counts.per_connection, counts.per_user) + 1;
     if (counts.per_connection >= THROTTLE_MAX_ATTEMPTS || counts.per_user >= THROTTLE_MAX_ATTEMPTS) {
       throw refusal(429, "source_auth_throttled", `At most ${THROTTLE_MAX_ATTEMPTS} connection attempts reach the source in ${THROTTLE_WINDOW_MINUTES} minutes. Wait before trying again.`, { retryAfterMinutes: THROTTLE_WINDOW_MINUTES });
+    }
+    if (durableFence && !(await lockLegacyTransportStanding(client,ctx,row.owner_club_id,sessionToken))) {
+      await client.query("rollback"); released=true; release(); return null;
     }
     // 7. The key ring, before the network: without it nothing could be stored.
     let keyring;
@@ -1056,8 +1312,10 @@ async function attempt({ ctx, sourceSystem, id, body, action }) {
       } catch {
         throw refusal(409, "exchange_not_supported", "No credential exchange is confirmed on this host; nothing was sent to it.");
       }
-      const result = await exchangeCredential({ exchangeSpec, username: pair.username, password: pair.password, fetchImpl: trackedFetch });
+      const exchange = exchangeCredential({ exchangeSpec, username: pair.username, password: pair.password, fetchImpl: trackedFetch });
       pair = null;
+      dropPair();
+      const result = await exchange;
       exchangeStatusClass = result.statusClass;
       if (!result.ok) {
         // The exchange reached the source and was refused or failed: counted,
@@ -1084,65 +1342,15 @@ async function attempt({ ctx, sourceSystem, id, body, action }) {
       throw refusal(503, read.code === "network_budget_exhausted" ? "network_budget_exhausted" : "attempt_not_sent", "The attempt could not send anything to the source; nothing was changed.");
     }
     const metadata = { ...baseMetadata, status_class: read.ok ? "2xx" : read.statusClass, counted: true, ...(read.sourceTeamCount === null ? {} : { source_team_count: read.sourceTeamCount }) };
-    // What the administrator may see of the teams the credential sees (owner
-    // decision 2026-10-04): every visible team is matched against the
-    // approved pairs of the owning club (the gpexe_team_settings rows of its
-    // active teams). A platform admin gets the bounded list with the match
-    // per row (support, setting the allowlist); since J19 U2a (owner decision D2,
-    // 2026-11-04) a club admin gets the whole list of THEIR club's own credential too,
-    // annotated with the owning club's own pairs only - never another club's.
-    // The truncation of the source list is reported to both.
-    let presented = null;
-    if (read.ok && !bindBody && Array.isArray(read.sourceTeams)) {
-      // Two settings rows anywhere in the database that are one GPEXE team in
-      // canonical form ("981" in club A, "0981" in club B) make the allowlist
-      // ambiguous: the v30 unique index refuses that state, and should it exist
-      // anyway (the index missing), the list is withheld fail-closed — for
-      // every basis — when any such duplicate names a team the source offers or
-      // a team of the owning club's own pairs. The check is GLOBAL (every club),
-      // not scoped to the owning club, and no row ever wins over another.
-      const duplicated = new Set((await client.query(
-        `select training_load.gpexe_team_id_canonical(gpexe_team_id) as canonical
-           from training_load.gpexe_team_settings
-          group by 1 having count(*) > 1`,
-      )).rows.map((r) => r.canonical));
-      const own = (await client.query(
-        `select s.owner_team_id as team_id, s.gpexe_team_id, t.name as team_name
-           from training_load.gpexe_team_settings s join public.teams t on t.id = s.owner_team_id
-          where t.club_id = $1 and coalesce(t.is_active, true)`,
-        [row.owner_club_id],
-      )).rows;
-      const ownKeys = own.map((r) => canonicalGpexeTeamId(r.gpexe_team_id));
-      const ambiguous = (duplicated.size > 0 && (
-        read.sourceTeams.some((t) => duplicated.has(t.sourceTeamId))
-        || ownKeys.some((key) => duplicated.has(key))))
-        // The two reads above are two statements: a duplicate committed between
-        // them would be in `own` but not in `duplicated`, so the club's own rows
-        // are checked in memory as well — never one row over another.
-        || new Set(ownKeys).size !== ownKeys.length;
-      const approved = new Map(own.map((r) => [canonicalGpexeTeamId(r.gpexe_team_id), r]));
-      if (ambiguous) {
-        presented = { unavailable: "approved_pairs_ambiguous" };
-      } else {
-        const annotated = read.sourceTeams.map((t) => {
-          const pair = row.source_system === "gpexe" ? approved.get(t.sourceTeamId) : undefined;
-          return { sourceTeamId: t.sourceTeamId, name: t.name, approvedTeamId: pair?.team_id ?? null, approvedTeamName: pair?.team_name ?? null };
-        });
-        // J19 U2a (owner decision D2, 2026-11-04): the club admin chooses the pair among the teams
-        // THEIR club's own credential sees, so the platform admin and the club admin get the whole
-        // list. Fail closed for any other basis: only the intersection with the approved pairs.
-        // (Releasing this to a second club needs that club's own GPEXE account first: the boundary
-        // is what the club's credential can see.)
-        const whole = ctx.basis === "platform_admin" || ctx.basis === "club_admin";
-        const teams = whole ? annotated : annotated.filter((t) => t.approvedTeamId !== null);
-        presented = { teams, count: whole ? read.sourceTeamCount : teams.length, truncated: read.sourceTeamsTruncated === true };
-      }
-    }
+    const presented = bindBody ? null : await presentTestTeams(client, row, read, ctx);
 
     // 9. Before anything is stored: the caller's right and the owner must
     //    still hold now, after the time the source took (a revoked admin or
     //    an archived club stores nothing; the token is discarded).
-    if (!(await rightsStillHold(client, ctx, row.owner_club_id))) throw refusal(409, "rights_changed", "The right to manage this connection changed while the source was being called; nothing was stored.");
+    const currentStanding = durableFence
+      ? await lockLegacyTransportStanding(client,ctx,row.owner_club_id,sessionToken)
+      : await rightsStillHold(client,ctx,row.owner_club_id);
+    if (!currentStanding) throw refusal(409, "rights_changed", "The right to manage this connection changed while the source was being called; nothing was stored.");
     if (writeFault) await writeFault(client);
 
     if (bindBody) {
@@ -1232,33 +1440,11 @@ async function attempt({ ctx, sourceSystem, id, body, action }) {
       parts = encryptCredential(token, context, keyring);
       token = null;
     }
-    const written = (await client.query(
-      `update training_load.source_credential_connections
-          set credential_ciphertext = coalesce($2::bytea, credential_ciphertext), credential_nonce = coalesce($3::bytea, credential_nonce),
-              credential_auth_tag = coalesce($4::bytea, credential_auth_tag), credential_key_version = coalesce($5::integer, credential_key_version),
-              state = $6::text, last_verified_at = case when $6::text = 'verified' then coalesce($7::timestamptz, now()) else last_verified_at end,
-              last_error_code = $8::text, last_error_at = case when $8::text is null then null else coalesce($7::timestamptz, now()) end,
-              updated_by_user_id = $9::uuid, updated_at = coalesce($7::timestamptz, now())
-        where id = $1::uuid
-        returning last_verified_at`,
-      [row.id, parts?.ciphertext ?? null, parts?.nonce ?? null, parts?.authTag ?? null, parts?.keyVersion ?? null, state, testClock(), errorCode, ctx.userId],
-    )).rows[0];
-    const outcome = read.ok ? "ok" : (read.code === "source_auth_rejected" ? "refused" : "failed");
-    const auditId = await insertAudit(client, { connectionId: row.id, action, outcome, errorCode, userId: ctx.userId, basis: ctx.basis, metadata });
+    const { written, outcome, auditId } = await persistCredentialAttempt(client, { row, ctx, action, state, errorCode, parts, read, metadata });
     recorded = true;
     released = true;
     const confirmation2 = await commitAttempt(client, release, auditId, row.id, attemptId);
-    return {
-      connectionId: row.id, action, outcome, state, code: errorCode, lastVerifiedAt: state === "verified" ? written.last_verified_at : null,
-      boundTeamsChecked: read.boundTeamsChecked, sourceTeamCount: presented?.count ?? null, exchangeStatusClass,
-      // The teams this administrator may choose from (id, name and the
-      // approved OptiMove team of the pair); nothing is preselected or bound.
-      // sourceTeamsTruncated is false only when the source list was complete.
-      sourceTeams: presented?.teams ?? null,
-      sourceTeamsTruncated: presented?.truncated ?? null,
-      ...(presented?.unavailable ? { sourceTeamsUnavailable: presented.unavailable } : {}),
-      ...(confirmation2 ? { commitConfirmation: confirmation2 } : {}),
-    };
+    return credentialAttemptResult({ row, action, outcome, state, errorCode, written, read, presented, exchangeStatusClass, confirmation: confirmation2 });
   } catch (error) {
     // A lock wait that ran out on any statement of the attempt (the catalog
     // row, a club row) is the same stable answer as a busy connection row.
@@ -1322,6 +1508,7 @@ async function attempt({ ctx, sourceSystem, id, body, action }) {
       console.error(`[source-connections] ${action} reached the source but its result could not be recorded: ${error?.code ?? ""}`.slice(0, 300));
       throw refusal(500, "attempt_not_recorded", "The source was reached, but the result could not be stored. Nothing of this connection changed; read its state before trying again.", { connectionId: known.connectionId });
     }
+    if (error instanceof DurableLegacyTransportBusy) throw error;
     if (error instanceof SourceConnectionError) {
       // A refusal that never reached the source is audited on its own, in
       // its own short transaction, and is never counted by the throttle.
