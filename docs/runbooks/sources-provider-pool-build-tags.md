@@ -20,6 +20,21 @@ startup option that sets the name, startup reports that configuration conflict
 without overriding it. Resolve the conflict in the operator configuration or
 leave tagging off.
 
+## Deployment sequence
+
+1. Deploy the code with the opt-in unset. Check that health reports the exact
+   deployed SHA and the existing Sources Test still follows the legacy path.
+2. In a separate operator change, set only `OPTIMOVE_DB_BUILD_TAGS=true` on the
+   existing application service. Restart that service and check its health SHA
+   again. Run the read-only query below from the app's actual database access
+   path, including any pooler used by the service. Confirm that its new
+   connections report the exact tag. If the pooler replaces or hides the
+   tag, hold the drain check until the operator can identify those callers
+   through an independently verified mechanism.
+3. Keep the Sources admission setting closed throughout this sequence. If the
+   tag check fails or the service cannot start, remove the opt-in, restart the
+   same service, and confirm healthy legacy traffic.
+
 ## Read-only verification
 
 Compare the exact health build SHA with the pooled connections in the target

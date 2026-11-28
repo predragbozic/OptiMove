@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { startServer } from "./support/permission-roles-world.mjs";
 
-const predecessor = "20a76dc8dc3e9270144351f87e8e114ad9e0ee01";
+const predecessor = "55760e899d31f2610403e10c7af5a75ae92ab460";
 
 test("the real pool tags each new connection while the archived pool preserves its explicit name",async () => {
   const lab = await createPagesDatabase({ through:"202612271000",label:"db_pool_build_tag" });
