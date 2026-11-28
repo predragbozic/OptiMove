@@ -1,6 +1,16 @@
 -- Verify the draft remains hard-closed, empty, and private.
 begin read only;
 set local statement_timeout='3s';
+do $registry$
+begin
+  if not exists (select from public.schema_migrations where
+    migration_name='migrations_v2/202612241000_training_load_v122_sources_provider_platform_basis.sql'
+    and checksum='5305f20ae0c33aef85fe5defef8853735b3117faefb6f13d0c49d18f5dd3421d')
+    or exists (select from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_'
+      and migration_name > 'migrations_v2/202612241000_training_load_v122_sources_provider_platform_basis.sql' and migration_name<>'migrations_v2/202612251000_messages_v123_closed_scope.sql')
+  then raise exception 'Closed Messages scope requires the exact v122 registry'; end if;
+end
+$registry$;
 do $closed_catalogue$
 begin
   if (select count(*) from pg_trigger
@@ -49,6 +59,7 @@ begin
 end
 $closed_catalogue$;
 select
+  exists(select from public.schema_migrations where migration_name='migrations_v2/202612251000_messages_v123_closed_scope.sql' and checksum='02272da572e0a3ec93ca0705ffafda3a6dd54120156daf99f98a6a6b9252f940') as registry_exact,
   (select count(*)=1 and bool_and(singleton and not enabled and epoch=0) from messages_staff.admission)
     and not exists (select from messages_staff.scope)
     and not exists (select from public.message_conversations where source_type='staff_scoped') as closed_zero,

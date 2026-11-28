@@ -211,3 +211,7 @@ backend/scripts/sources-provider-v119-rehearsal.* text eol=lf
 migrations_v2/202612231000_training_load_v121_sources_provider_closed_claim_commands.sql text eol=lf
 docs/runbooks/sources-provider-v121-*.sql text eol=lf
 backend/scripts/sources-provider-v121-rehearsal.* text eol=lf
+
+migrations_v2/202612251000_messages_v123_closed_scope.sql text eol=lf
+docs/runbooks/messages-v123-*.sql text eol=lf
+backend/scripts/messages-v123-rehearsal.* text eol=lf

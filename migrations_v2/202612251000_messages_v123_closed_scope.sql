@@ -1,17 +1,25 @@
--- Unnumbered, disposable rehearsal only. No application code calls these objects.
-begin;
-do $fixture$
-begin
-  if current_database() !~ '^optimove_tests_[a-z0-9_]+$' then
-    raise exception 'Unnumbered Messages draft requires a disposable database';
-  end if;
-end
-$fixture$;
+-- Reserve immutable Messages scope identity while admission stays hard closed.
 set local lock_timeout='2s';
 set local statement_timeout='3s';
+set local transaction_timeout='5s';
 lock table public.message_conversations in share row exclusive mode nowait;
+lock table public.schema_migrations in share mode nowait;
+do $registry$
+begin
+  if not exists (select from public.schema_migrations where
+    migration_name='migrations_v2/202612241000_training_load_v122_sources_provider_platform_basis.sql'
+    and checksum='5305f20ae0c33aef85fe5defef8853735b3117faefb6f13d0c49d18f5dd3421d')
+    or exists (select from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_'
+      and migration_name > 'migrations_v2/202612241000_training_load_v122_sources_provider_platform_basis.sql')
+  then raise exception 'Closed Messages scope requires the exact v122 registry'; end if;
+end
+$registry$;
 do $preflight$
 begin
+  if (select count(*) from pg_trigger where not tgisinternal
+    and tgrelid='public.message_conversations'::regclass) <> 0 then
+    raise exception 'Existing Messages conversation triggers differ from the audited baseline';
+  end if;
   if to_regnamespace('messages_staff') is not null
     or exists (select from public.message_conversations where source_type='staff_scoped') then
     raise exception 'Reserved Messages marker or schema already used';
@@ -126,4 +134,3 @@ begin
   end loop;
 end
 $acl$;
-commit;

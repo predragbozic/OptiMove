@@ -1,16 +1,34 @@
--- Unnumbered rollback rehearsal. No CASCADE and no historical write.
+-- Roll back only while Messages admission remains hard closed and untouched.
 begin;
-do $fixture$
-begin
-  if current_database() !~ '^optimove_tests_[a-z0-9_]+$' then
-    raise exception 'Unnumbered Messages draft requires a disposable database';
-  end if;
-end
-$fixture$;
 set local lock_timeout='2s';
 set local statement_timeout='3s';
+set local transaction_timeout='5s';
+do $migrator$ begin if not pg_try_advisory_xact_lock(822026) then raise exception 'Messages schema rollback: migrator active'; end if; end $migrator$;
 lock table public.message_conversations in access exclusive mode nowait;
 lock table messages_staff.admission, messages_staff.scope in access exclusive mode nowait;
+lock table public.schema_migrations in share row exclusive mode nowait;
+do $registry$
+begin
+  if not exists (select from public.schema_migrations where
+    migration_name='migrations_v2/202612241000_training_load_v122_sources_provider_platform_basis.sql'
+    and checksum='5305f20ae0c33aef85fe5defef8853735b3117faefb6f13d0c49d18f5dd3421d')
+    or exists (select from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_'
+      and migration_name > 'migrations_v2/202612241000_training_load_v122_sources_provider_platform_basis.sql' and migration_name<>'migrations_v2/202612251000_messages_v123_closed_scope.sql')
+  then raise exception 'Closed Messages scope requires the exact v122 registry'; end if;
+end
+$registry$;
+do $v123_registry$
+declare installed timestamptz;
+begin
+  select applied_at into installed from public.schema_migrations
+    where migration_name='migrations_v2/202612251000_messages_v123_closed_scope.sql' and checksum='02272da572e0a3ec93ca0705ffafda3a6dd54120156daf99f98a6a6b9252f940';
+  if installed is null or exists (
+    select from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_'
+    and migration_name<>'migrations_v2/202612251000_messages_v123_closed_scope.sql'
+    and (migration_name>'migrations_v2/202612251000_messages_v123_closed_scope.sql' or applied_at>=installed)
+  ) then raise exception 'Closed Messages rollback refused: registry changed'; end if;
+end
+$v123_registry$;
 do $closed_catalogue$
 begin
   if (select count(*) from pg_trigger
@@ -76,4 +94,5 @@ drop function messages_staff.guard_conversation_marker();
 drop function messages_staff.refuse_scope_change();
 drop function messages_staff.refuse_closed_write();
 drop schema messages_staff;
+delete from public.schema_migrations where migration_name='migrations_v2/202612251000_messages_v123_closed_scope.sql' and checksum='02272da572e0a3ec93ca0705ffafda3a6dd54120156daf99f98a6a6b9252f940';
 commit;

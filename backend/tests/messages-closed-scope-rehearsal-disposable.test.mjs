@@ -2,15 +2,18 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { fixtures, startServer } from "./support/permission-roles-world.mjs";
 
-const read = name => readFile(new URL(`../../docs/runbooks/messages-closed-scope-${name}.draft.sql`, import.meta.url),"utf8");
+const read = name => readFile(new URL(`../../docs/runbooks/messages-v123-${name}.sql`, import.meta.url),"utf8");
+const previousBuild = "93e0c1bf2488a578a3e444cb8318f6e143ce5b43";
 
 test("the closed Messages scope draft is private, reversible and transparent to the predecessor", async t => {
   const savedUrl=process.env.DATABASE_URL;
-  const lab=await createPagesDatabase({through:"202612231000",label:"message_scope"});
+  const lab=await createPagesDatabase({through:"202612241000",label:"message_scope"});
   const {client}=lab;
   let server;
   let roleAdmin;
@@ -29,7 +32,16 @@ test("the closed Messages scope draft is private, reversible and transparent to 
     await world.makeAthlete(athlete);
     const {id: athleteId}=await world.one("select id from public.athletes where user_id=$1",[athlete]);
     await client.query("insert into public.user_athletes(user_id,athlete_id,relationship_type,is_active) values($1,$2,'coach',true)",[coach,athleteId]);
-    server=await startServer(lab.url);
+    const priorPath=process.env.OPTIMOVE_MESSAGES_V123_PREVIOUS_SERVER;
+    const priorServer=priorPath
+      ? await import(pathToFileURL(path.join(path.resolve(priorPath),"backend/tests/support/permission-roles-world.mjs")).href)
+      : { startServer };
+    if(priorPath) {
+      const git = (...args) => execFileSync("git",["-C",priorPath,...args],{encoding:"utf8"}).trim();
+      assert.equal(git("rev-parse","HEAD"),previousBuild);
+      assert.equal(git("status","--porcelain","--untracked-files=no"),"");
+    }
+    server=await priorServer.startServer(lab.url);
     const cookie=await server.cookieFor(athlete);
     const post=(url,body)=>server.api(cookie,`/api/messages${url}`,{method:"POST",body});
     const old=await post("/direct",{coachUserId:coach});
@@ -72,13 +84,23 @@ test("the closed Messages scope draft is private, reversible and transparent to 
       const row=results.find(value=>value.command==="SELECT")?.rows[0];
       assert.ok(row && Object.values(row).every(Boolean),JSON.stringify(row));
     };
-    const apply=await read("apply");
+    const apply=()=>lab.applyThrough("202612251000");
     const rollback=await read("rollback");
 
     await t.test("predecessor process stays writable while closed and ACL defaults are removed",async ()=>{
       await verify("preflight");
       const originalSchema=schema();
-      await client.query(apply);
+      const holder=new client.constructor({connectionString:lab.url});
+      await holder.connect();
+      try {
+        await holder.query("begin; lock table public.message_conversations in row exclusive mode");
+        await assert.rejects(apply(),/ABORT while applying .*v123.*SQLSTATE 55P03/);
+        await verify("preflight");
+      } finally {
+        await holder.query("rollback");
+        await holder.end();
+      }
+      await apply();
       await verify("postcheck");
       assert.deepEqual(await world.one("select to_jsonb(c) as row from public.message_conversations c where id=$1",[oldId]),beforeRows);
       const extra=await world.one(`
@@ -109,9 +131,25 @@ test("the closed Messages scope draft is private, reversible and transparent to 
       } finally { await client.query("rollback"); }
       assert.equal((await post("/direct",{coachUserId:coach})).body.conversationId,oldId);
       assert.equal((await post(`/${oldId}/messages`,{body:"After closed scope"})).status,201);
+      const coachCookie=await server.cookieFor(coach);
+      const {id:profile}=await world.one("insert into public.coach_profiles(user_id,visibility) values($1,'public') returning id",[coach]);
+      const {id:contact}=await world.one(`insert into public.coach_contact_requests(coach_profile_id,sender_user_id,message)
+        values($1,$2,'Archived predecessor contact') returning id`,[profile,athlete]);
+      const accepted=await server.api(coachCookie,`/api/coaches/contact-requests/${contact}`,{
+        method:"PATCH",body:{status:"accepted"},
+      });
+      assert.equal(accepted.status,200,accepted.text);
+      assert.ok(accepted.body.conversationId);
+      assert.deepEqual(await world.one("select source_type from public.message_conversations where id=$1",[accepted.body.conversationId]),
+        {source_type:"coach_contact_request"});
+      const later="migrations_v2/202612251005_messages_fixture_later.sql";
+      await client.query("insert into public.schema_migrations(migration_name,checksum,runner_version) values($1,repeat('0',64),'fixture')",[later]);
+      await assert.rejects(client.query(rollback),/v122 registry|registry changed/);
+      await client.query("rollback");
+      await client.query("delete from public.schema_migrations where migration_name=$1",[later]);
       await client.query(rollback);
       assert.equal(schema(),originalSchema);
-      await client.query(apply);
+      await apply();
       await verify("postcheck");
     });
 
