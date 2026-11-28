@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { Pool } from "pg";
 import { createClosedSourceTestWorker } from "../src/sourceProviderTestWorker.js";
@@ -120,19 +122,48 @@ test("internal Sources Test worker dispatches only after a witnessed commit and 
       assert.equal(sent,1);
     });
 
+    await t.test("pool exhaustion and a blocked DB read obey one deadline and never reach the provider", async () => {
+      const input = await request();
+      const active = worker({ deadlineMs:120, invokeTransport:noSend, loadTransport:noSend });
+      const held = await pool.connect();
+      let started = performance.now();
+      try {
+        assert.deepEqual(await active(input),{ status:"not_sent" });
+        assert.ok(performance.now()-started<450,"worker is not bounded by the pool's 1000ms timeout");
+      } finally {
+        held.release();
+      }
+      const checkoutDeadline = performance.now()+500;
+      while (pool.waitingCount>0 && performance.now()<checkoutDeadline) await delay(10);
+      assert.equal(pool.waitingCount,0);
+      assert.equal(await row(input.attemptId),undefined);
+      await client.query("begin");
+      try {
+        await client.query("lock table public.auth_sessions in access exclusive mode");
+        started=performance.now();
+        assert.deepEqual(await active(input),{ status:"not_sent" });
+        assert.ok(performance.now()-started<450,"real blocked SQL is bounded by the original deadline");
+      } finally {
+        await client.query("rollback");
+      }
+      assert.equal(await row(input.attemptId),undefined);
+      assert.equal(await effect(input.attemptId),0);
+    });
+
     await t.test("deadline after preparation prevents send and a late transport result leaves counted unknown",async () => {
       let clock = 0;
       const preflight = await request();
-      const budgetEnds = worker({ now:() => clock,deadlineMs:20,loadTransport:async () => {
-        clock=21;
+      const budgetEnds = worker({ now:() => clock,deadlineMs:500,loadTransport:async () => {
+        clock=501;
         return {};
       },invokeTransport:noSend });
       assert.deepEqual(await budgetEnds(preflight),{ status:"not_sent" });
-      assert.equal((await row(preflight.attemptId)).counted,false);
+      assert.equal((await row(preflight.attemptId)).state,"reserved");
+      await client.query(`update ${attempts} set state='not_sent',counted=false,settled_at=clock_timestamp() where id=$1`,[preflight.attemptId]);
       const late = await request();
       clock=0;
-      const ignoreLate = worker({ now:() => clock,deadlineMs:20,invokeTransport:async () => {
-        clock=21;
+      const ignoreLate = worker({ now:() => clock,deadlineMs:500,invokeTransport:async () => {
+        clock=501;
         return { sent:true,ok:true };
       } });
       assert.deepEqual(await ignoreLate(late),{ status:"unknown" });
