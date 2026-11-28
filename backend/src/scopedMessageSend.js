@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const fields = new Set(["recipientUserId", "conversationId", "body"]);
+const fields = new Set(["recipientUserId", "conversationId", "body", "requestId"]);
 
 export function scopedMessageSendHandler(query) {
   return async (req, res, next) => {
@@ -10,6 +10,7 @@ export function scopedMessageSendHandler(query) {
     if (!input || Object.keys(input).some((key) => !fields.has(key))
       || typeof input.recipientUserId !== "string" || !uuid.test(input.recipientUserId)
       || (input.conversationId != null && (typeof input.conversationId !== "string" || !uuid.test(input.conversationId)))
+      || typeof input.requestId !== "string" || !uuid.test(input.requestId)
       || typeof input.body !== "string" || !input.body.trim()) {
       return res.status(400).json({ error: "Choose a recipient and enter a message." });
     }
@@ -23,13 +24,18 @@ export function scopedMessageSendHandler(query) {
            where user_id=$1 and workspace_type in ('club','team')
          )
          select sent.* from workspace w cross join lateral
-           messages_staff.send($1,$2,w.workspace_type,w.scope_id,$3,$4,$5) sent`,
-        [req.user.id, sessionHash, input.recipientUserId, input.conversationId ?? null, input.body],
+           messages_staff.send($1,$2,w.workspace_type,w.scope_id,$3,$4,$5,$6) sent`,
+        [req.user.id, sessionHash, input.recipientUserId, input.conversationId ?? null, input.body, input.requestId],
       );
       if (!receipt) return unavailable();
-      return res.status(201).json({ conversationId: receipt.conversation_id, messageId: receipt.message_id });
+      return res.status(receipt.replayed ? 200 : 201).json({
+        conversationId: receipt.conversation_id, messageId: receipt.message_id,
+      });
     } catch (error) {
       if (error.code === "55000" || error.code === "P0002") return unavailable();
+      if (error.code === "22000" && error.message === "Scoped Messages request already used") {
+        return res.status(409).json({ error: "Send the message again with a new request." });
+      }
       if (error.code === "42501" && error.message === "This conversation is blocked") {
         return res.status(403).json({ error: "This conversation is blocked." });
       }

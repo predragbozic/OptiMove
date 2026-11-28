@@ -69,10 +69,28 @@ begin
 end
 $closed_catalogue$;
 
+create table messages_staff.send_receipt (
+  actor_user_id uuid not null references public.users(id),
+  request_id uuid not null,
+  fingerprint text not null check(fingerprint ~ '^[0-9a-f]{64}$'),
+  recipient_user_id uuid not null references public.users(id),
+  scope_type text not null check(scope_type in ('club','team')),
+  scope_id uuid not null,
+  club_id uuid not null references public.clubs(id),
+  conversation_id uuid not null references messages_staff.scope(conversation_id),
+  message_id uuid not null unique references public.messages(id),
+  created_at timestamptz not null,
+  primary key(actor_user_id, request_id)
+);
+alter table messages_staff.send_receipt enable row level security;
+create trigger messages_staff_send_receipt_immutable before update or delete or truncate on messages_staff.send_receipt
+for each statement execute function messages_staff.refuse_scope_change();
+revoke all on messages_staff.send_receipt from public;
+
 create function messages_staff.send(
   p_actor uuid, p_session_hash text, p_scope_type text, p_scope_id uuid,
-  p_recipient uuid, p_conversation uuid, p_body text
-) returns table(conversation_id uuid, message_id uuid)
+  p_recipient uuid, p_conversation uuid, p_body text, p_request uuid
+) returns table(conversation_id uuid, message_id uuid, replayed boolean)
 language plpgsql security invoker
 set search_path = pg_catalog
 as $send$
@@ -86,11 +104,13 @@ declare
   v_high uuid := greatest(p_actor, p_recipient);
   v_time timestamptz;
   v_pair_threads uuid[];
+  v_fingerprint text;
+  v_receipt messages_staff.send_receipt%rowtype;
 begin
   if not coalesce((select enabled from messages_staff.admission where singleton and epoch=1 for share),false) then
     raise exception 'Messages scope prototype is closed' using errcode = '55000';
   end if;
-  if p_actor is null or p_recipient is null or p_actor = p_recipient or p_scope_id is null then
+  if p_actor is null or p_recipient is null or p_actor = p_recipient or p_scope_id is null or p_request is null then
     raise exception 'Conversation unavailable' using errcode = 'P0002';
   end if;
   if p_scope_type = 'club' then
@@ -147,6 +167,13 @@ begin
     raise exception 'Message is required' using errcode = '22023';
   end if;
 
+  -- Serialize the caller's retries before locking the unordered conversation pair.
+  perform pg_advisory_xact_lock(719402679, hashtext(p_actor || ':' || p_request));
+  v_fingerprint := encode(sha256(convert_to(
+    jsonb_build_array(p_scope_type,p_scope_id,v_club,p_recipient,p_conversation,v_body)::text,
+    'UTF8'
+  )), 'hex');
+
   -- Lock after eligibility so a blocked unrelated pair cannot leak information.
   -- The unordered pair key serializes new starts across different scopes.
   perform pg_advisory_xact_lock(719402677, hashtext(v_low || ':' || v_high));
@@ -174,6 +201,16 @@ begin
     raise exception 'This conversation is blocked' using errcode='42501';
   end if;
 
+  select * into v_receipt from messages_staff.send_receipt r
+  where r.actor_user_id=p_actor and r.request_id=p_request;
+  if found then
+    if v_receipt.fingerprint<>v_fingerprint or v_id is distinct from v_receipt.conversation_id then
+      raise exception 'Scoped Messages request already used' using errcode='22000';
+    end if;
+    return query select v_receipt.conversation_id,v_receipt.message_id,true;
+    return;
+  end if;
+
   if v_id is null then
     insert into public.message_conversations(conversation_type, created_by_user_id, source_type, source_id)
       values ('direct', p_actor, 'staff_scoped', p_scope_id) returning id into v_id;
@@ -199,21 +236,33 @@ begin
   update public.message_conversations c set last_message_at=v_time, updated_at=v_time where c.id = v_id;
   update public.message_participants p set hidden_at=null,
     last_read_at=case when p.user_id=p_actor then v_time else p.last_read_at end where p.conversation_id=v_id;
-  return query select v_id, v_message;
+  -- The immutable receipt is the audit and a pending notification intent keyed by message ID.
+  insert into messages_staff.send_receipt(
+    actor_user_id,request_id,fingerprint,recipient_user_id,scope_type,scope_id,club_id,
+    conversation_id,message_id,created_at
+  ) values(p_actor,p_request,v_fingerprint,p_recipient,p_scope_type,p_scope_id,v_club,v_id,v_message,v_time);
+  return query select v_id,v_message,false;
 end
 $send$;
 
-revoke all on function messages_staff.send(uuid,text,text,uuid,uuid,uuid,text) from public;
+revoke all on function messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid) from public;
 
 do $acl$
 declare grantee_name text;
 begin
   for grantee_name in
+    select r.rolname from pg_class t cross join lateral aclexplode(t.relacl) a
+    join pg_roles r on r.oid=a.grantee
+    where t.oid='messages_staff.send_receipt'::regclass and a.grantee<>t.relowner
+  loop
+    execute format('revoke all on messages_staff.send_receipt from %I',grantee_name);
+  end loop;
+  for grantee_name in
     select r.rolname from pg_proc p cross join lateral aclexplode(p.proacl) a
     join pg_roles r on r.oid=a.grantee
-    where p.oid='messages_staff.send(uuid,text,text,uuid,uuid,uuid,text)'::regprocedure and a.grantee<>p.proowner
+    where p.oid='messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)'::regprocedure and a.grantee<>p.proowner
   loop
-    execute format('revoke all on function messages_staff.send(uuid,text,text,uuid,uuid,uuid,text) from %I',grantee_name);
+    execute format('revoke all on function messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid) from %I',grantee_name);
   end loop;
 end
 $acl$;
@@ -221,13 +270,17 @@ do $send_catalogue$
 begin
   if not exists (
     select from pg_proc p join pg_namespace n on n.oid=p.pronamespace
-    where p.oid=to_regprocedure('messages_staff.send(uuid,text,text,uuid,uuid,uuid,text)')
+    where p.oid=to_regprocedure('messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)')
       and p.proowner=n.nspowner and not p.prosecdef and p.provolatile='v'
-      and p.proconfig=array['search_path=pg_catalog'] and md5(p.prosrc)='84cfc47a96be8728b168b325c8866b24'
-  ) or exists (
+      and p.proconfig=array['search_path=pg_catalog'] and md5(p.prosrc)='4f53172cee6014450a1544687b288850'
+  ) or not exists (select from pg_class where oid=to_regclass('messages_staff.send_receipt') and relrowsecurity)
+  or not exists (select from pg_trigger where tgrelid=to_regclass('messages_staff.send_receipt')
+    and tgname='messages_staff_send_receipt_immutable' and tgenabled='O' and tgtype=58
+    and tgfoid=to_regprocedure('messages_staff.refuse_scope_change()'))
+  or exists (
     select from pg_roles r where r.rolname in ('anon','authenticated','service_role')
       and (has_schema_privilege(r.oid,'messages_staff','USAGE,CREATE')
-        or has_function_privilege(r.oid,'messages_staff.send(uuid,text,text,uuid,uuid,uuid,text)','EXECUTE'))
+        or has_function_privilege(r.oid,'messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)','EXECUTE'))
   ) then raise exception 'Scoped Messages command catalogue or privilege changed'; end if;
 end
 $send_catalogue$;

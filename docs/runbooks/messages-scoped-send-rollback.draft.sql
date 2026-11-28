@@ -73,15 +73,21 @@ do $send_catalogue$
 begin
   if not exists (
     select from pg_proc p join pg_namespace n on n.oid=p.pronamespace
-    where p.oid=to_regprocedure('messages_staff.send(uuid,text,text,uuid,uuid,uuid,text)')
+    where p.oid=to_regprocedure('messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)')
       and p.proowner=n.nspowner and not p.prosecdef and p.provolatile='v'
-      and p.proconfig=array['search_path=pg_catalog'] and md5(p.prosrc)='84cfc47a96be8728b168b325c8866b24'
-  ) or exists (
+      and p.proconfig=array['search_path=pg_catalog'] and md5(p.prosrc)='4f53172cee6014450a1544687b288850'
+  ) or not exists (select from pg_class where oid=to_regclass('messages_staff.send_receipt') and relrowsecurity)
+  or not exists (select from pg_trigger where tgrelid=to_regclass('messages_staff.send_receipt')
+    and tgname='messages_staff_send_receipt_immutable' and tgenabled='O' and tgtype=58
+    and tgfoid=to_regprocedure('messages_staff.refuse_scope_change()'))
+  or exists (
     select from pg_roles r where r.rolname in ('anon','authenticated','service_role')
       and (has_schema_privilege(r.oid,'messages_staff','USAGE,CREATE')
-        or has_function_privilege(r.oid,'messages_staff.send(uuid,text,text,uuid,uuid,uuid,text)','EXECUTE'))
+        or has_function_privilege(r.oid,'messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)','EXECUTE'))
   ) then raise exception 'Scoped Messages command catalogue or privilege changed'; end if;
 end
 $send_catalogue$;
-drop function messages_staff.send(uuid,text,text,uuid,uuid,uuid,text);
+do $receipt$ begin if exists(select from messages_staff.send_receipt) then raise exception 'Scoped Messages rollback requires no send receipts'; end if; end $receipt$;
+drop function messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid);
+drop table messages_staff.send_receipt;
 commit;

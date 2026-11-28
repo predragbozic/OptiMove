@@ -57,7 +57,7 @@ test("scoped Messages sends through real sessions only in the active native scop
     const executeScopeSql = async (name) => k.query(await scopeSql(name));
     await executeScopeSql("apply");
     await executeScopeSql("postcheck");
-    const signature = "messages_staff.send(uuid,text,text,uuid,uuid,uuid,text)";
+    const signature = "messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)";
     const refuseDrift = async (statement, restore) => {
       await k.query(statement);
       try {
@@ -100,7 +100,7 @@ test("scoped Messages sends through real sessions only in the active native scop
       [coach, admin, recipient, foreignStaff].map(async user => "optimove_session=" + await createSession(user)),
     );
     const send = (cookie, recipientUserId = recipient, extra = {}) =>
-      api(route, cookie, { recipientUserId, body: "Training note", ...extra });
+      api(route, cookie, { recipientUserId, body: "Training note", requestId: randomUUID(), ...extra });
     const counts = () => f.one(`select (select count(*)::int from messages_staff.scope) as scopes,
       (select count(*)::int from public.messages) as messages`);
 
@@ -138,11 +138,40 @@ test("scoped Messages sends through real sessions only in the active native scop
     assert.deepEqual(await send(coachCookie, randomUUID()), closed);
     assert.deepEqual(await send(adminCookie, recipient, { conversationId: personal }), closed);
 
-    const [start, parallel] = await Promise.all([send(coachCookie), send(coachCookie)]);
-    assert.equal(start.status, 201, start.text);
-    assert.equal(parallel.status, 201, parallel.text);
-    assert.equal(parallel.data.conversationId, start.data.conversationId);
-    assert.notEqual(parallel.data.messageId, start.data.messageId);
+    const sameRequest = randomUUID();
+    const [start, parallel] = await Promise.all([
+      send(coachCookie, recipient, { requestId: sameRequest }),
+      send(coachCookie, recipient, { requestId: sameRequest }),
+    ]);
+    assert.deepEqual([start.status, parallel.status].sort(), [200, 201]);
+    assert.deepEqual(start.data, parallel.data);
+    const differentBody = await send(coachCookie, recipient, { requestId: sameRequest, body: "Changed message" });
+    assert.equal(differentBody.status, 409, differentBody.text);
+    assert.deepEqual(await counts(), { scopes: 1, messages: 2 });
+    const distinctRequest = await send(coachCookie);
+    assert.equal(distinctRequest.status, 201, distinctRequest.text);
+    assert.notEqual(distinctRequest.data.messageId, start.data.messageId);
+    assert.equal(distinctRequest.data.conversationId, start.data.conversationId);
+    assert.equal((await f.one("select count(*)::int as n from messages_staff.send_receipt")).n, 2);
+    const audit = await f.one(
+      "select actor_user_id, recipient_user_id, scope_type, scope_id, message_id from messages_staff.send_receipt where request_id=$1",
+      [sameRequest],
+    );
+    assert.deepEqual(audit, {
+      actor_user_id: coach, recipient_user_id: recipient, scope_type: "team", scope_id: team,
+      message_id: start.data.messageId,
+    });
+    await assert.rejects(k.query("update messages_staff.send_receipt set fingerprint=fingerprint"), { code: "23514" });
+    await k.query("alter table messages_staff.send_receipt add constraint test_durable_intent_failure check(false) not valid");
+    try {
+      const coachHash = createHash("sha256").update(coachCookie.split("=")[1]).digest("base64url");
+      await assert.rejects(k.query("select * from messages_staff.send($1,$2,'team',$3,$4,null,'Forced rollback',$5)",
+        [coach, coachHash, team, recipient, randomUUID()]), { code: "23514" });
+      assert.deepEqual(await counts(), { scopes: 1, messages: 3 });
+      assert.equal((await f.one("select count(*)::int as n from messages_staff.send_receipt")).n, 2);
+    } finally {
+      await k.query("alter table messages_staff.send_receipt drop constraint test_durable_intent_failure");
+    }
     const thread = start.data.conversationId;
     assert.deepEqual(await counts(), { scopes: 1, messages: 3 });
     const personalRead = await api("/api/messages/" + personal, recipientCookie);
@@ -155,6 +184,7 @@ test("scoped Messages sends through real sessions only in the active native scop
     assert.deepEqual(generic, missing);
 
     await editVariablesManageTestRole(k, "messages.send", false, ROLE_IDS.team_coach);
+    assert.deepEqual(await send(coachCookie, recipient, { requestId: sameRequest }), closed);
     assert.deepEqual(await send(coachCookie, recipient, { conversationId: thread }), closed);
     await selectWorkspace(admin, "club", foreignClub);
     assert.deepEqual(await send(adminCookie), closed);
