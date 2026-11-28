@@ -48,3 +48,23 @@ the digest, a request already present on the host at final validation wins,
 retire/reapprove advances twice, a stale generation writes nothing, and replay
 after lost COMMIT creates one audit only. Pin equivalent unauthorized/absent
 behavior and removal of operator grants before reversible rollback.
+
+## Disposable implementation
+
+The isolated helper is backend/src/sourceHostOperator.js. Its SQL lives in
+backend/tests/support/source-host-operator-fixture.sql and refuses to install
+outside an optimove_tests database. The fixture operator is a PostgreSQL role
+group, with a separately authenticated login recorded as the receipt actor.
+The owner must identify production principals before a named production role
+or command is assigned.
+
+The optional runner uses a private PG17 database and no provider network.
+
+```powershell
+node scripts/test-runner.mjs --project backend --file source-host-operator-disposable.test.mjs
+```
+
+The test compares direct catalog access with the command while reserve holds its
+legacy share lock and after the durable row commits. It checks operator scope,
+host isolation, no-op and stale outcomes, one receipt after lost acknowledgement,
+and atomic rollback of the state/generation when the audit insert fails.
