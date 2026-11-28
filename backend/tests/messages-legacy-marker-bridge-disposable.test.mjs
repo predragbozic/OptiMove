@@ -6,7 +6,11 @@ import { buildDatabase, fixtures, startServer } from "./support/permission-roles
 
 test("legacy Messages keeps personal writes and skips the reserved native-thread marker", async () => {
   const originalUrl = process.env.DATABASE_URL;
-  const db = await buildDatabase({ label: "messages_bridge", upTo: "all" });
+  // Only this pre-v123 fixture may synthesize the marker; v123's rehearsal proves the database refuses it.
+  const db = await buildDatabase({
+    label: "messages_bridge",
+    upTo: "202612241000_training_load_v122_sources_provider_platform_basis.sql",
+  });
   const client = new pg.Client({ connectionString: db.url });
   let server;
   try {
