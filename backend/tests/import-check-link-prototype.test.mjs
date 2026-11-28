@@ -10,7 +10,7 @@ import { reclaimStaleImportCheckFixture, runImportTeamEffectFixture } from "./su
 
 test("only freshly authorized Imports Check and Link fixture writes may effect a team", async t => {
   const originalUrl = process.env.DATABASE_URL;
-  const lab = await createPagesDatabase({ through: "202612211000", label: "imports_check_link" });
+  const lab = await createPagesDatabase({ through: "202612241000", label: "imports_check_link" });
   const { client } = lab;
   let server;
   try {
@@ -191,7 +191,7 @@ test("only freshly authorized Imports Check and Link fixture writes may effect a
       await sameMissing(fetch("/athlete-links"));
       await sameMissing(fetch("/source-athletes"));
       await sameMissing(fetch("/athlete-links", "POST", { athleteId: athlete, gpexeAthleteId: "109" }));
-      const prior = await previousDashboardServer(lab.url, {}, "2cd4d6da5269b3e3adcc69ffa44b5892c1073380");
+      const prior = await previousDashboardServer(lab.url, {}, "dfac51f0a4565ec224b8b82c65409408fd5062d5");
       try {
         const previousLink = await globalThis.fetch(prior.baseUrl + base + "/athlete-links", {
           method: "POST",

@@ -2,16 +2,28 @@
 -- Stage Imports Check and Link for historically eligible native Club-admin layers for local writers.
 set local lock_timeout='5s';
 select pg_advisory_xact_lock(hashtextextended('import-check-link-bridge',0));
+do $standing$
+begin
+  if exists (
+    select from (values
+      ('public.lock_club_ceiling(uuid[],text)','ee43ae057289f628c199efabf1160d27'),
+      ('public.lock_permission_actor(uuid,text,uuid,uuid,uuid,uuid,boolean)','50d042ff81721bf983da67521ee8f8bb'),
+      ('public.user_has_permission(uuid,text,text,uuid)','6f3ae322a169fe73fb1dcb336e1b768d')
+    ) expected(signature,body_md5)
+    left join pg_proc p on p.oid=to_regprocedure(expected.signature)
+    where md5(p.prosrc) is distinct from expected.body_md5
+  ) then raise exception 'Imports Check and Link standing functions changed'; end if;
+end $standing$;
 select public.lock_club_ceiling(array(select id from public.clubs order by id),'exclusive');
 lock table public.permission_roles, public.permission_role_items, public.permission_role_changes,
   public.permission_club_role_versions, public.permission_club_role_version_items, public.permission_club_role_version_changes,
   public.permission_custom_roles, public.permission_custom_role_items, public.permission_custom_role_changes in share row exclusive mode;
 
 do $$ begin
-  if not exists (select 1 from public.schema_migrations where migration_name='@@PREVIOUS_MIGRATION_NAME@@' and checksum='@@PREVIOUS_MIGRATION_SHA256@@') or exists (select 1 from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_' and migration_name > '@@PREVIOUS_MIGRATION_NAME@@') then
+  if not exists (select 1 from public.schema_migrations where migration_name='migrations_v2/202612241000_training_load_v122_sources_provider_platform_basis.sql' and checksum='5305f20ae0c33aef85fe5defef8853735b3117faefb6f13d0c49d18f5dd3421d') or exists (select 1 from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_' and migration_name > 'migrations_v2/202612241000_training_load_v122_sources_provider_platform_basis.sql') then
     raise exception 'Imports bridge expects the exact registry predecessor';
   end if;
-  if (select md5(prosrc) from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)')) is distinct from '@@PREVIOUS_EVALUATOR_MD5@@' then
+  if (select md5(prosrc) from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)')) is distinct from '6a30d1efc10f2e065c5a53ab570c82c9' then
     raise exception 'Imports bridge expects the approved permission evaluator';
   end if;
   if to_regclass('plans.program_manage_v109_use') is null
@@ -29,6 +41,7 @@ do $$ begin
     raise exception 'Imports bridge found an unexpected Imports Check and Link staging or built-in role set';
   end if;
 end $$;
+
 
 @@STAGED_EVALUATOR_DDL@@
 
@@ -131,10 +144,32 @@ select id,unnest(words) from training_load.import_check_link_seed where layer='c
 do $$
 declare api_role text;
 begin
-  foreach api_role in array array['anon','authenticated','service_role'] loop
+  for api_role in
+    select rolname from pg_roles where rolname in ('anon','authenticated','service_role')
+    union select r.rolname from pg_class c cross join lateral aclexplode(c.relacl) a join pg_roles r on r.oid=a.grantee
+      where c.oid in ('training_load.import_check_link_seed'::regclass,'training_load.import_check_link_bridge_use'::regclass) and a.grantee<>c.relowner
+    union select r.rolname from pg_proc p cross join lateral aclexplode(p.proacl) a join pg_roles r on r.oid=a.grantee
+      where p.oid=to_regprocedure('training_load.keep_import_check_link_bridge_use()') and a.grantee<>p.proowner
+  loop
     if exists(select 1 from pg_roles where rolname=api_role) then
       execute format('revoke all on training_load.import_check_link_bridge_use, training_load.import_check_link_seed from %I',api_role);
       execute format('revoke all on function training_load.keep_import_check_link_bridge_use() from %I',api_role);
     end if;
   end loop;
 end $$;
+do $privacy$
+begin
+  if exists (
+    select from pg_class c cross join lateral aclexplode(c.relacl) a
+    where c.oid in ('training_load.import_check_link_seed'::regclass,'training_load.import_check_link_bridge_use'::regclass)
+      and a.grantee<>c.relowner
+  ) or exists (
+    select from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+    where p.oid=to_regprocedure('training_load.keep_import_check_link_bridge_use()') and a.grantee<>p.proowner
+  ) or exists (
+    select from pg_roles r where r.rolname in ('anon','authenticated','service_role') and
+      (has_table_privilege(r.oid,'training_load.import_check_link_seed','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+       or has_table_privilege(r.oid,'training_load.import_check_link_bridge_use','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+       or has_function_privilege(r.oid,'training_load.keep_import_check_link_bridge_use()','EXECUTE'))
+  ) then raise exception 'Imports Check and Link private ACLs changed'; end if;
+end $privacy$;

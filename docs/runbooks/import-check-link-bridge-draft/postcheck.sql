@@ -1,8 +1,36 @@
 -- UNNUMBERED DRAFT. Resolve gated catalog tokens on the exact predecessor before rehearsal.
+do $standing$
+begin
+  if exists (
+    select from (values
+      ('public.lock_club_ceiling(uuid[],text)','ee43ae057289f628c199efabf1160d27'),
+      ('public.lock_permission_actor(uuid,text,uuid,uuid,uuid,uuid,boolean)','50d042ff81721bf983da67521ee8f8bb'),
+      ('public.user_has_permission(uuid,text,text,uuid)','6f3ae322a169fe73fb1dcb336e1b768d')
+    ) expected(signature,body_md5)
+    left join pg_proc p on p.oid=to_regprocedure(expected.signature)
+    where md5(p.prosrc) is distinct from expected.body_md5
+  ) then raise exception 'Imports Check and Link standing functions changed'; end if;
+end $standing$;
+do $privacy$
+begin
+  if exists (
+    select from pg_class c cross join lateral aclexplode(c.relacl) a
+    where c.oid in ('training_load.import_check_link_seed'::regclass,'training_load.import_check_link_bridge_use'::regclass)
+      and a.grantee<>c.relowner
+  ) or exists (
+    select from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+    where p.oid=to_regprocedure('training_load.keep_import_check_link_bridge_use()') and a.grantee<>p.proowner
+  ) or exists (
+    select from pg_roles r where r.rolname in ('anon','authenticated','service_role') and
+      (has_table_privilege(r.oid,'training_load.import_check_link_seed','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+       or has_table_privilege(r.oid,'training_load.import_check_link_bridge_use','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+       or has_function_privilege(r.oid,'training_load.keep_import_check_link_bridge_use()','EXECUTE'))
+  ) then raise exception 'Imports Check and Link private ACLs changed'; end if;
+end $privacy$;
 -- Read-only.
 select (select count(*) from public.schema_migrations where migration_name='@@MIGRATION_NAME@@'
          and checksum='@@MIGRATION_SHA256@@')=1 as bridge_exact,
-       (select md5(prosrc) from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)'))='@@STAGED_EVALUATOR_MD5@@' as permission_body_exact,
+       (select md5(prosrc) from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)'))='7186e5aa9e8bc5d55e9a6623cdecb1f9' as permission_body_exact,
        public.permission_word_honoured('variables.view') and public.permission_word_honoured('import.check') and public.permission_word_honoured('import.link')
          and public.permission_word_honoured('tests.schedule.manage') and public.permission_word_honoured('variables.rename_archive')
          and public.permission_word_honoured('variables.manage') and public.permission_word_honoured('mappings.manage') as required_words_staged,
@@ -17,7 +45,7 @@ select (select count(*) from public.schema_migrations where migration_name='@@MI
           and t.tgenabled='O'
           and t.tgfoid=to_regprocedure('training_load.keep_import_check_link_bridge_use()'))
        and (select md5(prosrc) from pg_proc
-         where oid=to_regprocedure('training_load.keep_import_check_link_bridge_use()'))='@@FIRST_USE_GUARD_MD5@@') as first_use_guard_exact,
+         where oid=to_regprocedure('training_load.keep_import_check_link_bridge_use()'))='4198c9ce164bbd1bb720304bc1cd9307') as first_use_guard_exact,
        (select count(*)=1 from training_load.import_check_link_bridge_use) as marker_present,
        (select bool_and(relrowsecurity) from pg_class where oid in (
          'training_load.import_check_link_bridge_use'::regclass,'training_load.import_check_link_seed'::regclass

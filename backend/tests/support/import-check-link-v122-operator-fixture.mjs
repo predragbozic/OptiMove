@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+
+export const PREVIOUS_CHECK_LINK_BUILD = "dfac51f0a4565ec224b8b82c65409408fd5062d5";
+
+export async function readCheckLinkOperator(client) {
+  const root = new URL("../../../docs/runbooks/import-check-link-bridge-draft/", import.meta.url);
+  const read = name => readFile(new URL(name + ".sql", root), "utf8");
+  const [preflight, apply, postcheck, rollback] = await Promise.all(["preflight", "apply", "postcheck", "rollback"].map(read));
+  const { rows: [{ ddl }] } = await client.query("select pg_get_functiondef(to_regprocedure('public.permission_word_honoured(text)')) as ddl");
+  const anchor = "'sources.connect'";
+  assert.equal(ddl.split(anchor).length, 2, "the pinned predecessor has one Sources Connect evaluator entry");
+  const tokens = {
+    MIGRATION_NAME: "migrations_v2/209912310000_import_check_link_disposable.sql",
+    PREVIOUS_EVALUATOR_DDL: ddl + ";",
+    STAGED_EVALUATOR_DDL: ddl.replace(anchor, anchor + ", 'import.check', 'import.link'") + ";",
+  };
+  const fill = sql => sql.replace(/@@([A-Z0-9_]+)@@/g, (_, key) => {
+    assert.ok(tokens[key], key);
+    return tokens[key];
+  });
+  tokens.MIGRATION_SHA256 = createHash("sha256").update(fill(apply)).digest("hex");
+  return {
+    apply: fill(apply), preflight: fill(preflight), postcheck: fill(postcheck), rollback: fill(rollback),
+    name: tokens.MIGRATION_NAME, checksum: tokens.MIGRATION_SHA256,
+  };
+}
+
+export async function assertCheckLinkOperator(client, sql) {
+  const checks = [].concat(await client.query(sql)).find(result => result.command === "SELECT")?.rows[0];
+  assert.ok(checks && Object.values(checks).every(value => value === true), JSON.stringify(checks));
+}
+
+export async function applyCheckLinkOperator(client, packet) {
+  await assertCheckLinkOperator(client, packet.preflight);
+  await client.query("begin");
+  try {
+    await client.query(packet.apply);
+    await client.query("insert into public.schema_migrations(migration_name,checksum,runner_version) values($1,$2,'fixture')",
+      [packet.name, packet.checksum]);
+    await client.query("commit");
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  }
+  await assertCheckLinkOperator(client, packet.postcheck);
+}

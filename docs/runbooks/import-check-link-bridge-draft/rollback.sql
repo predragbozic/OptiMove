@@ -8,10 +8,38 @@ do $$ begin
   end if;
 end $$;
 select pg_advisory_xact_lock(hashtextextended('import-check-link-bridge',0));
+do $standing$
+begin
+  if exists (
+    select from (values
+      ('public.lock_club_ceiling(uuid[],text)','ee43ae057289f628c199efabf1160d27'),
+      ('public.lock_permission_actor(uuid,text,uuid,uuid,uuid,uuid,boolean)','50d042ff81721bf983da67521ee8f8bb'),
+      ('public.user_has_permission(uuid,text,text,uuid)','6f3ae322a169fe73fb1dcb336e1b768d')
+    ) expected(signature,body_md5)
+    left join pg_proc p on p.oid=to_regprocedure(expected.signature)
+    where md5(p.prosrc) is distinct from expected.body_md5
+  ) then raise exception 'Imports Check and Link standing functions changed'; end if;
+end $standing$;
 select public.lock_club_ceiling(array(select id from public.clubs order by id),'exclusive');
 lock table training_load.import_check_link_bridge_use, public.permission_roles, public.permission_role_items, public.permission_role_changes,
   public.permission_club_role_versions, public.permission_club_role_version_items, public.permission_club_role_version_changes,
   public.permission_custom_roles, public.permission_custom_role_items, public.permission_custom_role_changes in share row exclusive mode;
+do $privacy$
+begin
+  if exists (
+    select from pg_class c cross join lateral aclexplode(c.relacl) a
+    where c.oid in ('training_load.import_check_link_seed'::regclass,'training_load.import_check_link_bridge_use'::regclass)
+      and a.grantee<>c.relowner
+  ) or exists (
+    select from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+    where p.oid=to_regprocedure('training_load.keep_import_check_link_bridge_use()') and a.grantee<>p.proowner
+  ) or exists (
+    select from pg_roles r where r.rolname in ('anon','authenticated','service_role') and
+      (has_table_privilege(r.oid,'training_load.import_check_link_seed','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+       or has_table_privilege(r.oid,'training_load.import_check_link_bridge_use','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+       or has_function_privilege(r.oid,'training_load.keep_import_check_link_bridge_use()','EXECUTE'))
+  ) then raise exception 'Imports Check and Link private ACLs changed'; end if;
+end $privacy$;
 do $$
 declare v_applied timestamptz;
 begin
@@ -28,10 +56,10 @@ begin
           and t.tgenabled='O'
           and t.tgfoid=to_regprocedure('training_load.keep_import_check_link_bridge_use()'))
        and (select md5(prosrc) from pg_proc
-         where oid=to_regprocedure('training_load.keep_import_check_link_bridge_use()'))='@@FIRST_USE_GUARD_MD5@@') is distinct from true then
+         where oid=to_regprocedure('training_load.keep_import_check_link_bridge_use()'))='4198c9ce164bbd1bb720304bc1cd9307') is distinct from true then
     raise exception 'Imports bridge rollback refused: first-use evidence guard changed';
   end if;
-  if (select md5(prosrc) from pg_proc where oid = to_regprocedure('public.permission_word_honoured(text)')) is distinct from '@@STAGED_EVALUATOR_MD5@@' then
+  if (select md5(prosrc) from pg_proc where oid = to_regprocedure('public.permission_word_honoured(text)')) is distinct from '7186e5aa9e8bc5d55e9a6623cdecb1f9' then
     raise exception 'Imports bridge rollback refused: the permission body changed';
   end if;
   if exists (select 1 from (values
@@ -159,7 +187,7 @@ do $$ begin
   ) x(tbl,name) left join pg_trigger t on t.tgrelid=to_regclass(x.tbl) and t.tgname=x.name where t.tgenabled is distinct from 'O') then
     raise exception 'Imports bridge rollback refused: an audited trigger was not restored';
   end if;
-  if (select md5(prosrc) from pg_proc where oid = to_regprocedure('public.permission_word_honoured(text)')) is distinct from '@@PREVIOUS_EVALUATOR_MD5@@' then
+  if (select md5(prosrc) from pg_proc where oid = to_regprocedure('public.permission_word_honoured(text)')) is distinct from '6a30d1efc10f2e065c5a53ab570c82c9' then
     raise exception 'Imports bridge rollback refused: original body restoration differs';
   end if;
 end $$;
