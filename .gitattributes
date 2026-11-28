@@ -215,8 +215,10 @@ backend/scripts/sources-provider-v121-rehearsal.* text eol=lf
 migrations_v2/202612241000_training_load_v122_sources_provider_platform_basis.sql text eol=lf
 docs/runbooks/sources-provider-v122-*.sql text eol=lf
 backend/scripts/sources-provider-v122-rehearsal.* text eol=lf
-docs/runbooks/sources-provider-undo-check-*-draft.sql text eol=lf
 \nmigrations_v2/202612251000_messages_v123_closed_scope.sql text eol=lf
 docs/runbooks/messages-v123-*.sql text eol=lf
 backend/scripts/messages-v123-rehearsal.* text eol=lf\n
-docs/runbooks/sources-provider-direct-settings-*-draft.sql text eol=lf
+
+migrations_v2/202612261000_training_load_v124_sources_closed_participants.sql text eol=lf
+docs/runbooks/sources-provider-v124-*.sql text eol=lf
+backend/scripts/sources-provider-v124-rehearsal.* text eol=lf

@@ -1479,20 +1479,78 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
   const team = await setupTeam();
   const imported = await importSession(team, bundleOf({ sessionId: 9777, ids: [101, 102] }));
   const runbook = (direction) => fs.readFileSync(new URL(
-    "../../docs/runbooks/sources-provider-undo-check-" + direction + "-draft.sql", import.meta.url,
+    "../../docs/runbooks/sources-provider-v124-" + direction + ".sql", import.meta.url,
   ), "utf8");
-  const draft = (direction) => admin.query(runbook(direction));
-  await draft("up");
-  await draft("rollback");
-  await draft("up");
+  const allTrue = async (direction) => {
+    const results = await admin.query(runbook(direction));
+    const row = results.find((result) => result.command === "SELECT").rows[0];
+    assert.ok(Object.keys(row).length > 0);
+    assert.deepEqual(Object.entries(row).filter(([, value]) => value !== true), []);
+  };
+  await allTrue("preflight");
+  await db.applyThrough("202612261000");
+  await allTrue("postcheck");
+  await admin.query(runbook("rollback"));
+  await allTrue("preflight");
+  await db.applyThrough("202612261000");
+  await allTrue("postcheck");
 
-  const directDraft = (direction) => admin.query(fs.readFileSync(new URL(
-    "../../docs/runbooks/sources-provider-direct-settings-" + direction + "-draft.sql", import.meta.url,
-  ), "utf8"));
-  await directDraft("up");
-  await directDraft("rollback");
-  await directDraft("up");
-  const directUndoAsRestrictedApp = async (expected) => {
+
+  const priorPath = process.env.OPTIMOVE_SOURCES_PARTICIPANTS_PREVIOUS_SERVER;
+  if (priorPath) {
+    const { execFileSync } = await import("node:child_process");
+    const { pathToFileURL } = await import("node:url");
+    const path = await import("node:path");
+    const readGit = (...args) => execFileSync("git", ["-C", priorPath, ...args], { encoding: "utf8" }).trim();
+    const priorSha = "813d8ef1e6c498876a891887d2b756b9b001d5ca";
+    assert.equal(readGit("rev-parse", "HEAD"), priorSha);
+    assert.equal(readGit("status", "--porcelain", "--untracked-files=no"), "");
+    const previousImport = (file) => import(pathToFileURL(path.resolve(priorPath, file)).href);
+    const { startServer } = await previousImport("backend/tests/support/permission-roles-world.mjs");
+    const archived = await startServer(db.url);
+    try {
+      const { setImportSourceFetchForTests } = await previousImport("backend/src/sourceImportCredentialResolver.js");
+      setImportSourceFetchForTests(src.fetchImpl);
+      const priorCookie = await archived.cookieFor(team.padmin.id);
+      const priorApi = (path, method, body) => archived.api(priorCookie, "/api/training-load/gpexe/teams/" + path, { method, body });
+      const unrelated = (await admin.query(
+        "insert into public.teams(club_id,name) values($1,'Previous runtime settings fixture') returning id", [team.clubId],
+      )).rows[0].id;
+      assert.equal((await priorApi(unrelated + "/settings", "PUT", { gpexeTeamId: "8590" })).status, 200);
+      assert.equal((await priorApi(unrelated + "/session-timezone", "PUT", {
+        timezone: "Europe/Sarajevo", reason: "Exact previous server",
+      })).status, 200);
+      const started = await priorApi(team.teamId + "/checks", "POST", { from: D1, to: D1 });
+      assert.equal(started.status, 202, started.text);
+      let status;
+      for (let i = 0; i < 200; i++) {
+        const check = await priorApi(team.teamId + "/checks/" + started.body.check.id);
+        status = check.body.check?.status;
+        if (status !== "running") break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.equal(status, "succeeded");
+      const originalSource = bundleOf({ sessionId: 9788, hour: 15, ids: [101, 102] });
+      const toUndo = await importSession(team, originalSource);
+      const request = { requestKey: key(), reason: "Closed overlap rehearsal", expected: { eventId: toUndo.eventId } };
+      const undoPath = team.teamId + "/candidates/" + toUndo.candidateId + "/undo-import";
+      const undone = await priorApi(undoPath, "POST", request);
+      assert.equal(undone.status, 200, undone.text);
+      assert.equal(undone.body.undo.replayed, false);
+      const replayed = await priorApi(undoPath, "POST", request);
+      assert.equal(replayed.status, 200, replayed.text);
+      assert.equal(replayed.body.undo.replayed, true);
+      assert.equal((await admin.query("select count(*)::int n from training_load.source_provider_attempts")).rows[0].n, 0);
+      console.log("Exact previous server " + priorSha + ": Settings, timezone, Check, Undo and replay PASS");
+    } finally {
+      await archived.stop();
+      src.serve(team.sourceTeamId, [bundleOf({ sessionId: 9777, ids: [101, 102] })]);
+    }
+  } else {
+    console.log("Previous-server overlap not requested. Operator wrappers require the exact checkout.");
+  }
+
+  const directUndoAsRestrictedApp = async (expected, grantChecker = false) => {
     await admin.query("begin");
     try {
       await admin.query(`
@@ -1501,7 +1559,7 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
         grant select,update on public.users,public.user_global_roles,public.teams,public.clubs,
           training_load.gpexe_team_import_switch,training_load.gpexe_import_candidates to opt_undo_rehearsal_app;
         grant select on training_load.gpexe_session_undo_requests,training_load.gpexe_import_approvals to opt_undo_rehearsal_app;
-        grant execute on function training_load.source_provider_team_is_fenced(uuid) to opt_undo_rehearsal_app;
+        ${grantChecker ? "grant execute on function training_load.source_provider_team_is_fenced(uuid) to opt_undo_rehearsal_app;" : ""}
         set local role opt_undo_rehearsal_app;
       `);
       const { rows: [privilege] } = await admin.query(`
@@ -1510,7 +1568,7 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
           has_table_privilege(current_user,'training_load.source_provider_attempt_teams','SELECT') as teams,
           has_function_privilege(current_user,'training_load.source_provider_team_is_fenced(uuid)','EXECUTE') as checker
       `);
-      assert.deepEqual(privilege, { attempts: false, teams: false, checker: true });
+      assert.deepEqual(privilege, { attempts: false, teams: false, checker: grantChecker });
       await assert.rejects(admin.query(
         "select * from training_load.undo_imported_session($1,$2,$3,$4,$5,$6,$7)",
         [team.padmin.id, team.teamId, imported.candidateId, key(), "fixture wrong event", key(), null],
@@ -1522,6 +1580,8 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
   await directUndoAsRestrictedApp({ code: "55000", message: "session_undo:event_mismatch" });
   const { openClaimStoreFixture } = await import("./support/source-provider-v121-lab-admission.mjs");
   await openClaimStoreFixture(admin);
+  await assert.rejects(admin.query(runbook("rollback")), /rollback requires exact closed/);
+  await admin.query("rollback");
   const actor = team.padmin.id;
   const session = (await admin.query("select id from public.auth_sessions where user_id=$1", [actor])).rows[0].id;
   const connection = (await admin.query("select connection_id from training_load.source_team_bindings where id=$1", [team.bindingId])).rows[0].connection_id;
@@ -1567,7 +1627,7 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
   const pending = attempt();
   assert.equal(await command("reserve", pending), "reserved");
   assert.equal(await command("consume", pending), "dispatching");
-  await directUndoAsRestrictedApp({ code: "55P03", message: "source_provider:undo_team_fenced" });
+  await directUndoAsRestrictedApp({ code: "55P03", message: "source_provider:undo_team_fenced" }, true);
   const requestKey = key();
   const reason = "incorrect session selected";
   const input = [actor, team.teamId, imported.candidateId, requestKey, reason, imported.eventId, null];
