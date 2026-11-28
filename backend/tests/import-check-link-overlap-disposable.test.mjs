@@ -10,7 +10,7 @@ import { editVariablesManageTestRole } from "./support/variables-manage-grants.m
 
 test("provisional raw Sources and checked Imports overlap on the real staged Check and Link operator SQL", async () => {
   const original = process.env.DATABASE_URL;
-  const lab = await createPagesDatabase({ through: "202612281000", label: "imports_overlap" });
+  const lab = await createPagesDatabase({ through: "202612291000", label: "imports_overlap" });
   const { client } = lab;
   let previous;
   let current;
