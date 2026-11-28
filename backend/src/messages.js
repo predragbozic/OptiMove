@@ -115,6 +115,7 @@ export async function ensureConversationForContactRequest(contactRequestId, acto
 // pg_advisory_xact_lock auto-releases at transaction end (commit or
 // rollback); never pair it with pg_advisory_unlock.
 const DIRECT_COACH_CONVERSATION_LOCK_NAMESPACE = 719402677;
+const SCOPED_STAFF_CONVERSATION_SOURCE = "staff_scoped";
 
 // Keyed on the unordered PAIR of users, sorted before joining, so it is the
 // exact same lock regardless of which side (athlete or coach) happens to
@@ -202,6 +203,7 @@ export async function ensureDirectCoachConversation({ athleteUserId, coachUserId
       `select c.id
        from public.message_conversations c
        where c.conversation_type in ('direct', 'coach_contact')
+         and c.source_type is distinct from $3
          and exists (
            select 1 from public.message_participants coach_mp
            where coach_mp.conversation_id = c.id and coach_mp.user_id = $1
@@ -216,7 +218,7 @@ export async function ensureDirectCoachConversation({ athleteUserId, coachUserId
          ) = 2
        order by c.last_message_at desc nulls last, c.updated_at desc
        limit 1`,
-      [coachUserId, athleteUserId],
+      [coachUserId, athleteUserId, SCOPED_STAFF_CONVERSATION_SOURCE],
     );
 
     let conversationId;
@@ -266,7 +268,7 @@ export async function ensureDirectCoachConversation({ athleteUserId, coachUserId
 
 export async function userCanAccessConversation(userId, conversationId) {
   const result = await query(
-    `select mp.conversation_id, mp.blocked_at,
+    `select mp.conversation_id, mp.blocked_at, c.source_type,
             exists (
               select 1
               from public.message_participants other_mp
@@ -275,6 +277,7 @@ export async function userCanAccessConversation(userId, conversationId) {
                 and other_mp.blocked_at is not null
             ) as blocked_by_other
      from public.message_participants mp
+     join public.message_conversations c on c.id = mp.conversation_id
      where mp.conversation_id = $1
        and mp.user_id = $2`,
     [conversationId, userId],
@@ -284,7 +287,7 @@ export async function userCanAccessConversation(userId, conversationId) {
 
 export async function sendConversationMessage({ conversationId, senderUserId, body }) {
   const access = await userCanAccessConversation(senderUserId, conversationId);
-  if (!access) {
+  if (!access || access.source_type === SCOPED_STAFF_CONVERSATION_SOURCE) {
     const error = new Error("Conversation not found.");
     error.status = 404;
     throw error;
