@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const fields = new Set(["recipientUserId", "conversationId", "body", "requestId"]);
+const fields = new Set(["recipientUserId", "conversationId", "body", "requestId", "workspaceContext"]);
+const workspace = /^(club|team):(.+)$/;
 
-export function scopedMessageSendHandler(query) {
+export function scopedMessageSendHandler(query, { requireWorkspaceContext = false } = {}) {
   return async (req, res, next) => {
     const unavailable = () => res.status(404).json({ error: "Conversation not found." });
     const input = req.body;
@@ -15,6 +16,10 @@ export function scopedMessageSendHandler(query) {
       return res.status(400).json({ error: "Choose a recipient and enter a message." });
     }
     if (!req.user?.id || !req.sessionToken) return unavailable();
+    const expectedScope = typeof input.workspaceContext === "string" ? workspace.exec(input.workspaceContext) : null;
+    if ((requireWorkspaceContext || input.workspaceContext !== undefined) && (!expectedScope || !uuid.test(expectedScope[2]))) {
+      return unavailable();
+    }
 
     const sessionHash = createHash("sha256").update(req.sessionToken).digest("base64url");
     try {
@@ -22,10 +27,11 @@ export function scopedMessageSendHandler(query) {
         `with workspace as materialized (
            select workspace_type, scope_id from public.user_workspace_preferences
            where user_id=$1 and workspace_type in ('club','team')
+             and ($7::text is null or workspace_type || ':' || scope_id::text=$7)
          )
          select sent.* from workspace w cross join lateral
            messages_staff.send($1,$2,w.workspace_type,w.scope_id,$3,$4,$5,$6) sent`,
-        [req.user.id, sessionHash, input.recipientUserId, input.conversationId ?? null, input.body, input.requestId],
+        [req.user.id, sessionHash, input.recipientUserId, input.conversationId ?? null, input.body, input.requestId, expectedScope ? expectedScope[1] + ":" + expectedScope[2].toLowerCase() : null],
       );
       if (!receipt) return unavailable();
       return res.status(receipt.replayed ? 200 : 201).json({

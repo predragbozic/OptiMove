@@ -1,0 +1,11 @@
+# Messages activation gates
+
+This wiring remains dark with either gate closed. `MESSAGES_SCOPED_SEND_ENABLED` defaults off. The database must also report an open admission at epoch 1. A history read never needs Send rights. An existing scoped thread keeps the guarded composer or a read-only message. The old My Coach route still opens and replies in the original personal conversation.
+
+The recipient capability takes no workspace or actor from the request body. It uses the real session, native legacy holding, current selected workspace, club licence, and the staged `messages.send` evaluator. The dedicated write passes only the authenticated session and validated message to the existing private command. The command repeats authorization and current recipient standing, serializes request retries and pair blocks, and commits the message with its receipt and delivery intent. The queue consumer uses the pool autocommit query. It remains unscheduled in this step.
+
+Keep Settings unchecked until a separate reviewed exposure. Decide explicit Club and Team grants with audited role replacements. Preserve any previous visible selections in the old client and keep the standard Settings protections between role layers. The hidden word itself gives no grant. Athlete and view-only workspaces continue to read their own threads and receive no composer.
+
+Before opening, verify the exact writer deployment and archive of earlier instances, drain send/accept processes that do not recognize scoped conversations, verify the consumer and queue rollback boundary, and run the read-only database preflight. Replace the hard-closed check only in a separately authorized database migration. Use a monotonic admission epoch and refuse automatic opening. Make the runtime server switch available only after the database and worker checks. After first use, close admission to stop new writes and retain history. Do not use the v125 destructive rollback.
+
+Rollout evidence must include eligibility, Club and Team scope, raw Settings responses while closed, exact request replay after lost response, revoked grants and active pair block, legacy private history, no duplicate delivery, and browser flow on phone and desktop.

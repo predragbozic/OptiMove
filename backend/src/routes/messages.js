@@ -2,7 +2,20 @@ import { Router } from "express";
 import { query } from "../db.js";
 import { ensureDirectCoachConversation, sendConversationMessage, userCanAccessConversation } from "../messages.js";
 
+import { loadScopedMessagesAudience, scopedMessagesAdmissionOpen } from "../scopedMessagesAudience.js";
+import { scopedMessageSendHandler } from "../scopedMessageSend.js";
+
 const router = Router();
+const scopedSend = scopedMessageSendHandler(query, { requireWorkspaceContext: true });
+
+router.post("/scoped-send", async (req, res, next) => {
+  try {
+    if (!(await scopedMessagesAdmissionOpen(query))) return res.status(404).json({ error: "Conversation not found." });
+    return scopedSend(req, res, next);
+  } catch (error) {
+    return next(error);
+  }
+});
 
 // hotfix/mobile-messages-test-regression: participant photo sourcing.
 // Audited every candidate column before picking these two: athletes.
@@ -103,7 +116,8 @@ router.get("/", async (req, res, next) => {
       [req.user.id],
     );
     const unreadCount = rows.rows.reduce((sum, row) => sum + Number(row.unread_count || 0), 0);
-    res.json({ conversations: rows.rows, unreadCount });
+    const staffSend = await loadScopedMessagesAudience(query, req);
+    res.json({ conversations: rows.rows, unreadCount, ...(staffSend ? { staffSend } : {}) });
   } catch (error) {
     next(error);
   }
@@ -163,7 +177,13 @@ router.get("/:conversationId", async (req, res, next) => {
          and user_id = $2`,
       [req.params.conversationId, req.user.id],
     );
-    res.json({ conversation: conversation.rows[0], messages: messages.rows });
+    const scoped = access.source_type === "staff_scoped";
+    const staffSend = scoped ? await loadScopedMessagesAudience(query, req, req.params.conversationId) : null;
+    res.json({
+      conversation: scoped ? { ...conversation.rows[0], scoped: true } : conversation.rows[0],
+      messages: messages.rows,
+      ...(staffSend ? { staffSend } : {}),
+    });
   } catch (error) {
     next(error);
   }
