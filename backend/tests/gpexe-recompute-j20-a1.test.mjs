@@ -529,6 +529,41 @@ test("staged Check guards the real recompute while subset preview keeps its lega
   assert.equal((await subsetPreview()).status, subsetBefore.status, "subset access belongs to its existing operation");
 
   await editVariablesManageTestRole(admin, "import.check", true, ROLE_IDS.team_coach);
+  // Hold real Recompute after it expanded its stored source preview under the
+  // candidate/team locks, until the selected cookie expires.
+  const token = await createSession(t.coach.id);
+  const expiryCookie = `optimove_session=${token}`;
+  const tokenHash = crypto.createHash("sha256").update(token).digest("base64url");
+  await q("update public.auth_sessions set expires_at=clock_timestamp()+interval '1.5 seconds' where token_hash=$1", [tokenHash]);
+  let observedCandidate;
+  service.setRecomputeObserverForTests(async ({ candidateId, client }) => {
+    observedCandidate = candidateId;
+    const { rows: [{ locked }] } = await client.query(`select exists(
+      select from pg_locks where pid=pg_backend_pid() and locktype='advisory' and granted
+    ) as locked`);
+    assert.equal(locked, true);
+    while (!(await q("select expires_at <= clock_timestamp() as expired from public.auth_sessions where token_hash=$1", [tokenHash]))[0].expired) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  });
+  const snapshot = async () => ({
+    candidate: await candidateRow(t),
+    firstUse: (await q("select first_checked_write_at from training_load.import_check_link_bridge_use"))[0],
+    values: await valueCount(t.teamId),
+  });
+  const unchanged = await snapshot();
+  let expired;
+  try {
+    expired = await recompute(t, before.id, expiryCookie);
+  } finally {
+    service.setRecomputeObserverForTests(null);
+  }
+  assert.equal(observedCandidate, before.id, "the request held the candidate when its session expired");
+  const missing = await recompute(t, crypto.randomUUID());
+  assert.deepEqual([expired.status, expired.text], [missing.status, missing.text]);
+  assert.equal(expired.status, 404);
+  assert.deepEqual(await snapshot(), unchanged);
+
   const refreshed = await recompute(t, before.id);
   assert.equal(refreshed.status, 200, refreshed.text);
   const after = await candidateRow(t);

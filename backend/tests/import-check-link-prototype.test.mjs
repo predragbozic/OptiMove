@@ -351,6 +351,41 @@ $checker$;
       const link = { gpexeAthleteId: "107", athleteId: athlete, userId: coach };
       const rejected = { ...ctx, token: "invalid-session" };
       await assert.rejects(service.linkAthlete(team, { ...link, staffAccess: rejected }), { status: 404, code: "notFound" });
+      const route = "/api/training-load/gpexe/teams/" + team + "/athlete-links";
+      const unknownRoute = "/api/training-load/gpexe/teams/" + randomUUID() + "/athlete-links";
+      const body = { athleteId: athlete, gpexeAthleteId: "177" };
+      const missing = await server.api(coachCookie, unknownRoute, { method: "POST", body });
+      const expiryCookie = await server.cookieFor(coach);
+      const { createHash } = await import("node:crypto");
+      const hash = createHash("sha256").update(expiryCookie.slice("optimove_session=".length)).digest("base64url");
+      const beforeLink = () => f.one(`select
+        (select count(*)::int from training_load.gpexe_athlete_links where owner_team_id=$1) as rows,
+        (select first_checked_write_at from training_load.import_check_link_bridge_use) as marker`, [team]);
+      const initial = await beforeLink();
+      const blocker = await server.pool.connect();
+      let pending;
+      try {
+        await blocker.query("begin");
+        await blocker.query("lock table training_load.gpexe_athlete_links in access exclusive mode");
+        const { rows: [{ pid }] } = await blocker.query("select pg_backend_pid() as pid");
+        await client.query("update public.auth_sessions set expires_at=clock_timestamp()+interval '1.5 seconds' where token_hash=$1", [hash]);
+        pending = server.api(expiryCookie, route, { method: "POST", body });
+        let waiting = false;
+        for (let i = 0; i < 60 && !waiting; i++) {
+          ({ waiting } = await f.one("select exists(select from pg_stat_activity where datname=current_database() and $1=any(pg_blocking_pids(pid))) as waiting", [pid]));
+          if (!waiting) await delay(10);
+        }
+        assert.equal(waiting, true, "the admitted Link request reached the write table");
+        while (!(await f.one("select expires_at <= clock_timestamp() as expired from public.auth_sessions where token_hash=$1", [hash])).expired) await delay(10);
+        await blocker.query("commit");
+        const refused = await pending;
+        assert.deepEqual([refused.status, refused.text], [missing.status, missing.text]);
+      } finally {
+        await blocker.query("rollback");
+        blocker.release();
+        await pending?.catch(() => {});
+      }
+      assert.deepEqual(await beforeLink(), initial, "the uncommitted Link and marker left no change");
       const stored = await service.linkAthlete(team, { ...link, staffAccess: ctx });
       const request = { linkId: stored.id, userId: coach };
       await assert.rejects(service.unlinkAthlete(team, { ...request, staffAccess: rejected }), { status: 404, code: "notFound" });
