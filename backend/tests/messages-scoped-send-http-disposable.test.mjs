@@ -51,7 +51,30 @@ test("scoped Messages sends through real sessions only in the active native scop
     );
     await k.query(`insert into public.message_participants(conversation_id,user_id,participant_role)
       values($1,$2,'owner'),($1,$3,'member')`, [personal, admin, recipient]);
-    await k.query(await readFile(new URL("./support/messages-scoped-send-http.sql", import.meta.url), "utf8"));
+    const scopeSql = (name) => readFile(new URL(
+      "../../docs/runbooks/messages-scoped-send-" + name + ".draft.sql", import.meta.url,
+    ), "utf8");
+    const executeScopeSql = async (name) => k.query(await scopeSql(name));
+    await executeScopeSql("apply");
+    await executeScopeSql("postcheck");
+    const signature = "messages_staff.send(uuid,text,text,uuid,uuid,uuid,text)";
+    const refuseDrift = async (statement, restore) => {
+      await k.query(statement);
+      try {
+        for (const stage of ["postcheck", "rollback"]) {
+          await assert.rejects(executeScopeSql(stage), /catalogue|ACL/i);
+          await k.query("rollback");
+        }
+      } finally {
+        await k.query(restore);
+      }
+    };
+    await refuseDrift(`alter function ${signature} security definer`, `alter function ${signature} security invoker`);
+    await refuseDrift(`grant execute on function ${signature} to public`, `revoke execute on function ${signature} from public`);
+    await executeScopeSql("rollback");
+    assert.equal((await f.one("select to_regprocedure($1) as command", [signature])).command, null);
+    await executeScopeSql("apply");
+    await executeScopeSql("postcheck");
 
     process.env.DATABASE_URL = db.url;
     const { authMiddleware, requireAuth, createSession } = await import("../src/auth.js");
@@ -87,7 +110,7 @@ test("scoped Messages sends through real sessions only in the active native scop
     assert.deepEqual(await counts(), { scopes: 0, messages: 0 });
     const oldRoute = await api("/api/messages/" + personal + "/messages", recipientCookie, { body: "Private reply" });
     assert.equal(oldRoute.status, 201, oldRoute.text);
-    assert.match(new URL(db.url).pathname.slice(1), /^optimove_tests_[a-z0-9_]+$/);
+    await k.query(await readFile(new URL("./support/messages-scoped-send-http.sql", import.meta.url), "utf8"));
     await k.query(`alter table messages_staff.admission disable trigger messages_staff_admission_keep_closed;
       alter table messages_staff.admission drop constraint messages_staff_admission_closed;
       update messages_staff.admission set enabled=true, epoch=1;

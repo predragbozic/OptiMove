@@ -1,0 +1,15 @@
+# Scoped Messages send rollout
+
+The v123 admission row stays false at epoch zero. The local installer adds an unmounted, invoker-only write command and retains the existing v123 guards and private schema. The HTTP adapter takes a recipient, optional conversation, body, and eventually a retry key. It derives the sender and session from the authenticated request and the exact native club or team from the stored preference. The database rechecks the session, active native holding, club ceiling, `messages.send`, and recipient eligibility on the transaction client. An unavailable recipient or conversation uses the same response as a missing one.
+
+## Retry, delivery and audit
+
+Require a client-generated request UUID for each deliberate send. The client holds it until it gets a definite response and reuses it when the result is uncertain. An actor-scoped transaction advisory lock on the request UUID serializes competing requests before taking the existing unordered conversation-pair lock. Permission, recipient and current block checks still run before replay discloses a receipt. A matching receipt returns its conversation and message IDs. Reusing that UUID with a different scope, recipient, supplied conversation or normalized body refuses the request without publishing another message. The receipt stores those IDs, a fingerprint and the owning scope without storing a second copy of the body.
+
+Insert the message, receipt and a single notification intent under the same transaction. The intent uses the message ID as its deduplication key. The private audit can prove actor, source scope, recipient, time and actual message ID through the same receipt. A rollback leaves all three absent. An already committed replay returns the matching receipt and creates zero more intents or audit entries. An authorized retry after a lost response can recover the IDs. Delivery of existing realtime hints is best effort until a worker is reviewed. The worker must claim each pending intent, emit an event keyed by message ID and allow recovery of an interrupted claim. Clients may receive a repeated event after a worker crash and deduplicate by that ID. Participant history remains the authoritative read.
+
+## Authorization rollout
+
+Install and verify the closed command first. A separate role bridge must stage only the existing native `messages.send` word. Check and document the exact role layers before any seed. The current scoped rollout includes no inferred grants from unrelated permissions. Existing personal messages and participant reads never depend on the new word. Drain binaries that can start or send on the reserved marker before a separate reviewed admission change. Until then the handler stays unmounted and all production scoped writes are refused by v123.
+
+Before mounting, prove concurrent same-key retries, conflicting key reuse, same-pair grants/revocations and blocks, commit failure/recovery, one notification and audit intent, and legacy direct/contact/read behavior. A separate review must pin private ACLs and the future rollback boundary after first durable use.
