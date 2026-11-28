@@ -19,4 +19,3 @@ export async function readSourceProviderQuota(client, { actor, connection, omitA
   `, [actor, connection, omitAttempt]);
   return row;
 }
-
