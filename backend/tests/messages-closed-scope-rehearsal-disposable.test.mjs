@@ -9,7 +9,7 @@ import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { fixtures, startServer } from "./support/permission-roles-world.mjs";
 
 const read = name => readFile(new URL(`../../docs/runbooks/messages-v123-${name}.sql`, import.meta.url),"utf8");
-const previousBuild = "93e0c1bf2488a578a3e444cb8318f6e143ce5b43";
+const previousBuild = "dfac51f0a4565ec224b8b82c65409408fd5062d5";
 
 test("the closed Messages scope draft is private, reversible and transparent to the predecessor", async t => {
   const savedUrl=process.env.DATABASE_URL;
