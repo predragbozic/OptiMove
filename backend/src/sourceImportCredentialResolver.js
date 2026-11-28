@@ -285,10 +285,11 @@ export async function resolveImportSourceFacts(executor, { teamId, sourceSystem 
   const rows = (await executor.query(FACTS_SQL, [teamId, sourceSystem])).rows;
   const facts = judge(rows, { teamId, sourceSystem });
   if (captureProviderWitness && facts.path === PATH_SOURCE_CONNECTION) {
-    const { rows: [{ witness }] } = await executor.query(`
-      select training_load.source_provider_claim_witness($1,$2,$3,$4) as witness
+    const { rows: [{ witness, captured_at: capturedAt }] } = await executor.query(`
+      select training_load.source_provider_claim_witness($1,$2,$3,$4) as witness,
+             clock_timestamp()::text as captured_at
     `, [facts.connectionId, facts.teamClubId, teamId, facts.sourceTeamId]);
-    PROVIDER_WITNESSES.set(facts, witness);
+    PROVIDER_WITNESSES.set(facts, { witness, capturedAt });
   }
   return facts;
 }
@@ -473,7 +474,7 @@ function withinBound(promise, ms) {
 // Which read refused the credential, as the audit row's `trigger` fact: an
 // import's check run or an administrator's identity load.
 const AUTO_INVALIDATE_TRIGGERS = new Set(["import_read", "identity_read"]);
-async function canInvalidateFencedSource(client, source, witness) {
+async function canInvalidateFencedSource(client, source, { witness, capturedAt }) {
   // Match the Sources reserve order. Wait only within the existing row bound.
   const connection = await client.query(`
     select id from training_load.source_credential_connections
@@ -503,8 +504,13 @@ async function canInvalidateFencedSource(client, source, witness) {
             select from training_load.source_provider_attempt_teams t
             where t.attempt_id=a.id and t.team_id=$3
           ))
+      )
+      -- A Test that has already settled also supersedes this delayed 401.
+      and not exists (
+        select from training_load.source_provider_attempts a
+        where a.connection_id=$1 and a.dispatched_at >= $6::timestamptz
       ) as safe
-  `, [source.connectionId, source.teamClubId, source.teamId, source.sourceTeamId, JSON.stringify(witness)]);
+  `, [source.connectionId, source.teamClubId, source.teamId, source.sourceTeamId, JSON.stringify(witness), capturedAt]);
   return safe === true;
 }
 
@@ -538,7 +544,7 @@ export async function autoInvalidateImportSource(source, { errorCode = "source_a
     await client.query(`set local statement_timeout = '${STATEMENT_TIMEOUT_MS}ms'`);
     await client.query(`set local idle_in_transaction_session_timeout = '${STATEMENT_TIMEOUT_MS}ms'`);
     const witness = PROVIDER_WITNESSES.get(source);
-    if (PROVIDER_WITNESSES.has(source) && (!witness || !await canInvalidateFencedSource(client, source, witness))) {
+    if (PROVIDER_WITNESSES.has(source) && (!witness?.witness || !await canInvalidateFencedSource(client, source, witness))) {
       await client.query("rollback");
       return false;
     }

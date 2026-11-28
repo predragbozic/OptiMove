@@ -18,6 +18,7 @@ import { decideImportStates } from "../activityRosterCommands.js";
 import { RosterError } from "../activityRoster.js";
 
 const router = Router();
+const checkSourceCutover = process.env.OPTIMOVE_SOURCES_TEST_ROUTE === "true";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function notFound(res) {
@@ -306,18 +307,19 @@ function sourceFenceRequest(req, access, enabled) {
 
 // The existing mount uses the legacy default. An isolated rehearsal can
 // exercise the same route and authorization boundary with the fence enabled.
-export function createGpexeCheckStartHandler({ useDurableSourceFence = false } = {}) {
+export function createGpexeCheckStartHandler({ useDurableSourceFence = false, checkCutover = false } = {}) {
   return handle(async (req, res) => {
     const access = await teamAccess(req, res);
     if (!access) return;
     const window = service.resolveCheckWindow({ from: req.body?.from, to: req.body?.to });
-    const fence = useDurableSourceFence ? { fencedCheckAuthority: { access, sessionToken: req.sessionToken } } : undefined;
+    const fence = useDurableSourceFence || checkCutover
+      ? { fencedCheckAuthority: { access, sessionToken: req.sessionToken }, checkCutover } : undefined;
     const check = await service.startCheck(access.teamId, { userId: req.user.id, window, adminViewer: adminViewerOf(req) }, fence);
     res.status(202).json({ check, importSwitch: service.applySwitchInfo() });
   });
 }
 
-router.post("/teams/:teamId/checks", createGpexeCheckStartHandler());
+router.post("/teams/:teamId/checks", createGpexeCheckStartHandler({ checkCutover: checkSourceCutover }));
 
 router.get("/teams/:teamId/checks/:checkId", handle(async (req, res) => {
   const access = await teamAccess(req, res);
@@ -613,13 +615,13 @@ router.get("/teams/:teamId/athlete-identities", identityHandle(async (req, res, 
 
 // Body: { requestKey } and nothing else. The athletes are derived by the
 // server; the answer carries counts only.
-export function createGpexeIdentityLoadHandler({ useDurableSourceFence = false } = {}) {
+export function createGpexeIdentityLoadHandler({ useDurableSourceFence = false, checkCutover = false } = {}) {
   return identityHandle(async (req, res, access, ctx) => {
-    const answer = await identity.loadIdentities(access.teamId, { ctx, body: req.body }, { useDurableSourceFence });
+    const answer = await identity.loadIdentities(access.teamId, { ctx, body: req.body }, { useDurableSourceFence, checkCutover });
     res.json(ctx.basis === "team_coach" ? identity.coachResult(answer) : answer);
   }, identity.identityLoadBasis);
 }
-router.post("/teams/:teamId/athlete-identities/loads", createGpexeIdentityLoadHandler());
+router.post("/teams/:teamId/athlete-identities/loads", createGpexeIdentityLoadHandler({ checkCutover: checkSourceCutover }));
 
 // U3: suggested pairs. Audience: the identity administrators and the team's
 // own coach in that team's workspace (pairSuggestionBasis); the three lists

@@ -38,6 +38,7 @@
 import { isPoolCheckoutTimeout, pool } from "./db.js";
 import { holdsClubAdminRole, holdsTeamCoachRole } from "./authz.js";
 import { computePairSuggestions } from "./gpexePairMatching.js";
+import { sourceProviderCutoverStarted } from "./sourceConnectionService.js";
 import { assertSourceTeamUnfenced, DurableSourceWriteBusy } from "./sourceLocalWriteFence.js";
 import {
   IMPORT_SOURCE_SYSTEM, PATH_SOURCE_CONNECTION, SourceAdapterError, SourceImportResolveError,
@@ -623,14 +624,14 @@ async function markFailed(requestId, code) {
   }
 }
 
-export async function loadIdentities(teamId, { ctx, body }, { useDurableSourceFence = false } = {}) {
+export async function loadIdentities(teamId, { ctx, body }, { useDurableSourceFence = false, checkCutover = false } = {}) {
   // The right first (the Nezavisni revizor's L1 on #494): before the body is read and before any fact of the
   // connection, so a caller without it on this team - a coach whose team is not in team mode - gets the identical
   // 404, never invalid_body or source_connection_unavailable. The claim and the finalize check it again.
   const team0 = (await pool.query(`select club_id from public.teams where id = $1`, [teamId])).rows[0];
   if (!team0 || !(await rightHolds(pool, ctx, team0.club_id, { teamId, teamMode: true }))) throw notAvailable();
   const requestKey = readBody(body);
-  if (!useDurableSourceFence) await purgeExpiredIdentities().catch((error) => console.error(`[gpexe-identity] purge before a load failed: ${error?.code ?? ""}`));
+  if (!useDurableSourceFence && !checkCutover) await purgeExpiredIdentities().catch((error) => console.error(`[gpexe-identity] purge before a load failed: ${error?.code ?? ""}`));
 
   // 1. A replay is answered before anything else is claimed.
   const binding0 = await activeBinding(pool, teamId);
@@ -651,13 +652,14 @@ export async function loadIdentities(teamId, { ctx, body }, { useDurableSourceFe
     await client.query(`set local statement_timeout = '${t("statementTimeout", IDENTITY_STATEMENT_TIMEOUT_MS)}ms'`);
     await client.query(`set local lock_timeout = '${IDENTITY_ROW_LOCK_TIMEOUT_MS}ms'`);
     await client.query(`set local idle_in_transaction_session_timeout = '${IDENTITY_STATEMENT_TIMEOUT_MS * 3}ms'`);
+    const useFence = useDurableSourceFence || (checkCutover && await sourceProviderCutoverStarted(client, true));
     try {
       facts = await resolveImportSourceFacts(client, { teamId });
     } catch (error) {
       throw mapResolveError(error) ?? error;
     }
     if (facts.path !== PATH_SOURCE_CONNECTION) throw notAvailable();
-    if (useDurableSourceFence) {
+    if (useFence || checkCutover) {
       if (!(await rightHolds(client, ctx, facts.teamClubId, { teamId, teamMode: true }))) throw notAvailable();
       // Match reserve and old connection operations: connection before team.
       const connection = await client.query(`
@@ -678,7 +680,7 @@ export async function loadIdentities(teamId, { ctx, body }, { useDurableSourceFe
       }
       if (!sameImportSource(facts, current)) throw refusal("try_again");
       if (!(await rightHolds(client, ctx, current.teamClubId, { teamId, teamMode: true }))) throw notAvailable();
-      await assertSourceTeamUnfenced(client, teamId);
+      if (useFence) await assertSourceTeamUnfenced(client, teamId);
       facts = current;
     }
     try {
@@ -736,7 +738,7 @@ export async function loadIdentities(teamId, { ctx, body }, { useDurableSourceFe
     console.error(`[gpexe-identity] a load could not start: ${error?.code ?? error?.name ?? ""}`);
     throw refusal("internal_error");
   }
-  if (useDurableSourceFence) await purgeExpiredIdentities().catch(error => console.error(`[gpexe-identity] purge after a load claim failed: ${error?.code ?? ""}`));
+  if (useDurableSourceFence || checkCutover) await purgeExpiredIdentities().catch(error => console.error(`[gpexe-identity] purge after a load claim failed: ${error?.code ?? ""}`));
   if (request.status === "completed") return resultOf(request, { replayed: false, unrecognised: 0 });
 
   // 3. The network part: no database connection is held.
