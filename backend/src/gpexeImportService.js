@@ -39,7 +39,7 @@ import {
 import { nativeSourceConnectionStanding, recordNativeSourceConnectUse } from "./sourceConnectionService.js";
 import { lockClubCeiling } from "./clubCeilingLock.js";
 import { lockTeamForImport } from "./gpexeImportWriter.js";
-import { lockImportCheckLinkStanding } from "./gpexeImportCheckLinkAccess.js";
+import { prepareImportCheckLinkStanding } from "./gpexeImportCheckLinkAccess.js";
 import { ImportBindingNotActiveError, ImportMappingChangedError, prepareImportMapping, readImportBinding } from "./gpexeImportMapping.js";
 import { recordImportObservations } from "./activitySourceObservations.js";
 import { createCheckMeter, NOOP_CHECK_METER } from "./gpexeCheckTiming.js";
@@ -939,12 +939,27 @@ async function abandonStaleChecks(executor, teamId) {
   );
 }
 
-async function lockCheckLinkWriter(client, teamId, userId, staffAccess, word) {
-  if (!staffAccess) return lockTeamForImport(client, teamId);
-  if (String(staffAccess.teamId) !== String(teamId) || String(staffAccess.userId) !== String(userId)
-    || !await lockImportCheckLinkStanding(client, staffAccess, word)) {
-    throw new GpexeImportServiceError(404, "notFound", "Not found.");
+async function prepareCheckLinkWriter(client, teamId, userId, staffAccess, word) {
+  if (!staffAccess) return { takeTeam: () => lockTeamForImport(client, teamId) };
+  if (String(staffAccess.teamId) !== String(teamId) || String(staffAccess.userId) !== String(userId)) {
+    throw refusal(404, "notFound", "Not found.");
   }
+  const confirm = await prepareImportCheckLinkStanding(client, staffAccess, word);
+  if (!confirm) throw refusal(404, "notFound", "Not found.");
+  return {
+    async takeTeam() {
+      if (!await confirm.takeTeam()) throw refusal(404, "notFound", "Not found.");
+    },
+    async requireCurrentSession() {
+      if (!await confirm.currentSession()) throw refusal(404, "notFound", "Not found.");
+    },
+  };
+}
+
+async function lockCheckLinkWriter(client, teamId, userId, staffAccess, word) {
+  const checked = await prepareCheckLinkWriter(client, teamId, userId, staffAccess, word);
+  await checked.takeTeam();
+  return checked.requireCurrentSession;
 }
 
 async function recordImportCheckLinkUse(client) {
@@ -1003,7 +1018,7 @@ async function startCheckOnce(teamId, { userId, window, wait = false, adminViewe
     // after the advisory wait, not at the transaction's first statement.
     await lockClient.query("begin isolation level read committed");
     await lockClient.query(`set local lock_timeout = '${remainingTime?.() ?? SETTINGS_LOCK_TIMEOUT_MS}ms'`);
-    await lockCheckLinkWriter(lockClient, teamId, userId, staffAccess, "import.check");
+    const requireCurrentSession = await lockCheckLinkWriter(lockClient, teamId, userId, staffAccess, "import.check");
     if (remainingTime) {
       remainingTime();
       await assertSourceTeamUnfenced(lockClient, teamId);
@@ -1039,7 +1054,10 @@ async function startCheckOnce(teamId, { userId, window, wait = false, adminViewe
     // v31: the check row records the path it reads through and, on the
     // binding path, the connection, binding, source team and host key — in
     // this same locked INSERT, final from creation. Never a credential.
-    if (staffAccess) await abandonStaleChecks(lockClient, teamId);
+    if (staffAccess) {
+      await requireCurrentSession();
+      await abandonStaleChecks(lockClient, teamId);
+    }
     const onConnection = facts.path === PATH_SOURCE_CONNECTION;
     row = (await lockClient.query(
       `insert into training_load.gpexe_import_checks
@@ -1048,7 +1066,10 @@ async function startCheckOnce(teamId, { userId, window, wait = false, adminViewe
       [teamId, userId, window.from, window.to, gpexeTeamId, onConnection ? PATH_SOURCE_CONNECTION : PATH_LEGACY_ENV,
         onConnection ? facts.connectionId : null, onConnection ? facts.bindingId : null, onConnection ? facts.sourceTeamId : null, onConnection ? facts.hostKey : null],
     )).rows[0];
-    if (staffAccess) await recordImportCheckLinkUse(lockClient);
+    if (staffAccess) {
+      await recordImportCheckLinkUse(lockClient);
+      await requireCurrentSession();
+    }
     // The COMMIT is awaited under a bound (the F2 discipline): once it was
     // sent, the answer never says "nothing was written" — the row is looked
     // for on a fresh connection below.
@@ -1977,9 +1998,12 @@ async function writeUnderTeamLock(teamId, { userId, staffAccess }, write) {
   try {
     await client.query("begin");
     await client.query(`set local lock_timeout = '${SETTINGS_LOCK_TIMEOUT_MS}ms'`);
-    await lockCheckLinkWriter(client, teamId, userId, staffAccess, "import.link");
+    const requireCurrentSession = await lockCheckLinkWriter(client, teamId, userId, staffAccess, "import.link");
     const result = await write(client);
-    if (staffAccess && result) await recordImportCheckLinkUse(client);
+    if (staffAccess && result) {
+      await recordImportCheckLinkUse(client);
+      await requireCurrentSession();
+    }
     await client.query("commit");
     return result;
   } catch (error) {
@@ -3120,7 +3144,9 @@ async function recomputeCandidatePreviewOnce(teamId, candidateId, { userId, expe
 
     await client.query("begin isolation level read committed");
     await setImportTransactionBounds(client);
-    if (staffAccess) await lockClubCeiling(client, [staffAccess.clubId], "shared");
+    const confirmStaffWriter = staffAccess
+      ? await prepareCheckLinkWriter(client, teamId, userId, staffAccess, "import.check")
+      : null;
     const row = (await client.query(
       `select id, gpexe_team_session_id, bundle_hash, raw_bundle, raw_expires_at, raw_purged_at, status,
               superseded_by_candidate_id, preview, preview_hash, last_seen_check_id, drill_parameter_effect, import_undone_at
@@ -3129,7 +3155,7 @@ async function recomputeCandidatePreviewOnce(teamId, candidateId, { userId, expe
     )).rows[0];
     if (!row) throw refusal(404, "notFound", "Not found.");
     if (staffAccess) {
-      await lockCheckLinkWriter(client, teamId, userId, staffAccess, "import.check");
+      await confirmStaffWriter.takeTeam();
       if (throttled) throw refusal(409, "try_again", "The review was updated a moment ago; try again in a few seconds.");
     }
     if (row.status === "imported") throw refusal(409, row.import_undone_at ? "import_undone" : "already_imported", row.import_undone_at
@@ -3149,8 +3175,12 @@ async function recomputeCandidatePreviewOnce(teamId, candidateId, { userId, expe
       throw refusal(409, "snapshot_expired_check_again", "The GPEXE data of this candidate has expired; press \"Check now\" again.");
     }
 
-    if (!staffAccess) await lockTeamForImport(client, teamId);
-    await lockApprovalTeam(client, teamId, expectedClubId);
+    if (!staffAccess) {
+      await lockTeamForImport(client, teamId);
+      await lockApprovalTeam(client, teamId, expectedClubId);
+    } else if (expectedClubId !== undefined && expectedClubId !== staffAccess.clubId) {
+      throw refusal(404, "notFound", "Not found.");
+    }
     const lastCheck = (await client.query(
       `select source_path, source_binding_id from training_load.gpexe_import_checks where id = $1 and owner_team_id = $2`,
       [row.last_seen_check_id, teamId],
@@ -3198,6 +3228,7 @@ async function recomputeCandidatePreviewOnce(teamId, candidateId, { userId, expe
     await client.query("release savepoint j20_recompute_preview");
     if (recomputeObserver) await recomputeObserver({ client, candidateId });
 
+    if (confirmStaffWriter) await confirmStaffWriter.requireCurrentSession();
     const stored = await storeRefreshedPreviewOn(client, candidateId, {
       expectedPreviewHash: row.preview_hash, preview: fresh.preview, previewHash: fresh.previewHash,
     });
@@ -3205,6 +3236,7 @@ async function recomputeCandidatePreviewOnce(teamId, candidateId, { userId, expe
     if (staffAccess) await recordImportCheckLinkUse(client);
 
     await client.query("set constraints all immediate");
+    if (confirmStaffWriter) await confirmStaffWriter.requireCurrentSession();
     commitSent = true;
     const committing = Promise.resolve().then(() => (recomputeCommit ? recomputeCommit(client) : client.query("commit")));
     committing.catch(() => {});

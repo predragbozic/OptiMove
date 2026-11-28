@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
+import { readFile } from "node:fs/promises";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { previousDashboardServer } from "./support/dashboard-pages-old-server.mjs";
 import { fixtures, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
@@ -47,7 +48,6 @@ test("only freshly authorized Imports Check and Link fixture writes may effect a
     const status = checkId => f.one("select status,error_code from training_load.gpexe_import_checks where id=$1", [checkId]);
 
     server = await startServer(lab.url);
-    const { lockTeamForImport } = await import("../src/gpexeImportWriter.js");
     const { CHECK_STALE_AFTER_MINUTES } = await import("../src/gpexeImportService.js");
     const [coachCookie, outsiderCookie] = await Promise.all([coach, outsider].map(server.cookieFor));
     const ctx = { userId: coach, token: coachCookie.slice("optimove_session=".length), clubId: club, teamId: team, scopeType: "team", scopeId: team };
@@ -91,13 +91,13 @@ test("only freshly authorized Imports Check and Link fixture writes may effect a
       assert.deepEqual(await status(staleId), { status: "running", error_code: null });
     });
 
-    await t.test("a revoke while waiting at the actual team advisory prevents stale-check cleanup", async () => {
+    await t.test("the native role revoker wins before the team lock and prevents stale-check cleanup", async () => {
       const holder = await server.pool.connect();
       let pending;
       try {
         await holder.query("begin");
         const { rows: [{ pid }] } = await holder.query("select pg_backend_pid() as pid");
-        await lockTeamForImport(holder, team);
+        await holder.query("update public.user_team_roles set is_active=false where user_id=$1 and team_id=$2", [coach, team]);
         pending = write("import.check", cleanup);
         const deadline = Date.now() + 2_200;
         let waiting = false;
@@ -108,7 +108,11 @@ test("only freshly authorized Imports Check and Link fixture writes may effect a
           if (!waiting) await delay(20);
         }
         assert.equal(waiting, true);
-        await holder.query("update public.user_team_roles set is_active=false where user_id=$1 and team_id=$2", [coach, team]);
+        const { acquired } = (await holder.query(
+          "select pg_try_advisory_xact_lock(hashtextextended('gpexe-import-team:' || $1::text,21)) as acquired",
+          [team],
+        )).rows[0];
+        assert.equal(acquired, true, "the waiting writer has not taken the team lock before actor scope");
         await holder.query("commit");
         assert.deepEqual(await pending, { status: "missing" });
       } finally {
@@ -284,8 +288,43 @@ $checker$;
         assert.equal(providerCalls, 0);
         await client.query("update training_load.source_provider_attempts set state='not_sent', settled_at=now(), counted=false where id=$1", [lease.id]);
         assert.deepEqual(await checkFence(team), { fenced: false });
+        const expiryCookie = await server.cookieFor(coach);
+        const expiryToken = expiryCookie.slice("optimove_session=".length);
+        const { createHash } = await import("node:crypto");
+        const tokenHash = createHash("sha256").update(expiryToken).digest("base64url");
+        const blocker = await server.pool.connect();
+        let pending;
+        try {
+          await blocker.query("begin");
+          await blocker.query("lock table training_load.gpexe_team_settings in access exclusive mode");
+          const { rows: [{ pid }] } = await blocker.query("select pg_backend_pid() as pid");
+          await client.query(`
+            update public.auth_sessions set expires_at=clock_timestamp()+interval '1.3 seconds'
+            where token_hash=$1
+          `, [tokenHash]);
+          pending = assert.rejects(run({ ...ctx, token: expiryToken }), { status: 404, code: "notFound" });
+          const deadline = performance.now() + 700;
+          let blockedBySettings = false;
+          while (!blockedBySettings && performance.now() < deadline) {
+            ({ waiting: blockedBySettings } = await f.one(`
+              select exists(select from pg_stat_activity a where a.datname=current_database()
+                and $1=any(pg_blocking_pids(a.pid))) as waiting
+            `, [pid]));
+            if (!blockedBySettings) await delay(10);
+          }
+          assert.equal(blockedBySettings, true, "Check passed admission and reached the held source relation");
+          while (!(await f.one("select expires_at <= clock_timestamp() as expired from public.auth_sessions where token_hash=$1", [tokenHash])).expired) {
+            await delay(10);
+          }
+          await blocker.query("commit");
+          await pending;
+        } finally {
+          await blocker.query("rollback");
+          blocker.release();
+          await pending?.catch(() => {});
+        }
         assert.deepEqual(await status(previous), { status: "running", error_code: null });
-        assert.equal(factoryCalls, 0);
+        assert.deepEqual(await f.one("select count(*)::int as count from training_load.gpexe_import_checks where owner_team_id=$1", [team]), before);
         assert.equal(providerCalls, 0);
 
         service.setCheckStartCommitFaultForTests(async () => { throw new Error("Disposable pre-commit failure"); });
@@ -323,4 +362,14 @@ $checker$;
     try { await server?.stop(); }
     finally { await lab.drop(); process.env.DATABASE_URL = originalUrl; }
   }
+});
+
+test("checked Recompute acquires actor scope before candidate and only then the team advisory", async () => {
+  const source = await readFile(new URL("../src/gpexeImportService.js", import.meta.url), "utf8");
+  const start = source.indexOf("async function recomputeCandidatePreviewOnce");
+  const body = source.slice(start);
+  const prepare = body.indexOf("await prepareCheckLinkWriter(client, teamId, userId, staffAccess");
+  const candidate = body.indexOf("where id = $1 and owner_team_id = $2 for update");
+  const team = body.indexOf("await confirmStaffWriter.takeTeam()");
+  assert.ok(start >= 0 && prepare >= 0 && prepare < candidate && candidate < team);
 });
