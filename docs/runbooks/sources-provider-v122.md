@@ -1,7 +1,7 @@
 # Closed Sources actor basis v122
 
 The exact previous deployed server is
-1562082682ed2c46d3b150789a3082dcbd0b6a47. Its latest database migration is v121.
+93e0c1bf2488a578a3e444cb8318f6e143ce5b43. Its latest database migration is v121.
 The Dashboard v120 slot stays reserved. This packet does not depend on it and
 refuses an unpinned v120 or any other later migration row.
 

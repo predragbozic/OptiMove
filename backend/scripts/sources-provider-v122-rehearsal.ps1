@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $originalUrl = $env:DATABASE_URL
 $secret = [IntPtr]::Zero
 try {
-    if (-not $env:OPTIMOVE_SOURCES_PLATFORM_PREVIOUS_SERVER) { throw 'Set OPTIMOVE_SOURCES_PLATFORM_PREVIOUS_SERVER to the exact #831 checkout.' }
+    if (-not $env:OPTIMOVE_SOURCES_PLATFORM_PREVIOUS_SERVER) { throw 'Set OPTIMOVE_SOURCES_PLATFORM_PREVIOUS_SERVER to the exact #832 checkout.' }
     & node -e 'if (+process.versions.node.split(".")[0] < 20) process.exit(1)'
     if ($LASTEXITCODE -ne 0) { throw 'Node 20 or newer is required.' }
     if (-not $env:DATABASE_URL) {

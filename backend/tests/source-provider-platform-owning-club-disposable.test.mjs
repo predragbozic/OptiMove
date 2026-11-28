@@ -13,7 +13,7 @@ import { fixtures } from "./support/permission-roles-world.mjs";
 import { openClaimStoreFixture } from "./support/source-provider-v121-lab-admission.mjs";
 import { readBasisRunbook } from "./support/source-provider-platform-owning-club-fixture.mjs";
 
-const previousBuild = "1562082682ed2c46d3b150789a3082dcbd0b6a47";
+const previousBuild = "93e0c1bf2488a578a3e444cb8318f6e143ce5b43";
 const attempts = "training_load.source_provider_attempts";
 
 test("a platform grant in the owning club stays distinct from native Sources authority",async t => {
@@ -70,7 +70,7 @@ test("a platform grant in the owning club stays distinct from native Sources aut
 
     const priorPath = process.env.OPTIMOVE_SOURCES_PLATFORM_PREVIOUS_SERVER;
     await t.test("the exact mounted legacy Test reaches its normal no-credential response only in the owning club",{
-      skip:!priorPath && "Set OPTIMOVE_SOURCES_PLATFORM_PREVIOUS_SERVER to exact #831",
+      skip:!priorPath && "Set OPTIMOVE_SOURCES_PLATFORM_PREVIOUS_SERVER to exact #832",
     },async () => {
       const location = path.resolve(priorPath);
       const previousGit = (...args) => execFileSync("git",["-C",location,...args],{encoding:"utf8"}).trim();
