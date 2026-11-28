@@ -99,6 +99,8 @@ function variablesBodyHtml(gx, variables, busy) {
 
 // A step's one action. "settings" only navigates (Settings > Source connections); it sends nothing.
 function actionHtml(action, gx) {
+  if ((action?.kind === "check" && gx.status?.viewer?.canCheck === false)
+    || (action?.kind === "link" && gx.status?.viewer?.canLink === false)) return "";
   if (action.kind === "settings") return `<button type="button" class="primary-button gpexe-button" data-tab="organization" data-settings-section="sourceConnections">${escapeHtml(action.label)}</button>`;
   const disabled = gx.checkStarting || (action.kind === "retry" && gx.guide.conn.status === "loading");
   // The search is the state bar's main action (one main action per screen, U6a-1): here it is a plain button.

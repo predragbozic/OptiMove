@@ -44,7 +44,7 @@ export function renderTimezoneFixHtml(gx, day) {
     return `
       <div class="gpexe-tz" role="status">
         <p>${lead}</p>
-        ${searchButtonHtml(day)}
+        ${gx.status?.viewer?.canCheck === false ? `<p class="muted">Ask your club administrator to find new sessions.</p>` : searchButtonHtml(day)}
         <button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-tz-change">Change the time zone</button>
       </div>`;
   }

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { previousDashboardServer } from "./support/dashboard-pages-old-server.mjs";
 import { applyCheckLinkOperator, PREVIOUS_CHECK_LINK_BUILD, readCheckLinkOperator } from "./support/import-check-link-v122-operator-fixture.mjs";
+import { enableTeamImportSwitch } from "./support/team-import-switch.mjs";
 import { fixtures, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
 import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
 
@@ -42,9 +43,22 @@ test("exact v122 and checked Imports overlap on the real staged Check and Link o
     assert.equal((await now("/athlete-links")).status, 200);
     const packet = await readCheckLinkOperator(client);
     await applyCheckLinkOperator(client, packet);
+    const status = async () => (await now("/status")).body.viewer;
+    assert.deepEqual([(await status()).canCheck, (await status()).canLink], [true, true]);
+    await editVariablesManageTestRole(client, "import.link", false, ROLE_IDS.team_coach);
+    assert.deepEqual([(await status()).canCheck, (await status()).canLink], [true, false]);
+    await editVariablesManageTestRole(client, "import.link", true, ROLE_IDS.team_coach);
+    await editVariablesManageTestRole(client, "import.check", false, ROLE_IDS.team_coach);
+    assert.deepEqual([(await status()).canCheck, (await status()).canLink], [false, true]);
 
     await editVariablesManageTestRole(client, "import.check", false, ROLE_IDS.team_coach);
     await editVariablesManageTestRole(client, "import.link", false, ROLE_IDS.team_coach);
+    await enableTeamImportSwitch(client, team, coach, { mode: "team" });
+    const approvalOnly = await status();
+    assert.deepEqual({
+      canCheck: approvalOnly.canCheck, canLink: approvalOnly.canLink,
+      canApprove: approvalOnly.canApprove, undoImport: approvalOnly.undoImport,
+    }, { canCheck: false, canLink: false, canApprove: true, undoImport: true });
     const missing = await current.api(cookie, teams + randomUUID() + "/status");
     const invalidWindow = { from: "yesterday", to: "today" };
     const blockedCheck = await now("/checks", invalidWindow);

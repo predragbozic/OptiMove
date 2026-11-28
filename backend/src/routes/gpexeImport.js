@@ -164,16 +164,17 @@ async function checkLinkAccessForTeam(req, res, access, words, { shared = false 
   if (!staged) return access;
   const { type, scopeId } = access.workspace;
   const { rows: [gate] } = await query(`
-    select exists(select from unnest($1::text[]) as x(word)
+    select array(select word from unnest($1::text[]) as x(word)
         where public.permission_word_honoured(word) and public.user_has_permission($2,word,$3,$4)) as allowed`,
     [words, req.user.id, type, scopeId],
   );
-  if (gate.allowed) {
-    return { ...access, staffAccess: {
+  const checkLink = { canCheck: gate.allowed.includes("import.check"), canLink: gate.allowed.includes("import.link") };
+  if (gate.allowed.length) {
+    return { ...access, checkLink, staffAccess: {
       userId: req.user.id, token: req.sessionToken, clubId: access.clubId, teamId: access.teamId, scopeType: type, scopeId,
     } };
   }
-  if (shared && (await canApproveGpexeImport({ query }, req.user.id, access.teamId)).basis) return access;
+  if (shared && (await canApproveGpexeImport({ query }, req.user.id, access.teamId)).basis) return { ...access, checkLink };
   notFound(res);
   return null;
 }
@@ -199,6 +200,7 @@ router.get("/teams/:teamId/status", handle(async (req, res) => {
     // U2 (v56): the team's own switch, shown to everyone who sees the team (no condition detail here).
     teamImportSwitch: { enabled: approval.switchOn, mode: approval.switchMode ?? "pilot" },
     viewer: {
+      ...access.checkLink,
       canApprove: approval.canApprove, hasApprovalRight: approval.hasRight, approvalBasis: approval.basis, isPlatformAdmin: access.platformAdmin,
       ...(identity.identityAdminBasis(req, access) ? { identityAdmin: true } : {}),
       // v76: whether this viewer may delete (undo) an imported session of the team - the approval right's basis, whatever

@@ -199,13 +199,13 @@ export function renderPeriodHtml(gx, status, { nameOf, timeOf, running = false, 
   // a group's own step leads the screen (`quiet`, code review: one main action per screen).
   const lead = range || quiet ? "plain-button" : "primary-button";
   const days = missing ? `data-from="${escapeAttr(missing.from)}" data-to="${escapeAttr(missing.to)}"` : "";
-  const first = `<button type="button" class="${lead} gpexe-button period-missing" data-action="training-load-gpexe-check" ${days} aria-describedby="period-missing-days" ${off}>Find new sessions</button>`
+  const first = status?.viewer?.canCheck === false ? "" : `<button type="button" class="${lead} gpexe-button period-missing" data-action="training-load-gpexe-check" ${days} aria-describedby="period-missing-days" ${off}>Find new sessions</button>`
     + `<p class="muted period-days" id="period-missing-days">${escapeHtml(missingText(missing, now))}</p>`
 ;
   const why = suggestedRange
     ? (suggested.clipped ? "The latest 31 days of the sessions that need finding again; search the earlier ones afterwards." : "These days hold the sessions that need finding again.")
     : "";
-  const search = range ? `<button type="button" class="${quiet ? "plain-button" : "primary-button"} gpexe-button" data-action="training-load-gpexe-check" data-from="${escapeAttr(range.from)}" data-to="${escapeAttr(range.to)}" ${off}>${escapeHtml(`Find new sessions for ${periodText(range.from, range.to, now)}`)}</button>` : "";
+  const search = range && status?.viewer?.canCheck !== false ? `<button type="button" class="${quiet ? "plain-button" : "primary-button"} gpexe-button" data-action="training-load-gpexe-check" data-from="${escapeAttr(range.from)}" data-to="${escapeAttr(range.to)}" ${off}>${escapeHtml(`Find new sessions for ${periodText(range.from, range.to, now)}`)}</button>` : "";
   return `
     <section class="gpexe-panel imports-period${s.open ? " is-open" : ""}" id="imports-period" ${s.open ? 'role="dialog" aria-modal="true" aria-labelledby="imports-period-title"' : 'aria-label="Find new sessions"'}>
       <div class="period-head">

@@ -530,7 +530,7 @@ export function renderGpexeImportsHtml() {
       ${status ? renderImportsTabsHtml(gx, status) : ""}
       ${status ? renderSourcePeriodHtml(gx, status) : ""}
       ${gx.detail ? (gx.detail.fix ? renderFixHtml(gx, status) : renderCandidateDetailHtml(gx, status)) : ""}
-      ${!gx.detail && gx.mapping?.open ? renderTeamMappingHtml(gx, teams) : ""}
+      ${!gx.detail && gx.mapping?.open && gx.status?.viewer?.canLink !== false ? renderTeamMappingHtml(gx, teams) : ""}
       ${!gx.detail && !gx.mapping?.open ? renderBatchOverlayHtml(gx) : ""}
     </div>
   `;
@@ -611,7 +611,7 @@ function renderSourceCardHtml(source, gx, status) {
       <div class="imports-statusbar" role="group" aria-label="Import state">
         ${connected
           ? `<p class="imports-facts imports-lastsearch">${escapeHtml(bannerText(gx, check))}</p>
-             <div class="imports-actions"><button type="button" class="${groupLeads(gx, status) ? "plain-button" : "primary-button"} gpexe-button imports-find-phone" data-action="training-load-gpexe-period-toggle" aria-expanded="${open ? "true" : "false"}" aria-controls="imports-period" ${canFind ? "" : "disabled"}>${running ? "Finding..." : "Find new sessions"}</button></div>`
+             ${status.viewer?.canCheck === false ? `<p class="muted">Ask your club administrator to find new sessions.</p>` : `<div class="imports-actions"><button type="button" class="${groupLeads(gx, status) ? "plain-button" : "primary-button"} gpexe-button imports-find-phone" data-action="training-load-gpexe-period-toggle" aria-expanded="${open ? "true" : "false"}" aria-controls="imports-period" ${canFind ? "" : "disabled"}>${running ? "Finding..." : "Find new sessions"}</button></div>`}`
           : `<p class="gpexe-warning">This team is not connected to a data source yet. A platform admin connects it in Settings &gt; Data sources.</p>`}
       </div>
       ${gx.checkError ? `<div class="gpexe-error" role="alert"><p>${escapeHtml(checkErrorText(gx.checkError))}</p>${errorTech(gx.checkError)}</div>` : ""}
@@ -724,7 +724,7 @@ const IMPORT_TABS = ["attention", "ready", "imported", "out", "athletes", "searc
 
 export function importsTab(gx, status = gx.status) {
   const tabs = listsAllStates(status) ? IMPORT_TABS : IMPORT_TABS.filter((t) => t !== "imported" && t !== "out");
-  if (tabs.includes(gx.tab)) return gx.tab;
+  if (tabs.includes(gx.tab) && !(gx.tab === "athletes" && status?.viewer?.canLink === false)) return gx.tab;
   const needs = (gx.candidates || []).some((c) => inboxBucket(c, gx) === "attention");
   const tab = needs ? "attention" : "ready";
   // Fixed at the first paint that has sessions: an empty list (before the first search) decides nothing yet.
@@ -743,7 +743,7 @@ function renderImportsTabsHtml(gx, status) {
     ["ready", `Ready (${readyNow(all, gx).length})`],
     all3 ? ["imported", `Imported (${count("imported")})`] : null,
     all3 ? ["out", `Stays out (${count("out")})`] : null,
-    ["athletes", unlinked ? `Athletes (${unlinked} not linked)` : "Athletes"],
+    status.viewer?.canLink === false ? null : ["athletes", unlinked ? `Athletes (${unlinked} not linked)` : "Athletes"],
     ["search", renderTeamSwitchPanelHtml(gx) ? "Search & settings" : "Search"],
   ].filter(Boolean);
   return `
@@ -1039,7 +1039,7 @@ function renderAttentionGroupHtml(grp, gx, status, rows, lead = false) {
     const dated = datesNeededFor(gx.candidates || [], gx);
     const range = dated ? (dated.from === dated.to ? formatDate(dated.from) : `${formatDate(dated.from)} - ${formatDate(dated.to)}`) : "";
     const running = searchRunning(gx, status);
-    button = `<button type="button" class="${cls} gpexe-button" data-action="training-load-gpexe-check"${dated ? ` data-from="${escapeAttr(dated.from)}" data-to="${escapeAttr(dated.to)}"` : ""} ${status.settings && !running ? "" : "disabled"}>${escapeHtml(range ? `Find new sessions for ${range}` : "Find new sessions")}</button>`;
+    button = status.viewer?.canCheck === false ? "" : `<button type="button" class="${cls} gpexe-button" data-action="training-load-gpexe-check"${dated ? ` data-from="${escapeAttr(dated.from)}" data-to="${escapeAttr(dated.to)}"` : ""} ${status.settings && !running ? "" : "disabled"}>${escapeHtml(range ? `Find new sessions for ${range}` : "Find new sessions")}</button>`;
   } else {
     // Fix flow (slice 1): the coach and the club admin fix the group one problem at a time; the platform admin keeps the
     // full review and gets "Fix" beside it.
@@ -1535,6 +1535,7 @@ function retryButtonHtml(gx) {
 // screen, the one fact that needs a word, and the failure of the athletes read (with its retry) or of a link change. While Link athletes
 // is off (the athletes read failed or has not arrived), the links are listed here with Unlink, as before U6a: a wrong link can always go.
 function renderLinksHtml(gx) {
+  if (gx.status?.viewer?.canLink === false) return "";
   const links = gx.links || [];
   const usable = Boolean(gx.sourceAthletes && !gx.sourceAthletesError);
   const unlinked = (gx.sourceAthletes || []).filter((a) => a.status === "unlinked").length;
@@ -2420,6 +2421,7 @@ function sharedNameNote(choices) {
 }
 
 function renderLinkHtml(a, c, unlinkedChoices, { compact = false, fix = false } = {}) {
+  if (state.trainingLoad.gpexe.status?.viewer?.canLink === false) return `<p class="muted">Ask your club administrator to link this athlete.</p>`;
   const gx = state.trainingLoad.gpexe;
   const id = a.gpexeAthleteId;
   const pending = gx.linkConfirm && gx.linkConfirm.gpexeAthleteId === id ? gx.linkConfirm : null;
@@ -2860,7 +2862,7 @@ function renderReviewTableHtml(preview, c, detail = state.trainingLoad.gpexe.det
   const needLink = counts.not_linked;
   const chips = REVIEW_CHIPS.filter(([k]) => k === "all" || counts[k] > 0).map(([k, label]) => `<button type="button" class="gpexe-chip${filter === k ? " is-active" : ""}" data-action="training-load-gpexe-review-filter" data-filter="${k}" aria-pressed="${filter === k}">${escapeHtml(label)} <span class="gpexe-chip-count">${counts[k]}</span></button>`).join("");
   const updating = detail?.updating ? `<p class="muted" role="status">Updating the review...</p>` : "";
-  const updateError = detail?.updateError ? `
+  const updateError = detail?.updateError && gx.status?.viewer?.canCheck !== false ? `
       <div class="gpexe-warning" role="alert"><p>${escapeHtml(detail.updateError.status === 429 || detail.updateError.code === "try_again" ? "The review could not be updated right now. Try again in a moment." : "The link was made, but the review could not be updated.")}</p>
         <button type="button" class="primary-button gpexe-button" data-action="training-load-gpexe-review-update" ${detail.updating ? "disabled" : ""}>Update the review</button></div>` : "";
   return `
@@ -3079,6 +3081,8 @@ function renderSubsetApproveHtml(c, detail, leave, importN, changes, replace = [
       ` : ""}
         ${ready
     ? `<button type="button" class="primary-button gpexe-button" data-action="training-load-gpexe-approve" ${detail.approving || after <= 0 ? "disabled" : ""}>${detail.approving ? "Importing..." : `Import ${plural(after, "athlete", "athletes")}`}</button>`
+    : failed && STALE_SET_CODES.has(sub.error?.code) && state.trainingLoad.gpexe.status?.viewer?.canCheck === false
+      ? `<p class="muted">Ask your club administrator to update the review.</p>`
     : failed && STALE_SET_CODES.has(sub.error?.code)
       ? `<button type="button" class="primary-button gpexe-button" data-action="training-load-gpexe-review-update" ${detail.updating ? "disabled" : ""}>${detail.updating ? "Updating..." : "Update the review"}</button>`
       : `<button type="button" class="primary-button gpexe-button" data-action="training-load-gpexe-subset-review" ${loading || after <= 0 ? "disabled" : ""}>${loading ? "Checking..." : failed ? "Try again" : leave.length ? "Review without them" : "Review your choice"}</button>`}
