@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { previousDashboardServer } from "./support/dashboard-pages-old-server.mjs";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
@@ -13,6 +15,7 @@ test("armed Test mount keeps the first epoch legacy and never falls back after c
     "SOURCE_CREDENTIAL_ACTIVE_KEY_VERSION","DATABASE_URL"].map(key => [key, process.env[key]]));
   const keyEntry = generateKeyEntry(1);
   let server;
+  let unarmed;
   let setFetch;
   let allowLegacy;
   let legacy;
@@ -82,11 +85,22 @@ test("armed Test mount keeps the first epoch legacy and never falls back after c
     assert.equal(closed.status,409,closed.text);
     assert.equal(closed.body.error,"try_again");
     assert.equal(requests,2,"a Test after emergency close did not use legacy transport");
+
+    const currentBuild = execFileSync("git", ["rev-parse", "HEAD"], { cwd: new URL("../../", import.meta.url), encoding: "utf8" }).trim();
+    unarmed = await previousDashboardServer(lab.url, { OPTIMOVE_SOURCES_TEST_ROUTE: "false" }, currentBuild);
+    const response = await fetch(unarmed.baseUrl + "/api/training-load/sources/gpexe/connections/" + id + "/test", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).error, "try_again");
     assert.deepEqual(await count(),{count:1});
   } finally {
     allowLegacy?.();
     await legacy?.catch(()=>{});
     setFetch?.(null);
+    await unarmed?.stop();
     await server?.stop();
     for(const [key,value] of Object.entries(originals)) {
       if(value===undefined) delete process.env[key];
