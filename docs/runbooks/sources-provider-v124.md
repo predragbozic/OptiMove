@@ -32,7 +32,8 @@ and explicitly handle sanctioned restricted DB roles before changing closure.
    The registry must contain exact v122 and v123, no later migration and no
    existing v124. Every column must be true. Rerun just before release.
 2. Rehearse on private loopback PostgreSQL 17. Supply the exact prior build
-   checkout through OPTIMOVE_SOURCES_PARTICIPANTS_PREVIOUS_SERVER, with its
+   checkout b8d845bf6cf10ff67e156a46513f9cb8d0ea7739 through
+   OPTIMOVE_SOURCES_PARTICIPANTS_PREVIOUS_SERVER, with its
    backend dependencies installed. Bash and PowerShell wrappers accept Node
    20 or newer. The PowerShell wrapper uses PGPASSWORD if set, or asks in the
    terminal if DATABASE_URL was omitted. Both print RESULT: PASS.

@@ -1473,9 +1473,7 @@ test("20. a typed value outside its variable version's limits is refused with va
   }
 });
 
-test("Sources draft: running Check refuses a reserve and Undo waits, removes once, and replays under a later fence; opted-in Check and Approve honor the same team fences", {
-  skip: !sourceFenceDraft,
-}, async (t) => {
+if (sourceFenceDraft) test("Sources draft: running Check refuses a reserve and Undo waits, removes once, and replays under a later fence; opted-in Check and Approve honor the same team fences", async (t) => {
   const team = await setupTeam();
   const imported = await importSession(team, bundleOf({ sessionId: 9777, ids: [101, 102] }));
   const runbook = (direction) => fs.readFileSync(new URL(
@@ -1502,7 +1500,7 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
     const { pathToFileURL } = await import("node:url");
     const path = await import("node:path");
     const readGit = (...args) => execFileSync("git", ["-C", priorPath, ...args], { encoding: "utf8" }).trim();
-    const priorSha = "813d8ef1e6c498876a891887d2b756b9b001d5ca";
+    const priorSha = "b8d845bf6cf10ff67e156a46513f9cb8d0ea7739";
     assert.equal(readGit("rev-parse", "HEAD"), priorSha);
     assert.equal(readGit("status", "--porcelain", "--untracked-files=no"), "");
     const previousImport = (file) => import(pathToFileURL(path.resolve(priorPath, file)).href);
