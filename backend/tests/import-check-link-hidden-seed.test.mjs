@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { asActor, fixtures, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
@@ -168,6 +168,60 @@ test("hidden Check and Link seed preserves native scope, rollback and existing S
       assert.equal(kept.status, 200, kept.text);
       assert.deepEqual((await f.one(`select array_agg(permission_word order by permission_word) items
         from public.permission_role_items where role_id=$1 and permission_word=any($2::text[])`, [roleId, words])).items, words);
+    });
+
+    await t.test("the unnumbered operator draft applies, rolls back exactly, reapplies and refuses after evidence", async () => {
+      const read = name => readFile(new URL("../../docs/runbooks/import-check-link-bridge-draft/" + name + ".sql", import.meta.url), "utf8");
+      const [preflight, apply, postcheck, rollback] = await Promise.all(["preflight", "apply", "postcheck", "rollback"].map(read));
+      const operator = await createPagesDatabase({ through: "202612211000", label: "imports_operator_draft" });
+      const { client } = operator;
+      const f = fixtures(client);
+      try {
+        const prior = await f.one("select migration_name,checksum from public.schema_migrations order by migration_name desc limit 1");
+        const evaluator = await f.one("select prosrc, pg_get_functiondef(oid) ddl from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)')");
+        const staged = evaluator.ddl.replace("'sources.connect'", "'sources.connect', 'import.check', 'import.link'");
+        assert.notEqual(staged, evaluator.ddl, "the disposable predecessor carries Sources Connect");
+        const md5 = text => createHash("md5").update(text).digest("hex");
+        const guardBody = apply.split("$import_check_link_use_guard$")[1];
+        const draftName = "migrations_v2/209912310000_import_check_link_disposable.sql";
+        const tokens = {
+          MIGRATION_NAME: draftName, PREVIOUS_MIGRATION_NAME: prior.migration_name, PREVIOUS_MIGRATION_SHA256: prior.checksum,
+          PREVIOUS_EVALUATOR_MD5: md5(evaluator.prosrc),
+          STAGED_EVALUATOR_MD5: md5(evaluator.prosrc.replace("'sources.connect'", "'sources.connect', 'import.check', 'import.link'")),
+          FIRST_USE_GUARD_MD5: md5(guardBody), STAGED_EVALUATOR_DDL: staged + ";", PREVIOUS_EVALUATOR_DDL: evaluator.ddl + ";",
+        };
+        const fill = sql => sql.replace(/@@([A-Z0-9_]+)@@/g, (_, key) => {
+          assert.ok(tokens[key], key);
+          return tokens[key];
+        });
+        tokens.MIGRATION_SHA256 = createHash("sha256").update(fill(apply)).digest("hex");
+        const before = await roleSnapshot(f);
+        const assertChecks = async sql => {
+          const answer = [].concat(await client.query(fill(sql)))[0].rows[0];
+          assert.ok(Object.values(answer).every(value => value === true), JSON.stringify(answer));
+        };
+        await assertChecks(preflight);
+        const run = async () => {
+          await client.query("begin");
+          await client.query(fill(apply));
+          await client.query("insert into public.schema_migrations(migration_name,checksum,runner_version) values ($1,$2,'fixture')", [draftName, tokens.MIGRATION_SHA256]);
+          await client.query("commit");
+          await assertChecks(postcheck);
+        };
+        const down = () => client.query(fill(rollback));
+        await run();
+        await down();
+        assert.deepEqual(await roleSnapshot(f), before);
+        await assertChecks(preflight);
+        await run();
+        await client.query("update training_load.import_check_link_bridge_use set first_checked_write_at=clock_timestamp()");
+        for (const alteration of ["update training_load.import_check_link_bridge_use set first_checked_write_at=null",
+          "delete from training_load.import_check_link_bridge_use", "truncate training_load.import_check_link_bridge_use"]) {
+          await assert.rejects(client.query(alteration), /immutable/);
+        }
+        await assert.rejects(down(), /refuses checked/);
+        await client.query("rollback");
+      } finally { await operator.drop(); }
     });
   } finally {
     try { await server?.stop(); }

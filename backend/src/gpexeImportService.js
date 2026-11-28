@@ -946,6 +946,18 @@ async function lockCheckLinkWriter(client, teamId, userId, staffAccess, word) {
   }
 }
 
+async function recordImportCheckLinkUse(client) {
+  const { rows: [row] } = await client.query(`
+    with first_use as (
+      update training_load.import_check_link_bridge_use
+         set first_checked_write_at = clock_timestamp()
+       where singleton and first_checked_write_at is null
+    )
+    select exists(select from training_load.import_check_link_bridge_use where singleton) as available
+  `);
+  if (!row.available) throw new Error("Imports Check and Link bridge evidence is missing");
+}
+
 export async function startCheck(teamId, { userId, window, wait = false, adminViewer = false, staffAccess = null }) {
   // The check's timing (P0): in memory, one closed-grammar line when the check
   // ends; a start refused before the check row exists writes no line.
@@ -1018,6 +1030,7 @@ export async function startCheck(teamId, { userId, window, wait = false, adminVi
       [teamId, userId, window.from, window.to, gpexeTeamId, onConnection ? PATH_SOURCE_CONNECTION : PATH_LEGACY_ENV,
         onConnection ? facts.connectionId : null, onConnection ? facts.bindingId : null, onConnection ? facts.sourceTeamId : null, onConnection ? facts.hostKey : null],
     )).rows[0];
+    if (staffAccess) await recordImportCheckLinkUse(lockClient);
     // The COMMIT is awaited under a bound (the F2 discipline): once it was
     // sent, the answer never says "nothing was written" — the row is looked
     // for on a fresh connection below.
@@ -1948,6 +1961,7 @@ async function writeUnderTeamLock(teamId, { userId, staffAccess }, write) {
     await client.query(`set local lock_timeout = '${SETTINGS_LOCK_TIMEOUT_MS}ms'`);
     await lockCheckLinkWriter(client, teamId, userId, staffAccess, "import.link");
     const result = await write(client);
+    if (staffAccess && result) await recordImportCheckLinkUse(client);
     await client.query("commit");
     return result;
   } catch (error) {
@@ -3170,6 +3184,7 @@ async function recomputeCandidatePreviewOnce(teamId, candidateId, { userId, expe
       expectedPreviewHash: row.preview_hash, preview: fresh.preview, previewHash: fresh.previewHash,
     });
     if (stored !== 1) throw previewChanged(teamId, candidateId, "The review changed while it was updated; read it again.");
+    if (staffAccess) await recordImportCheckLinkUse(client);
 
     await client.query("set constraints all immediate");
     commitSent = true;

@@ -143,8 +143,9 @@ test("only freshly authorized Imports Check and Link fixture writes may effect a
 
 
     await t.test("staged mounted routes keep the independent Check and Link read/write boundaries", async () => {
-      await client.query("create table training_load.import_check_link_bridge_use (singleton boolean primary key check (singleton))");
-      await client.query("insert into training_load.import_check_link_bridge_use values (true)");
+      await client.query("create table training_load.import_check_link_bridge_use (singleton boolean primary key check (singleton), first_checked_write_at timestamptz)");
+      await client.query("insert into training_load.import_check_link_bridge_use(singleton) values (true)");
+      const firstUse = async () => (await f.one("select first_checked_write_at from training_load.import_check_link_bridge_use")).first_checked_write_at;
       const base = "/api/training-load/gpexe/teams/" + team;
       const fetch = (tail, method = "GET", body) => server.api(coachCookie, base + tail, { method, body });
       const missing = await server.api(coachCookie, "/api/training-load/gpexe/teams/" + randomUUID() + "/status");
@@ -165,11 +166,16 @@ test("only freshly authorized Imports Check and Link fixture writes may effect a
       await sameMissing(fetch("/candidates/" + candidate + "/preview", "POST", {}));
       const subset = await fetch("/candidates/" + candidate + "/preview", "POST", { excludedAthleteIds: [] });
       assert.equal(subset.status, 400, subset.text);
+      await sameMissing(fetch("/athlete-links/" + randomUUID() + "/unlink", "POST", {}));
+      assert.equal(await firstUse(), null, "denied and no-op effects leave the marker unused");
       const mountedLink = await fetch("/athlete-links", "POST", { athleteId: athlete, gpexeAthleteId: "108" });
       assert.equal(mountedLink.status, 201, mountedLink.text);
+      const recordedAt = await firstUse();
+      assert.ok(recordedAt instanceof Date, "a real checked Link records first use");
       const mountedUnlink = await fetch("/athlete-links/" + mountedLink.body.link.id + "/unlink", "POST", {});
       assert.equal(mountedUnlink.status, 200, mountedUnlink.text);
       assert.deepEqual(mountedUnlink.body, { ok: true });
+      assert.deepEqual(await firstUse(), recordedAt, "later checked writes never replace first use");
 
       await put("import.link", false);
       for (const tail of shared) await sameMissing(fetch(tail));
