@@ -10,7 +10,7 @@ import { deliverNextScopedMessageNotification } from "../../backend/src/scopedMe
 import { buildDatabase, fixtures, ROLE_IDS } from "../../backend/tests/support/permission-roles-world.mjs";
 import { editVariablesManageTestRole } from "../../backend/tests/support/variables-manage-grants.mjs";
 
-const previousBuild = "20a76dc8dc3e9270144351f87e8e114ad9e0ee01";
+const previousBuild = "55760e899d31f2610403e10c7af5a75ae92ab460";
 const shipment = "/api/messages/scoped-send";
 const oldUrl = process.env.DATABASE_URL;
 const oldFlag = process.env.MESSAGES_SCOPED_SEND_ENABLED;
