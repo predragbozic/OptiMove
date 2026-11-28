@@ -19,7 +19,7 @@ begin
       ('migrations_v2/202612271000_messages_v125_closed_send.sql','a22ef283b943f39820beb8df43d512125c3723fc18fc25a26da4f8434c93c509')) )<>2
     or exists (select from public.schema_migrations where migration_name>'migrations_v2/202612271000_messages_v125_closed_send.sql'
       and migration_name not in ('migrations_v2/202612281000_training_load_v126_sources_closed_identity.sql','migrations_v2/202612291000_training_load_v127_sources_raw_team_participants.sql'))
-    or not exists (select from public.schema_migrations where migration_name='migrations_v2/202612291000_training_load_v127_sources_raw_team_participants.sql' and checksum='c0040f6761bb28ea86a8d19a818771001e7b63bb2d2393d201fefc5ed6ff3248')
+    or not exists (select from public.schema_migrations where migration_name='migrations_v2/202612291000_training_load_v127_sources_raw_team_participants.sql' and checksum='68c4e3df45fcef5a913431525491b0c34f31cb4a199448a547c3617ec5dd3367')
     or not exists (select from public.schema_migrations where migration_name='migrations_v2/202612281000_training_load_v126_sources_closed_identity.sql'
       and checksum='f9bc274cf20acf63d07cbf62963e967a9f145183d484a9704bf36cf95b3d8368')
     or (select md5(prosrc) from pg_proc where oid=to_regprocedure('training_load.source_provider_claim_command(text,uuid,bytea,uuid,uuid,uuid,uuid,text,text,text,uuid,text,integer,integer,text)'))
@@ -45,7 +45,8 @@ begin
   then raise exception 'Raw participants adoption requires the exact closed and unused Sources store'; end if;
 
   select pg_get_functiondef(oid),prosrc into strict definition,body from pg_proc
-    where oid=routine and proowner=current_user::regrole and not prosecdef;
+    where oid=routine and proowner=current_user::regrole and not prosecdef
+      and provolatile='v' and proconfig is null;
   if md5(body)<>checked_hash or cardinality(string_to_array(definition,checked))<>2
     or md5(replace(body,checked,original))<>original_hash then
     raise exception 'Raw participants restore refused: guard fingerprint changed';
@@ -55,7 +56,7 @@ begin
     raise exception 'Raw participants restore refused: v124 body mismatch';
   end if;
   delete from public.schema_migrations where migration_name='migrations_v2/202612291000_training_load_v127_sources_raw_team_participants.sql'
-    and checksum='c0040f6761bb28ea86a8d19a818771001e7b63bb2d2393d201fefc5ed6ff3248';
+    and checksum='68c4e3df45fcef5a913431525491b0c34f31cb4a199448a547c3617ec5dd3367';
   if not found then raise exception 'Raw participants restore refused: migration record missing'; end if;
 end
 $guard$;

@@ -43,7 +43,8 @@ begin
   then raise exception 'Raw participants adoption requires the exact closed and unused Sources store'; end if;
 
   select pg_get_functiondef(oid),prosrc into strict definition,body from pg_proc
-    where oid=routine and proowner=current_user::regrole and not prosecdef;
+    where oid=routine and proowner=current_user::regrole and not prosecdef
+      and provolatile='v' and proconfig is null;
   if md5(body)<>original_hash or cardinality(string_to_array(definition,original))<>2 then
     raise exception 'Raw participants adoption refused: v124 guard fingerprint changed';
   end if;

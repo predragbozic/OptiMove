@@ -18,7 +18,7 @@ registry, open store or durable attempt evidence.
 Run preflight and postcheck with every field true at its named phase.
 Provisional v127 uses migration file
 `202612291000_training_load_v127_sources_raw_team_participants.sql` with SHA-256
-`c0040f6761bb28ea86a8d19a818771001e7b63bb2d2393d201fefc5ed6ff3248`.
+`68c4e3df45fcef5a913431525491b0c34f31cb4a199448a547c3617ec5dd3367`.
 The postcheck and inverse verify that exact registry record. The migration
 runner owns the apply transaction. The inverse owns its own transaction. The archived #840 process exercises the
 old closed HTTP behavior on the staged v126 database. For release, repeat that

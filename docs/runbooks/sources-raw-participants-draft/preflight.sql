@@ -8,7 +8,8 @@ with command as (
   from pg_proc p where p.oid=to_regprocedure('training_load.source_provider_store_closed()')
 )
 select
-  (select md5(prosrc) from pg_proc where oid=to_regprocedure('training_load.hold_gpexe_team_lock(uuid,text)'))='fa686ac3a0f9771e0a53a435d1cc2d44' as team_guard_body,
+  (select md5(prosrc) || case when proowner=current_user::regrole and not prosecdef and provolatile='v' and proconfig is null then '' else ':metadata-changed' end
+    from pg_proc where oid=to_regprocedure('training_load.hold_gpexe_team_lock(uuid,text)'))='fa686ac3a0f9771e0a53a435d1cc2d44' as team_guard_body,
   (select count(*)=3 from public.schema_migrations where (migration_name,checksum) in (
     ('migrations_v2/202612261000_training_load_v124_sources_closed_participants.sql','661ed721a59c5257a3868939d8d33d48031d29ca11b09091ad1908f3e7421cdc'),
     ('migrations_v2/202612271000_messages_v125_closed_send.sql','a22ef283b943f39820beb8df43d512125c3723fc18fc25a26da4f8434c93c509'),
