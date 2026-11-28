@@ -1,0 +1,291 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import http from "node:http";
+import { test } from "node:test";
+import express from "express";
+import { applyMessagesV125, checkMessagesV125, messagesV125Previous } from "./support/messages-staff-v125-fixture.mjs";
+import pg from "pg";
+import { deliverNextScopedMessageNotification } from "../src/scopedMessageNotification.js";
+import { scopedMessageSendHandler } from "../src/scopedMessageSend.js";
+import { buildDatabase, fixtures, ROLE_IDS } from "./support/permission-roles-world.mjs";
+import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
+
+const route = "/api/messages/scoped-send";
+
+test("scoped Messages sends through real sessions only in the active native scope and keeps private reads", async () => {
+  const previousUrl = process.env.DATABASE_URL;
+  const db = await buildDatabase({ label: "messages_http", upTo: messagesV125Previous });
+  const k = new pg.Client({ connectionString: db.url });
+  let appPool;
+  let server;
+  try {
+    await k.connect();
+    const f = fixtures(k);
+    const club = await f.club("Scope club");
+    const foreignClub = await f.club("Foreign club");
+    const team = await f.team(club, "Scope team");
+    const otherTeam = await f.team(club, "Sibling team");
+    const coach = await f.user("Scope coach");
+    const admin = await f.user("Scope admin");
+    const recipient = await f.user("Scope athlete");
+    const sibling = await f.user("Sibling coach");
+    const foreignStaff = await f.user("Foreign coach");
+    await f.grantTeam(coach, team);
+    await f.grantTeam(sibling, otherTeam);
+    await f.grantClub(admin, club);
+    await f.grantClub(admin, foreignClub);
+    await f.grantClub(foreignStaff, foreignClub);
+    await f.makeAthlete(recipient);
+    const athlete = await f.one("select id from public.athletes where user_id=$1", [recipient]);
+    await k.query(`insert into public.athlete_memberships(athlete_id,club_id,team_id,membership_type)
+      values($1,$2,$3,'team')`, [athlete.id, club, team]);
+    const selectWorkspace = (userId, type, id) => k.query(
+      `insert into public.user_workspace_preferences(user_id, workspace_type, scope_id) values($1,$2,$3)
+       on conflict(user_id) do update set workspace_type=excluded.workspace_type, scope_id=excluded.scope_id`,
+      [userId, type, id],
+    );
+    await selectWorkspace(coach, "team", team);
+    await selectWorkspace(admin, "club", club);
+    await selectWorkspace(foreignStaff, "club", foreignClub);
+    const { id: personal } = await f.one(
+      "insert into public.message_conversations(conversation_type,created_by_user_id) values('direct',$1) returning id", [admin],
+    );
+    await k.query(`insert into public.message_participants(conversation_id,user_id,participant_role)
+      values($1,$2,'owner'),($1,$3,'member')`, [personal, admin, recipient]);
+    const executeScopeSql = (name) => checkMessagesV125(k, name);
+    await executeScopeSql("preflight");
+    await applyMessagesV125(db.url);
+    await executeScopeSql("postcheck");
+    const signature = "messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)";
+    const refuseDrift = async (statement, restore) => {
+      await k.query(statement);
+      try {
+        for (const stage of ["postcheck", "rollback"]) {
+          await assert.rejects(executeScopeSql(stage), /catalogue|ACL/i);
+          await k.query("rollback");
+        }
+      } finally {
+        await k.query(restore);
+      }
+    };
+    await refuseDrift(`alter function ${signature} security definer`, `alter function ${signature} security invoker`);
+    await refuseDrift(`grant execute on function ${signature} to public`, `revoke execute on function ${signature} from public`);
+    await k.query("begin");
+    await k.query(`insert into public.schema_migrations(migration_name,checksum,runner_version)
+      values('migrations_v2/202612281000_fake_later_test.sql',repeat('0',64),'test')`);
+    await assert.rejects(executeScopeSql("rollback"), /exact latest registry entry/);
+    await k.query("rollback");
+    await executeScopeSql("rollback");
+    assert.equal((await f.one("select to_regprocedure($1) as command", [signature])).command, null);
+    await executeScopeSql("preflight");
+    await applyMessagesV125(db.url);
+    await executeScopeSql("postcheck");
+
+    process.env.DATABASE_URL = db.url;
+    const { authMiddleware, requireAuth, createSession } = await import("../src/auth.js");
+    const { app: legacy } = await import("../src/server.js");
+    const { pool, query } = await import("../src/db.js");
+    appPool = pool;
+    assert.equal((await query("select current_database() as name")).rows[0].name, new URL(db.url).pathname.slice(1));
+    const app = express();
+    app.post(route, express.json(), authMiddleware, requireAuth, scopedMessageSendHandler(query));
+    app.use(legacy);
+    server = http.createServer(app);
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = "http://127.0.0.1:" + server.address().port;
+    const api = async (path, cookie, body) => {
+      const response = await fetch(base + path, {
+        ...(body !== undefined ? { method: "POST", body: JSON.stringify(body) } : {}),
+        headers: { ...(cookie ? { Cookie: cookie } : {}), ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      });
+      const text = await response.text();
+      return { status: response.status, text, data: JSON.parse(text) };
+    };
+    const [coachCookie, adminCookie, recipientCookie, foreignCookie] = await Promise.all(
+      [coach, admin, recipient, foreignStaff].map(async user => "optimove_session=" + await createSession(user)),
+    );
+    const send = (cookie, recipientUserId = recipient, extra = {}) =>
+      api(route, cookie, { recipientUserId, body: "Training note", requestId: randomUUID(), ...extra });
+    const counts = () => f.one(`select (select count(*)::int from messages_staff.scope) as scopes,
+      (select count(*)::int from public.messages) as messages`);
+
+    assert.equal((await send(null)).status, 401);
+    const closed = await send(adminCookie);
+    assert.equal(closed.status, 404);
+    assert.deepEqual(await counts(), { scopes: 0, messages: 0 });
+    assert.equal(await deliverNextScopedMessageNotification(query), null);
+    const oldRoute = await api("/api/messages/" + personal + "/messages", recipientCookie, { body: "Private reply" });
+    assert.equal(oldRoute.status, 201, oldRoute.text);
+    await k.query(await readFile(new URL("./support/messages-scoped-send-http.sql", import.meta.url), "utf8"));
+    await k.query(`alter table messages_staff.admission disable trigger messages_staff_admission_keep_closed;
+      alter table messages_staff.admission drop constraint messages_staff_admission_closed;
+      update messages_staff.admission set enabled=true, epoch=1;
+      alter table messages_staff.scope disable trigger messages_staff_scope_keep_closed;`);
+    const { marker } = await f.one(
+      "select pg_get_functiondef('messages_staff.guard_conversation_marker()'::regprocedure) as marker",
+    );
+    const opened = marker.replace("elsif new.source_type='staff_scoped' then",
+      "elsif new.source_type='staff_scoped' and not exists (select from messages_staff.admission where singleton and enabled and epoch=1) then");
+    assert.notEqual(opened, marker);
+    await k.query(opened);
+
+    assert.deepEqual(await send(coachCookie), closed);
+    await editVariablesManageTestRole(k, "messages.send", true);
+    await editVariablesManageTestRole(k, "messages.send", true, ROLE_IDS.team_coach);
+    assert.equal((await send(coachCookie, recipient, { scopeId: club })).status, 400);
+    assert.deepEqual(await send(coachCookie, sibling), closed);
+    assert.deepEqual(await send(foreignCookie), closed);
+    assert.deepEqual(await send(coachCookie, randomUUID()), closed);
+    assert.deepEqual(await send(adminCookie, recipient, { conversationId: personal }), closed);
+
+    const sameRequest = randomUUID();
+    const [start, parallel] = await Promise.all([
+      send(coachCookie, recipient, { requestId: sameRequest }),
+      send(coachCookie, recipient, { requestId: sameRequest }),
+    ]);
+    assert.deepEqual([start.status, parallel.status].sort(), [200, 201]);
+    assert.deepEqual(start.data, parallel.data);
+    const differentBody = await send(coachCookie, recipient, { requestId: sameRequest, body: "Changed message" });
+    assert.equal(differentBody.status, 409, differentBody.text);
+    assert.deepEqual(await counts(), { scopes: 1, messages: 2 });
+    const distinctRequest = await send(coachCookie);
+    assert.equal(distinctRequest.status, 201, distinctRequest.text);
+    assert.notEqual(distinctRequest.data.messageId, start.data.messageId);
+    assert.equal(distinctRequest.data.conversationId, start.data.conversationId);
+    assert.equal((await f.one("select count(*)::int as n from messages_staff.send_receipt")).n, 2);
+    const audit = await f.one(
+      "select actor_user_id, recipient_user_id, scope_type, scope_id, message_id from messages_staff.send_receipt where request_id=$1",
+      [sameRequest],
+    );
+    assert.deepEqual(audit, {
+      actor_user_id: coach, recipient_user_id: recipient, scope_type: "team", scope_id: team,
+      message_id: start.data.messageId,
+    });
+    await assert.rejects(k.query("update messages_staff.send_receipt set fingerprint=fingerprint"), { code: "23514" });
+    await k.query("alter table messages_staff.send_receipt add constraint test_durable_intent_failure check(false) not valid");
+    try {
+      const coachHash = createHash("sha256").update(coachCookie.split("=")[1]).digest("base64url");
+      await assert.rejects(k.query("select * from messages_staff.send($1,$2,'team',$3,$4,null,'Forced rollback',$5)",
+        [coach, coachHash, team, recipient, randomUUID()]), { code: "23514" });
+      assert.deepEqual(await counts(), { scopes: 1, messages: 3 });
+      assert.equal((await f.one("select count(*)::int as n from messages_staff.send_receipt")).n, 2);
+    } finally {
+      await k.query("alter table messages_staff.send_receipt drop constraint test_durable_intent_failure");
+    }
+    const thread = start.data.conversationId;
+    assert.deepEqual(await counts(), { scopes: 1, messages: 3 });
+    const notices = [];
+    const consume = () => deliverNextScopedMessageNotification(
+      query, (userIds, event, payload) => notices.push({ userIds, event, payload }),
+    );
+    const firstUse = await f.one("select first_committed_send_at from messages_staff.send_state");
+    assert.ok(firstUse.first_committed_send_at);
+    await assert.rejects(k.query("update messages_staff.send_state set first_committed_send_at=null"), { code: "23514" });
+    await k.query(`alter table messages_staff.send_delivery
+      add constraint test_delivery_commit_failure check(outcome<>'published') not valid`);
+    try {
+      await assert.rejects(consume(), { code: "23514" });
+      assert.equal(notices.length, 0);
+      assert.equal((await f.one("select count(*)::int n from messages_staff.send_delivery where outcome='pending'")).n, 2);
+      assert.equal((await f.one("select count(*)::int n from public.app_notifications where type='message_received'")).n, 0);
+    } finally {
+      await k.query("alter table messages_staff.send_delivery drop constraint test_delivery_commit_failure");
+    }
+    const [deliveryA, deliveryB] = await Promise.all([consume(), consume()]);
+    assert.deepEqual([deliveryA.outcome, deliveryB.outcome], ["published", "published"]);
+    assert.equal(new Set([deliveryA.message_id, deliveryB.message_id]).size, 2);
+    assert.equal(await consume(), null);
+    assert.equal(notices.length, 2);
+    for (const notice of notices) {
+      assert.deepEqual(notice.userIds, [coach, recipient]);
+      assert.equal(notice.event, "messages_changed");
+      assert.equal(notice.payload.conversationId, thread);
+    }
+    const { rows: durable } = await k.query(`select entity_id,body,recipient_user_id from public.app_notifications
+      where type='message_received' and dedupe_key like 'scoped-message:%'`);
+    assert.equal(durable.length, 2);
+    assert.ok(durable.every(row => row.body === null && row.recipient_user_id === recipient));
+    const notificationsRead = await api("/api/notifications", recipientCookie);
+    assert.equal(notificationsRead.status, 200);
+    assert.ok(!notificationsRead.data.notifications.some(notice => notice.type === "message_received"));
+    await assert.rejects(k.query("update messages_staff.send_delivery set outcome='suppressed'"), { code: "23514" });
+    await k.query("delete from public.app_notifications where entity_id=$1", [deliveryA.message_id]);
+    assert.equal(await consume(), null, "removing a hidden notice does not recreate it");
+    const personalRead = await api("/api/messages/" + personal, recipientCookie);
+    assert.deepEqual(personalRead.data.messages.map(message => message.body), ["Private reply"]);
+    const nativeRead = await api("/api/messages/" + thread, recipientCookie);
+    assert.equal(nativeRead.status, 200, nativeRead.text);
+    assert.equal(nativeRead.data.messages.length, 2);
+    const generic = await api("/api/messages/" + thread + "/messages", recipientCookie, { body: "Generic bypass" });
+    const missing = await api("/api/messages/" + randomUUID() + "/messages", recipientCookie, { body: "Generic bypass" });
+    assert.deepEqual(generic, missing);
+
+    await editVariablesManageTestRole(k, "messages.send", false, ROLE_IDS.team_coach);
+    assert.deepEqual(await send(coachCookie, recipient, { requestId: sameRequest }), closed);
+    assert.deepEqual(await send(coachCookie, recipient, { conversationId: thread }), closed);
+    await selectWorkspace(admin, "club", foreignClub);
+    assert.deepEqual(await send(adminCookie), closed);
+    await selectWorkspace(admin, "club", club);
+    assert.deepEqual(await send(adminCookie, recipient, { conversationId: thread }), closed);
+
+    const clubSend = await send(adminCookie);
+    assert.equal(clubSend.status, 201, clubSend.text);
+    assert.notEqual(clubSend.data.conversationId, thread);
+    assert.deepEqual(await counts(), { scopes: 2, messages: 4 });
+    const exactScope = await f.one(
+      "select scope_type,scope_id,club_id,team_id from messages_staff.scope where conversation_id=$1",
+      [clubSend.data.conversationId],
+    );
+    assert.deepEqual(exactScope, { scope_type: "club", scope_id: club, club_id: club, team_id: null });
+
+    await k.query("begin");
+    let pending;
+    try {
+      await k.query(`update public.message_participants set blocked_at=now(), blocked_by_user_id=$2
+        where conversation_id=$1 and user_id=$2`, [personal, recipient]);
+      pending = send(adminCookie);
+      const deadline = Date.now() + 5_000;
+      let waiting = false;
+      while (!waiting && Date.now() < deadline) {
+        waiting = (await appPool.query(`select exists(select 1 from pg_stat_activity
+          where datname=current_database() and wait_event_type='Lock'
+            and query like 'with workspace as materialized%') as waiting`)).rows[0].waiting;
+        if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.equal(waiting, true, "the app waits on the existing exact-pair block row");
+      await k.query("commit");
+    } catch (error) {
+      await k.query("rollback");
+      await pending;
+      throw error;
+    }
+    const blocked = await pending;
+    assert.equal(blocked.status, 403, blocked.text);
+    assert.deepEqual(await counts(), { scopes: 2, messages: 4 });
+
+    await k.query("update public.athlete_memberships set ends_at=now() where athlete_id=$1", [athlete.id]);
+    assert.deepEqual(await send(adminCookie), closed);
+
+    const hash = createHash("sha256").update(adminCookie.split("=")[1]).digest("base64url");
+    await k.query("delete from public.auth_sessions where token_hash=$1", [hash]);
+    assert.equal((await send(adminCookie)).status, 401);
+    await k.query("update public.users set is_active=false where id=$1", [recipient]);
+    const suppressed = await consume();
+    assert.equal(suppressed.outcome, "suppressed");
+    assert.equal(suppressed.message_id, clubSend.data.messageId);
+    assert.equal(await consume(), null);
+    assert.equal(notices.length, 2, "inactive recipients receive no delayed hints");
+    assert.deepEqual(await f.one("select first_committed_send_at from messages_staff.send_state"), firstUse);
+
+  } finally {
+    if (server) {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+    await appPool?.end();
+    await k.end();
+    await db.drop();
+    process.env.DATABASE_URL = previousUrl;
+  }
+});
