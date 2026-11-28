@@ -31469,3 +31469,96 @@ body.athlete-questions-prompt-open {
   justify-content: flex-end;
   flex-wrap: wrap;
 }
+
+.scoped-messages-panel {
+  max-width: 48rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 4vw, 2rem);
+  display: grid;
+  gap: 1rem;
+}
+
+.scoped-messages-heading h2,
+.scoped-messages-heading p,
+.scoped-messages-actions p,
+.scoped-messages-entry p {
+  margin: 0;
+}
+
+.scoped-messages-heading p,
+.scoped-messages-empty,
+.scoped-messages-read-only,
+.scoped-messages-actions p {
+  color: var(--muted, #536579);
+}
+
+.scoped-messages-history {
+  display: grid;
+  gap: 0.65rem;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.scoped-messages-history:empty {
+  display: none;
+}
+
+.scoped-messages-entry {
+  padding: 0.75rem 1rem;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #d8e0e7);
+  border-radius: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.scoped-messages-entry p {
+  margin-top: 0.3rem;
+  white-space: pre-wrap;
+}
+
+.scoped-messages-compose {
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.scoped-messages-compose textarea {
+  width: 100%;
+  min-height: 4.75rem;
+  box-sizing: border-box;
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 0.55rem;
+  padding: 0.75rem;
+  font: inherit;
+  font-size: 1rem;
+  resize: vertical;
+}
+
+.scoped-messages-compose textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.scoped-messages-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.scoped-messages-actions p {
+  flex: 1 1 12rem;
+}
+
+.scoped-messages-actions p:empty {
+  display: none;
+}
+
+.scoped-messages-actions button {
+  min-height: 44px;
+}
