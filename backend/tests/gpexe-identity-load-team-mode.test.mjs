@@ -45,7 +45,7 @@ const originalConsole = {};
 before(async () => {
   if (identityFenceProof) {
     const { createPagesDatabase } = await import("./support/dashboard-pages-db.mjs");
-    db = await createPagesDatabase({ through: "202612261000", label: "idteam_sources" });
+    db = await createPagesDatabase({ through: "202612271000", label: "idteam_sources" });
   } else db = await createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "idteam", roleRead: true });
   admin = new pg.Client({ connectionString: db.url });
   await admin.connect();
@@ -548,28 +548,47 @@ test("Sources Identity Load and provider Test fence each other across real commi
   await scriptG(901, FIRST, LAST, DOB(901));
   await teamMode(o);
 
-  // Sandbox-only preview of the reverse rule on the exact v124 SQL body.
-  const [previous] = await q(`select md5(prosrc) as hash, pg_get_functiondef(oid) as ddl
-    from pg_proc where oid='training_load.source_provider_claim_command(text,uuid,bytea,uuid,uuid,uuid,uuid,text,text,text,uuid,text,integer,integer,text)'::regprocedure`);
-  assert.equal(previous.hash, "7317867b2c029535d06a5d4167b98568");
-  const anchor = "    with elapsed as (";
-  assert.equal(previous.ddl.split(anchor).length, 2);
-  await q(previous.ddl.replace(anchor, `    if exists (
-      select from training_load.gpexe_athlete_identity_requests
-      where owner_team_id=any(selected_teams) and status='running'
-        and started_at>clock_timestamp()-interval '180 seconds'
-    ) then return 'busy'; end if;
-
-${anchor}`));
+  const { readFile } = await import("node:fs/promises");
+  const { previousDashboardServer } = await import("./support/dashboard-pages-old-server.mjs");
+  const stage = async name => admin.query(await readFile(new URL(
+    "../../docs/runbooks/sources-identity-coordination-" + name + ".draft.sql", import.meta.url), "utf8"));
+  const hash = async () => (await q("select md5(prosrc) as hash from pg_proc where oid=" +
+    "'training_load.source_provider_claim_command(text,uuid,bytea,uuid,uuid,uuid,uuid,text,text,text,uuid,text,integer,integer,text)'::regprocedure"))[0].hash;
+  const originalHash = "7317867b2c029535d06a5d4167b98568";
+  const stagedHash = "11a33e7da5f7a9d60c2eb94235c32c32";
+  const previous = await previousDashboardServer(db.url, {}, "20a76dc8dc3e9270144351f87e8e114ad9e0ee01");
+  try {
+    const oldRead = async () => {
+      const response = await fetch(previous.baseUrl + "/api/training-load/gpexe/teams/" + o.teamId + "/athlete-identities",
+        { headers: { cookie: o.coach.cookie } });
+      return [response.status, await response.text()];
+    };
+    const oldResult = await oldRead();
+    assert.equal(oldResult[0], 200);
+    assert.equal(await hash(), originalHash);
+    for (const [name, expected] of [["up", stagedHash], ["down", originalHash], ["up", stagedHash]]) {
+      await stage(name);
+      assert.equal(await hash(), expected);
+      assert.deepEqual(await oldRead(), oldResult);
+    }
+  } finally {
+    await previous.stop();
+  }
   const { openClaimStoreFixture } = await import("./support/source-provider-v121-lab-admission.mjs");
   await openClaimStoreFixture(admin);
+  try {
+    await assert.rejects(stage("down"), /expected exact closed and unused Sources store/);
+  } finally {
+    await admin.query("rollback");
+  }
 
   const { default: express } = await import("express");
   const { authMiddleware, attachAuthorizationContext, requireAuth } = await import("../src/auth.js");
-  const { createGpexeIdentityLoadHandler } = await import("../src/routes/gpexeImport.js");
+  const { createGpexeCheckStartHandler, createGpexeIdentityLoadHandler } = await import("../src/routes/gpexeImport.js");
   const app = express();
   app.use(express.json(), authMiddleware, requireAuth, attachAuthorizationContext);
   app.post("/teams/:teamId/athlete-identities/loads", createGpexeIdentityLoadHandler({ useDurableSourceFence: true }));
+  app.post("/teams/:teamId/checks", createGpexeCheckStartHandler({ useDurableSourceFence: true }));
   const rehearsal = http.createServer(app);
   await new Promise(resolve => rehearsal.listen(0, "127.0.0.1", resolve));
 
@@ -687,6 +706,37 @@ ${anchor}`));
     } finally { afterAba.unblock.release(); }
     assert.equal((await afterAba.response).body.error, "source_connection_unavailable");
     assert.deepEqual(await connectionState(), { state: "verified", audit: 0 });
+
+    const checkReached = gate();
+    const checkUnblocked = gate();
+    const checkDone = gate();
+    resolver.setImportSourceAutoInvalidateBeforeLockForTests(async () => { checkReached.release(); await checkUnblocked.p; });
+    resolver.setImportSourceFetchForTests(async () => new Response("refused", { status: 401 }));
+    importer.setCheckRunObserver(() => checkDone.release());
+    let started;
+    const checkLease = attempt();
+    try {
+      const response = await fetch(`http://127.0.0.1:${rehearsal.address().port}/teams/${o.teamId}/checks`, {
+        method: "POST", headers: { cookie: o.padmin.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ from: DAY, to: DAY }),
+      });
+      assert.equal(response.status, 202);
+      started = (await response.json()).check.id;
+      await Promise.race([checkReached.p, new Promise((_, reject) => {
+        const timer = setTimeout(() => reject(new Error("Check invalidation gate not reached")), 3000);
+        timer.unref();
+      })]);
+      assert.equal((await q("select status from training_load.gpexe_import_checks where id=$1", [started]))[0].status, "failed");
+      assert.equal(await command("reserve", checkLease), "reserved");
+      assert.equal(await command("consume", checkLease), "dispatching");
+    } finally {
+      checkUnblocked.release();
+      if (started) await checkDone.p;
+      importer.setCheckRunObserver(null);
+      resolver.setImportSourceFetchForTests(src.fetchImpl);
+    }
+    assert.deepEqual(await connectionState(), { state: "verified", audit: 0 });
+    assert.equal(await command("finalize", checkLease, "not_sent"), "not_sent");
 
     resolver.setImportSourceAutoInvalidateBeforeLockForTests(null);
     assert.equal((await loadChecked(o.coach.cookie)).body.error, "source_connection_unavailable");
