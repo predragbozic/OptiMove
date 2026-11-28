@@ -11,7 +11,9 @@ strict packet refuses an unpinned v120 row. An exact later Dashboard filename
 and checksum must be explicitly reviewed before permitting that deployment
 order.
 
-Run the preflight against the intended database before merge. During deploy
+Run the read-only preflight as the deployment migrator on the intended database.
+That login must own the original admission table. A read-only connector using
+a different database role cannot establish owner fit. During deploy
 the regular migration runner installs the routines in one transaction. Its
 NOWAIT share locks cover the three closed store tables and cause an immediate
 refusal if anything is writing there. Run the read-only postcheck after deploy.

@@ -98,9 +98,10 @@ test("closed private Sources SQL commands rehearse against the actual v119 store
       }
       await client.query("alter default privileges in schema training_load grant execute on functions to anon,authenticated,service_role,claim_fixture_default_execute");
       try {
+        const runnerGuard = /ABORT while applying .*v121.*SQLSTATE P0001/;
         const unsanctioned = "migrations_v2/202612221000_disposable_unpinned_v120.sql";
         await client.query("insert into public.schema_migrations(migration_name,checksum,runner_version) values($1,repeat('0',64),'fixture')",[unsanctioned]);
-        await assert.rejects(lab.applyThrough("202612231000"),/requires v119 and the original closed store/);
+        await assert.rejects(lab.applyThrough("202612231000"),runnerGuard);
         assert.equal((await client.query("select to_regprocedure($1) as installed",[signature])).rows[0].installed,null);
         await client.query("delete from public.schema_migrations where migration_name=$1",[unsanctioned]);
         const preflight = await readRunbook("preflight");
@@ -109,14 +110,14 @@ test("closed private Sources SQL commands rehearse against the actual v119 store
           alter table ${admission} add constraint source_provider_admission_closed check (true)`);
         await assert.rejects(client.query(preflight),closedMessage);
         await client.query("rollback");
-        await assert.rejects(lab.applyThrough("202612231000"),closedMessage);
+        await assert.rejects(lab.applyThrough("202612231000"),runnerGuard);
         await client.query(`alter table ${admission} drop constraint source_provider_admission_closed;
           alter table ${admission} add constraint source_provider_admission_closed check (not enabled and epoch=0)`);
         await client.query(`create trigger extra_store_guard before update on ${attempts}
           for each statement execute function training_load.source_provider_store_closed()`);
         await assert.rejects(client.query(preflight),closedMessage);
         await client.query("rollback");
-        await assert.rejects(lab.applyThrough("202612231000"),closedMessage);
+        await assert.rejects(lab.applyThrough("202612231000"),runnerGuard);
         await client.query(`drop trigger extra_store_guard on ${attempts}`);
         const owner = (await client.query("select quote_ident(current_user) as name")).rows[0].name;
         const driftedOwner = "command_fixture_owner_" + randomUUID().replaceAll("-","");
@@ -125,12 +126,21 @@ test("closed private Sources SQL commands rehearse against the actual v119 store
           await client.query(`alter table ${admission} owner to ${driftedOwner}`);
           await assert.rejects(client.query(preflight),/existing Sources store owner/);
           await client.query("rollback");
-          await assert.rejects(lab.applyThrough("202612231000"),/existing Sources store owner/);
+          await assert.rejects(lab.applyThrough("202612231000"),runnerGuard);
         } finally {
           await client.query(`alter table ${admission} owner to ${owner}`);
           await client.query("drop role " + driftedOwner);
         }
         await client.query(preflight);
+        const holder = await pool.connect();
+        try {
+          await holder.query(`begin; lock table ${attempts} in row exclusive mode`);
+          await assert.rejects(lab.applyThrough("202612231000"),/ABORT while applying .*v121.*SQLSTATE 55P03/);
+          assert.equal((await client.query("select to_regprocedure($1) as installed",[signature])).rows[0].installed,null);
+        } finally {
+          await holder.query("rollback");
+          holder.release();
+        }
         await lab.applyThrough("202612231000");
         await client.query(await readRunbook("postcheck"));
       } finally {
@@ -148,6 +158,14 @@ test("closed private Sources SQL commands rehearse against the actual v119 store
         assert.equal((await client.query("select has_function_privilege($1,$2,'execute') as granted",[role,signature])).rows[0].granted,false);
       }
       const down = await readRunbook("rollback");
+      const postcheck = await readRunbook("postcheck");
+      await client.query(`create trigger extra_store_guard before update on ${attempts}
+        for each statement execute function training_load.source_provider_store_closed()`);
+      await assert.rejects(client.query(postcheck),/original closed store/);
+      await client.query("rollback");
+      await assert.rejects(client.query(down),/original closed store/);
+      await client.query("rollback");
+      await client.query(`drop trigger extra_store_guard on ${attempts}`);
       await client.query("grant execute on function " + signature + " to service_role");
       await assert.rejects(client.query(down),/command body, owner or ACL changed/);
       await client.query("rollback");
