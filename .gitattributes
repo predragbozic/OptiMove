@@ -215,3 +215,4 @@ backend/scripts/sources-provider-v121-rehearsal.* text eol=lf
 migrations_v2/202612241000_training_load_v122_sources_provider_platform_basis.sql text eol=lf
 docs/runbooks/sources-provider-v122-*.sql text eol=lf
 backend/scripts/sources-provider-v122-rehearsal.* text eol=lf
+docs/runbooks/sources-provider-undo-check-*-draft.sql text eol=lf

@@ -16,6 +16,7 @@ import { enableTeamImportSwitch } from "./support/team-import-switch.mjs";
 import { activateBinding } from "./support/mapped-world.mjs";
 
 const MIGRATIONS = GPEXE_TEST_MIGRATIONS.filter((m) => !m.includes("app_error_events"));
+const sourceFenceDraft = process.env.OPTIMOVE_SOURCES_UNDO_CHECK_DRAFT === "1";
 const V88_FILE = "202611221300_training_load_v88_manual_values.sql";
 
 if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL must be set (see backend/.env.example) to run this test.");
@@ -39,11 +40,16 @@ let appPool;
 
 before(async () => {
   assert.ok(MIGRATIONS.includes(V88_FILE), "v88 is in this suite's migrations");
-  db = await createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "st4", roleRead: true, migrations: MIGRATIONS });
+  if (sourceFenceDraft) {
+    const { createPagesDatabase } = await import("./support/dashboard-pages-db.mjs");
+    db = await createPagesDatabase({ through: "202612241000", label: "undo_check" });
+  } else db = await createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "st4", roleRead: true, migrations: MIGRATIONS });
   admin = new pg.Client({ connectionString: db.url });
   await admin.connect();
   assert.equal((await admin.query("select current_database() as db")).rows[0].db, db.name, "SAFETY: unexpected database");
-  await applyEstimateBridgeForCuratedFixture(db.url);
+  if (sourceFenceDraft) {
+    await admin.query("alter table public.users alter column first_name set default 'Fixture', alter column last_name set default 'User'; alter table public.athletes alter column athlete_id set default gen_random_uuid()::text, alter column first_name set default 'Fixture', alter column last_name set default 'Athlete'");
+  } else await applyEstimateBridgeForCuratedFixture(db.url);
   process.env.DATABASE_URL = db.url;
   delete process.env.GPEXE_IMPORT_APPLY_ENABLED;
   delete process.env.MANUAL_VALUES_ENABLED;
@@ -1465,4 +1471,90 @@ test("20. a typed value outside its variable version's limits is refused with va
     await client.query("rollback").catch(() => {});
     await client.end();
   }
+});
+
+test("Sources draft: running Check refuses a reserve and Undo waits, removes once, and replays under a later fence", {
+  skip: !sourceFenceDraft,
+}, async () => {
+  const team = await setupTeam();
+  const imported = await importSession(team, bundleOf({ sessionId: 9777, ids: [101, 102] }));
+  const runbook = (direction) => fs.readFileSync(new URL(
+    "../../docs/runbooks/sources-provider-undo-check-" + direction + "-draft.sql", import.meta.url,
+  ), "utf8");
+  const draft = (direction) => admin.query(runbook(direction));
+  await draft("up");
+  await draft("rollback");
+  await draft("up");
+  const { openClaimStoreFixture } = await import("./support/source-provider-v121-lab-admission.mjs");
+  await openClaimStoreFixture(admin);
+  const actor = team.padmin.id;
+  const session = (await admin.query("select id from public.auth_sessions where user_id=$1", [actor])).rows[0].id;
+  const connection = (await admin.query("select connection_id from training_load.source_team_bindings where id=$1", [team.bindingId])).rows[0].connection_id;
+  const attempt = () => [key(), crypto.randomBytes(32), actor, session, team.clubId, connection, team.teamId, team.sourceTeamId];
+  const command = async (action, request, outcome = null) => (await admin.query(
+    "select training_load.source_provider_claim_command($1,$2,$3,$4,$5,$6,$7,'platform','platform_admin','bind',$8,$9,15000,5000,$10) status",
+    [action, ...request, outcome],
+  )).rows[0].status;
+  const gate = { reached: false, p: null };
+  let releaseCheck;
+  gate.p = new Promise((resolve) => { releaseCheck = resolve; });
+  src.state.gates.list = gate;
+  try {
+    const started = await api("/teams/" + team.teamId + "/checks", {
+      method: "POST", cookie: team.coach.cookie, body: { from: D1, to: D1 },
+    });
+    assert.equal(started.status, 202, started.text);
+    for (let i = 0; i < 100 && !gate.reached; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(gate.reached, true, "real Check reached the isolated provider after committing the running row");
+    const rejected = attempt();
+    assert.equal(await command("reserve", rejected), "busy");
+    assert.equal((await admin.query("select count(*)::int n from training_load.source_provider_attempts")).rows[0].n, 0);
+  } finally {
+    delete src.state.gates.list;
+    releaseCheck();
+  }
+  for (let i = 0; i < 100; i++) {
+    const running = (await admin.query(
+      "select exists(select from training_load.gpexe_import_checks where owner_team_id=$1 and status='running') as active", [team.teamId],
+    )).rows[0].active;
+    if (!running) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  const pending = attempt();
+  assert.equal(await command("reserve", pending), "reserved");
+  assert.equal(await command("consume", pending), "dispatching");
+  const requestKey = key();
+  const reason = "incorrect session selected";
+  const input = [actor, team.teamId, imported.candidateId, requestKey, reason, imported.eventId, null];
+  for (const lastArgument of ["", ",null::text"]) {
+    await assert.rejects(admin.query(
+      "select * from training_load.undo_imported_session($1,$2,$3,$4,$5,$6,$7" + lastArgument + ")",
+      input,
+    ), { code: "55P03", message: "source_provider:undo_team_fenced" });
+  }
+  const exists = async () => (await admin.query(
+    "select exists(select from training_load.metric_events where id=$1) as event", [imported.eventId],
+  )).rows[0].event;
+  assert.equal(await exists(), true);
+  const post = () => api("/teams/" + team.teamId + "/candidates/" + imported.candidateId + "/undo-import", {
+    method: "POST", cookie: team.padmin.cookie,
+    body: { requestKey, reason, expected: { eventId: imported.eventId } },
+  });
+  let completed = false;
+  const request = post().finally(() => { completed = true; });
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(completed, false);
+  assert.equal(await exists(), true);
+  assert.equal(await command("finalize", pending, "not_sent"), "not_sent");
+  const result = await request;
+  assert.equal(result.status, 200, result.text);
+  assert.equal(await exists(), false);
+  const second = attempt();
+  assert.equal(await command("reserve", second), "reserved");
+  assert.equal(await command("consume", second), "dispatching");
+  const replay = await post();
+  assert.equal(replay.status, 200, replay.text);
+  assert.equal(replay.body.undo.replayed, true, replay.text);
+  assert.equal(await command("finalize", second, "not_sent"), "not_sent");
 });
