@@ -1,14 +1,15 @@
-# Sources raw team participants, closed successor draft
+# Sources raw team participants v127
 
-This single-function draft uses exact staged Identity v126 as the predecessor.
+This single-function draft uses deployed Identity v126
+`77a521a1c978f808998ea3f0837b0a5f2a33c2bb` as the predecessor.
 It preserves the original team advisory lock and the v124 closed-store bypass.
 It adds only athlete Link, Check and Check source, Bind, binding end, a team
 club move, and source-instance end to the labels that observe the existing
 durable same-team checker. The existing Check finalization label remains
 available to already-admitted work.
 
-The predecessor is provisional, pending the actual v126 merge build and any
-intervening migration. Registry v124 through v126, the v126 claim body,
+Recheck for any intervening migration before release. Registry v124 through
+v126, the v126 claim body,
 physical closed constraint, all three closure triggers, and empty attempt
 tables are checked. The team guard moves from MD5
 `fa686ac3a0f9771e0a53a435d1cc2d44` to `fdfbbb63cd63ff3730500c299f666bfe`.
@@ -16,13 +17,15 @@ The inverse restores that exact old body and refuses a changed catalogue,
 registry, open store or durable attempt evidence.
 
 Run preflight and postcheck with every field true at its named phase.
-The numbered release will record its own migration entry and checksum in the
-postcheck and inverse; the draft assigns neither. In the private rehearsal,
-the runner supplies the transaction. The archived #840 process exercises the
-old closed HTTP behavior on the staged v126 database. For release, repeat that
-proof with the exact deployed v126 predecessor.
+Provisional v127 uses migration file
+`202612291000_training_load_v127_sources_raw_team_participants.sql` with SHA-256
+`68c4e3df45fcef5a913431525491b0c34f31cb4a199448a547c3617ec5dd3367`.
+The postcheck and inverse verify that exact registry record. The migration
+runner owns the apply transaction. The inverse owns its own transaction. The exact archived v126 process exercises the prior closed HTTP behavior on
+the v127 rehearsal database.
 
-Run both private PostgreSQL 17 files with Node 22:
+Run the packaged .sh or .ps1 rehearsal with Node 20+ and private PostgreSQL 17.
+It prints `RESULT: PASS` only after both files pass. The underlying command is:
 
 ```text
 node scripts/test-runner.mjs --project backend --kind disposable --file source-provider-direct-check-link-lab-disposable.test.mjs --file source-provider-direct-bind-end-lab-disposable.test.mjs

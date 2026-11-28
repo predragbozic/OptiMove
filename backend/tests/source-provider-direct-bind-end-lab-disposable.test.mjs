@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { runRawParticipantsSql } from "./support/source-provider-raw-participants-fixture.mjs";
+
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { fixtures } from "./support/permission-roles-world.mjs";
 import { openClaimStoreFixture } from "./support/source-provider-v121-lab-admission.mjs";
@@ -11,7 +11,7 @@ test("raw binding writers respect exact leases and a verified Bind commits its r
   const { client } = lab;
   try {
     const w = fixtures(client);
-    await runRawParticipantsSql(client, "apply");
+    await lab.applyThrough("202612291000");
     const club = await w.club("Raw source owner");
     const otherClub = await w.club("Raw move destination");
     const anchor = await w.team(club, "Already bound");
