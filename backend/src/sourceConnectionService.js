@@ -1039,7 +1039,7 @@ export async function sourceProviderCutoverStarted(executor = pool, lock = false
   return row.started;
 }
 
-async function legacySourceStoreClosed(client) {
+export async function legacySourceStoreClosed(client = pool) {
   const { rows: [row] } = await client.query(`
     with store as (
       select to_regclass('training_load.source_provider_admission') as admission,
