@@ -31,10 +31,18 @@ test("contact acceptance preserves legacy reuse and an active exact-pair block",
     const acceptContact = id => server.api(coachSession, `/api/coaches/contact-requests/${id}`, {
       method: "PATCH", body: {status:"accepted"},
     });
-    const first = await acceptContact(await createContact("First contact"));
+    const firstRequest = await createContact("First contact");
+    const first = await acceptContact(firstRequest);
     assert.equal(first.status, 200, first.text);
     const current = first.body.conversationId;
     assert.ok(current);
+    const repeated = await acceptContact(firstRequest);
+    assert.equal(repeated.status, 200, repeated.text);
+    assert.equal(repeated.body.conversationId, current);
+    assert.deepEqual(await f.one(`
+      select (select count(*)::int from public.messages where conversation_id=$1) as messages,
+        (select count(*)::int from public.app_notifications where recipient_user_id=$2 and type='coach_contact_accepted') as notices
+    `,[current,requester]),{messages:1,notices:1});
     const second = await acceptContact(await createContact("Reuse contact thread"));
     assert.equal(second.status, 200, second.text);
     assert.equal(second.body.conversationId, current);

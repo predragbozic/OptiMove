@@ -163,14 +163,12 @@ router.patch("/contact-requests/:requestId", async (req, res, next) => {
     }
     if (!result.rows[0]) return res.status(404).json({ error: "Contact request not found." });
     const conversationId = conversation?.conversationId ?? null;
-    if (conversationId) {
-      if (conversation.participants) {
-        emitRealtimeEventForUsers(conversation.participants, "messages_changed", {
-          conversationId,
-          source: "coach_contact_request",
-          ...(conversation.reused ? { reused: true } : {}),
-        });
-      }
+    if (conversationId && conversation.participants) {
+      emitRealtimeEventForUsers(conversation.participants, "messages_changed", {
+        conversationId,
+        source: "coach_contact_request",
+        ...(conversation.reused ? { reused: true } : {}),
+      });
       await createNotification({
         recipientUserId: result.rows[0].sender_user_id,
         actorUserId: req.user.id,
