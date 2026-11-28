@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { runRawParticipantsSql } from "./support/source-provider-raw-participants-fixture.mjs";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import path from "node:path";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { fixtures } from "./support/permission-roles-world.mjs";
 import { openClaimStoreFixture } from "./support/source-provider-v121-lab-admission.mjs";
 
-test("direct Check and athlete Link use the scoped durable team guard without changing finalization or Bind", async () => {
-  const lab = await createPagesDatabase({ through: "202612261000", label: "direct_check_link" });
+test("direct Check and athlete Link use the scoped durable team guard while keeping finalization available", async () => {
+  const lab = await createPagesDatabase({ through: "202612281000", label: "direct_check_link" });
   const { client } = lab;
   const teamLock = "training_load.hold_gpexe_team_lock(uuid,text)";
   const checker = "training_load.source_provider_team_is_fenced(uuid)";
@@ -16,10 +21,40 @@ test("direct Check and athlete Link use the scoped durable team guard without ch
     assert.equal(existing.rows[0].body, "fa686ac3a0f9771e0a53a435d1cc2d44");
     const closure = await client.query("select not enabled and epoch=0 as closed from training_load.source_provider_admission");
     assert.deepEqual(closure.rows, [{ closed: true }]);
-    const labels = "('connection change','first connection','session time zone change')";
-    const replacement = "('connection change','first connection','session time zone change','athlete link','check','check source')";
-    assert.equal(existing.rows[0].ddl.split(labels).length, 2);
-    await client.query(existing.rows[0].ddl.replace(labels, replacement));
+    const report = await runRawParticipantsSql(client, "preflight");
+    assert.ok(Object.values(report).every(value => value === true));
+    const apply = restore => restore ? runRawParticipantsSql(client, "rollback") : lab.applyThrough("202612291000");
+    const guardMeta = async () => (await client.query(`
+      select proowner::text,proacl::text,prosecdef,provolatile,proconfig,md5(prosrc) as body
+      from pg_proc where oid=$1::regprocedure
+    `, [teamLock])).rows[0];
+    const previous = await guardMeta();
+    await apply(false);
+    const adopted = await guardMeta();
+    assert.notEqual(adopted.body, previous.body);
+    assert.ok(Object.values(await runRawParticipantsSql(client, "postcheck")).every(value => value === true));
+    assert.deepEqual({ ...adopted, body: previous.body }, previous, "ownership and grants unchanged");
+    await apply(true);
+    assert.deepEqual(await guardMeta(), previous, "restore returns to the exact v124 body");
+    await apply(false);
+    assert.deepEqual(await guardMeta(), adopted);
+    const driftRollback = await readFile(new URL("../../docs/runbooks/sources-raw-participants-draft/rollback.sql", import.meta.url), "utf8");
+    for (const drift of [
+      `insert into public.schema_migrations (migration_name,checksum,runner_version,applied_at)
+       values ('migrations_v2/999912311159_fixture_unreviewed.sql',repeat('0',64),'fixture',clock_timestamp())`,
+      `alter table training_load.source_provider_admission drop constraint source_provider_admission_closed;
+       alter table training_load.source_provider_admission add constraint source_provider_admission_closed check (true)`,
+    ]) {
+      await client.query("begin");
+      try {
+        await client.query(drift);
+        await assert.rejects(client.query(driftRollback.replace(/^begin;\s*/i,"").replace(/commit;\s*$/i,"")), /requires the exact closed and unused Sources store/);
+      } finally {
+        await client.query("rollback");
+      }
+    }
+    assert.deepEqual(await guardMeta(), adopted, "refused restores leave the touched body intact");
+    assert.deepEqual((await client.query("select not enabled and epoch=0 as closed from training_load.source_provider_admission")).rows, closure.rows);
 
     const w = fixtures(client);
     const club = await w.club("Direct source");
@@ -73,10 +108,33 @@ test("direct Check and athlete Link use the scoped durable team guard without ch
     };
     await invokeAsRestricted(check);
     await invokeAsRestricted(link);
+    const archivedPath = process.env.OPTIMOVE_SOURCES_RAW_ADOPTION_PREVIOUS_SERVER;
+    if (archivedPath) {
+      assert.equal(execFileSync("git", ["-C", archivedPath, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+        "77a521a1c978f808998ea3f0837b0a5f2a33c2bb");
+      const { startServer } = await import(pathToFileURL(path.join(archivedPath, "backend/tests/support/permission-roles-world.mjs")).href);
+      const archive = await startServer(lab.url);
+      try {
+        const cookie = await archive.cookieFor(actor);
+        const root = "/api/training-load/gpexe/teams/" + team;
+        const linked = await archive.api(cookie, root + "/athlete-links", {
+          method: "POST", body: { athleteId: athlete, gpexeAthleteId: "9551" },
+        });
+        assert.equal(linked.status, 201, linked.text);
+        assert.equal((await archive.api(cookie, root + "/athlete-links/" + linked.body.link.id + "/unlink",
+          { method: "POST" })).status, 200);
+        const malformed = await archive.api(cookie, root + "/checks", { method: "POST", body: { from: "invalid", to: "invalid" } });
+        assert.equal(malformed.status, 400, malformed.text);
+        assert.deepEqual(await w.one("select count(*)::int as count from training_load.gpexe_import_checks where owner_team_id=$1", [team]), { count: 0 });
+      } finally {
+        await archive.stop();
+      }
+    }
     const originalLink = (await link()).rows[0].id;
     await openClaimStoreFixture(client);
     assert.equal(await claim("reserve"), "reserved");
     assert.equal(await claim("consume"), "dispatching");
+    await assert.rejects(apply(true), /requires the exact closed and unused Sources store/);
     await invokeAsRestricted(check, busy, true);
     await invokeAsRestricted(link, busy, true);
     await assert.rejects(client.query(`
@@ -96,7 +154,6 @@ test("direct Check and athlete Link use the scoped durable team guard without ch
       await client.query("rollback");
     }
     await client.query("select training_load.hold_gpexe_team_lock($1,'check finalization')", [team]);
-    await client.query("select training_load.hold_gpexe_team_lock($1,'binding')", [team]);
     assert.equal(await claim("finalize", "not_sent"), "not_sent");
     assert.equal((await check()).rowCount, 1);
     assert.equal((await client.query(
