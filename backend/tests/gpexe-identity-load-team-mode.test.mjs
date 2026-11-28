@@ -551,12 +551,12 @@ test("Sources Identity Load and provider Test fence each other across real commi
   const { readFile } = await import("node:fs/promises");
   const { previousDashboardServer } = await import("./support/dashboard-pages-old-server.mjs");
   const stageSql = name => readFile(new URL(
-    "../../docs/runbooks/sources-identity-coordination-" + name + ".draft.sql", import.meta.url), "utf8");
-  const stage = async name => admin.query(await stageSql(name));
+    "../../docs/runbooks/sources-identity-v126-" + name + ".sql", import.meta.url), "utf8");
+  const rollback = async () => admin.query(await stageSql("rollback"));
   const assertClosedPhase = async phase => {
-    const [report] = await q(await stageSql("report"));
+    const [report] = await q(await stageSql(phase === "staged" ? "postcheck" : "preflight"));
     assert.deepEqual(report, {
-      command_phase: phase, owner_only_invoker: true, three_closed_triggers: true,
+      registry_ok: true, command_body: true, owner_only_invoker: true, three_closed_triggers: true,
       closed_constraint: true, closed_and_unused: true,
     });
   };
@@ -592,20 +592,31 @@ test("Sources Identity Load and provider Test fence each other across real commi
     await assertClosedPhase("previous");
     await assertRestrictedRoleCannotReserve();
     for (const [name, expected] of [["up", "staged"], ["down", "previous"], ["up", "staged"]]) {
-      await stage(name);
+      if (name === "up") await db.applyThrough("202612281000");
+      else await rollback();
       await assertClosedPhase(expected);
       await assertRestrictedRoleCannotReserve();
       assert.deepEqual(await read(), oldResult);
       assert.deepEqual(await invalidLoad(), oldRefusal);
       assert.deepEqual(await requestsOf(o.teamId), []);
     }
+    const later = "migrations_v2/202612281001_identity_fixture_later.sql";
+    await admin.query("insert into public.schema_migrations (migration_name,checksum,runner_version) values ($1,$2,$3)",
+      [later, "0".repeat(64), "identity-v126-rehearsal"]);
+    try {
+      await assert.rejects(rollback(), /expected exact closed and unused Sources store/);
+    } finally {
+      await admin.query("rollback");
+      await admin.query("delete from public.schema_migrations where migration_name=$1", [later]);
+    }
+    await assertClosedPhase("staged");
   } finally {
     await previous.stop();
   }
   const { openClaimStoreFixture } = await import("./support/source-provider-v121-lab-admission.mjs");
   await openClaimStoreFixture(admin);
   try {
-    await assert.rejects(stage("down"), /expected exact closed and unused Sources store/);
+    await assert.rejects(rollback(), /expected exact closed and unused Sources store/);
   } finally {
     await admin.query("rollback");
   }

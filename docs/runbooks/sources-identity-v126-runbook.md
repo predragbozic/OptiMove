@@ -1,13 +1,13 @@
-# Sources Identity coordination rehearsal
+# Sources Identity coordination v126
 
-This local draft depends on the v124 Sources participant guard and the exact
+This closed stage depends on the v124 Sources participant guard and the exact
 v125 Messages release. It keeps the provider admission constraint and triggers
 closed and leaves the existing mounted handlers on their legacy paths. The
 code-only Sources predecessor is PR #838, build
 `55760e899d31f2610403e10c7af5a75ae92ab460`. The previously deployed v125
 registry remains exact because #838 introduced no migration.
 
-The SQL apply file verifies the migration registry, the closed and unused
+The v126 migration verifies the migration registry, the closed and unused
 store, and the owner-only invoker command. It adds a running Identity Load
 check to the existing team-locked reservation flow. It grants no permissions
 and changes no roles, settings, receipt tables or existing records. The down
@@ -34,6 +34,12 @@ disposable DATABASE_URL set in that terminal.
     Remove-Item Env:OPTIMOVE_SOURCES_IDENTITY_FENCE_DRAFT
     node scripts/test-runner.mjs --project backend --kind disposable --file gpexe-identity-load-team-mode.test.mjs --file gpexe-import-credential-resolver.test.mjs
 
-The package is unnumbered. Before any release, pin the actual preceding
-migration and archived build and rerun on that pair. Admission stays closed
-until the separate activation contract and its complete participant proof pass.
+For a release candidate, run every field of `sources-identity-v126-preflight.sql`
+and `sources-identity-v126-postcheck.sql` at their named phase. All fields
+must be true. The owner may run `sources-identity-v126-rollback.sql` only
+while v126 remains the latest entry and the provider store remains closed
+and unused. The runner owns the migration transaction. Admission stays
+closed until the separate activation contract and complete participant proof.
+
+Migration SHA-256 `f9bc274cf20acf63d07cbf62963e967a9f145183d484a9704bf36cf95b3d8368`. The command body changes from
+`7317867b2c029535d06a5d4167b98568` to `11a33e7da5f7a9d60c2eb94235c32c32`.

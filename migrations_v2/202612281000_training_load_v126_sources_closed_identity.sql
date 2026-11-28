@@ -1,10 +1,6 @@
-begin;
+-- Preserve closed Sources admission while adding reverse Identity Load coordination.
+set local search_path=pg_catalog,public;
 set local lock_timeout='5s';
-do $migrator$
-begin
-  if not pg_try_advisory_xact_lock(822026) then raise exception 'Identity fence: migration runner active'; end if;
-end
-$migrator$;
 lock table training_load.source_provider_admission, training_load.source_provider_attempts,
   training_load.source_provider_attempt_teams, public.schema_migrations in share mode nowait;
 
@@ -59,4 +55,3 @@ begin
   end if;
 end
 $gate$;
-commit;

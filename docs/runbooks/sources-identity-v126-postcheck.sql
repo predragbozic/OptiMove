@@ -8,10 +8,13 @@ with command as (
   from pg_proc p where p.oid=to_regprocedure('training_load.source_provider_store_closed()')
 )
 select
-  coalesce((select case md5(prosrc)
-    when '7317867b2c029535d06a5d4167b98568' then 'previous'
-    when '11a33e7da5f7a9d60c2eb94235c32c32' then 'staged'
-    else 'mismatch' end from command),'missing') as command_phase,
+  (select count(*)=3 from public.schema_migrations where (migration_name,checksum) in (
+    ('migrations_v2/202612261000_training_load_v124_sources_closed_participants.sql','661ed721a59c5257a3868939d8d33d48031d29ca11b09091ad1908f3e7421cdc'),
+    ('migrations_v2/202612271000_messages_v125_closed_send.sql','a22ef283b943f39820beb8df43d512125c3723fc18fc25a26da4f8434c93c509'),
+    ('migrations_v2/202612281000_training_load_v126_sources_closed_identity.sql','f9bc274cf20acf63d07cbf62963e967a9f145183d484a9704bf36cf95b3d8368')
+  )) and not exists (select from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_'
+    and migration_name>'migrations_v2/202612271000_messages_v125_closed_send.sql' and migration_name<>'migrations_v2/202612281000_training_load_v126_sources_closed_identity.sql') as registry_ok,
+  coalesce((select md5(prosrc)='11a33e7da5f7a9d60c2eb94235c32c32' from command),false) as command_body,
   coalesce((select not prosecdef and provolatile='v' and proowner=nspowner
     and proconfig=array['search_path=pg_catalog','lock_timeout=2s']
     and not exists (
