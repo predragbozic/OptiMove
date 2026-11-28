@@ -1030,7 +1030,7 @@ async function startCheckOnce(teamId, { userId, window, wait = false, adminViewe
     // ended since the pre-read is a change in flight: retry, never a check
     // that half-used either path.
     try {
-      facts = await resolveImportSourceFacts(lockClient, { teamId });
+      facts = await resolveImportSourceFacts(lockClient, { teamId, captureProviderWitness: Boolean(fencedCheckAuthority) });
     } catch (error) {
       // A binding that ended between the pre-read and the lock is a change in
       // flight (retry), like any other disagreement below.

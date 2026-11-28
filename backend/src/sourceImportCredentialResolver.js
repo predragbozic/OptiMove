@@ -148,6 +148,7 @@ export const IMPORT_RESOLVE_CODES = Object.freeze(Object.keys(MESSAGES));
 // Only objects this module built are accepted back by it: a caller cannot
 // hand in a host, a catalog row, a source team or encrypted parts of its own.
 const ISSUED = new WeakSet();
+const PROVIDER_WITNESSES = new WeakMap();
 const issue = (object) => { ISSUED.add(object); return object; };
 const requireIssued = (object) => { if (!object || typeof object !== "object" || !ISSUED.has(object)) throw fail("context_not_issued"); return object; };
 
@@ -159,6 +160,8 @@ export function setImportSourceFetchForTests(fetchImpl) { fetchForImport = fetch
 let revalidateHold = null;
 export function setImportSourceRevalidateHoldForTests(fn) { revalidateHold = fn ?? null; }
 let autoInvalidateCommitFault = null;
+let autoInvalidateBeforeLock = null;
+export function setImportSourceAutoInvalidateBeforeLockForTests(fn) { autoInvalidateBeforeLock = fn ?? null; }
 export function setImportSourceAutoInvalidateCommitFaultForTests(fn) { autoInvalidateCommitFault = fn ?? null; }
 let sleepForImport = null;
 export function setImportSourceSleepForTests(fn) { sleepForImport = typeof fn === "function" ? fn : null; }
@@ -277,10 +280,17 @@ function checkArguments(teamId, sourceSystem) {
 // Phase 1 — inside the caller's transaction (the team import lock held):
 // the facts, no decrypt, no network. Returns { path: "legacy_env" } or the
 // closed facts of the binding path.
-export async function resolveImportSourceFacts(executor, { teamId, sourceSystem = IMPORT_SOURCE_SYSTEM } = {}) {
+export async function resolveImportSourceFacts(executor, { teamId, sourceSystem = IMPORT_SOURCE_SYSTEM, captureProviderWitness = false } = {}) {
   checkArguments(teamId, sourceSystem);
   const rows = (await executor.query(FACTS_SQL, [teamId, sourceSystem])).rows;
-  return judge(rows, { teamId, sourceSystem });
+  const facts = judge(rows, { teamId, sourceSystem });
+  if (captureProviderWitness && facts.path === PATH_SOURCE_CONNECTION) {
+    const { rows: [{ witness }] } = await executor.query(`
+      select training_load.source_provider_claim_witness($1,$2,$3,$4) as witness
+    `, [facts.connectionId, facts.teamClubId, teamId, facts.sourceTeamId]);
+    PROVIDER_WITNESSES.set(facts, witness);
+  }
+  return facts;
 }
 
 // What a caller may compare two resolutions by (an unlocked pre-read against
@@ -413,6 +423,7 @@ export function openImportSource(facts, { fetchImpl = fetchForImport ?? globalTh
       setRequestProgress(fn) { progress.fn = typeof fn === "function" ? fn : null; },
       setBeforeRateLimitRetry(fn) { hooks.beforeRateLimitRetry = typeof fn === "function" ? fn : null; },
     });
+    if (PROVIDER_WITNESSES.has(facts)) PROVIDER_WITNESSES.set(issued, PROVIDER_WITNESSES.get(facts));
     return issued;
   } finally {
     token = null;
@@ -462,9 +473,45 @@ function withinBound(promise, ms) {
 // Which read refused the credential, as the audit row's `trigger` fact: an
 // import's check run or an administrator's identity load.
 const AUTO_INVALIDATE_TRIGGERS = new Set(["import_read", "identity_read"]);
+async function canInvalidateFencedSource(client, source, witness) {
+  // Match the Sources reserve order. Wait only within the existing row bound.
+  const connection = await client.query(`
+    select id from training_load.source_credential_connections
+    where id=$1 and owner_scope='club' and owner_club_id=$2
+      and state='verified' and encode(sha256(credential_nonce),'hex')=$3
+    for no key update
+  `, [source.connectionId, source.teamClubId, source.credentialFingerprint]);
+  if (!connection.rowCount) return false;
+  const host = await client.query(`
+    select 1 from training_load.source_host_catalog
+    where source_system=$1 and host_key=$2 and state='approved' for share
+  `, [source.sourceSystem, source.hostKey]);
+  if (!host.rowCount) return false;
+  const { rows: [{ locked }] } = await client.query(
+    "select pg_try_advisory_xact_lock(hashtextextended('gpexe-import-team:' || $1::uuid::text,21)) as locked",
+    [source.teamId],
+  );
+  if (!locked) return false;
+  const team = await client.query("select id from public.teams where id=$1 and club_id=$2 and coalesce(is_active,true) for share", [source.teamId, source.teamClubId]);
+  if (!team.rowCount) return false;
+  const { rows: [{ safe }] } = await client.query(`
+    select training_load.source_provider_claim_witness($1,$2,$3,$4)=$5::jsonb
+      and not exists (
+        select from training_load.source_provider_attempts a
+        where a.state in ('reserved','dispatching','unknown') and a.expires_at>clock_timestamp()
+          and (a.connection_id=$1 or exists (
+            select from training_load.source_provider_attempt_teams t
+            where t.attempt_id=a.id and t.team_id=$3
+          ))
+      ) as safe
+  `, [source.connectionId, source.teamClubId, source.teamId, source.sourceTeamId, JSON.stringify(witness)]);
+  return safe === true;
+}
+
 export async function autoInvalidateImportSource(source, { errorCode = "source_auth_rejected", trigger = "import_read" } = {}) {
   if (!source || !ISSUED.has(source) || source.path !== PATH_SOURCE_CONNECTION) return false;
   if (!AUTO_INVALIDATE_TRIGGERS.has(trigger)) return false;
+  if (PROVIDER_WITNESSES.has(source) && autoInvalidateBeforeLock) await autoInvalidateBeforeLock();
   let client = null;
   let dead = false;
   let commitSent = false;
@@ -490,6 +537,11 @@ export async function autoInvalidateImportSource(source, { errorCode = "source_a
     await client.query(`set local lock_timeout = '${ROW_LOCK_TIMEOUT_MS}ms'`);
     await client.query(`set local statement_timeout = '${STATEMENT_TIMEOUT_MS}ms'`);
     await client.query(`set local idle_in_transaction_session_timeout = '${STATEMENT_TIMEOUT_MS}ms'`);
+    const witness = PROVIDER_WITNESSES.get(source);
+    if (PROVIDER_WITNESSES.has(source) && (!witness || !await canInvalidateFencedSource(client, source, witness))) {
+      await client.query("rollback");
+      return false;
+    }
     const moved = await client.query(
       `update training_load.source_credential_connections
           set state = 'needs_reconnect', last_error_code = $2, last_error_at = now(), updated_at = now(), updated_by_user_id = null

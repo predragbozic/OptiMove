@@ -227,3 +227,6 @@ backend/scripts/sources-provider-v124-rehearsal.* text eol=lf
 migrations_v2/202612271000_messages_v125_closed_send.sql text eol=lf
 docs/runbooks/messages-v125-*.sql text eol=lf
 backend/scripts/messages-v125-rehearsal.* text eol=lf
+
+docs/runbooks/sources-identity-v126-*.sql text eol=lf
+backend/scripts/sources-identity-v126-rehearsal.* text eol=lf
