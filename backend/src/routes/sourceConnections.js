@@ -8,9 +8,16 @@
 // the service. No body is logged anywhere in this router.
 import { Router } from "express";
 import * as service from "../sourceConnectionService.js";
-import { isPoolCheckoutTimeout, POOL_CHECKOUT_TIMEOUT } from "../db.js";
+import { createSourceProviderTestEntry } from "../sourceProviderTestEntry.js";
+import { isPoolCheckoutTimeout, pool, POOL_CHECKOUT_TIMEOUT } from "../db.js";
 
 const router = Router();
+const testRouteArmed = process.env.OPTIMOVE_SOURCES_TEST_ROUTE === "true";
+const cutover = { checkCutover: testRouteArmed, requirePhysicalClosure: !testRouteArmed };
+const checkedTest = testRouteArmed ? {
+  admissionSelected: () => service.sourceProviderCutoverStarted(),
+  run: createSourceProviderTestEntry({ enabled: true, pool, ...service.createSourceTestParityAdapter() }),
+} : undefined;
 
 function notFound(res) {
   return res.status(404).json({ error: "notFound" });
@@ -109,7 +116,7 @@ router.post("/:source/connections", handle(async (req, res) => {
 // dropped as soon as the service has read them (JavaScript strings cannot
 // be overwritten in place; what is guaranteed is that nothing here keeps or
 // logs them).
-function attemptRoute(action, { checkedTest, durableFence = false } = {}) {
+function attemptRoute(action, { checkedTest, durableFence = false, checkCutover = false, requirePhysicalClosure = false } = {}) {
   return handle(async (req, res) => {
     const ctx = await adminContext(req, res);
     if (!ctx) return;
@@ -122,7 +129,7 @@ function attemptRoute(action, { checkedTest, durableFence = false } = {}) {
         service.validateSourceTestBody(body);
         return await sendCheckedTest(req, res, checkedTest);
       }
-      result = await service[action]({ ctx, sourceSystem: req.params.source, id: req.params.id, body, durableFence, sessionToken: req.sessionToken });
+      result = await service[action]({ ctx, sourceSystem: req.params.source, id: req.params.id, body, durableFence, checkCutover, requirePhysicalClosure, sessionToken: req.sessionToken });
     } catch (error) {
       if (error instanceof service.SourceConnectionError && error.code === "outcome_unknown" && error.details?.connectionId) {
         await service.recordUnknownOutcome({ connectionId: error.details.connectionId, action: ACTION_NAME[action], ctx, attemptId: error.details.attemptId ?? null, teamId: error.details.teamId ?? null });
@@ -161,8 +168,8 @@ export function sourceConnectionLegacyTransportRoute(action, { durableFence = fa
   if (!["connect","reconnect","bindTeam"].includes(action)) throw new TypeError("Unsupported legacy source transport");
   return attemptRoute(action,{ durableFence });
 }
-router.post("/:source/connections/:id/connect", sourceConnectionLegacyTransportRoute("connect"));
-router.post("/:source/connections/:id/reconnect", sourceConnectionLegacyTransportRoute("reconnect"));
+router.post("/:source/connections/:id/connect", attemptRoute("connect", cutover));
+router.post("/:source/connections/:id/reconnect", attemptRoute("reconnect", cutover));
 async function sendCheckedTest(req, res, checkedTest) {
   const outcome = await checkedTest.run(req);
   if (outcome.status === "missing") return notFound(res);
@@ -185,11 +192,11 @@ async function sendCheckedTest(req, res, checkedTest) {
 export function sourceConnectionTestRoute(checkedTest) {
   return attemptRoute("testConnection", { checkedTest });
 }
-router.post("/:source/connections/:id/test", sourceConnectionTestRoute());
+router.post("/:source/connections/:id/test", attemptRoute("testConnection", { checkedTest, ...cutover }));
 // F3c2e: bind one OptiMove team of the owning club to one chosen source team
 // ({ teamId, sourceTeamId }); the chosen team is read again, alone, before
 // the row is written.
-router.post("/:source/connections/:id/bindings", sourceConnectionLegacyTransportRoute("bindTeam"));
+router.post("/:source/connections/:id/bindings", attemptRoute("bindTeam", cutover));
 
 // F3c2f: end an active binding ({ requestKey, reason, expected: { teamId,
 // sourceTeamId } }). Local only: nothing is sent to the source. The same

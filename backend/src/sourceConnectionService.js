@@ -903,11 +903,11 @@ function credentialAttemptResult({ row, action, outcome, state, errorCode, writt
   };
 }
 
-// Local rehearsal adapter. The caller must supply a fake transport and
-// fixture keyring. The application does not construct this adapter.
-export function createSourceTestParityAdapter({ fetchImpl, readKeyring }) {
+// This uses the same host allowlist, stored credential and read protocol as
+// legacy Test. Disposable rehearsals inject only their own fake fetch and key.
+export function createSourceTestParityAdapter({ fetchImpl = (...args) => sourceFetch()(...args), readKeyring = keyringFromEnv } = {}) {
   if (typeof fetchImpl !== "function" || typeof readKeyring !== "function") {
-    throw new TypeError("Sources Test rehearsal requires injected transport and fixture credentials");
+    throw new TypeError("Sources Test adapter requires a fetch function and credential keyring");
   }
   return {
     captureOrdinal: true,
@@ -1030,7 +1030,31 @@ class DurableLegacyTransportBusy extends Error {
   }
 }
 
-async function attempt({ ctx, sourceSystem, id, body, action, durableFence = false, sessionToken }) {
+export async function sourceProviderCutoverStarted(executor = pool, lock = false) {
+  const text = "select epoch>0 as started from training_load.source_provider_admission where singleton";
+  const { rows: [row] } = await (lock
+    ? executor.query(text + " for share")
+    : executor.query({ text, query_timeout: ROW_LOCK_TIMEOUT_MS }));
+  if (!row) throw refusal(503, "try_again", "The source connection could not be checked right now. Try again in a moment.");
+  return row.started;
+}
+
+export async function legacySourceStoreClosed(client = pool) {
+  const { rows: [row] } = await client.query(`
+    with store as (
+      select to_regclass('training_load.source_provider_admission') as admission,
+             to_regclass('training_load.source_provider_attempts') as attempts
+    )
+    select (admission is null and attempts is null) or exists (
+      select from pg_constraint where conrelid=admission and contype='c' and convalidated
+        and conname='source_provider_admission_closed'
+        and pg_get_expr(conbin,conrelid)='((NOT enabled) AND (epoch = 0))'
+    ) as closed from store
+  `);
+  return row.closed;
+}
+
+async function attempt({ ctx, sourceSystem, id, body, action, durableFence = false, checkCutover = false, requirePhysicalClosure = false, sessionToken }) {
   if (!SOURCE_SYSTEM.test(sourceSystem ?? "") || typeof id !== "string" || !UUID.test(id)) return null;
   // Body validation before anything is locked or read: a malformed request is
   // not an attempt and is not audited.
@@ -1053,7 +1077,7 @@ async function attempt({ ctx, sourceSystem, id, body, action, durableFence = fal
   try {
     while (true) {
       try {
-        return await legacyAttempt({ ctx,sourceSystem,id,action,pair,confirmation,bindBody,durableFence,sessionToken,dropPair: () => { pair=null; } });
+        return await legacyAttempt({ ctx,sourceSystem,id,action,pair,confirmation,bindBody,durableFence,checkCutover,requirePhysicalClosure,sessionToken,dropPair: () => { pair=null; } });
       } catch (error) {
         if (!(error instanceof DurableLegacyTransportBusy)) throw error;
         const limit = error.axis === "actor" ? userLockWaitMs : ROW_LOCK_TIMEOUT_MS;
@@ -1070,7 +1094,7 @@ async function attempt({ ctx, sourceSystem, id, body, action, durableFence = fal
   }
 }
 
-async function legacyAttempt({ ctx, sourceSystem, id, action, pair, confirmation, bindBody, durableFence, sessionToken, dropPair }) {
+async function legacyAttempt({ ctx, sourceSystem, id, action, pair, confirmation, bindBody, durableFence, checkCutover, requirePhysicalClosure, sessionToken, dropPair }) {
   // One logical attempt: every audit row it writes carries this id, and the
   // throttle counts distinct ids, so a committed row plus a later "unknown"
   // row of the same attempt count once.
@@ -1103,6 +1127,15 @@ async function legacyAttempt({ ctx, sourceSystem, id, action, pair, confirmation
     // wait longer is the per-user lock below.
     await client.query(`set local statement_timeout = '${statementTimeoutMs}ms'`);
     await client.query(`set local idle_in_transaction_session_timeout = '${networkBudgetMs + statementTimeoutMs}ms'`);
+    if (requirePhysicalClosure && !await legacySourceStoreClosed(client)) {
+      throw refusal(409, "try_again", "The source connection could not be checked right now. Try again in a moment.");
+    }
+    if (checkCutover && await sourceProviderCutoverStarted(client, true)) {
+      if (action === "test") {
+        throw refusal(409, "try_again", "The connection could not be tested right now. Try again in a moment.");
+      }
+      durableFence = true;
+    }
     // 1. The connection's identity, read without a lock, so that a refusal
     //    below (a busy user lock or row) can still be audited by host key.
     const pre = (await client.query(

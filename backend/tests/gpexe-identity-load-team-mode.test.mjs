@@ -21,6 +21,7 @@ const identityFenceProof = process.env.OPTIMOVE_SOURCES_IDENTITY_FENCE_DRAFT ===
 const ORIGINAL_KEYS = process.env.SOURCE_CREDENTIAL_KEYS;
 const ORIGINAL_ACTIVE = process.env.SOURCE_CREDENTIAL_ACTIVE_KEY_VERSION;
 const ORIGINAL_ENV_TOKEN = process.env.GPEXE_API_TOKEN;
+const ORIGINAL_CUTOVER = process.env.OPTIMOVE_SOURCES_TEST_ROUTE;
 
 const USERNAME = "marker-username-identity@example.invalid";
 const PASSWORD = "MARKER-password-identity-not-real";
@@ -71,6 +72,7 @@ before(async () => {
       if (process.env.IDENTITY_DEBUG) originalConsole[level](...args);
     };
   }
+  if (identityFenceProof) process.env.OPTIMOVE_SOURCES_TEST_ROUTE = "true";
   const serverModule = await import("../src/server.js");
   identity = await import("../src/gpexeAthleteIdentityService.js");
   importer = await import("../src/gpexeImportService.js");
@@ -97,6 +99,8 @@ after(async () => {
   if (db) await db.drop();
   for (const level of Object.keys(originalConsole)) console[level] = originalConsole[level];
   process.env.DATABASE_URL = ORIGINAL_DATABASE_URL;
+  if (ORIGINAL_CUTOVER === undefined) delete process.env.OPTIMOVE_SOURCES_TEST_ROUTE;
+  else process.env.OPTIMOVE_SOURCES_TEST_ROUTE = ORIGINAL_CUTOVER;
   if (ORIGINAL_KEYS === undefined) delete process.env.SOURCE_CREDENTIAL_KEYS; else process.env.SOURCE_CREDENTIAL_KEYS = ORIGINAL_KEYS;
   if (ORIGINAL_ACTIVE === undefined) delete process.env.SOURCE_CREDENTIAL_ACTIVE_KEY_VERSION; else process.env.SOURCE_CREDENTIAL_ACTIVE_KEY_VERSION = ORIGINAL_ACTIVE;
   if (ORIGINAL_ENV_TOKEN === undefined) delete process.env.GPEXE_API_TOKEN; else process.env.GPEXE_API_TOKEN = ORIGINAL_ENV_TOKEN;
@@ -621,18 +625,8 @@ test("Sources Identity Load and provider Test fence each other across real commi
     await admin.query("rollback");
   }
 
-  const { default: express } = await import("express");
-  const { authMiddleware, attachAuthorizationContext, requireAuth } = await import("../src/auth.js");
-  const { createGpexeCheckStartHandler, createGpexeIdentityLoadHandler } = await import("../src/routes/gpexeImport.js");
-  const app = express();
-  app.use(express.json(), authMiddleware, requireAuth, attachAuthorizationContext);
-  app.post("/teams/:teamId/athlete-identities/loads", createGpexeIdentityLoadHandler({ useDurableSourceFence: true }));
-  app.post("/teams/:teamId/checks", createGpexeCheckStartHandler({ useDurableSourceFence: true }));
-  const rehearsal = http.createServer(app);
-  await new Promise(resolve => rehearsal.listen(0, "127.0.0.1", resolve));
-
   const loadChecked = async (cookie, teamId = o.teamId, requestKey = crypto.randomUUID()) => {
-    const response = await fetch(`http://127.0.0.1:${rehearsal.address().port}/teams/${teamId}/athlete-identities/loads`, {
+    const response = await fetch(`${apiBase}/api/training-load/gpexe/teams/${teamId}/athlete-identities/loads`, {
       method: "POST", headers: { cookie, "content-type": "application/json" },
       body: JSON.stringify({ requestKey }),
     });
@@ -755,7 +749,7 @@ test("Sources Identity Load and provider Test fence each other across real commi
     let started;
     const checkLease = attempt();
     try {
-      const response = await fetch(`http://127.0.0.1:${rehearsal.address().port}/teams/${o.teamId}/checks`, {
+      const response = await fetch(`${apiBase}/api/training-load/gpexe/teams/${o.teamId}/checks`, {
         method: "POST", headers: { cookie: o.padmin.cookie, "content-type": "application/json" },
         body: JSON.stringify({ from: DAY, to: DAY }),
       });
@@ -768,6 +762,7 @@ test("Sources Identity Load and provider Test fence each other across real commi
       assert.equal((await q("select status from training_load.gpexe_import_checks where id=$1", [started]))[0].status, "failed");
       assert.equal(await command("reserve", checkLease), "reserved");
       assert.equal(await command("consume", checkLease), "dispatching");
+      assert.equal(await command("finalize", checkLease, "succeeded"), "succeeded");
     } finally {
       checkUnblocked.release();
       if (started) await checkDone.p;
@@ -775,7 +770,6 @@ test("Sources Identity Load and provider Test fence each other across real commi
       resolver.setImportSourceFetchForTests(src.fetchImpl);
     }
     assert.deepEqual(await connectionState(), { state: "verified", audit: 0 });
-    assert.equal(await command("finalize", checkLease, "not_sent"), "not_sent");
 
     resolver.setImportSourceAutoInvalidateBeforeLockForTests(null);
     assert.equal((await loadChecked(o.coach.cookie)).body.error, "source_connection_unavailable");
@@ -785,7 +779,5 @@ test("Sources Identity Load and provider Test fence each other across real commi
     await loading?.catch(() => {});
     resolver.setImportSourceAutoInvalidateBeforeLockForTests(null);
     identity.setIdentityFetchForTests(null);
-    rehearsal.closeAllConnections();
-    await new Promise(resolve => rehearsal.close(resolve));
   }
 });

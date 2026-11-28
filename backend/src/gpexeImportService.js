@@ -35,7 +35,7 @@ import { normalizeImportAudience, projectBlockedCodes, projectPreview } from "./
 import {
   blockedByMapping, buildCandidatePreview, canonicalJson, importTransactionBounds, isImportWaitError, isSessionEndedError, previewLocked, setImportTransactionBounds, sha256Hex,
 } from "./gpexeImportPreview.js";
-import { nativeSourceConnectionStanding, recordNativeSourceConnectUse } from "./sourceConnectionService.js";
+import { nativeSourceConnectionStanding, recordNativeSourceConnectUse, sourceProviderCutoverStarted } from "./sourceConnectionService.js";
 import { lockClubCeiling } from "./clubCeilingLock.js";
 import { lockTeamForImport } from "./gpexeImportWriter.js";
 import { assertSourceTeamUnfenced, DurableSourceWriteBusy, waitForSourceTeam } from "./sourceLocalWriteFence.js";
@@ -917,14 +917,14 @@ export async function lastSucceededCheck(teamId) {
 
 // Starts a check and returns it right away; the fetch runs in the
 // background (GPEXE can take minutes). `wait` is for tests and the CLI.
-export async function startCheck(teamId, input, { fencedCheckAuthority } = {}) {
+export async function startCheck(teamId, input, { fencedCheckAuthority, checkCutover = false } = {}) {
   if (!fencedCheckAuthority) return startCheckOnce(teamId, input);
   if (String(fencedCheckAuthority.access?.teamId) !== String(teamId)) {
     throw refusal(404, "notFound", "Not found.");
   }
   try {
     return await waitForSourceTeam(
-      (remainingTime) => startCheckOnce(teamId, input, { fencedCheckAuthority, remainingTime }),
+      (remainingTime) => startCheckOnce(teamId, input, { fencedCheckAuthority, remainingTime, checkCutover }),
       SETTINGS_LOCK_TIMEOUT_MS,
     );
   } catch (error) {
@@ -946,7 +946,7 @@ function expireStaleImportChecks(query, teamId) {
 }
 
 async function startCheckOnce(teamId, { userId, window, wait = false, adminViewer = false }, {
-  fencedCheckAuthority, remainingTime = () => SETTINGS_LOCK_TIMEOUT_MS,
+  fencedCheckAuthority, remainingTime = () => SETTINGS_LOCK_TIMEOUT_MS, checkCutover = false,
 } = {}) {
   // The check's timing (P0): in memory, one closed-grammar line when the check
   // ends; a start refused before the check row exists writes no line.
@@ -1011,7 +1011,8 @@ async function startCheckOnce(teamId, { userId, window, wait = false, adminViewe
     // after the advisory wait, not at the transaction's first statement.
     await lockClient.query("begin isolation level read committed");
     await lockClient.query(`set local lock_timeout = '${remainingTime()}ms'`);
-    const confirmAccess = fencedCheckAuthority
+    const useFence = fencedCheckAuthority && (!checkCutover || await sourceProviderCutoverStarted(lockClient, true));
+    const confirmAccess = useFence
       ? await lockFencedGpexeTeamAuthority(lockClient, { ...fencedCheckAuthority, userId })
       : null;
     await lockTeamForImport(lockClient, teamId);
@@ -1050,10 +1051,8 @@ async function startCheckOnce(teamId, { userId, window, wait = false, adminViewe
     // binding path, the connection, binding, source team and host key — in
     // this same locked INSERT, final from creation. Never a credential.
     const onConnection = facts.path === PATH_SOURCE_CONNECTION;
-    if (fencedCheckAuthority) {
-      await assertSourceTeamUnfenced(lockClient, teamId);
-      await expireStaleImportChecks(lockClient.query.bind(lockClient), teamId);
-    }
+    if (useFence) await assertSourceTeamUnfenced(lockClient, teamId);
+    if (fencedCheckAuthority) await expireStaleImportChecks(lockClient.query.bind(lockClient), teamId);
     row = (await lockClient.query(
       `insert into training_load.gpexe_import_checks
          (owner_team_id, requested_by_user_id, window_from, window_to, gpexe_team_id, source_path, source_connection_id, source_binding_id, source_team_id, source_host_key)
