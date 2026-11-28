@@ -1320,7 +1320,7 @@ export const createInitialState = () => ({
   // composer text ONLY across an error re-render (never written on every
   // keystroke - see wireComposer in messages.js) so a failed send never
   // loses what was typed.
-  messages: { open: false, rows: [], unreadCount: 0, selectedId: "", detail: null, loading: false, error: "", search: "", menuOpen: false, hideConfirmOpen: false, sending: false, draft: "" },
+  messages: { open: false, scopedStart: false, staffSend: null, rows: [], unreadCount: 0, selectedId: "", detail: null, loading: false, error: "", search: "", menuOpen: false, hideConfirmOpen: false, sending: false, draft: "" },
   navStack: [],
   exerciseDetail: { ids: [], currentId: null },
   exerciseLayout: "horizontal",

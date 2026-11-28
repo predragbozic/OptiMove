@@ -21,9 +21,10 @@ function sliceFunction(name, windowSize = 2600) {
 
 // === Mobile screen split (list-only vs thread-only) ===
 
-test("the panel wrapper only carries has-thread when a conversation is actually selected - this single class is what drives which mobile screen shows", () => {
+test("the panel wrapper carries has-thread for a selected conversation or an authorized new message", () => {
   const body = sliceFunction("renderMessagePanelHtml");
-  assert.match(body, /const hasThread = Boolean\(state\.messages\.selectedId\);/);
+  assert.match(body, /const starting = Boolean\(state\.messages\.scopedStart && state\.messages\.staffSend\);/);
+  assert.match(body, /const hasThread = Boolean\(state\.messages\.selectedId \|\| starting\);/);
   assert.match(body, /class="message-inbox-layout\$\{hasThread \? " has-thread" : ""\}"/);
 });
 
@@ -76,7 +77,7 @@ test("handleMessagesBack(): menu -> Hide-confirm -> thread-to-list -> close-Mess
   const menuIdx = body.indexOf("state.messages.menuOpen");
   const hideIdx = body.indexOf("state.messages.hideConfirmOpen");
   const mobileGateIdx = body.indexOf("isMobileMessagesViewport()");
-  const selectedIdIdx = body.indexOf("state.messages.selectedId) {");
+  const selectedIdIdx = body.indexOf("state.messages.selectedId || state.messages.scopedStart) {");
   const closeIdx = body.indexOf("state.messages.open = false;");
   assert.ok(menuIdx >= 0 && hideIdx > menuIdx && mobileGateIdx > hideIdx && selectedIdIdx > mobileGateIdx && closeIdx > selectedIdIdx, "priority order must be menu, then hide-confirm, then the mobile gate, then thread-to-list, then close");
 });
@@ -255,7 +256,7 @@ test("going back to the list (message-back and the mobile Back/Escape path) clea
 // === Scroll-to-bottom / near-bottom realtime behavior ===
 
 test("renderMessages() scrolls to the bottom on a newly-opened conversation OR when the reader was already near the bottom - never forces scroll otherwise", () => {
-  const body = sliceFunction("renderMessages", 1700);
+  const body = sliceFunction("renderMessages", 2000);
   assert.match(body, /const wasNearBottom = !previousThread\s*\n\s*\|\| previousThread\.scrollHeight - previousThread\.scrollTop - previousThread\.clientHeight <= NEAR_BOTTOM_THRESHOLD_PX;/);
   assert.match(body, /const isNewConversation = currentConversationId !== previousConversationId;/);
   assert.match(body, /if \(isNewConversation \|\| wasNearBottom\) \{\s*\n\s*newThread\.scrollTop = newThread\.scrollHeight;/);

@@ -145,7 +145,7 @@ export async function startServer(dbUrl) {
     await Promise.race([dbModule.pool.end(), new Promise((res) => { timer = setTimeout(res, 5_000); })]);
     clearTimeout(timer);
   }
-  return { api, cookieFor, stop, pool: dbModule.pool };
+  return { base, api, cookieFor, stop, pool: dbModule.pool };
 }
 
 export const key = () => crypto.randomUUID();
