@@ -159,6 +159,12 @@ test("closed private Sources SQL commands rehearse against the actual v119 store
       }
       const down = await readRunbook("rollback");
       const postcheck = await readRunbook("postcheck");
+      const later = "migrations_v2/209912311000_disposable_v121_later.sql";
+      await client.query(`insert into public.schema_migrations(migration_name,checksum,runner_version,applied_at)
+        values($1,repeat('0',64),'fixture','2000-01-01')`,[later]);
+      await assert.rejects(client.query(down),/original closed store|registry changed/);
+      await client.query("rollback");
+      await client.query("delete from public.schema_migrations where migration_name=$1",[later]);
       await client.query(`create trigger extra_store_guard before update on ${attempts}
         for each statement execute function training_load.source_provider_store_closed()`);
       await assert.rejects(client.query(postcheck),/original closed store/);
@@ -297,6 +303,19 @@ test("closed private Sources SQL commands rehearse against the actual v119 store
       await client.query("select pg_sleep(0.07)");
       assert.equal(await invoke("consume",short),"not_sent");
       assert.equal((await row(short.id)).dispatched_at,null);
+    });
+    await t.test("rollback refuses durable evidence even after the disposable store is closed again",async () => {
+      await client.query(`
+        update ${admission} set enabled=false,epoch=0 where singleton;
+        alter table ${admission} add constraint source_provider_admission_closed check (not enabled and epoch=0);
+        alter table ${admission} enable trigger source_provider_admission_keep_closed;
+        alter table ${attempts} enable trigger source_provider_attempts_keep_closed;
+        alter table training_load.source_provider_attempt_teams enable trigger source_provider_attempt_teams_keep_closed;
+      `);
+      await assert.rejects(client.query(await readRunbook("rollback")),/original closed store/);
+      await client.query("rollback");
+      assert.ok((await client.query(`select from ${attempts} limit 1`)).rowCount);
+      assert.ok((await client.query("select to_regprocedure($1) as installed",[signature])).rows[0].installed);
     });
   } finally {
     await previous?.stop();
