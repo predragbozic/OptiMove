@@ -187,20 +187,24 @@ router.get("/teams/:teamId/status", handle(async (req, res) => {
   });
 }));
 
-router.put("/teams/:teamId/settings", handle(async (req, res) => {
-  const access = await teamAccess(req, res);
-  if (!access) return;
-  // J19 U2a (D2): an active platform admin, or the active admin of the team's club acting in that
-  // club's own workspace (the service re-checks the right, the club, the team and the club's
-  // verified connection inside its transaction). Everyone else keeps the 403 of before.
-  const clubAdmin = !access.platformAdmin && access.workspace?.type === "club" && access.clubId
-    && String(access.workspace.scopeId) === String(access.clubId) && holdsClubAdminRole(req.authz, access.clubId);
-  if (!access.platformAdmin && !clubAdmin) return forbidden(res);
-  // `reason` is only required when an existing connection is changed; the
-  // service decides that under its own lock.
-  const reason = typeof req.body?.reason === "string" ? req.body.reason : null;
-  res.json({ settings: await service.setTeamSettings(access.teamId, { gpexeTeamId: req.body?.gpexeTeamId, reason, userId: req.user.id, clubAdminClubId: clubAdmin ? access.clubId : null, sessionToken: clubAdmin ? req.sessionToken : null }) });
-}));
+export function createGpexeTeamSettingsHandler({ useDurableSourceFence = false } = {}) {
+  return handle(async (req, res) => {
+    const access = await teamAccess(req, res);
+    if (!access) return;
+    // J19 U2a (D2): an active platform admin, or the active admin of the team's club acting in that
+    // club's own workspace (the service re-checks the right, the club, the team and the club's
+    // verified connection inside its transaction). Everyone else keeps the 403 of before.
+    const clubAdmin = !access.platformAdmin && access.workspace?.type === "club" && access.clubId
+      && String(access.workspace.scopeId) === String(access.clubId) && holdsClubAdminRole(req.authz, access.clubId);
+    if (!access.platformAdmin && !clubAdmin) return forbidden(res);
+    // `reason` is only required when an existing connection is changed; the
+    // service decides that under its own lock.
+    const reason = typeof req.body?.reason === "string" ? req.body.reason : null;
+    res.json({ settings: await service.setTeamSettings(access.teamId, { gpexeTeamId: req.body?.gpexeTeamId, reason, userId: req.user.id, clubAdminClubId: clubAdmin ? access.clubId : null, sessionToken: clubAdmin ? req.sessionToken : null }, sourceFenceRequest(req, access, useDurableSourceFence)) });
+  });
+}
+
+router.put("/teams/:teamId/settings", createGpexeTeamSettingsHandler());
 
 // U2 (v56): who may turn a team's import on or off. An active platform admin, or the active admin of the
 // team's club acting in that club's own workspace; the database decides the right again (and a club admin
@@ -274,31 +278,46 @@ router.get("/teams/:teamId/session-timezone", handle(async (req, res) => {
   res.json({ sessionTimezone: await teamTimezone.readTeamSessionTimezone(access.teamId) });
 }));
 
-router.put("/teams/:teamId/session-timezone", handle(async (req, res) => {
-  const access = await teamAccess(req, res);
-  if (!access) return;
-  const basis = sessionTimezoneBasis(req, access);
-  if (!basis) return sessionTimezoneForbidden(res);
-  const body = req.body && typeof req.body === "object" ? req.body : {};
-  try {
-    const timezone = body.timezone === null ? null : body.timezone;
-    if (timezone !== null && typeof timezone !== "string") return res.status(400).json({ error: "invalid_timezone", message: "Choose a time zone from the list (for example Europe/Sarajevo)." });
-    res.json({ sessionTimezone: await teamTimezone.setTeamSessionTimezone(access.teamId, { timezone, reason: body.reason, userId: req.user.id, basis, clubId: access.clubId }) });
-  } catch (error) {
-    // A right, team or club lost during the write: the identical 404 of teamAccess, nothing written.
-    if (error instanceof teamTimezone.TeamTimezoneError && error.status === 404) return notFound(res);
-    if (error instanceof teamTimezone.TeamTimezoneError) return res.status(error.status).json({ error: error.code, message: error.message });
-    throw error;
-  }
-}));
+export function createGpexeSessionTimezoneWriteHandler({ useDurableSourceFence = false } = {}) {
+  return handle(async (req, res) => {
+    const access = await teamAccess(req, res);
+    if (!access) return;
+    const basis = sessionTimezoneBasis(req, access);
+    if (!basis) return sessionTimezoneForbidden(res);
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    try {
+      const timezone = body.timezone === null ? null : body.timezone;
+      if (timezone !== null && typeof timezone !== "string") return res.status(400).json({ error: "invalid_timezone", message: "Choose a time zone from the list (for example Europe/Sarajevo)." });
+      res.json({ sessionTimezone: await teamTimezone.setTeamSessionTimezone(access.teamId, { timezone, reason: body.reason, userId: req.user.id, basis, clubId: access.clubId }, sourceFenceRequest(req, access, useDurableSourceFence)) });
+    } catch (error) {
+      // A right, team or club lost during the write: the identical 404 of teamAccess, nothing written.
+      if (error instanceof teamTimezone.TeamTimezoneError && error.status === 404) return notFound(res);
+      if (error instanceof teamTimezone.TeamTimezoneError) return res.status(error.status).json({ error: error.code, message: error.message });
+      throw error;
+    }
+  });
+}
 
-router.post("/teams/:teamId/checks", handle(async (req, res) => {
-  const access = await teamAccess(req, res);
-  if (!access) return;
-  const window = service.resolveCheckWindow({ from: req.body?.from, to: req.body?.to });
-  const check = await service.startCheck(access.teamId, { userId: req.user.id, window, adminViewer: adminViewerOf(req) });
-  res.status(202).json({ check, importSwitch: service.applySwitchInfo() });
-}));
+router.put("/teams/:teamId/session-timezone", createGpexeSessionTimezoneWriteHandler());
+
+function sourceFenceRequest(req, access, enabled) {
+  return enabled ? { fencedAuthority: { access, sessionToken: req.sessionToken } } : undefined;
+}
+
+// The existing mount uses the legacy default. An isolated rehearsal can
+// exercise the same route and authorization boundary with the fence enabled.
+export function createGpexeCheckStartHandler({ useDurableSourceFence = false } = {}) {
+  return handle(async (req, res) => {
+    const access = await teamAccess(req, res);
+    if (!access) return;
+    const window = service.resolveCheckWindow({ from: req.body?.from, to: req.body?.to });
+    const fence = useDurableSourceFence ? { fencedCheckAuthority: { access, sessionToken: req.sessionToken } } : undefined;
+    const check = await service.startCheck(access.teamId, { userId: req.user.id, window, adminViewer: adminViewerOf(req) }, fence);
+    res.status(202).json({ check, importSwitch: service.applySwitchInfo() });
+  });
+}
+
+router.post("/teams/:teamId/checks", createGpexeCheckStartHandler());
 
 router.get("/teams/:teamId/checks/:checkId", handle(async (req, res) => {
   const access = await teamAccess(req, res);
