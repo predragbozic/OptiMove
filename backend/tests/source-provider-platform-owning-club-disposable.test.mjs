@@ -1,0 +1,329 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import express from "express";
+import { createHash, randomUUID } from "node:crypto";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import { Pool } from "pg";
+import { test } from "node:test";
+import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
+import { fixtures } from "./support/permission-roles-world.mjs";
+import { openClaimStoreFixture } from "./support/source-provider-v121-lab-admission.mjs";
+import { readBasisRunbook } from "./support/source-provider-platform-owning-club-fixture.mjs";
+
+const previousBuild = "93e0c1bf2488a578a3e444cb8318f6e143ce5b43";
+const attempts = "training_load.source_provider_attempts";
+
+test("a platform grant in the owning club stays distinct from native Sources authority",async t => {
+  const lab = await createPagesDatabase({ through:"202612231000",label:"platform_club_basis" });
+  const { client } = lab;
+  const pool = new Pool({ connectionString:lab.url });
+  let previous;
+  let resetFetch;
+  let previousPost;
+  let currentPool;
+  try {
+    const world = fixtures(client);
+    const club = await world.club("Platform basis connection owner");
+    const other = await world.club("Platform basis foreign club");
+    const platform = await world.user("Mixed platform Sources administrator");
+    const stalePlatform = await world.user("Platform account without a Club workspace");
+    const coach = await world.user("Native Sources administrator to promote");
+    await world.grantPlatform(platform);
+    await world.grantClub(platform,club);
+    await world.grantClub(platform,other);
+    await world.grantPlatform(stalePlatform);
+    await world.grantClub(coach,club);
+    const preference = (id,type,scope) => client.query(`
+      insert into public.user_workspace_preferences(user_id,workspace_type,scope_id)
+      values($1,$2,$3) on conflict(user_id) do update set workspace_type=excluded.workspace_type,scope_id=excluded.scope_id
+    `,[id,type,scope]);
+    await preference(platform,"club",club);
+    await preference(coach,"club",club);
+    await preference(stalePlatform,"club",club);
+    const session = async actor => (await client.query(`
+      insert into public.auth_sessions(user_id,token_hash,expires_at)
+      values($1,$2,clock_timestamp()+interval '1 day') returning id
+    `,[actor,randomUUID()])).rows[0].id;
+    const platformSession = await session(platform);
+    const staleSession = await session(stalePlatform);
+    const nativeSession = await session(coach);
+    const connection = async owner => (await client.query(`
+      insert into training_load.source_credential_connections(
+        source_system,owner_scope,owner_club_id,host_key,account_label,credential_kind,created_by_user_id)
+      values('gpexe','club',$1,'server3','Platform basis test','exchanged_token',$2) returning id
+    `,[owner,platform])).rows[0].id;
+    const owned = await connection(club);
+    const outside = await connection(other);
+    const row = async id => (await client.query(`
+      select actor_basis,workspace_type,workspace_club_id,state,counted from ${attempts} where id=$1
+    `,[id])).rows[0];
+    const request = override => ({
+      id:randomUUID(),actor:platform,session:platformSession,club,connection:owned,workspace:"club",basis:"platform_admin",
+      digest:createHash("sha256").update(randomUUID()).digest(),...override,
+    });
+    const invoke = async (executor,action,input,outcome=null) => (await executor.query(`
+      select training_load.source_provider_claim_command($1,$2,$3,$4,$5,$6,$7,$8,$9,'test',null,null,5000,100,$10) as status
+    `,[action,input.id,input.digest,input.actor,input.session,input.club,input.connection,input.workspace,input.basis,outcome])).rows[0].status;
+
+    const priorPath = process.env.OPTIMOVE_SOURCES_PLATFORM_PREVIOUS_SERVER;
+    await t.test("the exact mounted legacy Test reaches its normal no-credential response only in the owning club",{
+      skip:!priorPath && "Set OPTIMOVE_SOURCES_PLATFORM_PREVIOUS_SERVER to exact #832",
+    },async () => {
+      const location = path.resolve(priorPath);
+      const previousGit = (...args) => execFileSync("git",["-C",location,...args],{encoding:"utf8"}).trim();
+      assert.equal(previousGit("rev-parse","HEAD"),previousBuild);
+      assert.equal(previousGit("status","--porcelain","--untracked-files=no"),"");
+      const { startServer } = await import(pathToFileURL(path.join(location,"backend/tests/support/permission-roles-world.mjs")).href);
+      previous = await startServer(lab.url);
+      const { setSourceFetchForTests } = await import(pathToFileURL(path.join(location,"backend/src/sourceConnectionService.js")).href);
+      resetFetch = () => setSourceFetchForTests(null);
+      let calls = 0;
+      setSourceFetchForTests(async () => { calls++; throw new Error("This fixture must not reach a provider"); });
+      const cookie = await previous.cookieFor(platform);
+      const route = id => "/api/training-load/sources/gpexe/connections/" + id + "/test";
+      const post = id => previous.api(cookie,route(id),{method:"POST",body:{}});
+      previousPost = post;
+      const accepted = await post(owned);
+      assert.equal(accepted.status,409,accepted.text);
+      assert.equal(accepted.body.error,"not_connected");
+      const foreign = await post(outside);
+      const missing = await post(randomUUID());
+      assert.equal(foreign.status,404);
+      assert.deepEqual(foreign,missing);
+      await preference(platform,"club",other);
+      try { assert.deepEqual(await post(owned),missing); }
+      finally { await preference(platform,"club",club); }
+      assert.equal(calls,0);
+    });
+
+    await t.test("only exact verified basis and owning preference reserve; original store remains closed until test opt-in",async () => {
+      await client.query(`grant select on ${attempts} to public`);
+      await assert.rejects(client.query(await readBasisRunbook("preflight")),/attempts table grants changed/);
+      await client.query("rollback");
+      await client.query(`revoke select on ${attempts} from public`);
+      for (const unpinned of ["migrations_v2/202612221000_disposable_unpinned_v120.sql"]) {
+        await client.query(`insert into public.schema_migrations(migration_name,checksum,runner_version,applied_at)
+          values($1,repeat('0',64),'fixture','2000-01-01')`,[unpinned]);
+        try {
+          await assert.rejects(client.query(await readBasisRunbook("preflight")),/original closed store/);
+          await client.query("rollback");
+          await assert.rejects(lab.applyThrough("202612241000"),/ABORT while applying .*v122.*SQLSTATE P0001/);
+        } finally {
+          await client.query("delete from public.schema_migrations where migration_name=$1",[unpinned]);
+        }
+      }
+      await client.query(await readBasisRunbook("preflight"));      const earlier = (await client.query(`select md5(pg_get_functiondef(
+        'training_load.source_provider_claim_command(text,uuid,bytea,uuid,uuid,uuid,uuid,text,text,uuid,text,integer,integer,text)'::regprocedure
+      )) as digest`)).rows[0].digest;
+      await lab.applyThrough("202612241000");
+      await client.query(await readBasisRunbook("postcheck"));
+      const hadServiceRole = (await client.query("select from pg_roles where rolname='service_role'")).rowCount>0;
+      if (!hadServiceRole) await client.query("create role service_role nologin");
+      const inherited = "source_basis_acl_" + randomUUID().replaceAll("-","");
+      await client.query("create role " + inherited + " nologin");
+      try {
+        await client.query("grant " + inherited + " to service_role");
+        await client.query(`grant select on ${attempts} to ${inherited}`);
+        await assert.rejects(client.query(await readBasisRunbook("postcheck")),/attempts table grants changed/);
+        await client.query("rollback");
+        await assert.rejects(client.query(await readBasisRunbook("rollback")),/attempts table grants changed/);
+      } finally {
+        await client.query("rollback");
+        await client.query(`revoke select on ${attempts} from ${inherited}`);
+        await client.query("revoke " + inherited + " from service_role");
+        await client.query("drop role " + inherited);
+        if (!hadServiceRole) await client.query("drop role service_role");
+      }      const signature = "training_load.source_provider_claim_command(text,uuid,bytea,uuid,uuid,uuid,uuid,text,text,text,uuid,text,integer,integer,text)";
+      await client.query("grant execute on function " + signature + " to public");
+      await assert.rejects(client.query(await readBasisRunbook("rollback")),/catalogue changed/);
+      await client.query("rollback");
+      await client.query("revoke execute on function " + signature + " from public");
+      const later = "migrations_v2/209912311000_disposable_v122_later.sql";
+      await client.query(`insert into public.schema_migrations(migration_name,checksum,runner_version,applied_at)
+        values($1,repeat('0',64),'fixture','2000-01-01')`,[later]);
+      await assert.rejects(client.query(await readBasisRunbook("rollback")),/original closed store|registry changed/);
+      await client.query("rollback");
+      await client.query("delete from public.schema_migrations where migration_name=$1",[later]);
+      await client.query(await readBasisRunbook("rollback"));
+      assert.equal((await client.query(`select from public.schema_migrations
+        where migration_name='migrations_v2/202612241000_training_load_v122_sources_provider_platform_basis.sql'`)).rowCount,0);
+      const reverted = (await client.query(`select to_regprocedure($1) as basis,md5(pg_get_functiondef(
+        'training_load.source_provider_claim_command(text,uuid,bytea,uuid,uuid,uuid,uuid,text,text,uuid,text,integer,integer,text)'::regprocedure
+      )) as digest`,[signature])).rows[0];
+      assert.deepEqual(reverted,{basis:null,digest:earlier});
+      await lab.applyThrough("202612241000");
+      await client.query(await readBasisRunbook("postcheck"));
+      if (previousPost) {
+        const compatible = await previousPost(owned);
+        assert.equal(compatible.status,409,compatible.text);
+        assert.equal(compatible.body.error,"not_connected");
+      }
+      const original = request();
+      assert.equal(await invoke(client,"reserve",original),"disabled");
+      await assert.rejects(client.query("update training_load.source_provider_admission set enabled=true,epoch=1"),{code:"55000"});
+      await openClaimStoreFixture(client);
+      // Even if a lab opens admission, the old command cannot make a
+      // reservation without the new basis. The real old HTTP path does
+      // not call that command and was checked while the store was closed.
+      await preference(platform,"platform",null);
+      try {
+        const retired = request();
+        await assert.rejects(client.query(`
+          select training_load.source_provider_claim_command(
+            'reserve',$1,$2,$3,$4,$5,$6,'platform','test',null,null,5000,100,null)
+        `,[retired.id,retired.digest,retired.actor,retired.session,retired.club,retired.connection]),{code:"23502"});
+        assert.equal(await row(retired.id),undefined);
+      } finally {
+        await preference(platform,"club",club);
+      }
+      assert.equal(await invoke(client,"reserve",request({actor:stalePlatform,session:staleSession})),"missing");
+      const foreign = request({club:other,connection:outside});
+      assert.equal(await invoke(client,"reserve",foreign),"missing");
+      await preference(platform,"club",other);
+      assert.equal(await invoke(client,"reserve",original),"missing");
+      await preference(platform,"club",club);
+      assert.equal(await invoke(client,"reserve",{...original,basis:"club_admin"}),"missing");
+      assert.equal(await invoke(client,"reserve",{...original,workspace:"platform"}),"missing");
+      assert.equal(await invoke(client,"reserve",original),"reserved");
+      assert.deepEqual(await row(original.id),{
+        actor_basis:"platform_admin",workspace_type:"club",workspace_club_id:club,state:"reserved",counted:true,
+      });
+      assert.equal(await invoke(client,"consume",{...original,basis:"club_admin"}),"missing");
+      assert.equal(await invoke(client,"consume",original),"dispatching");
+      assert.equal(await invoke(client,"finalize",original,"not_sent"),"not_sent");
+    });
+
+    await t.test("internal HTTP harness uses the real Sources resolver and persists the verified platform basis",async () => {
+      process.env.DATABASE_URL = lab.url;
+      const [{authMiddleware,attachAuthorizationContext,requireAuth,createSession},{createSourceProviderTestEntry},database] =
+        await Promise.all([import("../src/auth.js"),import("../src/sourceProviderTestEntry.js"),import("../src/db.js")]);
+      currentPool=database.pool;
+      const app=express();
+      let sent=0;
+      let storedAttempt;
+      const entry=createSourceProviderTestEntry({
+        enabled:true,pool,loadTransport:async () => ({fixture:true}),
+        invokeTransport:async (_payload,{signal}) => {
+          assert.equal(signal.aborted,false);
+          sent++;
+          return {sent:true,ok:true};
+        },
+        applyResult:async (db,{attemptId}) => {
+          const proof=(await db.query(`select actor_basis, workspace_type, workspace_club_id
+            from ${attempts} where id=$1`,[attemptId])).rows[0];
+          assert.deepEqual(proof,{actor_basis:"platform_admin",workspace_type:"club",workspace_club_id:club});
+          storedAttempt=attemptId;
+          return {recorded:true};
+        },
+      });
+      app.post("/_test/:source/:id",authMiddleware,attachAuthorizationContext,requireAuth,
+        async (req,res) => res.json(await entry(req)));
+      const http=createServer(app);
+      await new Promise((resolve,reject) => {
+        http.once("error",reject);
+        http.listen(0,"127.0.0.1",resolve);
+      });
+      try {
+        const cookie="optimove_session="+await createSession(platform);
+        const call=async id => (await fetch("http://127.0.0.1:"+http.address().port+"/_test/gpexe/"+id,
+          {method:"POST",headers:{Cookie:cookie}})).json();
+        assert.deepEqual(await call(outside),{status:"missing"});
+        assert.deepEqual(await call(randomUUID()),{status:"missing"});
+        assert.equal(sent,0);
+        assert.deepEqual(await call(owned),{status:"succeeded",value:{recorded:true}});
+        assert.equal(sent,1);
+        assert.equal((await row(storedAttempt)).state,"succeeded");
+      } finally {
+        http.closeAllConnections();
+        await new Promise(resolve=>http.close(resolve));
+      }
+    });
+    await t.test("losing the underlying Club workspace stops the attempt even with a live platform grant",async () => {
+      const input = request();
+      assert.equal(await invoke(client,"reserve",input),"reserved");
+      const setClubStanding = value => client.query(
+        "update public.user_club_roles set is_active=$3 where user_id=$1 and club_id=$2 and role='club_admin'",
+        [platform,club,value],
+      );
+      await setClubStanding(false);
+      try {
+        assert.equal(await invoke(client,"consume",input),"missing");
+        assert.equal((await row(input.id)).state,"not_sent");
+      } finally {
+        await setClubStanding(true);
+      }
+    });
+    await t.test("revoked platform basis cannot reuse its native holding for the reserved command",async () => {
+      const former = request();
+      assert.equal(await invoke(client,"reserve",former),"reserved");
+      await client.query("update public.user_global_roles set is_active=false where user_id=$1 and role='platform_admin'",[platform]);
+      assert.equal(await invoke(client,"consume",{...former,basis:"club_admin"}),"missing");
+      assert.equal((await row(former.id)).state,"reserved");
+      assert.equal(await invoke(client,"consume",former),"missing");
+      assert.deepEqual([ (await row(former.id)).state,(await row(former.id)).counted ],["not_sent",false]);
+      const fresh = request({basis:"club_admin"});
+      assert.equal(await invoke(client,"reserve",fresh),"reserved");
+      assert.equal((await row(fresh.id)).actor_basis,"club_admin");
+      assert.equal(await invoke(client,"consume",fresh),"dispatching");
+      assert.equal(await invoke(client,"finalize",fresh,"not_sent"),"not_sent");
+    });
+
+    await t.test("a live promotion queued ahead of consume refuses the captured native basis",async () => {
+      const native = request({actor:coach,session:nativeSession,basis:"club_admin"});
+      assert.equal(await invoke(client,"reserve",native),"reserved");
+      const consumeClient = await pool.connect();
+      let queued;
+      let holding = false;
+      try {
+        const pid = (await consumeClient.query("select pg_backend_pid() as pid")).rows[0].pid;
+        await client.query("begin");
+        holding = true;
+        await client.query("select from public.users where id=$1 for update",[coach]);
+        await world.grantPlatform(coach);
+        queued = invoke(consumeClient,"consume",native);
+        // Observe the real database wait instead of a synthetic chronology.
+        for (let i=0;i<80;i++) {
+          const { waiting } = (await client.query("select cardinality(pg_blocking_pids($1))>0 as waiting",[pid])).rows[0];
+          if (waiting) break;
+          if (i===79) assert.fail("consume did not queue behind the platform promotion");
+          await delay(10);
+        }
+        await client.query("commit");
+        holding = false;
+        assert.equal(await queued,"missing");
+      } finally {
+        if (holding) await client.query("rollback");
+        await queued?.catch(() => {});
+        consumeClient.release();
+      }
+      const refused = await row(native.id);
+      assert.deepEqual([refused.actor_basis,refused.state,refused.counted],["club_admin","not_sent",false]);
+      assert.equal(await invoke(client,"consume",{...native,basis:"platform_admin"}),"missing");
+      const different = request({actor:coach,session:nativeSession});
+      assert.equal(await invoke(client,"reserve",different),"reserved");
+      assert.equal((await row(different.id)).actor_basis,"platform_admin");
+    });
+    await t.test("rollback refuses existing attempts even after restoring the physical closure in the lab",async () => {
+      await client.query(`
+        update training_load.source_provider_admission set enabled=false,epoch=0 where singleton;
+        alter table training_load.source_provider_admission
+          add constraint source_provider_admission_closed check (not enabled and epoch=0);
+        alter table training_load.source_provider_admission enable trigger source_provider_admission_keep_closed;
+        alter table training_load.source_provider_attempts enable trigger source_provider_attempts_keep_closed;
+        alter table training_load.source_provider_attempt_teams enable trigger source_provider_attempt_teams_keep_closed;
+      `);
+      await assert.rejects(client.query(await readBasisRunbook("rollback")),/original closed store/);
+      await client.query("rollback");
+      assert.ok((await client.query(`select actor_basis from ${attempts} limit 1`)).rowCount);
+    });
+  } finally {
+    resetFetch?.();
+    await previous?.stop();
+    await currentPool?.end();
+    await pool.end();
+    await lab.drop();
+  }
+});
