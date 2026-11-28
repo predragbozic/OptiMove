@@ -219,3 +219,6 @@ backend/scripts/sources-provider-v122-rehearsal.* text eol=lf
 migrations_v2/202612251000_messages_v123_closed_scope.sql text eol=lf
 docs/runbooks/messages-v123-*.sql text eol=lf
 backend/scripts/messages-v123-rehearsal.* text eol=lf
+
+docs/runbooks/messages-scoped-send-*.draft.sql text eol=lf
+backend/scripts/messages-scoped-send-closed-rehearsal.* text eol=lf

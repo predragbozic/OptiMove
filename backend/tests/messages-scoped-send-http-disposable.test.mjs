@@ -110,7 +110,6 @@ test("scoped Messages sends through real sessions only in the active native scop
     assert.equal(closed.status, 404);
     assert.deepEqual(await counts(), { scopes: 0, messages: 0 });
     assert.equal(await deliverNextScopedMessageNotification(query), null);
-    await k.query(await readFile(new URL("../../docs/runbooks/messages-send-role-stage.draft.sql", import.meta.url), "utf8"));
     const oldRoute = await api("/api/messages/" + personal + "/messages", recipientCookie, { body: "Private reply" });
     assert.equal(oldRoute.status, 201, oldRoute.text);
     await k.query(await readFile(new URL("./support/messages-scoped-send-http.sql", import.meta.url), "utf8"));

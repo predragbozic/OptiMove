@@ -66,6 +66,8 @@ test("the exact v123 server keeps the same private Messages behavior during the 
     const final = await server.api(cookie, thread);
     assert.deepEqual(final.body.messages.map(message => message.body), ["Before closed install", "During closed install"]);
     assert.equal((await f.one("select to_regclass('messages_staff.send_delivery') as delivery")).delivery, null);
+    assert.deepEqual(await f.one(`select public.permission_word_honoured('messages.send') as messages,
+      public.permission_word_honoured('sources.connect') as sources`), { messages: false, sources: true });
   } finally {
     try {
       await server?.stop();

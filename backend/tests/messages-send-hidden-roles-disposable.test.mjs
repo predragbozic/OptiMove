@@ -29,7 +29,7 @@ test("a hidden native Messages Send stage remains compatible with current and pr
     await f.grantTeam(coach, team);
     await k.query(`insert into public.user_workspace_preferences(user_id,workspace_type,scope_id)
       values($1,'platform',null),($2,'club',$3),($4,'team',$5)`, [platform, admin, club, coach, team]);
-    for (const file of ["messages-scoped-send-apply.draft.sql", "messages-send-role-stage.draft.sql"]) {
+    for (const file of ["messages-scoped-send-apply.draft.sql"]) {
       await k.query(await readFile(new URL("../../docs/runbooks/" + file, import.meta.url), "utf8"));
     }
     assert.deepEqual(await f.one(`select public.permission_word_honoured('messages.send') as installed,
@@ -79,6 +79,10 @@ test("a hidden native Messages Send stage remains compatible with current and pr
         assert.equal(stored.n, 1);
       }
     }
+    const rollback = await readFile(new URL("../../docs/runbooks/messages-scoped-send-rollback.draft.sql", import.meta.url), "utf8");
+    await assert.rejects(k.query(rollback), /hidden role evaluator or grants differ/);
+    await k.query("rollback");
+    assert.equal((await f.one("select public.permission_word_honoured('messages.send') as staged")).staged, true);
     assert.deepEqual(await f.one(`select (select first_committed_send_at from messages_staff.send_state) as first_use,
       (select count(*)::int from messages_staff.send_receipt) as receipts,
       (select enabled from messages_staff.admission) as enabled`),

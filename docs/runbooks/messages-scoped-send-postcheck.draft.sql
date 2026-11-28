@@ -112,5 +112,18 @@ begin
   ) then raise exception 'Scoped Messages command catalogue or privilege changed'; end if;
 end
 $send_catalogue$;
-select true as private_command_closed;
+do $role_postcheck$
+begin
+  if not exists (select from pg_proc p where p.oid='public.permission_word_honoured(text)'::regprocedure
+    and md5(p.prosrc)='31bede557dcc8efa2f27c04764083cc3' and not p.prosecdef and p.provolatile='i'
+    and p.proconfig=array['search_path=pg_catalog, public'])
+    or not public.permission_word_honoured('messages.send')
+    or exists (select from public.permission_role_items where permission_word='messages.send')
+    or exists (select from public.permission_club_role_version_items where permission_word='messages.send')
+    or exists (select from public.permission_custom_role_items where permission_word='messages.send') then
+    raise exception 'Messages Send hidden role evaluator or grants differ';
+  end if;
+end
+$role_postcheck$;
+select true as private_command_closed, true as hidden_word_has_no_grants;
 commit;

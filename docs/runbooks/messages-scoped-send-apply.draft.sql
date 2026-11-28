@@ -6,6 +6,7 @@ set local statement_timeout='3s';
 set local transaction_timeout='5s';
 lock table public.message_conversations in access share mode nowait;
 lock table messages_staff.admission,messages_staff.scope,public.schema_migrations in share mode nowait;
+lock table public.permission_role_items,public.permission_club_role_version_items,public.permission_custom_role_items in share mode nowait;
 do $gate$
 begin
   if not exists (select from public.schema_migrations
@@ -458,4 +459,48 @@ begin
 end
 $closed_catalogue$;
 
+do $stage$
+declare
+  evaluator regprocedure := 'public.permission_word_honoured(text)'::regprocedure;
+  previous text;
+  proposed text;
+begin
+  if not exists (select from public.schema_migrations
+    where migration_name='migrations_v2/202612251000_messages_v123_closed_scope.sql'
+      and checksum='02272da572e0a3ec93ca0705ffafda3a6dd54120156daf99f98a6a6b9252f940')
+    or to_regprocedure('messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)') is null
+    or exists (select from public.permission_role_items where permission_word='messages.send')
+    or exists (select from public.permission_club_role_version_items where permission_word='messages.send')
+    or exists (select from public.permission_custom_role_items where permission_word='messages.send')
+    or (select count(*)=1 and bool_and(singleton and not enabled and epoch=0)
+      from messages_staff.admission) is distinct from true
+    or (select count(*)=1 and bool_and(singleton and first_committed_send_at is null)
+      from messages_staff.send_state) is distinct from true then
+    raise exception 'Messages Send staging requires the untouched closed command';
+  end if;
+  if not exists (select from pg_proc where oid=evaluator
+    and md5(prosrc)='6a30d1efc10f2e065c5a53ab570c82c9'
+    and not prosecdef and provolatile='i' and proconfig=array['search_path=pg_catalog, public']) then
+    raise exception 'Messages Send staging found an unexpected role evaluator';
+  end if;
+  previous := pg_get_functiondef(evaluator);
+  proposed := replace(previous, '''sources.connect'')', '''sources.connect'', ''messages.send'')');
+  if proposed=previous then raise exception 'Messages Send staging could not find its evaluator insertion point'; end if;
+  execute proposed;
+  if not public.permission_word_honoured('messages.send') then raise exception 'Messages Send stage did not install'; end if;
+end
+$stage$;
+do $role_postcheck$
+begin
+  if not exists (select from pg_proc p where p.oid='public.permission_word_honoured(text)'::regprocedure
+    and md5(p.prosrc)='31bede557dcc8efa2f27c04764083cc3' and not p.prosecdef and p.provolatile='i'
+    and p.proconfig=array['search_path=pg_catalog, public'])
+    or not public.permission_word_honoured('messages.send')
+    or exists (select from public.permission_role_items where permission_word='messages.send')
+    or exists (select from public.permission_club_role_version_items where permission_word='messages.send')
+    or exists (select from public.permission_custom_role_items where permission_word='messages.send') then
+    raise exception 'Messages Send hidden role evaluator or grants differ';
+  end if;
+end
+$role_postcheck$;
 commit;
