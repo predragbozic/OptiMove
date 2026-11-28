@@ -573,7 +573,7 @@ test("Sources Identity Load and provider Test fence each other across real commi
       await admin.query("rollback");
     }
   };
-  const previous = await previousDashboardServer(db.url, {}, "55760e899d31f2610403e10c7af5a75ae92ab460");
+  const previous = await previousDashboardServer(db.url, {}, "be36492fc5070c58c28b5d107a32a4538f60e97c");
   try {
     const path = "/api/training-load/gpexe/teams/" + o.teamId + "/athlete-identities";
     const archivedRequest = async (url, init) => {
