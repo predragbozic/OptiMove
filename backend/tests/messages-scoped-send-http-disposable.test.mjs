@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import http from "node:http";
 import { test } from "node:test";
 import express from "express";
+import { applyMessagesV125, checkMessagesV125, messagesV125Previous } from "./support/messages-staff-v125-fixture.mjs";
 import pg from "pg";
 import { deliverNextScopedMessageNotification } from "../src/scopedMessageNotification.js";
 import { scopedMessageSendHandler } from "../src/scopedMessageSend.js";
@@ -14,7 +15,7 @@ const route = "/api/messages/scoped-send";
 
 test("scoped Messages sends through real sessions only in the active native scope and keeps private reads", async () => {
   const previousUrl = process.env.DATABASE_URL;
-  const db = await buildDatabase({ label: "messages_http", upTo: "202612251000_messages_v123_closed_scope.sql" });
+  const db = await buildDatabase({ label: "messages_http", upTo: messagesV125Previous });
   const k = new pg.Client({ connectionString: db.url });
   let appPool;
   let server;
@@ -52,11 +53,9 @@ test("scoped Messages sends through real sessions only in the active native scop
     );
     await k.query(`insert into public.message_participants(conversation_id,user_id,participant_role)
       values($1,$2,'owner'),($1,$3,'member')`, [personal, admin, recipient]);
-    const scopeSql = (name) => readFile(new URL(
-      "../../docs/runbooks/messages-scoped-send-" + name + ".draft.sql", import.meta.url,
-    ), "utf8");
-    const executeScopeSql = async (name) => k.query(await scopeSql(name));
-    await executeScopeSql("apply");
+    const executeScopeSql = (name) => checkMessagesV125(k, name);
+    await executeScopeSql("preflight");
+    await applyMessagesV125(db.url);
     await executeScopeSql("postcheck");
     const signature = "messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)";
     const refuseDrift = async (statement, restore) => {
@@ -72,9 +71,15 @@ test("scoped Messages sends through real sessions only in the active native scop
     };
     await refuseDrift(`alter function ${signature} security definer`, `alter function ${signature} security invoker`);
     await refuseDrift(`grant execute on function ${signature} to public`, `revoke execute on function ${signature} from public`);
+    await k.query("begin");
+    await k.query(`insert into public.schema_migrations(migration_name,checksum,runner_version)
+      values('migrations_v2/202612281000_fake_later_test.sql',repeat('0',64),'test')`);
+    await assert.rejects(executeScopeSql("rollback"), /exact latest registry entry/);
+    await k.query("rollback");
     await executeScopeSql("rollback");
     assert.equal((await f.one("select to_regprocedure($1) as command", [signature])).command, null);
-    await executeScopeSql("apply");
+    await executeScopeSql("preflight");
+    await applyMessagesV125(db.url);
     await executeScopeSql("postcheck");
 
     process.env.DATABASE_URL = db.url;

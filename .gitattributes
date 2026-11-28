@@ -224,5 +224,6 @@ migrations_v2/202612261000_training_load_v124_sources_closed_participants.sql te
 docs/runbooks/sources-provider-v124-*.sql text eol=lf
 backend/scripts/sources-provider-v124-rehearsal.* text eol=lf
 
-docs/runbooks/messages-scoped-send-*.draft.sql text eol=lf
-backend/scripts/messages-scoped-send-closed-rehearsal.* text eol=lf
+migrations_v2/202612271000_messages_v125_closed_send.sql text eol=lf
+docs/runbooks/messages-v125-*.sql text eol=lf
+backend/scripts/messages-v125-rehearsal.* text eol=lf

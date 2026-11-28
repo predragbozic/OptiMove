@@ -1,19 +1,19 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { applyMessagesV125, checkMessagesV125, messagesV125Previous } from "./support/messages-staff-v125-fixture.mjs";
 import pg from "pg";
 import { buildDatabase, fixtures, key, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
 import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
 
-const predecessor = "b8d845bf6cf10ff67e156a46513f9cb8d0ea7739";
+const predecessor = "76919be6556a80dad29911cf18680c1c5649629a";
 const word = "messages.send";
 
 test("a hidden native Messages Send stage remains compatible with current and previous Settings replacements", async () => {
   const originalUrl = process.env.DATABASE_URL;
-  const db = await buildDatabase({ label: "messages_roles", upTo: "202612251000_messages_v123_closed_scope.sql" });
+  const db = await buildDatabase({ label: "messages_roles", upTo: messagesV125Previous });
   const k = new pg.Client({ connectionString: db.url });
   const servers = [];
   try {
@@ -29,9 +29,8 @@ test("a hidden native Messages Send stage remains compatible with current and pr
     await f.grantTeam(coach, team);
     await k.query(`insert into public.user_workspace_preferences(user_id,workspace_type,scope_id)
       values($1,'platform',null),($2,'club',$3),($4,'team',$5)`, [platform, admin, club, coach, team]);
-    for (const file of ["messages-scoped-send-apply.draft.sql"]) {
-      await k.query(await readFile(new URL("../../docs/runbooks/" + file, import.meta.url), "utf8"));
-    }
+    await checkMessagesV125(k, "preflight");
+    await applyMessagesV125(db.url);
     assert.deepEqual(await f.one(`select public.permission_word_honoured('messages.send') as installed,
       exists(select from public.permission_role_items where permission_word='messages.send') as seeded`),
     { installed: true, seeded: false }, "internal vocabulary alone grants no access");
@@ -79,8 +78,7 @@ test("a hidden native Messages Send stage remains compatible with current and pr
         assert.equal(stored.n, 1);
       }
     }
-    const rollback = await readFile(new URL("../../docs/runbooks/messages-scoped-send-rollback.draft.sql", import.meta.url), "utf8");
-    await assert.rejects(k.query(rollback), /hidden role evaluator or grants differ/);
+    await assert.rejects(checkMessagesV125(k, "rollback"), /hidden role evaluator or grants differ/);
     await k.query("rollback");
     assert.equal((await f.one("select public.permission_word_honoured('messages.send') as staged")).staged, true);
     assert.deepEqual(await f.one(`select (select first_committed_send_at from messages_staff.send_state) as first_use,

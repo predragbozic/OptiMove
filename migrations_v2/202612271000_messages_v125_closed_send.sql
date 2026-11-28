@@ -1,5 +1,4 @@
--- Local unnumbered draft. Installs only the private command; v123 admission remains closed.
-begin;
+-- v125 installs scoped Messages commands while v123 admission remains hard closed.
 do $migrator$ begin if not pg_try_advisory_xact_lock(822026) then raise exception 'Scoped Messages command: migrator active'; end if; end $migrator$;
 set local lock_timeout='2s';
 set local statement_timeout='3s';
@@ -12,8 +11,10 @@ begin
   if not exists (select from public.schema_migrations
     where migration_name='migrations_v2/202612251000_messages_v123_closed_scope.sql'
       and checksum='02272da572e0a3ec93ca0705ffafda3a6dd54120156daf99f98a6a6b9252f940')
+    or not exists (select from public.schema_migrations where migration_name='migrations_v2/202612261000_training_load_v124_sources_closed_participants.sql'
+      and checksum='661ed721a59c5257a3868939d8d33d48031d29ca11b09091ad1908f3e7421cdc')
     or exists (select from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_'
-      and migration_name>'migrations_v2/202612251000_messages_v123_closed_scope.sql')
+      and migration_name>'migrations_v2/202612261000_training_load_v124_sources_closed_participants.sql')
     or (select count(*)=1 and bool_and(singleton and not enabled and epoch=0)
       from messages_staff.admission) is distinct from true
     or exists (select from messages_staff.scope)
@@ -69,6 +70,26 @@ begin
   end if;
 end
 $closed_catalogue$;
+do $preflight$
+begin
+  if to_regclass('messages_staff.send_receipt') is not null
+    or to_regclass('messages_staff.send_state') is not null
+    or to_regclass('messages_staff.send_delivery') is not null
+    or to_regprocedure('messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)') is not null
+    or to_regprocedure('messages_staff.deliver_next()') is not null
+    or to_regprocedure('messages_staff.guard_send_state()') is not null
+    or to_regprocedure('messages_staff.guard_send_delivery()') is not null
+    or public.permission_word_honoured('messages.send')
+    or exists (select from public.permission_role_items where permission_word='messages.send')
+    or exists (select from public.permission_club_role_version_items where permission_word='messages.send')
+    or exists (select from public.permission_custom_role_items where permission_word='messages.send')
+    or (select md5(prosrc) from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)'))
+      is distinct from '6a30d1efc10f2e065c5a53ab570c82c9' then
+    raise exception 'Messages v125 preflight requires absent command, hidden word and exact evaluator';
+  end if;
+end
+$preflight$;
+
 
 create table messages_staff.send_receipt (
   actor_user_id uuid not null references public.users(id),
@@ -503,4 +524,3 @@ begin
   end if;
 end
 $role_postcheck$;
-commit;

@@ -1,19 +1,25 @@
--- Local unnumbered draft rollback.
-begin;
-do $migrator$ begin if not pg_try_advisory_xact_lock(822026) then raise exception 'Scoped Messages command: migrator active'; end if; end $migrator$;
-set local lock_timeout='2s';
+-- v125 read-only postcheck before activation.
+begin read only;
 set local statement_timeout='3s';
-set local transaction_timeout='5s';
-lock table public.message_conversations in access share mode nowait;
-lock table messages_staff.admission,messages_staff.scope,public.schema_migrations in share mode nowait;
-lock table public.permission_role_items,public.permission_club_role_version_items,public.permission_custom_role_items in share mode nowait;
+do $registry$
+declare installed timestamptz;
+begin
+  select applied_at into installed from public.schema_migrations where migration_name='migrations_v2/202612271000_messages_v125_closed_send.sql' and checksum='a22ef283b943f39820beb8df43d512125c3723fc18fc25a26da4f8434c93c509';
+  if installed is null or exists (select from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_'
+    and migration_name<>'migrations_v2/202612271000_messages_v125_closed_send.sql' and (migration_name>'migrations_v2/202612271000_messages_v125_closed_send.sql' or applied_at>=installed)) then
+    raise exception 'Messages v125 requires its exact latest registry entry';
+  end if;
+end
+$registry$;
 do $gate$
 begin
   if not exists (select from public.schema_migrations
     where migration_name='migrations_v2/202612251000_messages_v123_closed_scope.sql'
       and checksum='02272da572e0a3ec93ca0705ffafda3a6dd54120156daf99f98a6a6b9252f940')
+    or not exists (select from public.schema_migrations where migration_name='migrations_v2/202612261000_training_load_v124_sources_closed_participants.sql'
+      and checksum='661ed721a59c5257a3868939d8d33d48031d29ca11b09091ad1908f3e7421cdc')
     or exists (select from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_'
-      and migration_name>'migrations_v2/202612251000_messages_v123_closed_scope.sql')
+      and migration_name>'migrations_v2/202612261000_training_load_v124_sources_closed_participants.sql' and migration_name<>'migrations_v2/202612271000_messages_v125_closed_send.sql')
     or (select count(*)=1 and bool_and(singleton and not enabled and epoch=0)
       from messages_staff.admission) is distinct from true
     or exists (select from messages_staff.scope)
@@ -70,7 +76,6 @@ begin
 end
 $closed_catalogue$;
 
-lock table messages_staff.send_delivery,messages_staff.send_receipt,messages_staff.send_state in share row exclusive mode nowait;
 do $untouched$
 begin
   if (select count(*)=1 and bool_and(singleton and first_committed_send_at is null) from messages_staff.send_state) is distinct from true
@@ -132,22 +137,5 @@ begin
   end if;
 end
 $role_postcheck$;
-do $restore_role$
-declare staged text;
-declare previous text;
-begin
-  staged := pg_get_functiondef('public.permission_word_honoured(text)'::regprocedure);
-  previous := replace(staged, '''sources.connect'', ''messages.send'')', '''sources.connect'')');
-  if previous=staged then raise exception 'Messages Send rollback could not find its evaluator insertion point'; end if;
-  execute previous;
-  if (select md5(prosrc) from pg_proc where oid='public.permission_word_honoured(text)'::regprocedure)
-    is distinct from '6a30d1efc10f2e065c5a53ab570c82c9' then
-    raise exception 'Messages Send rollback could not restore its prior evaluator';
-  end if;
-end
-$restore_role$;
-drop function messages_staff.deliver_next();
-drop function messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid);
-drop table messages_staff.send_delivery,messages_staff.send_receipt,messages_staff.send_state;
-drop function messages_staff.guard_send_state(),messages_staff.guard_send_delivery();
+select true as private_command_closed, true as hidden_word_has_no_grants;
 commit;

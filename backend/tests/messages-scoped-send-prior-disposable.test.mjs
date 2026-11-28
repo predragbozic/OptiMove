@@ -1,25 +1,25 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { applyMessagesV125, checkMessagesV125, messagesV125Previous } from "./support/messages-staff-v125-fixture.mjs";
 import pg from "pg";
 import { buildDatabase, fixtures } from "./support/permission-roles-world.mjs";
 
-const v123 = "b8d845bf6cf10ff67e156a46513f9cb8d0ea7739";
+const v124 = "76919be6556a80dad29911cf18680c1c5649629a";
 const archivedServer = process.env.OPTIMOVE_MESSAGES_SCOPED_PREVIOUS_SERVER;
 
-test("the exact v123 server keeps the same private Messages behavior during the closed installer and rollback", {
+test("the exact v124 server keeps the same private Messages behavior during the closed installer and rollback", {
   skip: !archivedServer && "set OPTIMOVE_MESSAGES_SCOPED_PREVIOUS_SERVER to run old server overlap",
 }, async () => {
   const archive = path.resolve(archivedServer);
   const git = (...args) => execFileSync("git", ["-C", archive, ...args], { encoding: "utf8" }).trim();
-  assert.equal(git("rev-parse", "HEAD"), v123);
+  assert.equal(git("rev-parse", "HEAD"), v124);
   assert.equal(git("status", "--porcelain"), "");
   const { startServer } = await import(pathToFileURL(path.join(archive, "backend/tests/support/permission-roles-world.mjs")));
   const previousUrl = process.env.DATABASE_URL;
-  const db = await buildDatabase({ label: "messages_overlap", upTo: "202612251000_messages_v123_closed_scope.sql" });
+  const db = await buildDatabase({ label: "messages_overlap", upTo: messagesV125Previous });
   const client = new pg.Client({ connectionString: db.url });
   let server;
   try {
@@ -45,10 +45,9 @@ test("the exact v123 server keeps the same private Messages behavior during the 
     assert.equal((await send("Before closed install")).status, 201);
     const before = await server.api(cookie, thread);
 
-    const stageSql = async name => client.query(await readFile(
-      new URL("../../docs/runbooks/messages-scoped-send-" + name + ".draft.sql", import.meta.url), "utf8",
-    ));
-    await stageSql("apply");
+    const stageSql = (name) => checkMessagesV125(client, name);
+    await stageSql("preflight");
+    await applyMessagesV125(db.url);
     await stageSql("postcheck");
     assert.deepEqual(await open(), initial);
     assert.deepEqual(await server.api(cookie, thread), before);
