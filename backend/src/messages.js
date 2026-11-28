@@ -1,10 +1,9 @@
 import { pool, query } from "./db.js";
 import { emitRealtimeEventForUsers } from "./realtime.js";
 
-export async function ensureConversationForContactRequest(contactRequestId, actorUserId = null) {
-  const contact = await query(
-    `select ccr.id, ccr.coach_profile_id, ccr.sender_user_id, ccr.sender_name, ccr.sender_email,
-            ccr.message, ccr.conversation_id, cp.user_id as coach_user_id
+export async function ensureConversationForContactRequest(client, contactRequestId, actorUserId) {
+  const contact = await client.query(
+    `select ccr.id, ccr.sender_user_id, ccr.message, ccr.conversation_id, cp.user_id as coach_user_id
      from public.coach_contact_requests ccr
      join public.coach_profiles cp on cp.id = ccr.coach_profile_id
      where ccr.id = $1`,
@@ -12,92 +11,80 @@ export async function ensureConversationForContactRequest(contactRequestId, acto
   );
   const row = contact.rows[0];
   if (!row || !row.sender_user_id || !row.coach_user_id) return null;
-  if (row.conversation_id) return row.conversation_id;
 
-  const existing = await query(
+  await lockDirectCoachConversationPair(client, row.coach_user_id, row.sender_user_id);
+  const pair = await client.query(
     `select c.id
      from public.message_conversations c
-     join public.message_participants coach_mp
-       on coach_mp.conversation_id = c.id
-      and coach_mp.user_id = $1
-     join public.message_participants sender_mp
-       on sender_mp.conversation_id = c.id
-      and sender_mp.user_id = $2
-     where c.conversation_type = 'coach_contact'
-     order by c.last_message_at desc nulls last, c.updated_at desc
-     limit 1`,
+     where c.conversation_type in ('direct', 'coach_contact')
+       and exists (select 1 from public.message_participants p where p.conversation_id=c.id and p.user_id=$1)
+       and exists (select 1 from public.message_participants p where p.conversation_id=c.id and p.user_id=$2)
+       and not exists (select 1 from public.message_participants p where p.conversation_id=c.id and p.user_id not in ($1,$2))
+     order by c.id`,
     [row.coach_user_id, row.sender_user_id],
   );
-  if (existing.rows[0]?.id) {
-    const conversationId = existing.rows[0].id;
-    await query(
-      `update public.message_participants
-       set blocked_at = null,
-           blocked_by_user_id = null,
-           hidden_at = null
-       where conversation_id = $1
-         and user_id in ($2, $3)`,
+  const pairIds = pair.rows.map(candidate => candidate.id);
+  await client.query(
+    `select 1 from public.message_participants
+     where conversation_id=any($1::uuid[])
+     order by conversation_id,user_id for update`,
+    [pairIds],
+  );
+  const blocked = await client.query(
+    `select 1 from public.message_participants
+     where conversation_id=any($1::uuid[]) and blocked_at is not null limit 1`,
+    [pairIds],
+  );
+  if (blocked.rows.length) {
+    const error = new Error("This conversation is blocked.");
+    error.status = 403;
+    throw error;
+  }
+  if (row.conversation_id) return { conversationId: row.conversation_id };
+
+  const existing = await client.query(
+    `select id from public.message_conversations
+     where id=any($1::uuid[]) and conversation_type='coach_contact'
+     order by last_message_at desc nulls last, updated_at desc limit 1`,
+    [pairIds],
+  );
+  let conversationId = existing.rows[0]?.id;
+  const reused = Boolean(conversationId);
+  if (reused) {
+    await client.query(
+      `update public.message_participants set hidden_at=null
+       where conversation_id=$1 and user_id in ($2,$3)`,
       [conversationId, row.coach_user_id, row.sender_user_id],
     );
-    await query(
-      `insert into public.messages (conversation_id, sender_user_id, body)
-       values ($1, $2, $3)`,
-      [conversationId, row.sender_user_id, row.message],
+  } else {
+    const conversation = await client.query(
+      `insert into public.message_conversations (
+         conversation_type, created_by_user_id, source_type, source_id, last_message_at
+       ) values ('coach_contact', $1, 'coach_contact_request', $2, now())
+       returning id`,
+      [actorUserId || row.coach_user_id, row.id],
     );
-    await query(
-      `update public.message_conversations
-       set last_message_at = now(),
-           updated_at = now()
-       where id = $1`,
-      [conversationId],
+    conversationId = conversation.rows[0].id;
+    await client.query(
+      `insert into public.message_participants (conversation_id, user_id, participant_role, last_read_at)
+       values ($1, $2, 'owner', now()), ($1, $3, 'member', null)
+       on conflict (conversation_id, user_id) do nothing`,
+      [conversationId, row.coach_user_id, row.sender_user_id],
     );
-    await query(
-      `update public.coach_contact_requests
-       set conversation_id = $2,
-           updated_at = now()
-       where id = $1`,
-      [row.id, conversationId],
-    );
-    emitRealtimeEventForUsers([row.coach_user_id, row.sender_user_id], "messages_changed", {
-      conversationId,
-      source: "coach_contact_request",
-      reused: true,
-    });
-    return conversationId;
   }
-
-  const conversation = await query(
-    `insert into public.message_conversations (
-       conversation_type, created_by_user_id, source_type, source_id, last_message_at
-     )
-     values ('coach_contact', $1, 'coach_contact_request', $2, now())
-     returning id`,
-    [actorUserId || row.coach_user_id, row.id],
-  );
-  const conversationId = conversation.rows[0].id;
-  await query(
-    `insert into public.message_participants (conversation_id, user_id, participant_role, last_read_at)
-     values ($1, $2, 'owner', now()), ($1, $3, 'member', null)
-     on conflict (conversation_id, user_id) do nothing`,
-    [conversationId, row.coach_user_id, row.sender_user_id],
-  );
-  await query(
-    `insert into public.messages (conversation_id, sender_user_id, body)
-     values ($1, $2, $3)`,
+  await client.query(
+    `insert into public.messages (conversation_id, sender_user_id, body) values ($1, $2, $3)`,
     [conversationId, row.sender_user_id, row.message],
   );
-  await query(
-    `update public.coach_contact_requests
-     set conversation_id = $2,
-         updated_at = now()
-     where id = $1`,
+  await client.query(
+    `update public.message_conversations set last_message_at=now(), updated_at=now() where id=$1`,
+    [conversationId],
+  );
+  await client.query(
+    `update public.coach_contact_requests set conversation_id=$2, updated_at=now() where id=$1`,
     [row.id, conversationId],
   );
-  emitRealtimeEventForUsers([row.coach_user_id, row.sender_user_id], "messages_changed", {
-    conversationId,
-    source: "coach_contact_request",
-  });
-  return conversationId;
+  return { conversationId, participants: [row.coach_user_id, row.sender_user_id], reused };
 }
 
 // hotfix/direct-coach-conversation-race: shared lock namespace for the

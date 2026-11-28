@@ -1,5 +1,6 @@
 import { Router } from "express";
-import { query } from "../db.js";
+import { pool, query } from "../db.js";
+import { emitRealtimeEventForUsers } from "../realtime.js";
 import { canAccessAllAthletes } from "../access.js";
 import { isPlatformAdministrator } from "../authz.js";
 import { createNotification } from "../notifications.js";
@@ -129,7 +130,7 @@ router.patch("/contact-requests/:requestId", async (req, res, next) => {
   try {
     const status = normalizeChoice(req.body?.status, ["read", "replied", "accepted", "archived"], "");
     if (!status) return res.status(400).json({ error: "Choose a valid contact status." });
-    const result = await query(
+    const updateStatus = executor => executor(
       `update public.coach_contact_requests ccr
        set status = $2,
            updated_at = now()
@@ -140,23 +141,47 @@ router.patch("/contact-requests/:requestId", async (req, res, next) => {
        returning ccr.id, ccr.coach_profile_id, ccr.sender_user_id, ccr.status, ccr.updated_at`,
       [req.params.requestId, status, req.user.id, canBypassCoachVisibility(req)],
     );
-    if (!result.rows[0]) return res.status(404).json({ error: "Contact request not found." });
-    let conversationId = null;
+    let result;
+    let conversation;
     if (status === "accepted") {
-      conversationId = await ensureConversationForContactRequest(result.rows[0].id, req.user.id);
-      if (conversationId) {
-        await createNotification({
-          recipientUserId: result.rows[0].sender_user_id,
-          actorUserId: req.user.id,
-          type: "coach_contact_accepted",
-          title: "Contact accepted",
-          body: "Your coach contact request was accepted. You can now continue in Messages.",
-          entityType: "message_conversation",
-          entityId: conversationId,
-          href: "/app?tab=messages",
-          metadata: { conversationId, coachProfileId: result.rows[0].coach_profile_id },
+      const client = await pool.connect();
+      try {
+        await client.query("begin");
+        result = await updateStatus(client.query.bind(client));
+        if (result.rows[0]) {
+          conversation = await ensureConversationForContactRequest(client, result.rows[0].id, req.user.id);
+        }
+        await client.query("commit");
+      } catch (error) {
+        await client.query("rollback");
+        throw error;
+      } finally {
+        client.release();
+      }
+    } else {
+      result = await updateStatus(query);
+    }
+    if (!result.rows[0]) return res.status(404).json({ error: "Contact request not found." });
+    const conversationId = conversation?.conversationId ?? null;
+    if (conversationId) {
+      if (conversation.participants) {
+        emitRealtimeEventForUsers(conversation.participants, "messages_changed", {
+          conversationId,
+          source: "coach_contact_request",
+          ...(conversation.reused ? { reused: true } : {}),
         });
       }
+      await createNotification({
+        recipientUserId: result.rows[0].sender_user_id,
+        actorUserId: req.user.id,
+        type: "coach_contact_accepted",
+        title: "Contact accepted",
+        body: "Your coach contact request was accepted. You can now continue in Messages.",
+        entityType: "message_conversation",
+        entityId: conversationId,
+        href: "/app?tab=messages",
+        metadata: { conversationId, coachProfileId: result.rows[0].coach_profile_id },
+      });
     }
     res.json({ contactRequest: result.rows[0], conversationId });
   } catch (error) {
