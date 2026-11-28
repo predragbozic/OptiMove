@@ -14,7 +14,7 @@
 // docs/runbooks/gpexe-in-app-import.md); nothing here checks or claims a
 // backup.
 import { isPoolCheckoutTimeout, pool, query } from "./db.js";
-import { ApprovalTeamGoneError, canApproveGpexeImport, lockApprovalTeam, lockFencedCheckAuthority } from "./gpexeImportAccess.js";
+import { ApprovalTeamGoneError, canApproveGpexeImport, lockApprovalTeam, lockFencedGpexeTeamAuthority } from "./gpexeImportAccess.js";
 import { createGpexeClient, GpexeClientError } from "./gpexeClient.js";
 import {
   resolveImportSourceFacts, preflightImportSource, openImportSource, importClientFor, legacyImportClientFor, sameImportSource,
@@ -269,7 +269,25 @@ function takenError(clubAdminClubId) {
   return new GpexeImportServiceError(409, "gpexe_team_taken", "This GPEXE team is already connected to another OptiMove team.");
 }
 
-export async function setTeamSettings(teamId, { gpexeTeamId, reason, userId, clubAdminClubId = null, sessionToken = null }) {
+export async function setTeamSettings(teamId, input, { fencedAuthority } = {}) {
+  if (!fencedAuthority) return setTeamSettingsOnce(teamId, input);
+  if (String(fencedAuthority.access?.teamId) !== String(teamId)) throw refusal(404, "notFound", "Not found.");
+  try {
+    return await waitForSourceTeam(
+      (remainingTime) => setTeamSettingsOnce(teamId, input, { fencedAuthority, remainingTime }),
+      SETTINGS_LOCK_TIMEOUT_MS,
+    );
+  } catch (error) {
+    if (error instanceof DurableSourceWriteBusy) {
+      throw refusal(409, "gpexe_change_busy", "A GPEXE check, import or connection change is running for this team. Try again when it has finished.");
+    }
+    throw error;
+  }
+}
+
+async function setTeamSettingsOnce(teamId, { gpexeTeamId, reason, userId, clubAdminClubId = null, sessionToken = null }, {
+  fencedAuthority, remainingTime = () => SETTINGS_LOCK_TIMEOUT_MS,
+} = {}) {
   if (typeof gpexeTeamId !== "string" || !/^[0-9]{1,12}$/.test(gpexeTeamId)) {
     throw new GpexeImportServiceError(400, "invalid_gpexe_team_id", "gpexeTeamId must be a numeric GPEXE team id.");
   }
@@ -277,10 +295,18 @@ export async function setTeamSettings(teamId, { gpexeTeamId, reason, userId, clu
   try {
     await client.query("begin");
     // A team whose import or check is running must not make this wait forever.
-    await client.query(`set local lock_timeout = '${SETTINGS_LOCK_TIMEOUT_MS}ms'`);
+    await client.query(`set local lock_timeout = '${remainingTime()}ms'`);
     if (clubAdminClubId) await lockClubCeiling(client, [clubAdminClubId], "shared");
+    const confirmAccess = fencedAuthority
+      ? await lockFencedGpexeTeamAuthority(client, { ...fencedAuthority, userId })
+      : null;
     await lockTeamForImport(client, teamId);
+    if (confirmAccess) await confirmAccess();
     if (clubAdminClubId) await assertClubAdminMayApprovePair(client, { userId, clubId: clubAdminClubId, teamId, sessionToken });
+    if (fencedAuthority) {
+      remainingTime();
+      await assertSourceTeamUnfenced(client, teamId);
+    }
     const current = (await client.query(
       `select gpexe_team_id from training_load.gpexe_team_settings where owner_team_id = $1 for update`,
       [teamId],
@@ -354,7 +380,8 @@ export async function setTeamSettings(teamId, { gpexeTeamId, reason, userId, clu
     if (error.code === "55P03" || error.code === "40P01") {
       throw new GpexeImportServiceError(409, "gpexe_change_busy", "A GPEXE check, import or connection change is running for this team. Try again when it has finished.");
     }
-    if (error instanceof GpexeImportServiceError) throw error;
+    if (error instanceof ApprovalTeamGoneError) throw refusal(404, "notFound", "Not found.");
+    if (error instanceof DurableSourceWriteBusy || error instanceof GpexeImportServiceError) throw error;
     // Anything else (a database guard firing, a bug): a stable code, and the
     // database's own text never reaches the caller.
     console.error(`[gpexe] the GPEXE team of ${teamId} could not be set: ${formatDbError(error)}`);
@@ -985,7 +1012,7 @@ async function startCheckOnce(teamId, { userId, window, wait = false, adminViewe
     await lockClient.query("begin isolation level read committed");
     await lockClient.query(`set local lock_timeout = '${remainingTime()}ms'`);
     const confirmAccess = fencedCheckAuthority
-      ? await lockFencedCheckAuthority(lockClient, { ...fencedCheckAuthority, userId })
+      ? await lockFencedGpexeTeamAuthority(lockClient, { ...fencedCheckAuthority, userId })
       : null;
     await lockTeamForImport(lockClient, teamId);
     if (confirmAccess) {

@@ -1628,11 +1628,13 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
   const count = await checkCount();
   const previousCalls = src.calls.length;
   const { default: express } = await import("express");
-  const { createGpexeCheckStartHandler } = await import("../src/routes/gpexeImport.js");
+  const { createGpexeCheckStartHandler, createGpexeTeamSettingsHandler, createGpexeSessionTimezoneWriteHandler } = await import("../src/routes/gpexeImport.js");
   const { authMiddleware, attachAuthorizationContext, requireAuth } = await import("../src/auth.js");
   const rehearsal = express();
   rehearsal.use(express.json(), authMiddleware, requireAuth, attachAuthorizationContext);
   rehearsal.post("/teams/:teamId/checks", createGpexeCheckStartHandler({ useDurableSourceFence: true }));
+  rehearsal.put("/teams/:teamId/settings", createGpexeTeamSettingsHandler({ useDurableSourceFence: true }));
+  rehearsal.put("/teams/:teamId/session-timezone", createGpexeSessionTimezoneWriteHandler({ useDurableSourceFence: true }));
   const rehearsalServer = http.createServer(rehearsal);
   await new Promise((resolve) => rehearsalServer.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
@@ -1644,6 +1646,13 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
     const response = await fetch("http://127.0.0.1:" + rehearsalServer.address().port + "/teams/" + teamId + "/checks", {
       method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" },
       body: JSON.stringify({ from: D1, to: D1 }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const mountedWrite = async (cookie, teamId, path, body) => {
+    const response = await fetch("http://127.0.0.1:" + rehearsalServer.address().port + "/teams/" + teamId + "/" + path, {
+      method: "PUT", headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
     });
     return { status: response.status, body: await response.json() };
   };
@@ -1710,4 +1719,46 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
   } finally {
     delete process.env.GPEXE_IMPORT_APPLY_ENABLED;
   }
+
+  const side = (await admin.query(
+    "insert into public.teams(club_id,name) values($1,'Settings fence team') returning id", [team.clubId],
+  )).rows[0].id;
+  const initialPair = "8510";
+  assert.equal((await api("/teams/" + side + "/settings", {
+    method: "PUT", cookie: team.padmin.cookie, body: { gpexeTeamId: initialPair },
+  })).status, 200);
+  const zone = (cookie, timezone) => mountedWrite(cookie, side, "session-timezone", { timezone, reason: "Confirm field time" });
+  const pointer = (cookie, gpexeTeamId) => mountedWrite(cookie, side, "settings", { gpexeTeamId, reason: "Correct approved pair" });
+  const sideAttempt = attempt();
+  sideAttempt[6] = side;
+  sideAttempt[7] = initialPair;
+  assert.equal(await command("reserve", sideAttempt), "reserved");
+  assert.equal(await command("consume", sideAttempt), "dispatching");
+
+  const grantRole = await admin.query("insert into public.user_team_roles(user_id,team_id,role,is_active) values($1,$2,'team_coach',true)", [team.coach.id, side]);
+  assert.equal(grantRole.rowCount, 1);
+  await setWorkspace(team.coach.id, "team", side);
+  assert.equal((await zone(team.coach.cookie, "Europe/Sarajevo")).status, 403);
+  assert.equal((await pointer(team.coach.cookie, initialPair)).status, 403);
+  await ownPreference();
+  assert.equal((await zone(team.cadmin.cookie, "Europe/Sarajevo")).body.error, "gpexe_change_busy");
+  const zoneHistory = async () => (await admin.query(
+    "select count(*)::int n from training_load.gpexe_team_session_timezone_history where owner_team_id=$1", [side],
+  )).rows[0].n;
+  const storedPointer = async () => (await admin.query(
+    "select gpexe_team_id from training_load.gpexe_team_settings where owner_team_id=$1", [side],
+  )).rows[0].gpexe_team_id;
+  assert.equal(await zoneHistory(), 0);
+  assert.equal(await storedPointer(), initialPair);
+  let pointerChanged = false;
+  const changing = pointer(team.padmin.cookie, "8511").finally(() => { pointerChanged = true; });
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(pointerChanged, false);
+  assert.equal(await storedPointer(), initialPair);
+  assert.equal(await settle(sideAttempt), "not_sent");
+  assert.equal((await changing).status, 200);
+  assert.equal(await storedPointer(), "8511");
+  assert.equal((await zone(team.cadmin.cookie, "Europe/Sarajevo")).status, 200);
+  assert.equal((await zone(team.cadmin.cookie, "Europe/Sarajevo")).status, 200);
+  assert.equal(await zoneHistory(), 1);
 });

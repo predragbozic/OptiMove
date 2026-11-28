@@ -121,7 +121,7 @@ export function importAudienceOf(authz, access) {
 // Separate from R4 authorization: reuse the exact current native workspaces
 // available to the mounted import route. The request's normal workspace
 // resolver has already stored any valid fallback before reaching this code.
-export async function lockFencedCheckAuthority(client, { userId, sessionToken, access }) {
+export async function lockFencedGpexeTeamAuthority(client, { userId, sessionToken, access }) {
   const refused = () => new ApprovalTeamGoneError();
   if (!sessionToken || !access?.workspace || !access.clubId) throw refused();
   const { type, scopeId } = access.workspace;

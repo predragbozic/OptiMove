@@ -7,6 +7,8 @@
 // append-only history.
 import { pool, query } from "./db.js";
 import { lockTeamForImport } from "./gpexeImportWriter.js";
+import { ApprovalTeamGoneError, lockFencedGpexeTeamAuthority } from "./gpexeImportAccess.js";
+import { assertSourceTeamUnfenced, DurableSourceWriteBusy, waitForSourceTeam } from "./sourceLocalWriteFence.js";
 import { validIanaZone } from "./gpexeTeamTimezoneRead.js";
 
 export { teamSessionTimezone, validIanaZone } from "./gpexeTeamTimezoneRead.js";
@@ -71,7 +73,27 @@ export async function readTeamSessionTimezone(teamId) {
 
 // Sets (or, with timezone null, clears) the team's zone. The same value again writes nothing. A reason is required.
 // `basis` and `clubId` are the request's (the route's access); the right is checked again under the lock.
-export async function setTeamSessionTimezone(teamId, { timezone, reason, userId, basis, clubId }) {
+function timezoneBusy() {
+  return new TeamTimezoneError(409, "gpexe_change_busy", "A GPEXE check, import or connection change is running for this team. Try again when it has finished.");
+}
+
+export async function setTeamSessionTimezone(teamId, input, { fencedAuthority } = {}) {
+  if (!fencedAuthority) return setTeamSessionTimezoneOnce(teamId, input);
+  if (String(fencedAuthority.access?.teamId) !== String(teamId)) throw new TeamTimezoneError(404, "notFound", "");
+  try {
+    return await waitForSourceTeam(
+      (remainingTime) => setTeamSessionTimezoneOnce(teamId, input, { fencedAuthority, remainingTime }),
+      TIMEZONE_LOCK_TIMEOUT_MS,
+    );
+  } catch (error) {
+    if (error instanceof DurableSourceWriteBusy) throw timezoneBusy();
+    throw error;
+  }
+}
+
+async function setTeamSessionTimezoneOnce(teamId, { timezone, reason, userId, basis, clubId }, {
+  fencedAuthority, remainingTime = () => TIMEZONE_LOCK_TIMEOUT_MS,
+} = {}) {
   if (!TIMEZONE_BASES.includes(basis) || !clubId) throw new TeamTimezoneError(404, "notFound", "");
   if (timezone !== null && !validIanaZone(timezone)) {
     throw new TeamTimezoneError(400, "invalid_timezone", "Choose a time zone from the list (for example Europe/Sarajevo).");
@@ -82,11 +104,19 @@ export async function setTeamSessionTimezone(teamId, { timezone, reason, userId,
   const client = await pool.connect();
   try {
     await client.query("begin");
-    await client.query(`set local lock_timeout = '${TIMEZONE_LOCK_TIMEOUT_MS}ms'`);
+    await client.query(`set local lock_timeout = '${remainingTime()}ms'`);
+    const confirmAccess = fencedAuthority
+      ? await lockFencedGpexeTeamAuthority(client, { ...fencedAuthority, userId })
+      : null;
     await lockTeamForImport(client, teamId);
+    if (confirmAccess) await confirmAccess();
     if (writeHoldForTests) await writeHoldForTests(client);
     if (!(await rightStillHolds(client, { userId, basis, clubId }, teamId))) {
       throw new TeamTimezoneError(404, "notFound", "");
+    }
+    if (fencedAuthority) {
+      remainingTime();
+      await assertSourceTeamUnfenced(client, teamId);
     }
     const current = (await client.query(
       `select timezone from training_load.gpexe_team_session_timezones where owner_team_id = $1 for update`,
@@ -107,12 +137,13 @@ export async function setTeamSessionTimezone(teamId, { timezone, reason, userId,
     await client.query("commit");
   } catch (error) {
     await client.query("rollback").catch(() => {});
-    if (error instanceof TeamTimezoneError) throw error;
+    if (error instanceof ApprovalTeamGoneError) throw new TeamTimezoneError(404, "notFound", "");
+    if (error instanceof DurableSourceWriteBusy || error instanceof TeamTimezoneError) throw error;
     if (error.code === "23514" && error.constraint === "gpexe_team_session_timezones_known_zone") {
       throw new TeamTimezoneError(400, "invalid_timezone", "Choose a time zone from the list (for example Europe/Sarajevo).");
     }
     if (error.code === "55P03" || error.code === "40P01" || /GPEXE check, import or connection change is running/.test(error.message || "")) {
-      throw new TeamTimezoneError(409, "gpexe_change_busy", "A GPEXE check, import or connection change is running for this team. Try again when it has finished.");
+      throw timezoneBusy();
     }
     throw error;
   } finally {
