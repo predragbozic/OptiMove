@@ -230,3 +230,4 @@ backend/scripts/messages-v125-rehearsal.* text eol=lf
 
 docs/runbooks/sources-identity-v126-*.sql text eol=lf
 backend/scripts/sources-identity-v126-rehearsal.* text eol=lf
+docs/runbooks/sources-raw-participants-draft/*.sql text eol=lf

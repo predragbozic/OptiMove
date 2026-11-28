@@ -1,21 +1,17 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
+import { runRawParticipantsSql } from "./support/source-provider-raw-participants-fixture.mjs";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { fixtures } from "./support/permission-roles-world.mjs";
 import { openClaimStoreFixture } from "./support/source-provider-v121-lab-admission.mjs";
 
 test("raw binding writers respect exact leases and a verified Bind commits its receipt and effect atomically", async () => {
-  const lab = await createPagesDatabase({ through: "202612261000", label: "direct_bind_end" });
+  const lab = await createPagesDatabase({ through: "202612281000", label: "direct_bind_end" });
   const { client } = lab;
   try {
     const w = fixtures(client);
-    const saved = await w.one("select md5(prosrc) as body,pg_get_functiondef(oid) as ddl from pg_proc where oid='training_load.hold_gpexe_team_lock(uuid,text)'::regprocedure");
-    assert.equal(saved.body, "fa686ac3a0f9771e0a53a435d1cc2d44");
-    const existingLabels = "('connection change','first connection','session time zone change')";
-    const labels = "('connection change','first connection','session time zone change','athlete link','check','check source','binding','ending a binding','moving the team to another club','ending a source instance')";
-    assert.equal(saved.ddl.split(existingLabels).length, 2);
-    await client.query(saved.ddl.replace(existingLabels, labels));
+    await runRawParticipantsSql(client, "apply");
     const club = await w.club("Raw source owner");
     const otherClub = await w.club("Raw move destination");
     const anchor = await w.team(club, "Already bound");
