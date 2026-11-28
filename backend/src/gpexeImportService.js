@@ -38,6 +38,7 @@ import {
 import { nativeSourceConnectionStanding, recordNativeSourceConnectUse } from "./sourceConnectionService.js";
 import { lockClubCeiling } from "./clubCeilingLock.js";
 import { lockTeamForImport } from "./gpexeImportWriter.js";
+import { lockImportCheckLinkStanding } from "./gpexeImportCheckLinkAccess.js";
 import { ImportBindingNotActiveError, ImportMappingChangedError, prepareImportMapping, readImportBinding } from "./gpexeImportMapping.js";
 import { recordImportObservations } from "./activitySourceObservations.js";
 import { createCheckMeter, NOOP_CHECK_METER } from "./gpexeCheckTiming.js";
@@ -889,22 +890,16 @@ export async function lastSucceededCheck(teamId) {
 
 // Starts a check and returns it right away; the fetch runs in the
 // background (GPEXE can take minutes). `wait` is for tests and the CLI.
-export async function startCheck(teamId, { userId, window, wait = false, adminViewer = false }) {
-  // The check's timing (P0): in memory, one closed-grammar line when the check
-  // ends; a start refused before the check row exists writes no line.
-  const meter = createCheckMeter();
-  // A first, unlocked read only to fail early (no GPEXE team, no token); the
-  // value the check really uses is read again under the lock below.
-  const settings = await getTeamSettings(teamId);
+async function preflightCheckSource(executor, teamId) {
+  const settings = await getTeamSettings(teamId, executor);
   if (!settings) throw new GpexeImportServiceError(409, "gpexe_team_not_configured", "No GPEXE team is configured for this team yet.");
-  let gpexeTeamId = settings.gpexeTeamId;
   // F3c2g: which path this check reads through is decided once, under the
   // team lock below; this unlocked pre-read only fails early and decides
   // whether the legacy client is built at all. A team with an active source
   // binding never builds it, so the environment token is never read for it.
   let preFacts;
   try {
-    preFacts = await resolveImportSourceFacts(pool, { teamId });
+    preFacts = await resolveImportSourceFacts(executor, { teamId });
   } catch (error) {
     if (error instanceof SourceImportResolveError) throw unavailableSource(error);
     throw error;
@@ -930,15 +925,38 @@ export async function startCheck(teamId, { userId, window, wait = false, adminVi
       throw error;
     }
   }
+  return { gpexeTeamId: settings.gpexeTeamId, preFacts, client };
+}
 
-  if (preReadHold) await preReadHold();
-  await query(
+async function abandonStaleChecks(executor, teamId) {
+  await executor.query(
     `update training_load.gpexe_import_checks
         set status = 'failed', finished_at = now(), error_code = 'abandoned',
             error_message = 'The check stopped reporting progress (for example the server restarted).'
       where owner_team_id = $1 and status = 'running' and heartbeat_at < now() - make_interval(mins => $2)`,
     [teamId, CHECK_STALE_AFTER_MINUTES],
   );
+}
+
+async function lockCheckLinkWriter(client, teamId, userId, staffAccess, word) {
+  if (!staffAccess) return lockTeamForImport(client, teamId);
+  if (String(staffAccess.teamId) !== String(teamId) || String(staffAccess.userId) !== String(userId)
+    || !await lockImportCheckLinkStanding(client, staffAccess, word)) {
+    throw new GpexeImportServiceError(404, "notFound", "Not found.");
+  }
+}
+
+export async function startCheck(teamId, { userId, window, wait = false, adminViewer = false, staffAccess = null }) {
+  // The check's timing (P0): in memory, one closed-grammar line when the check
+  // ends; a start refused before the check row exists writes no line.
+  const meter = createCheckMeter();
+  // Legacy callers still preflight before acquiring the team lock. The opt-in
+  // staff branch first proves authority before inspecting or preparing the source.
+  let gpexeTeamId, preFacts, client;
+  if (!staffAccess) ({ gpexeTeamId, preFacts, client } = await preflightCheckSource(pool, teamId));
+
+  if (preReadHold) await preReadHold();
+  if (!staffAccess) await abandonStaleChecks({ query }, teamId);
   // The check's own GPEXE team is decided here, in a short transaction under
   // the same team import lock a settings change takes, and written on the
   // check row. So a check and a change of the connection can never overlap:
@@ -959,7 +977,8 @@ export async function startCheck(teamId, { userId, window, wait = false, adminVi
     // after the advisory wait, not at the transaction's first statement.
     await lockClient.query("begin isolation level read committed");
     await lockClient.query(`set local lock_timeout = '${SETTINGS_LOCK_TIMEOUT_MS}ms'`);
-    await lockTeamForImport(lockClient, teamId);
+    await lockCheckLinkWriter(lockClient, teamId, userId, staffAccess, "import.check");
+    if (staffAccess) ({ gpexeTeamId, preFacts, client } = await preflightCheckSource(lockClient, teamId));
     const locked = (await lockClient.query(
       `select gpexe_team_id from training_load.gpexe_team_settings where owner_team_id = $1`,
       [teamId],
@@ -990,6 +1009,7 @@ export async function startCheck(teamId, { userId, window, wait = false, adminVi
     // v31: the check row records the path it reads through and, on the
     // binding path, the connection, binding, source team and host key — in
     // this same locked INSERT, final from creation. Never a credential.
+    if (staffAccess) await abandonStaleChecks(lockClient, teamId);
     const onConnection = facts.path === PATH_SOURCE_CONNECTION;
     row = (await lockClient.query(
       `insert into training_load.gpexe_import_checks
@@ -1921,12 +1941,12 @@ export async function listAthleteLinks(teamId) {
 // made while a change is being decided would otherwise be invisible to its
 // guard and end up describing a different GPEXE team's athlete
 // (db-reviewer, 2026-09-20).
-async function writeUnderTeamLock(teamId, write) {
+async function writeUnderTeamLock(teamId, { userId, staffAccess }, write) {
   const client = await pool.connect();
   try {
     await client.query("begin");
     await client.query(`set local lock_timeout = '${SETTINGS_LOCK_TIMEOUT_MS}ms'`);
-    await lockTeamForImport(client, teamId);
+    await lockCheckLinkWriter(client, teamId, userId, staffAccess, "import.link");
     const result = await write(client);
     await client.query("commit");
     return result;
@@ -1941,12 +1961,12 @@ async function writeUnderTeamLock(teamId, write) {
   }
 }
 
-export async function linkAthlete(teamId, { gpexeAthleteId, athleteId, userId }) {
+export async function linkAthlete(teamId, { gpexeAthleteId, athleteId, userId, staffAccess = null }) {
   // Refused before any lock or write: "0104" would otherwise become a second
   // athlete next to "104".
   if (!isCanonicalGpexeAthleteId(gpexeAthleteId)) throw new GpexeImportServiceError(400, "invalid_gpexe_athlete_id", "gpexeAthleteId must be a canonical numeric GPEXE athlete id: \"0\" or digits without a leading zero, at most 12.");
   try {
-    return await writeUnderTeamLock(teamId, async (client) => {
+    return await writeUnderTeamLock(teamId, { userId, staffAccess }, async (client) => {
       // A GPEXE athlete number belongs to a GPEXE team: without the team's
       // connection there is nothing it could mean.
       const connected = (await client.query(`select 1 from training_load.gpexe_team_settings where owner_team_id = $1`, [teamId])).rowCount;
@@ -1963,9 +1983,9 @@ export async function linkAthlete(teamId, { gpexeAthleteId, athleteId, userId })
   }
 }
 
-export async function unlinkAthlete(teamId, { linkId, userId }) {
+export async function unlinkAthlete(teamId, { linkId, userId, staffAccess = null }) {
   try {
-    return await writeUnderTeamLock(teamId, async (client) => {
+    return await writeUnderTeamLock(teamId, { userId, staffAccess }, async (client) => {
       const r = await client.query(
         `update training_load.gpexe_athlete_links set unlinked_at = now(), unlinked_by_user_id = $3
           where id = $1 and owner_team_id = $2 and unlinked_at is null returning id`,

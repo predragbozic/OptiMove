@@ -139,6 +139,68 @@ test("only freshly authorized Imports Check and Link fixture writes may effect a
       assert.deepEqual(await write("import.link", unlink), { status: "ok", result: 0 });
       assert.equal((await f.one("select unlinked_by_user_id from training_load.gpexe_athlete_links where id=$1", [linkId])).unlinked_by_user_id, coach);
     });
+
+    await t.test("opt-in real Check transaction admits provider I/O only after cleanup and insertion commit", async () => {
+      const service = await import("../src/gpexeImportService.js");
+      const previous = await stale(team);
+      const window = { from: "2026-10-10", to: "2026-10-10" };
+      const run = (staffAccess = ctx) => service.startCheck(team, { userId: coach, window, wait: true, staffAccess });
+      let factoryCalls = 0;
+      let providerCalls = 0;
+      let observedCheck;
+      service.setGpexeClientFactory(() => {
+        factoryCalls++;
+        return {
+          async listTeamSessions() {
+            providerCalls++;
+            assert.deepEqual(await status(previous), { status: "failed", error_code: "abandoned" });
+            observedCheck = await f.one(`select id,requested_by_user_id,status from training_load.gpexe_import_checks
+              where owner_team_id=$1 and status='running' and id<>$2`, [team, previous]);
+            assert.ok(observedCheck);
+            assert.equal(observedCheck.requested_by_user_id, coach);
+            return [];
+          },
+          fetchSessionBundle() { assert.fail("The fake provider returned no sessions"); },
+        };
+      });
+      const rejected = { ...ctx, token: "invalid-session" };
+      try {
+        await assert.rejects(run(rejected), { status: 404, code: "notFound" });
+        assert.deepEqual(await status(previous), { status: "running", error_code: null });
+        assert.equal(factoryCalls, 0);
+        assert.equal(providerCalls, 0);
+
+        service.setCheckStartCommitFaultForTests(async () => { throw new Error("Disposable pre-commit failure"); });
+        try {
+          await assert.rejects(run(), { status: 503, code: "check_outcome_unknown" });
+        } finally {
+          service.setCheckStartCommitFaultForTests(null);
+        }
+        assert.deepEqual(await status(previous), { status: "running", error_code: null });
+        assert.equal(providerCalls, 0);
+
+        const check = await run();
+        assert.equal(check.id, observedCheck.id);
+        assert.equal(check.status, "succeeded");
+        assert.equal(providerCalls, 1);
+      } finally {
+        service.setGpexeClientFactory(null);
+        service.setCheckStartCommitFaultForTests(null);
+      }
+    });
+
+    await t.test("opt-in real Link and Unlink service writers require the same current standing", async () => {
+      const service = await import("../src/gpexeImportService.js");
+      const link = { gpexeAthleteId: "107", athleteId: athlete, userId: coach };
+      const rejected = { ...ctx, token: "invalid-session" };
+      await assert.rejects(service.linkAthlete(team, { ...link, staffAccess: rejected }), { status: 404, code: "notFound" });
+      const stored = await service.linkAthlete(team, { ...link, staffAccess: ctx });
+      const request = { linkId: stored.id, userId: coach };
+      await assert.rejects(service.unlinkAthlete(team, { ...request, staffAccess: rejected }), { status: 404, code: "notFound" });
+      assert.equal((await f.one("select unlinked_at from training_load.gpexe_athlete_links where id=$1", [stored.id])).unlinked_at, null);
+      assert.equal(await service.unlinkAthlete(team, { ...request, staffAccess: ctx }), true);
+      assert.equal(await service.unlinkAthlete(team, { ...request, staffAccess: ctx }), false);
+    });
   } finally {
     try { await server?.stop(); }
     finally { await lab.drop(); process.env.DATABASE_URL = originalUrl; }
