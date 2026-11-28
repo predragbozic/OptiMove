@@ -18,7 +18,8 @@ nonzero epoch. Re-closing the database stops new Test reservations and
 preserves the settled or ambiguous evidence under the separate operator plan.
 
 An unarmed process from this build checks the validated physical closure using
-the PostgreSQL catalog before its legacy transaction can contact a provider.
+the PostgreSQL catalog before legacy Test, Connect, Reconnect, Bind, GPEXE
+Check or Identity Load can contact a provider.
 It refuses after that closure is removed, including on restart after emergency
 close. Pre-store schemas remain supported when both store tables are absent.
 

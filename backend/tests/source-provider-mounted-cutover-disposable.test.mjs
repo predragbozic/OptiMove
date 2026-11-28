@@ -23,6 +23,7 @@ test("armed Test mount keeps the first epoch legacy and never falls back after c
   try {
     const w = fixtures(client);
     const club = await w.club("Mounted Test club");
+    const team = await w.team(club, "Mounted Test team");
     const actor = await w.user("Mounted Test operator");
     await w.grantPlatform(actor);
     await client.query("insert into public.user_workspace_preferences(user_id,workspace_type) values($1,'platform')", [actor]);
@@ -109,6 +110,25 @@ test("armed Test mount keeps the first epoch legacy and never falls back after c
     assert.equal(response.status, 409);
     assert.equal((await response.json()).error, "try_again");
     assert.deepEqual(await count(),{count:1});
+
+    const day = new Date().toISOString().slice(0, 10);
+    const teamBase = unarmed.baseUrl + "/api/training-load/gpexe/teams/" + team;
+    for (const [suffix, body] of [
+      ["/checks", { from: day, to: day }],
+      ["/athlete-identities/loads", { requestKey: randomUUID() }],
+    ]) {
+      const retired = await fetch(teamBase + suffix, {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      assert.equal(retired.status, 409, suffix);
+      assert.equal((await retired.json()).error, "try_again", suffix);
+    }
+    assert.deepEqual(await w.one(`
+      select (select count(*)::int from training_load.gpexe_import_checks where owner_team_id=$1) as checks,
+             (select count(*)::int from training_load.gpexe_athlete_identity_requests where owner_team_id=$1) as loads
+    `, [team]), { checks: 0, loads: 0 });
   } finally {
     allowLegacy?.();
     await legacy?.catch(()=>{});
