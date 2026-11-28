@@ -1,4 +1,5 @@
 import { api } from "./api.js";
+import { scopedMessagesFocus, syncScopedMessages } from "./scoped-messages-island.js";
 import { els } from "./dom.js";
 import { state } from "./state.js";
 import { escapeAttr, escapeHtml, NO_REFERRER } from "./utils.js";
@@ -23,6 +24,7 @@ export async function loadMessages({ silent = false } = {}) {
   try {
     const data = await api("/api/messages");
     state.messages.rows = data.conversations || [];
+    state.messages.staffSend = data.staffSend ?? null;
     state.messages.unreadCount = data.unreadCount || 0;
     state.messages.error = "";
   } catch (error) {
@@ -62,7 +64,9 @@ export function renderMessages() {
   const wasNearBottom = !previousThread
     || previousThread.scrollHeight - previousThread.scrollTop - previousThread.clientHeight <= NEAR_BOTTOM_THRESHOLD_PX;
 
+  const scopedFocus = scopedMessagesFocus();
   els.messagePanel.innerHTML = renderMessagePanelHtml();
+  syncScopedMessages(els.messagePanel, panelOpen ? scopedMessagesView() : null, scopedFocus);
 
   const currentConversationId = String(state.messages.selectedId || "");
   els.messagePanel.dataset.renderedConversationId = currentConversationId;
@@ -95,11 +99,43 @@ function wireComposer() {
   input.addEventListener("input", updateDisabled);
 }
 
+function scopedMessagesView() {
+  if (state.messages.scopedStart && state.messages.staffSend) {
+    return { key: "new-scoped-message", start: true, props: { audience: state.messages.staffSend, onSent: openSentThread } };
+  }
+  const detail = state.messages.detail;
+  const conversation = detail?.conversation;
+  if (!conversation?.scoped || conversation.id !== state.messages.selectedId) return null;
+  const audience = detail.staffSend;
+  const recipient = audience?.recipients[0];
+  const blocked = conversation.blocked_by_me || conversation.blocked_by_other;
+  return {
+    key: conversation.id,
+    start: false,
+    props: {
+      name: conversationNames(conversation),
+      composerOnly: true,
+      compose: recipient && !blocked ? {
+        contextKey: audience.contextKey,
+        recipientUserId: recipient.userId,
+        conversationId: conversation.id,
+      } : null,
+      onSent: openSentThread,
+    },
+  };
+}
+
+async function openSentThread({ conversationId }) {
+  await openConversation(conversationId);
+  await loadMessages({ silent: true });
+}
+
 export async function handleMessageAction(action) {
   const type = action?.dataset?.action || "";
   if (type === "messages-toggle") {
     const opening = !state.messages.open;
     state.messages.open = opening;
+    state.messages.scopedStart = false;
     if (opening) {
       if (state.notifications) state.notifications.open = false;
       // A generic open (topbar icon) always lands on the list on mobile -
@@ -122,8 +158,18 @@ export async function handleMessageAction(action) {
   }
   if (type === "messages-close") {
     state.messages.open = false;
+    state.messages.scopedStart = false;
     state.messages.menuOpen = false;
     state.messages.hideConfirmOpen = false;
+    renderMessages();
+    return true;
+  }
+  if (type === "message-new-scoped") {
+    if (!state.messages.staffSend) return true;
+    state.messages.scopedStart = true;
+    state.messages.selectedId = "";
+    state.messages.detail = null;
+    state.messages.error = "";
     renderMessages();
     return true;
   }
@@ -134,6 +180,7 @@ export async function handleMessageAction(action) {
     return true;
   }
   if (type === "message-back") {
+    state.messages.scopedStart = false;
     state.messages.selectedId = "";
     state.messages.detail = null;
     state.messages.menuOpen = false;
@@ -215,7 +262,8 @@ export function handleMessagesBack() {
     return true;
   }
   if (!isMobileMessagesViewport() || !state.messages.open) return false;
-  if (state.messages.selectedId) {
+  if (state.messages.selectedId || state.messages.scopedStart) {
+    state.messages.scopedStart = false;
     state.messages.selectedId = "";
     state.messages.detail = null;
     state.messages.error = "";
@@ -289,6 +337,7 @@ export function closeMessagesIfOutside(target) {
 }
 
 async function openConversation(id, { silent = false } = {}) {
+  state.messages.scopedStart = false;
   state.messages.selectedId = id;
   state.messages.loading = !silent;
   state.messages.draft = "";
@@ -359,6 +408,8 @@ export function handleMessagesPanelInput(event) {
 // user can never survive into the next session's Messages panel.
 export function resetMessagesState() {
   state.messages.search = "";
+  state.messages.scopedStart = false;
+  state.messages.staffSend = null;
   state.messages.open = false;
   state.messages.rows = [];
   state.messages.unreadCount = 0;
@@ -382,7 +433,8 @@ function renderMessagePanelHtml() {
       : filteredRows.length
         ? filteredRows.map(renderConversationRow).join("")
         : `<p class="empty-note">${search ? "No conversations match this search." : "No messages yet."}</p>`;
-  const hasThread = Boolean(state.messages.selectedId);
+  const starting = Boolean(state.messages.scopedStart && state.messages.staffSend);
+  const hasThread = Boolean(state.messages.selectedId || starting);
   return `
     <div class="message-inbox-layout${hasThread ? " has-thread" : ""}">
       <section class="message-inbox-list" aria-label="Conversations">
@@ -399,13 +451,25 @@ function renderMessagePanelHtml() {
           <span>Search conversations</span>
           <input data-message-search type="search" value="${escapeAttr(state.messages.search || "")}" placeholder="Name, email, or message">
         </label>
+        ${state.messages.staffSend ? `<button class="om-btn om-btn--primary message-new-scoped" data-action="message-new-scoped" type="button">New message</button>` : ""}
         <div class="message-list">${listContent}</div>
       </section>
       <section class="message-inbox-thread" aria-label="Conversation">
-        ${hasThread ? renderConversationHtml() : renderConversationPlaceholder()}
+        ${starting ? renderScopedStartHtml() : hasThread ? renderConversationHtml() : renderConversationPlaceholder()}
       </section>
     </div>
     ${renderHideConfirmHtml()}
+  `;
+}
+
+function renderScopedStartHtml() {
+  return `
+    <div class="notification-panel-head message-thread-head">
+      <button class="plain-button icon-button" data-action="message-back" type="button" aria-label="Back to conversations">
+        ${ICON_BACK}
+      </button>
+    </div>
+    <div data-scoped-messages-slot></div>
   `;
 }
 
@@ -482,7 +546,9 @@ function renderConversationHtml() {
     ${state.messages.error && messages.length ? `<p class="form-error message-thread-error">${escapeHtml(state.messages.error)}</p>` : ""}
     ${blocked
       ? `<p class="message-blocked-note">${blockedByMe ? "You blocked this conversation." : "This conversation is blocked by the other participant."}</p>`
-      : `<form class="message-compose" data-message-form>
+      : conversation?.scoped
+        ? `<div data-scoped-messages-slot></div>`
+        : `<form class="message-compose" data-message-form>
           <input name="body" type="text" placeholder="Write a message..." autocomplete="off" value="${draft}">
           <button class="plain-button compact-button message-send-button" type="submit" aria-label="Send message" disabled>
             ${ICON_SEND}

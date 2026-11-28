@@ -31562,3 +31562,20 @@ body.athlete-questions-prompt-open {
 .scoped-messages-actions button {
   min-height: 44px;
 }
+
+.message-new-scoped {
+  align-self: flex-start;
+  margin: 0.5rem 1rem;
+  min-height: 44px;
+}
+
+.scoped-messages-recipient {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.scoped-messages-recipient select {
+  width: 100%;
+  min-height: 44px;
+  font-size: 1rem;
+}

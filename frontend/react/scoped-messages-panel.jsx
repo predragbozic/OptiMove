@@ -10,7 +10,7 @@ const directRefusals = new Map([
   [409, "This send could not be confirmed. Open the conversation and check what was sent."],
 ]);
 
-export function ScopedMessagesPanel({ name, scopeName, messages = [], compose, onSent }) {
+export function ScopedMessagesPanel({ name, scopeName, messages = [], compose, onSent, composerOnly = false }) {
   const inputId = useId();
   const statusId = useId();
   const input = useRef(null);
@@ -71,7 +71,9 @@ export function ScopedMessagesPanel({ name, scopeName, messages = [], compose, o
   }
 
   return (
-    <section className="scoped-messages-panel" aria-labelledby={inputId + "-heading"}>
+    <section className={composerOnly ? "scoped-messages-composer-only" : "scoped-messages-panel"}
+      aria-label={composerOnly ? "Message composer" : undefined} aria-labelledby={composerOnly ? undefined : inputId + "-heading"}>
+      {!composerOnly && <>
       <header className="scoped-messages-heading">
         <h2 id={inputId + "-heading"}>{name}</h2>
         {scopeName && <p>{scopeName}</p>}
@@ -85,6 +87,7 @@ export function ScopedMessagesPanel({ name, scopeName, messages = [], compose, o
         ))}
       </ol>
       {!messages.length && <p className="scoped-messages-empty">No messages yet.</p>}
+      </>}
       {available ? (
         <form className="scoped-messages-compose" onSubmit={send} aria-busy={pending}>
           <label htmlFor={inputId}>Message</label>
@@ -102,6 +105,32 @@ export function ScopedMessagesPanel({ name, scopeName, messages = [], compose, o
         <p className="scoped-messages-read-only">
           {sameScope ? "You can read this conversation here." : "Return to the previous conversation to retry your message."}
         </p>
+      )}
+    </section>
+  );
+}
+
+export function ScopedMessageStart({ audience, onSent }) {
+  const selectId = useId();
+  const [recipientId, setRecipientId] = useState("");
+  const recipient = audience.recipients.find(person => person.userId === recipientId);
+  return (
+    <section className="scoped-messages-panel" aria-label="New message">
+      <header className="scoped-messages-heading">
+        <h2>New message</h2>
+        <p>{audience.scopeName}</p>
+      </header>
+      <div className="scoped-messages-recipient">
+        <label htmlFor={selectId}>To</label>
+        <select id={selectId} value={recipientId} onChange={event => setRecipientId(event.target.value)}>
+          <option value="">Choose a recipient</option>
+          {audience.recipients.map(person => <option key={person.userId} value={person.userId}>{person.name}</option>)}
+        </select>
+      </div>
+      {recipient && (
+        <ScopedMessagesPanel composerOnly name={recipient.name}
+          compose={{ contextKey: audience.contextKey, recipientUserId: recipient.userId }}
+          onSent={onSent} />
       )}
     </section>
   );
