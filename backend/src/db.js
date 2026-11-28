@@ -1,5 +1,5 @@
 import pg from "pg";
-import { poolMaxFromEnv } from "./dbPoolConfig.js";
+import { poolApplicationNameFromEnv, poolMaxFromEnv } from "./dbPoolConfig.js";
 
 const { Pool } = pg;
 
@@ -50,7 +50,9 @@ export function isPoolCheckoutTimeout(error) {
 // The most connections this process holds (dbPoolConfig.js, PG_POOL_MAX).
 export const POOL_MAX = poolMaxFromEnv();
 
+const applicationName = poolApplicationNameFromEnv();
 export const pool = new Pool({
+  ...(applicationName ? { application_name: applicationName } : {}),
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_URL.includes("supabase.com")
     ? { rejectUnauthorized: false }
