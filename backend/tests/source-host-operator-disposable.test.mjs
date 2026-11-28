@@ -10,7 +10,7 @@ import { openClaimStoreFixture } from "./support/source-provider-v121-lab-admiss
 import { inspectSourceHostOperatorRequest, runSourceHostOperatorRequest } from "../src/sourceHostOperator.js";
 
 test("host command waits without row locks, rechecks active attempts, and records one authorized effect", async () => {
-  const lab = await createPagesDatabase({ through: "202612241000", label: "host_operator" });
+  const lab = await createPagesDatabase({ through: "202612251000", label: "host_operator" });
   const { client } = lab;
   const operator = new Client({ connectionString: lab.url, statement_timeout: 1000 });
   const holder = new Client({ connectionString: lab.url });

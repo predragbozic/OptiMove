@@ -219,3 +219,4 @@ docs/runbooks/sources-provider-undo-check-*-draft.sql text eol=lf
 \nmigrations_v2/202612251000_messages_v123_closed_scope.sql text eol=lf
 docs/runbooks/messages-v123-*.sql text eol=lf
 backend/scripts/messages-v123-rehearsal.* text eol=lf\n
+docs/runbooks/sources-provider-direct-settings-*-draft.sql text eol=lf

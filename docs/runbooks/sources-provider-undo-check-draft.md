@@ -77,3 +77,19 @@ response with a free pool and requires it to return within six seconds.
 | Direct binding start/end, team move and source-instance end | v27's triggers and v50 end path use scoped team try-locks. | Adopt exact watched teams and isolate unrelated rows; preserve the existing lock order and volatile generations. |
 | Direct host approval/retirement | No mounted application writer found for host state. Catalog UPDATE in SQL could already hold the host row when a trigger runs. | Audit production operator invokers. Use a sanctioned outer pre-wait and terminal in-transaction guard for blocking callers before enabling admission. A row trigger cannot release an acquired host lock while waiting. |
 | Approval batch, review/recompute, Settings and roster/activity waiters | The checked-in inventory identifies the existing service/mutation entrypoints and their current response differences. | Route and direct SQL parity remains separate; the opted-in single approval does not alter the legacy batch or preview. |
+
+## Direct v24 Settings and timezone helper
+
+The separate direct-settings up/down scripts build on the installed Undo/Check
+checker. They pin the prior shared v24 function body and change only the three
+existing pointer and timezone call labels. With a durable attempt on the exact
+team, old direct SQL keeps the same immediate SQLSTATE P0001 and sentence as the
+legacy advisory try-lock. The scoped HTTP handlers continue to wait outside
+their transactions. The other labels, including binding and Check finalization,
+keep their existing path while their exact adoption is reviewed.
+
+Revert the direct-settings script before reverting Undo/Check. Each down
+requires the dormant empty claim store and the exact function body it replaces.
+The optional rehearsal applies, reverses and reapplies both. It then checks real
+direct Settings UPDATE and timezone INSERT against a pending team lease, and
+verifies an unrelated team's direct timezone write still succeeds.

@@ -42,7 +42,7 @@ before(async () => {
   assert.ok(MIGRATIONS.includes(V88_FILE), "v88 is in this suite's migrations");
   if (sourceFenceDraft) {
     const { createPagesDatabase } = await import("./support/dashboard-pages-db.mjs");
-    db = await createPagesDatabase({ through: "202612241000", label: "undo_check" });
+    db = await createPagesDatabase({ through: "202612251000", label: "undo_check" });
   } else db = await createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "st4", roleRead: true, migrations: MIGRATIONS });
   admin = new pg.Client({ connectionString: db.url });
   await admin.connect();
@@ -1486,6 +1486,12 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
   await draft("rollback");
   await draft("up");
 
+  const directDraft = (direction) => admin.query(fs.readFileSync(new URL(
+    "../../docs/runbooks/sources-provider-direct-settings-" + direction + "-draft.sql", import.meta.url,
+  ), "utf8"));
+  await directDraft("up");
+  await directDraft("rollback");
+  await directDraft("up");
   const directUndoAsRestrictedApp = async (expected) => {
     await admin.query("begin");
     try {
@@ -1734,6 +1740,22 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
   sideAttempt[7] = initialPair;
   assert.equal(await command("reserve", sideAttempt), "reserved");
   assert.equal(await command("consume", sideAttempt), "dispatching");
+  const directBusy = { code: "P0001", message: /a GPEXE check, import or connection change is running/ };
+  await assert.rejects(admin.query(
+    "update training_load.gpexe_team_settings set gpexe_team_id='8512',change_reason='Old direct writer' where owner_team_id=$1", [side],
+  ), directBusy);
+  await assert.rejects(admin.query(
+    "insert into training_load.gpexe_team_session_timezones(owner_team_id,timezone,set_by_user_id,reason) values($1,'Europe/Sarajevo',$2,'Old direct writer')",
+    [side, actor],
+  ), directBusy);
+  const unaffected = (await admin.query(
+    "insert into public.teams(club_id,name) values($1,'Unrelated time zone') returning id", [team.clubId],
+  )).rows[0].id;
+  assert.equal((await admin.query(
+    "insert into training_load.gpexe_team_session_timezones(owner_team_id,timezone,set_by_user_id,reason) values($1,'Europe/Sarajevo',$2,'Unrelated old direct writer')",
+    [unaffected, actor],
+  )).rowCount, 1);
+
 
   const grantRole = await admin.query("insert into public.user_team_roles(user_id,team_id,role,is_active) values($1,$2,'team_coach',true)", [team.coach.id, side]);
   assert.equal(grantRole.rowCount, 1);
