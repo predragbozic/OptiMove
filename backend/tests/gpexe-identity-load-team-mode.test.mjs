@@ -544,7 +544,7 @@ test("7. info hiding comes first (the Nezavisni revizor's L1): a coach whose tea
 });
 
 test("Sources Identity Load and provider Test fence each other across real committed requests", { skip: !identityFenceProof }, async () => {
-  const { o, conn } = await ready(1, 901);
+  const { o, conn, binding } = await ready(1, 901);
   await scriptG(901, FIRST, LAST, DOB(901));
   await teamMode(o);
 
@@ -642,9 +642,59 @@ ${anchor}`));
     const abandoned = await loadChecked(o.coach.cookie, o.teamId, staleKey);
     assert.equal(abandoned.status, 409);
     assert.equal(abandoned.body.error, "identity_load_abandoned");
+
+    identity.setIdentityFetchForTests(src.fetchImpl);
+    src.st.athlete.set("902", { status: 401 });
+    await seedChain(o, { conn, binding }, ["902"]);
+    const connectionState = async () => (await q(`select state,
+      (select count(*)::int from training_load.source_connection_audit where connection_id=$1 and action='auto_invalidate') as audit
+      from training_load.source_credential_connections where id=$1`, [conn.id]))[0];
+    assert.deepEqual(await connectionState(), { state: "verified", audit: 0 });
+    const awaitGuard = async () => {
+      const reached = gate();
+      const unblock = gate();
+      resolver.setImportSourceAutoInvalidateBeforeLockForTests(async () => { reached.release(); await unblock.p; });
+      const key = crypto.randomUUID();
+      const response = loadChecked(o.coach.cookie, o.teamId, key);
+      await Promise.race([reached.p, new Promise((_, reject) => {
+        const timer = setTimeout(() => reject(new Error("auto-invalidate gate not reached")), 3000);
+        timer.unref();
+      })]);
+      const [request] = await q("select status,error_code from training_load.gpexe_athlete_identity_requests where request_key=$1", [key]);
+      assert.deepEqual(request, { status: "failed", error_code: "source_auth_rejected" });
+      return { unblock, response };
+    };
+    const afterClosure = await awaitGuard();
+    const newTest = attempt();
+    try {
+      // The original identity row is finished, so the real v124 command may
+      // now reserve and consume. Its new lease protects the raw UPDATE tail.
+      assert.equal(await command("reserve", newTest), "reserved");
+      assert.equal(await command("consume", newTest), "dispatching");
+    } finally { afterClosure.unblock.release(); }
+    assert.equal((await afterClosure.response).body.error, "source_connection_unavailable");
+    assert.deepEqual(await connectionState(), { state: "verified", audit: 0 });
+    assert.equal(await command("finalize", newTest, "not_sent"), "not_sent");
+
+    const afterAba = await awaitGuard();
+    try {
+      const [before] = await q("select provider_generation,credential_nonce from training_load.source_credential_connections where id=$1", [conn.id]);
+      await q("update training_load.source_credential_connections set state='source_unavailable',last_error_at=now() where id=$1", [conn.id]);
+      await q("update training_load.source_credential_connections set state='verified',last_error_at=null where id=$1", [conn.id]);
+      const [after] = await q("select provider_generation,credential_nonce from training_load.source_credential_connections where id=$1", [conn.id]);
+      assert.ok(BigInt(after.provider_generation) > BigInt(before.provider_generation));
+      assert.deepEqual(after.credential_nonce, before.credential_nonce);
+    } finally { afterAba.unblock.release(); }
+    assert.equal((await afterAba.response).body.error, "source_connection_unavailable");
+    assert.deepEqual(await connectionState(), { state: "verified", audit: 0 });
+
+    resolver.setImportSourceAutoInvalidateBeforeLockForTests(null);
+    assert.equal((await loadChecked(o.coach.cookie)).body.error, "source_connection_unavailable");
+    assert.deepEqual(await connectionState(), { state: "needs_reconnect", audit: 1 });
   } finally {
     paused.release();
     await loading?.catch(() => {});
+    resolver.setImportSourceAutoInvalidateBeforeLockForTests(null);
     identity.setIdentityFetchForTests(null);
     rehearsal.closeAllConnections();
     await new Promise(resolve => rehearsal.close(resolve));

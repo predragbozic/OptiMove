@@ -672,7 +672,7 @@ export async function loadIdentities(teamId, { ctx, body }, { useDurableSourceFe
       if (!locked) throw refusal("try_again");
       let current;
       try {
-        current = await resolveImportSourceFacts(client, { teamId });
+        current = await resolveImportSourceFacts(client, { teamId, captureProviderWitness: true });
       } catch (error) {
         throw mapResolveError(error) ?? error;
       }
