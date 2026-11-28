@@ -101,7 +101,7 @@ function wireComposer() {
 
 function scopedMessagesView() {
   if (state.messages.scopedStart && state.messages.staffSend) {
-    return { key: "new-scoped-message", start: true, props: { audience: state.messages.staffSend, onSent: openSentThread } };
+    return { key: "new-scoped-message:" + state.messages.staffSend.contextKey, start: true, props: { audience: state.messages.staffSend, onSent: openSentThread } };
   }
   const detail = state.messages.detail;
   const conversation = detail?.conversation;

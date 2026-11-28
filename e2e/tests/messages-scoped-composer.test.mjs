@@ -14,7 +14,7 @@ const previousBuild = "20a76dc8dc3e9270144351f87e8e114ad9e0ee01";
 const shipment = "/api/messages/scoped-send";
 const oldUrl = process.env.DATABASE_URL;
 const oldFlag = process.env.MESSAGES_SCOPED_SEND_ENABLED;
-let browser, database, client, current, previous, coachToken, athleteToken, platformToken, personalId, coachId, athleteId, clubId, query;
+let browser, database, client, current, previous, coachToken, athleteToken, platformToken, personalId, coachId, athleteId, clubId, teamId, query;
 
 before(async () => {
   delete process.env.MESSAGES_SCOPED_SEND_ENABLED;
@@ -25,9 +25,11 @@ before(async () => {
   const club = await f.club("Northside");
   clubId = club;
   const team = await f.team(club, "First team");
+  teamId = team;
   coachId = await f.user("Morgan Lee");
   athleteId = await f.user("Alex Rivera");
   await f.grantTeam(coachId, team);
+  await f.grantClub(coachId, club);
   const platform = await f.user("Platform staff");
   await f.grantPlatform(platform);
   await f.makeAthlete(athleteId);
@@ -116,7 +118,7 @@ test("dark deployment preserves private reads and My Coach on the archived and c
     const direct = await previous.api(athleteToken, "/api/messages/direct", { method: "POST", body: { coachUserId: coachId } });
     assert.equal(direct.body.conversationId, personalId);
   }
-  const closedBody = { recipientUserId: athleteId, requestId: crypto.randomUUID(), body: "Closed" };
+  const closedBody = { recipientUserId: athleteId, requestId: crypto.randomUUID(), workspaceContext: "team:" + teamId, body: "Closed" };
   const beforePost = await current.api(coachToken, shipment, { method: "POST", body: closedBody });
   assert.equal(beforePost.status, 404);
   process.env.MESSAGES_SCOPED_SEND_ENABLED = "true";
@@ -171,6 +173,51 @@ for (const width of [390, 1280]) {
   });
 }
 
+test("stale Club composer cannot send into Team while the same athlete is eligible in both", async () => {
+  await client.query("update public.user_workspace_preferences set workspace_type='club',scope_id=$1 where user_id=$2", [clubId, coachId]);
+  const before = await current.api(coachToken, "/api/messages");
+  assert.equal(before.body.staffSend.contextKey, "club:" + clubId);
+  assert.ok(before.body.staffSend.recipients.some(person => person.userId === athleteId));
+  const composing = await openBrowserAt(390, coachToken);
+  let preferencePending = false;
+  try {
+    await composing.page.getByRole("button", { name: "New message" }).click();
+    await composing.page.locator("#messagePanel").getByText(before.body.staffSend.scopeName, { exact: true }).waitFor();
+    await composing.page.getByLabel("To", { exact: true }).selectOption({ label: "Alex Rivera" });
+    const input = composing.page.getByRole("textbox", { name: "Message", exact: true });
+    await input.fill("Club draft must not land in Team");
+    await client.query("begin");
+    preferencePending = true;
+    await client.query("update public.user_workspace_preferences set workspace_type='team',scope_id=$1 where user_id=$2", [teamId, coachId]);
+    const pending = composing.page.waitForResponse(response => response.url().endsWith(shipment));
+    await composing.page.getByRole("button", { name: "Send message" }).click();
+    const deadline = Date.now() + 5_000;
+    let waiting = false;
+    while (!waiting && Date.now() < deadline) {
+      waiting = (await query(`select exists(select 1 from pg_stat_activity
+        where datname=current_database() and wait_event_type='Lock'
+          and query like 'with workspace as materialized%') as waiting`)).rows[0].waiting;
+      if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(waiting, true, "the write rechecks the displayed Club preference under its transaction lock");
+    await client.query("commit");
+    preferencePending = false;
+    const refused = await pending;
+    assert.equal(refused.status(), 404);
+    assert.equal(refused.request().postDataJSON().workspaceContext, before.body.staffSend.contextKey);
+    const after = await current.api(coachToken, "/api/messages");
+    assert.equal(after.body.staffSend.contextKey, "team:" + teamId);
+    assert.ok(after.body.staffSend.recipients.some(person => person.userId === athleteId));
+    assert.equal((await query("select count(*)::int n from public.messages where body='Club draft must not land in Team'")).rows[0].n, 0);
+    assert.equal((await query("select count(*)::int n from messages_staff.send_receipt where request_id=$1",
+      [refused.request().postDataJSON().requestId])).rows[0].n, 0);
+  } finally {
+    if (preferencePending) await client.query("rollback");
+    await client.query("update public.user_club_roles set is_active=false where user_id=$1 and club_id=$2", [coachId, clubId]);
+    await composing.context.close();
+  }
+});
+
 test("role loss and a personal block refuse scoped sends while the participant keeps read access", async () => {
   const scoped = await query("select conversation_id from messages_staff.scope limit 1");
   const threadId = scoped.rows[0].conversation_id;
@@ -206,7 +253,7 @@ test("role loss and a personal block refuse scoped sends while the participant k
     method: "POST", body: { blocked: true },
   })).status, 200);
   const denied = await current.api(coachToken, shipment, {
-    method: "POST", body: { recipientUserId: athleteId, requestId: crypto.randomUUID(), body: "Blocked" },
+    method: "POST", body: { recipientUserId: athleteId, requestId: crypto.randomUUID(), workspaceContext: "team:" + teamId, body: "Blocked" },
   });
   assert.equal(denied.status, 403, denied.text);
   const notices = [];

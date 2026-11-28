@@ -18,7 +18,10 @@ export function ScopedMessagesPanel({ name, scopeName, messages = [], compose, o
   const inFlight = useRef(false);
   const context = compose?.contextKey && JSON.stringify([compose.contextKey, compose.recipientUserId, compose.conversationId ?? null]);
   const activeContext = useRef(context);
-  useLayoutEffect(() => { activeContext.current = context; }, [context]);
+  useLayoutEffect(() => {
+    activeContext.current = context;
+    return () => { activeContext.current = null; };
+  }, [context]);
   const [draft, setDraft] = useState("");
   const [feedback, setFeedback] = useState("");
   const [pending, setPending] = useState(false);
@@ -34,6 +37,7 @@ export function ScopedMessagesPanel({ name, scopeName, messages = [], compose, o
       contextKey: context,
       body: {
         recipientUserId: compose.recipientUserId,
+        workspaceContext: compose.contextKey,
         conversationId: compose.conversationId ?? null,
         requestId: crypto.randomUUID(),
         body: draft.trim(),
@@ -128,7 +132,7 @@ export function ScopedMessageStart({ audience, onSent }) {
         </select>
       </div>
       {recipient && (
-        <ScopedMessagesPanel composerOnly name={recipient.name}
+        <ScopedMessagesPanel key={recipient.userId} composerOnly name={recipient.name}
           compose={{ contextKey: audience.contextKey, recipientUserId: recipient.userId }}
           onSent={onSent} />
       )}

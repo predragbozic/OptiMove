@@ -6,7 +6,7 @@ import { loadScopedMessagesAudience, scopedMessagesAdmissionOpen } from "../scop
 import { scopedMessageSendHandler } from "../scopedMessageSend.js";
 
 const router = Router();
-const scopedSend = scopedMessageSendHandler(query);
+const scopedSend = scopedMessageSendHandler(query, { requireWorkspaceContext: true });
 
 router.post("/scoped-send", async (req, res, next) => {
   try {
