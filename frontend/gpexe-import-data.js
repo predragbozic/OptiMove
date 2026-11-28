@@ -122,6 +122,11 @@ function resetGpexeTeamState(teamId) {
   gx.candidatesCheckId = null;
   gx.links = null;
   gx.check = null;
+  gx.checkError = null;
+  gx.checkStarting = false;
+  gx.pollFailures = 0;
+  gx.pollNote = "";
+  gx.pollStopped = false;
   gx.error = null;
   gx.detail = null;
   gx.undo = null;
@@ -170,16 +175,19 @@ export async function loadGpexeTeam(render) {
   gx.error = null;
   render();
   try {
-    // The source athletes (the Link athletes screen) are a helper read: a
-    // failure there degrades that screen only and never takes the inbox down.
-    const sourceAthletesRead = api(teamPath(teamId, "/source-athletes"))
-      .then((answer) => ({ athletes: answer.athletes }))
-      .catch((error) => ({ error: errorInfo(error) }));
-    const [status, candidates, links] = await Promise.all([
+    const [status, candidates] = await Promise.all([
       api(teamPath(teamId, "/status")),
       api(teamPath(teamId, `/candidates${gx.includeSuperseded ? "?includeSuperseded=true" : ""}`)),
-      api(teamPath(teamId, "/athlete-links")),
     ]);
+    if (generation !== gx.generation) return;
+    const canLink = status.viewer?.canLink !== false;
+    // Source athletes are a helper read; only the Link-capable inbox needs them.
+    const sourceAthletesRead = canLink
+      ? api(teamPath(teamId, "/source-athletes"))
+        .then(answer => ({ athletes: answer.athletes }))
+        .catch(error => ({ error: errorInfo(error) }))
+      : Promise.resolve({ athletes: [] });
+    const links = canLink ? await api(teamPath(teamId, "/athlete-links")) : { links: [] };
     if (generation !== gx.generation) return;
     gx.status = status;
     gx.candidates = candidates.candidates;
@@ -384,6 +392,7 @@ export async function reloadGpexeCandidates(render) {
 // "Find new sessions": starts a background check on the server, then polls it
 // until it is no longer running.
 export async function startGpexeCheck({ from, to }, render) {
+  if (g().status?.viewer?.canCheck === false) return;
   const gx = g();
   const generation = gx.generation;
   gx.checkError = null;
@@ -392,10 +401,10 @@ export async function startGpexeCheck({ from, to }, render) {
   gx.pollStopped = false;
   gx.checkStarting = true;
   render();
+  const body = {};
+  if (from) body.from = from;
+  if (to) body.to = to;
   try {
-    const body = {};
-    if (from) body.from = from;
-    if (to) body.to = to;
     const linkSeq = gx.linkSeq;
     const { check } = await api(teamPath(gx.teamId, "/checks"), { method: "POST", body: JSON.stringify(body) });
     if (generation !== gx.generation) return;
@@ -404,6 +413,7 @@ export async function startGpexeCheck({ from, to }, render) {
   } catch (error) {
     if (generation !== gx.generation) return;
     gx.checkError = errorInfo(error);
+    if (gx.checkError.status === 409 && gx.checkError.code === "gpexe_change_busy") gx.checkError.retryWindow = body;
   } finally {
     if (generation === gx.generation) {
       gx.checkStarting = false;
@@ -1104,6 +1114,7 @@ export function finishTeamMappingResults() {
 // ("try again", 429, a lost answer) leaves the review as it was and offers
 // "Update the review"; a find-new-sessions check stays the fallback.
 export async function recomputeGpexeReview(render) {
+  if (g().status?.viewer?.canCheck === false) return;
   const gx = g();
   const generation = gx.generation;
   const detail = gx.detail;
@@ -1139,6 +1150,7 @@ export async function recomputeGpexeReview(render) {
 
 // Only called from "Confirm link": choosing an athlete sends nothing.
 export async function linkGpexeAthlete({ gpexeAthleteId, athleteId, athleteName }, render) {
+  if (g().status?.viewer?.canLink === false) return;
   const gx = g();
   const generation = gx.generation;
   gx.linkError = null;
@@ -1184,6 +1196,7 @@ export async function linkGpexeAthlete({ gpexeAthleteId, athleteId, athleteName 
 }
 
 export async function unlinkGpexeAthlete(linkId, render) {
+  if (g().status?.viewer?.canLink === false) return;
   const gx = g();
   const generation = gx.generation;
   gx.linkError = null;
@@ -1725,6 +1738,7 @@ function suggestionData(answer) {
 
 // 404: not available here (no binding, no right) - the screen shows nothing of it.
 export async function loadPairSuggestions(render, { inReview = false } = {}) {
+  if (g().status?.viewer?.canLink === false) return;
   const gx = g();
   // The Link athletes screen asks when it opens; the session review asks when a row needs a link.
   if (!gx.teamId || (!gx.mapping?.open && !inReview)) return;
@@ -1749,6 +1763,7 @@ export async function loadPairSuggestions(render, { inReview = false } = {}) {
 // Read after a succeeded search when athletes wait to be linked; refreshed after a search and when Link athletes closes.
 let guidePairsSeq = 0;
 export async function loadGuidePairs(render) {
+  if (g().status?.viewer?.canLink === false) return;
   const gx = g();
   const teamId = gx.teamId ? String(gx.teamId) : null;
   const check = gx.check?.status === "succeeded" ? gx.check : gx.status?.lastCheck;
