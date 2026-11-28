@@ -69,25 +69,57 @@ begin
 end
 $closed_catalogue$;
 
+lock table messages_staff.send_delivery,messages_staff.send_receipt,messages_staff.send_state in share row exclusive mode nowait;
+do $untouched$
+begin
+  if (select count(*)=1 and bool_and(singleton and first_committed_send_at is null) from messages_staff.send_state) is distinct from true
+    or exists (select from messages_staff.send_receipt) or exists (select from messages_staff.send_delivery) then
+    raise exception 'Scoped Messages first-use evidence found';
+  end if;
+end
+$untouched$;
 do $send_catalogue$
 begin
   if not exists (
     select from pg_proc p join pg_namespace n on n.oid=p.pronamespace
     where p.oid=to_regprocedure('messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)')
       and p.proowner=n.nspowner and not p.prosecdef and p.provolatile='v'
-      and p.proconfig=array['search_path=pg_catalog'] and md5(p.prosrc)='4f53172cee6014450a1544687b288850'
-  ) or not exists (select from pg_class where oid=to_regclass('messages_staff.send_receipt') and relrowsecurity)
+      and p.proconfig=array['search_path=pg_catalog'] and md5(p.prosrc)='fd7d0d8b900d3867a59fe354ebceb1d7'
+  ) or (select count(*) from pg_class where oid in (to_regclass('messages_staff.send_receipt'),
+      to_regclass('messages_staff.send_state'),to_regclass('messages_staff.send_delivery')) and relrowsecurity) <> 3
+  or exists (
+    select from (values
+      ('messages_staff.guard_send_state()','0e56ab33556b29920879a4591fe8427f'),
+      ('messages_staff.deliver_next()','92536011676630267423ff6c0168822a'),
+      ('messages_staff.guard_send_delivery()','e1e90bfe614e8a06615cc7cc03a8a036')
+    ) e(handler,body)
+    left join pg_proc p on p.oid=to_regprocedure(e.handler)
+    where md5(p.prosrc) is distinct from e.body or p.prosecdef is distinct from false
+      or p.proconfig is distinct from array['search_path=pg_catalog']
+      or p.proowner is distinct from (select nspowner from pg_namespace where oid='messages_staff'::regnamespace)
+  )
+  or (select count(*) from pg_trigger where
+      (tgrelid,tgname,tgtype,tgfoid) in (
+        (to_regclass('messages_staff.send_state'),'messages_staff_send_state_update',19,to_regprocedure('messages_staff.guard_send_state()')),
+        (to_regclass('messages_staff.send_state'),'messages_staff_send_state_keep',46,to_regprocedure('messages_staff.refuse_scope_change()')),
+        (to_regclass('messages_staff.send_delivery'),'messages_staff_send_delivery_immutable',42,to_regprocedure('messages_staff.refuse_scope_change()')),
+        (to_regclass('messages_staff.send_delivery'),'messages_staff_send_delivery_decide',19,to_regprocedure('messages_staff.guard_send_delivery()'))
+      ) and tgenabled='O' and not tgisinternal) <> 4
   or not exists (select from pg_trigger where tgrelid=to_regclass('messages_staff.send_receipt')
     and tgname='messages_staff_send_receipt_immutable' and tgenabled='O' and tgtype=58
     and tgfoid=to_regprocedure('messages_staff.refuse_scope_change()'))
   or exists (
     select from pg_roles r where r.rolname in ('anon','authenticated','service_role')
       and (has_schema_privilege(r.oid,'messages_staff','USAGE,CREATE')
-        or has_function_privilege(r.oid,'messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)','EXECUTE'))
+        or exists(select from pg_proc p where p.pronamespace='messages_staff'::regnamespace and has_function_privilege(r.oid,p.oid,'EXECUTE'))
+        or exists(select from pg_class c where c.oid in ('messages_staff.send_receipt'::regclass,'messages_staff.send_state'::regclass,'messages_staff.send_delivery'::regclass)
+          and (has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+            or has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))))
   ) then raise exception 'Scoped Messages command catalogue or privilege changed'; end if;
 end
 $send_catalogue$;
-do $receipt$ begin if exists(select from messages_staff.send_receipt) then raise exception 'Scoped Messages rollback requires no send receipts'; end if; end $receipt$;
+drop function messages_staff.deliver_next();
 drop function messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid);
-drop table messages_staff.send_receipt;
+drop table messages_staff.send_delivery,messages_staff.send_receipt,messages_staff.send_state;
+drop function messages_staff.guard_send_state(),messages_staff.guard_send_delivery();
 commit;

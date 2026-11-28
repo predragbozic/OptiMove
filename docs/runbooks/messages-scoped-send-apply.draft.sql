@@ -87,6 +87,105 @@ create trigger messages_staff_send_receipt_immutable before update or delete or 
 for each statement execute function messages_staff.refuse_scope_change();
 revoke all on messages_staff.send_receipt from public;
 
+create table messages_staff.send_state (
+  singleton boolean primary key default true check(singleton),
+  first_committed_send_at timestamptz
+);
+insert into messages_staff.send_state default values;
+
+create function messages_staff.guard_send_state() returns trigger
+language plpgsql security invoker set search_path=pg_catalog as $use_guard$
+begin
+  if old.first_committed_send_at is null and new.first_committed_send_at is not null
+    and old.singleton=new.singleton then return new; end if;
+  raise exception 'Scoped Messages first-use evidence is immutable' using errcode='23514';
+end
+$use_guard$;
+create trigger messages_staff_send_state_update before update on messages_staff.send_state
+for each row execute function messages_staff.guard_send_state();
+create trigger messages_staff_send_state_keep before insert or delete or truncate on messages_staff.send_state
+for each statement execute function messages_staff.refuse_scope_change();
+
+create table messages_staff.send_delivery (
+  message_id uuid primary key references messages_staff.send_receipt(message_id),
+  notification_id uuid unique,
+  outcome text not null default 'pending' check(outcome in ('pending','published','suppressed')),
+  decided_at timestamptz,
+  check((outcome='pending')=(decided_at is null)),
+  check((outcome='published')=(notification_id is not null))
+);
+create trigger messages_staff_send_delivery_immutable before delete or truncate on messages_staff.send_delivery
+for each statement execute function messages_staff.refuse_scope_change();
+
+create function messages_staff.guard_send_delivery() returns trigger
+language plpgsql security invoker set search_path=pg_catalog as $delivery_guard$
+begin
+  if old.outcome='pending' and new.outcome in ('published','suppressed')
+    and old.message_id=new.message_id and new.decided_at is not null then return new; end if;
+  raise exception 'Scoped Messages delivery decision is immutable' using errcode='23514';
+end
+$delivery_guard$;
+create trigger messages_staff_send_delivery_decide before update on messages_staff.send_delivery
+for each row execute function messages_staff.guard_send_delivery();
+create index messages_staff_send_delivery_pending
+  on messages_staff.send_delivery(message_id) where outcome='pending';
+alter table messages_staff.send_state enable row level security;
+alter table messages_staff.send_delivery enable row level security;
+revoke all on messages_staff.send_state,messages_staff.send_delivery from public;
+
+create function messages_staff.deliver_next() returns table(
+  message_id uuid, conversation_id uuid, actor_user_id uuid, recipient_user_id uuid, outcome text
+)
+language plpgsql security invoker set search_path=pg_catalog as $deliver$
+declare
+  r messages_staff.send_receipt%rowtype;
+  v_notice uuid;
+  v_key text;
+begin
+  if not coalesce((select enabled from messages_staff.admission where singleton and epoch=1 for share),false) then
+    return;
+  end if;
+
+  select candidate.* into r from messages_staff.send_delivery d
+  join messages_staff.send_receipt candidate on candidate.message_id=d.message_id
+  where d.outcome='pending'
+  order by d.message_id limit 1 for update of d skip locked;
+  if not found then return; end if;
+
+  -- Text never leaves the message history. A removed/deactivated recipient cannot receive a later hint.
+  if not exists (
+    select from public.users u where u.id=r.recipient_user_id and u.is_active for share
+  ) or not exists (
+    select from public.message_participants p
+    join public.messages m on m.conversation_id=p.conversation_id
+    where p.user_id=r.recipient_user_id and p.conversation_id=r.conversation_id
+      and m.id=r.message_id and m.deleted_at is null
+    for share of p,m
+  ) then
+    update messages_staff.send_delivery d set outcome='suppressed',decided_at=clock_timestamp() where d.message_id=r.message_id;
+    return query select r.message_id,r.conversation_id,r.actor_user_id,r.recipient_user_id,'suppressed'::text;
+    return;
+  end if;
+
+  v_key := 'scoped-message:' || r.message_id;
+  insert into public.app_notifications(recipient_user_id,actor_user_id,type,title,entity_type,entity_id,dedupe_key)
+  values(r.recipient_user_id,r.actor_user_id,'message_received','New message','message',r.message_id,v_key)
+  on conflict (dedupe_key) where dedupe_key is not null do nothing
+  returning id into v_notice;
+  if v_notice is null then
+    select n.id into v_notice from public.app_notifications n where n.dedupe_key=v_key
+      and n.recipient_user_id=r.recipient_user_id and n.actor_user_id=r.actor_user_id
+      and n.type='message_received' and n.entity_type='message' and n.entity_id=r.message_id and n.body is null
+    for share;
+    if not found then raise exception 'Scoped Messages notification identity conflict' using errcode='23514'; end if;
+  end if;
+  update messages_staff.send_delivery d set notification_id=v_notice,outcome='published',decided_at=clock_timestamp() where d.message_id=r.message_id;
+  return query select r.message_id,r.conversation_id,r.actor_user_id,r.recipient_user_id,'published'::text;
+end
+$deliver$;
+revoke all on function messages_staff.guard_send_state() from public;
+revoke all on function messages_staff.deliver_next(),messages_staff.guard_send_delivery() from public;
+
 create function messages_staff.send(
   p_actor uuid, p_session_hash text, p_scope_type text, p_scope_id uuid,
   p_recipient uuid, p_conversation uuid, p_body text, p_request uuid
@@ -241,6 +340,11 @@ begin
     actor_user_id,request_id,fingerprint,recipient_user_id,scope_type,scope_id,club_id,
     conversation_id,message_id,created_at
   ) values(p_actor,p_request,v_fingerprint,p_recipient,p_scope_type,p_scope_id,v_club,v_id,v_message,v_time);
+  insert into messages_staff.send_delivery(message_id) values(v_message);
+  update messages_staff.send_state set first_committed_send_at=v_time where singleton and first_committed_send_at is null;
+  if not found and not exists (select from messages_staff.send_state where singleton and first_committed_send_at is not null) then
+    raise exception 'Scoped Messages first-use evidence unavailable' using errcode='55000';
+  end if;
   return query select v_id,v_message,false;
 end
 $send$;
@@ -253,16 +357,16 @@ begin
   for grantee_name in
     select r.rolname from pg_class t cross join lateral aclexplode(t.relacl) a
     join pg_roles r on r.oid=a.grantee
-    where t.oid='messages_staff.send_receipt'::regclass and a.grantee<>t.relowner
+    where t.oid in ('messages_staff.send_receipt'::regclass,'messages_staff.send_state'::regclass,'messages_staff.send_delivery'::regclass) and a.grantee<>t.relowner
   loop
-    execute format('revoke all on messages_staff.send_receipt from %I',grantee_name);
+    execute format('revoke all on messages_staff.send_receipt,messages_staff.send_state,messages_staff.send_delivery from %I',grantee_name);
   end loop;
   for grantee_name in
     select r.rolname from pg_proc p cross join lateral aclexplode(p.proacl) a
     join pg_roles r on r.oid=a.grantee
-    where p.oid='messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)'::regprocedure and a.grantee<>p.proowner
+    where p.oid in ('messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)'::regprocedure,'messages_staff.guard_send_state()'::regprocedure,'messages_staff.deliver_next()'::regprocedure,'messages_staff.guard_send_delivery()'::regprocedure) and a.grantee<>p.proowner
   loop
-    execute format('revoke all on function messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid) from %I',grantee_name);
+    execute format('revoke all on function messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid),messages_staff.guard_send_state(),messages_staff.deliver_next(),messages_staff.guard_send_delivery() from %I',grantee_name);
   end loop;
 end
 $acl$;
@@ -272,15 +376,37 @@ begin
     select from pg_proc p join pg_namespace n on n.oid=p.pronamespace
     where p.oid=to_regprocedure('messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)')
       and p.proowner=n.nspowner and not p.prosecdef and p.provolatile='v'
-      and p.proconfig=array['search_path=pg_catalog'] and md5(p.prosrc)='4f53172cee6014450a1544687b288850'
-  ) or not exists (select from pg_class where oid=to_regclass('messages_staff.send_receipt') and relrowsecurity)
+      and p.proconfig=array['search_path=pg_catalog'] and md5(p.prosrc)='fd7d0d8b900d3867a59fe354ebceb1d7'
+  ) or (select count(*) from pg_class where oid in (to_regclass('messages_staff.send_receipt'),
+      to_regclass('messages_staff.send_state'),to_regclass('messages_staff.send_delivery')) and relrowsecurity) <> 3
+  or exists (
+    select from (values
+      ('messages_staff.guard_send_state()','0e56ab33556b29920879a4591fe8427f'),
+      ('messages_staff.deliver_next()','92536011676630267423ff6c0168822a'),
+      ('messages_staff.guard_send_delivery()','e1e90bfe614e8a06615cc7cc03a8a036')
+    ) e(handler,body)
+    left join pg_proc p on p.oid=to_regprocedure(e.handler)
+    where md5(p.prosrc) is distinct from e.body or p.prosecdef is distinct from false
+      or p.proconfig is distinct from array['search_path=pg_catalog']
+      or p.proowner is distinct from (select nspowner from pg_namespace where oid='messages_staff'::regnamespace)
+  )
+  or (select count(*) from pg_trigger where
+      (tgrelid,tgname,tgtype,tgfoid) in (
+        (to_regclass('messages_staff.send_state'),'messages_staff_send_state_update',19,to_regprocedure('messages_staff.guard_send_state()')),
+        (to_regclass('messages_staff.send_state'),'messages_staff_send_state_keep',46,to_regprocedure('messages_staff.refuse_scope_change()')),
+        (to_regclass('messages_staff.send_delivery'),'messages_staff_send_delivery_immutable',42,to_regprocedure('messages_staff.refuse_scope_change()')),
+        (to_regclass('messages_staff.send_delivery'),'messages_staff_send_delivery_decide',19,to_regprocedure('messages_staff.guard_send_delivery()'))
+      ) and tgenabled='O' and not tgisinternal) <> 4
   or not exists (select from pg_trigger where tgrelid=to_regclass('messages_staff.send_receipt')
     and tgname='messages_staff_send_receipt_immutable' and tgenabled='O' and tgtype=58
     and tgfoid=to_regprocedure('messages_staff.refuse_scope_change()'))
   or exists (
     select from pg_roles r where r.rolname in ('anon','authenticated','service_role')
       and (has_schema_privilege(r.oid,'messages_staff','USAGE,CREATE')
-        or has_function_privilege(r.oid,'messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)','EXECUTE'))
+        or exists(select from pg_proc p where p.pronamespace='messages_staff'::regnamespace and has_function_privilege(r.oid,p.oid,'EXECUTE'))
+        or exists(select from pg_class c where c.oid in ('messages_staff.send_receipt'::regclass,'messages_staff.send_state'::regclass,'messages_staff.send_delivery'::regclass)
+          and (has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+            or has_any_column_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))))
   ) then raise exception 'Scoped Messages command catalogue or privilege changed'; end if;
 end
 $send_catalogue$;

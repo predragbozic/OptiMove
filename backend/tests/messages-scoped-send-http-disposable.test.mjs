@@ -5,6 +5,7 @@ import http from "node:http";
 import { test } from "node:test";
 import express from "express";
 import pg from "pg";
+import { deliverNextScopedMessageNotification } from "../src/scopedMessageNotification.js";
 import { scopedMessageSendHandler } from "../src/scopedMessageSend.js";
 import { buildDatabase, fixtures, ROLE_IDS } from "./support/permission-roles-world.mjs";
 import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
@@ -108,6 +109,7 @@ test("scoped Messages sends through real sessions only in the active native scop
     const closed = await send(adminCookie);
     assert.equal(closed.status, 404);
     assert.deepEqual(await counts(), { scopes: 0, messages: 0 });
+    assert.equal(await deliverNextScopedMessageNotification(query), null);
     const oldRoute = await api("/api/messages/" + personal + "/messages", recipientCookie, { body: "Private reply" });
     assert.equal(oldRoute.status, 201, oldRoute.text);
     await k.query(await readFile(new URL("./support/messages-scoped-send-http.sql", import.meta.url), "utf8"));
@@ -174,6 +176,43 @@ test("scoped Messages sends through real sessions only in the active native scop
     }
     const thread = start.data.conversationId;
     assert.deepEqual(await counts(), { scopes: 1, messages: 3 });
+    const notices = [];
+    const consume = () => deliverNextScopedMessageNotification(
+      query, (userIds, event, payload) => notices.push({ userIds, event, payload }),
+    );
+    const firstUse = await f.one("select first_committed_send_at from messages_staff.send_state");
+    assert.ok(firstUse.first_committed_send_at);
+    await assert.rejects(k.query("update messages_staff.send_state set first_committed_send_at=null"), { code: "23514" });
+    await k.query(`alter table messages_staff.send_delivery
+      add constraint test_delivery_commit_failure check(outcome<>'published') not valid`);
+    try {
+      await assert.rejects(consume(), { code: "23514" });
+      assert.equal(notices.length, 0);
+      assert.equal((await f.one("select count(*)::int n from messages_staff.send_delivery where outcome='pending'")).n, 2);
+      assert.equal((await f.one("select count(*)::int n from public.app_notifications where type='message_received'")).n, 0);
+    } finally {
+      await k.query("alter table messages_staff.send_delivery drop constraint test_delivery_commit_failure");
+    }
+    const [deliveryA, deliveryB] = await Promise.all([consume(), consume()]);
+    assert.deepEqual([deliveryA.outcome, deliveryB.outcome], ["published", "published"]);
+    assert.equal(new Set([deliveryA.message_id, deliveryB.message_id]).size, 2);
+    assert.equal(await consume(), null);
+    assert.equal(notices.length, 2);
+    for (const notice of notices) {
+      assert.deepEqual(notice.userIds, [coach, recipient]);
+      assert.equal(notice.event, "messages_changed");
+      assert.equal(notice.payload.conversationId, thread);
+    }
+    const { rows: durable } = await k.query(`select entity_id,body,recipient_user_id from public.app_notifications
+      where type='message_received' and dedupe_key like 'scoped-message:%'`);
+    assert.equal(durable.length, 2);
+    assert.ok(durable.every(row => row.body === null && row.recipient_user_id === recipient));
+    const notificationsRead = await api("/api/notifications", recipientCookie);
+    assert.equal(notificationsRead.status, 200);
+    assert.ok(!notificationsRead.data.notifications.some(notice => notice.type === "message_received"));
+    await assert.rejects(k.query("update messages_staff.send_delivery set outcome='suppressed'"), { code: "23514" });
+    await k.query("delete from public.app_notifications where entity_id=$1", [deliveryA.message_id]);
+    assert.equal(await consume(), null, "removing a hidden notice does not recreate it");
     const personalRead = await api("/api/messages/" + personal, recipientCookie);
     assert.deepEqual(personalRead.data.messages.map(message => message.body), ["Private reply"]);
     const nativeRead = await api("/api/messages/" + thread, recipientCookie);
@@ -232,6 +271,14 @@ test("scoped Messages sends through real sessions only in the active native scop
     const hash = createHash("sha256").update(adminCookie.split("=")[1]).digest("base64url");
     await k.query("delete from public.auth_sessions where token_hash=$1", [hash]);
     assert.equal((await send(adminCookie)).status, 401);
+    await k.query("update public.users set is_active=false where id=$1", [recipient]);
+    const suppressed = await consume();
+    assert.equal(suppressed.outcome, "suppressed");
+    assert.equal(suppressed.message_id, clubSend.data.messageId);
+    assert.equal(await consume(), null);
+    assert.equal(notices.length, 2, "inactive recipients receive no delayed hints");
+    assert.deepEqual(await f.one("select first_committed_send_at from messages_staff.send_state"), firstUse);
+
   } finally {
     if (server) {
       server.closeAllConnections();
