@@ -109,7 +109,7 @@ router.post("/:source/connections", handle(async (req, res) => {
 // dropped as soon as the service has read them (JavaScript strings cannot
 // be overwritten in place; what is guaranteed is that nothing here keeps or
 // logs them).
-function attemptRoute(action) {
+function attemptRoute(action, { checkedTest, durableFence = false } = {}) {
   return handle(async (req, res) => {
     const ctx = await adminContext(req, res);
     if (!ctx) return;
@@ -118,7 +118,11 @@ function attemptRoute(action) {
     req.body = undefined;
     let result;
     try {
-      result = await service[action]({ ctx, sourceSystem: req.params.source, id: req.params.id, body });
+      if (checkedTest && await checkedTest.admissionSelected()) {
+        service.validateSourceTestBody(body);
+        return await sendCheckedTest(req, res, checkedTest);
+      }
+      result = await service[action]({ ctx, sourceSystem: req.params.source, id: req.params.id, body, durableFence, sessionToken: req.sessionToken });
     } catch (error) {
       if (error instanceof service.SourceConnectionError && error.code === "outcome_unknown" && error.details?.connectionId) {
         await service.recordUnknownOutcome({ connectionId: error.details.connectionId, action: ACTION_NAME[action], ctx, attemptId: error.details.attemptId ?? null, teamId: error.details.teamId ?? null });
@@ -152,13 +156,40 @@ function scrub(body) {
   }
 }
 
-router.post("/:source/connections/:id/connect", attemptRoute("connect"));
-router.post("/:source/connections/:id/reconnect", attemptRoute("reconnect"));
-router.post("/:source/connections/:id/test", attemptRoute("testConnection"));
+// No production request/config selects the durable legacy fence yet.
+export function sourceConnectionLegacyTransportRoute(action, { durableFence = false } = {}) {
+  if (!["connect","reconnect","bindTeam"].includes(action)) throw new TypeError("Unsupported legacy source transport");
+  return attemptRoute(action,{ durableFence });
+}
+router.post("/:source/connections/:id/connect", sourceConnectionLegacyTransportRoute("connect"));
+router.post("/:source/connections/:id/reconnect", sourceConnectionLegacyTransportRoute("reconnect"));
+async function sendCheckedTest(req, res, checkedTest) {
+  const outcome = await checkedTest.run(req);
+  if (outcome.status === "missing") return notFound(res);
+  if (outcome.refusal) throw outcome.refusal;
+  if (outcome.status === "throttled") {
+    res.setHeader("Retry-After", "900");
+    return res.status(429).json({ error: "source_auth_throttled", message: "At most 5 connection attempts reach the source in 15 minutes. Wait before trying again." });
+  }
+  if (outcome.status === "succeeded" || outcome.status === "failed") return res.json(outcome.value);
+  if (outcome.status === "unknown") {
+    return res.status(503).json({ error: "outcome_unknown", message: "The database did not confirm this attempt, and it could not be verified yet. Read the connection's state before doing anything else; do not resend the credentials blindly." });
+  }
+  // Once a checked attempt has been selected, never resend through the old
+  // handler, including when admission closes between selection and reserve.
+  return res.status(409).json({ error: "try_again", message: "The connection could not be tested right now. Try again in a moment." });
+}
+
+// Only a server-owned dependency can select the checked branch. The default
+// application mount always uses the previous handler while admission is closed.
+export function sourceConnectionTestRoute(checkedTest) {
+  return attemptRoute("testConnection", { checkedTest });
+}
+router.post("/:source/connections/:id/test", sourceConnectionTestRoute());
 // F3c2e: bind one OptiMove team of the owning club to one chosen source team
 // ({ teamId, sourceTeamId }); the chosen team is read again, alone, before
 // the row is written.
-router.post("/:source/connections/:id/bindings", attemptRoute("bindTeam"));
+router.post("/:source/connections/:id/bindings", sourceConnectionLegacyTransportRoute("bindTeam"));
 
 // F3c2f: end an active binding ({ requestKey, reason, expected: { teamId,
 // sourceTeamId } }). Local only: nothing is sent to the source. The same
