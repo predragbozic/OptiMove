@@ -38,10 +38,11 @@
 import { isPoolCheckoutTimeout, pool } from "./db.js";
 import { holdsClubAdminRole, holdsTeamCoachRole } from "./authz.js";
 import { computePairSuggestions } from "./gpexePairMatching.js";
+import { assertSourceTeamUnfenced, DurableSourceWriteBusy } from "./sourceLocalWriteFence.js";
 import {
   IMPORT_SOURCE_SYSTEM, PATH_SOURCE_CONNECTION, SourceAdapterError, SourceImportResolveError,
   assertImportSourceStillUsable, autoInvalidateImportSource, boundImportSideEffect as withinBound,
-  identityReaderFor, openImportSource, preflightImportSource, resolveImportSourceFacts,
+  identityReaderFor, openImportSource, preflightImportSource, resolveImportSourceFacts, sameImportSource,
 } from "./sourceImportCredentialResolver.js";
 
 export const IDENTITY_TTL_DAYS = 14;
@@ -622,14 +623,14 @@ async function markFailed(requestId, code) {
   }
 }
 
-export async function loadIdentities(teamId, { ctx, body }) {
+export async function loadIdentities(teamId, { ctx, body }, { useDurableSourceFence = false } = {}) {
   // The right first (the Nezavisni revizor's L1 on #494): before the body is read and before any fact of the
   // connection, so a caller without it on this team - a coach whose team is not in team mode - gets the identical
   // 404, never invalid_body or source_connection_unavailable. The claim and the finalize check it again.
   const team0 = (await pool.query(`select club_id from public.teams where id = $1`, [teamId])).rows[0];
   if (!team0 || !(await rightHolds(pool, ctx, team0.club_id, { teamId, teamMode: true }))) throw notAvailable();
   const requestKey = readBody(body);
-  await purgeExpiredIdentities().catch((error) => console.error(`[gpexe-identity] purge before a load failed: ${error?.code ?? ""}`));
+  if (!useDurableSourceFence) await purgeExpiredIdentities().catch((error) => console.error(`[gpexe-identity] purge before a load failed: ${error?.code ?? ""}`));
 
   // 1. A replay is answered before anything else is claimed.
   const binding0 = await activeBinding(pool, teamId);
@@ -656,6 +657,30 @@ export async function loadIdentities(teamId, { ctx, body }) {
       throw mapResolveError(error) ?? error;
     }
     if (facts.path !== PATH_SOURCE_CONNECTION) throw notAvailable();
+    if (useDurableSourceFence) {
+      if (!(await rightHolds(client, ctx, facts.teamClubId, { teamId, teamMode: true }))) throw notAvailable();
+      // Match reserve and old connection operations: connection before team.
+      const connection = await client.query(`
+        select id from training_load.source_credential_connections
+        where id=$1 and owner_club_id=$2 for share
+      `, [facts.connectionId, facts.teamClubId]);
+      if (!connection.rowCount) throw notAvailable();
+      const { rows: [{ locked }] } = await client.query(
+        "select pg_try_advisory_xact_lock(hashtextextended('gpexe-import-team:' || $1::uuid::text,21)) as locked",
+        [teamId],
+      );
+      if (!locked) throw refusal("try_again");
+      let current;
+      try {
+        current = await resolveImportSourceFacts(client, { teamId });
+      } catch (error) {
+        throw mapResolveError(error) ?? error;
+      }
+      if (!sameImportSource(facts, current)) throw refusal("try_again");
+      if (!(await rightHolds(client, ctx, current.teamClubId, { teamId, teamMode: true }))) throw notAvailable();
+      await assertSourceTeamUnfenced(client, teamId);
+      facts = current;
+    }
     try {
       preflightImportSource(facts);
     } catch (error) {
@@ -703,7 +728,7 @@ export async function loadIdentities(teamId, { ctx, body }) {
       release(dead);
     }
     if (error instanceof GpexeIdentityError) throw error;
-    if (error?.code === "55P03" || error?.code === "40P01" || error?.code === "57014") throw refusal("try_again");
+    if (error instanceof DurableSourceWriteBusy || error?.code === "55P03" || error?.code === "40P01" || error?.code === "57014") throw refusal("try_again");
     // The v32 guard of the request row: the binding ended (an Unbind that
     // committed while this claim waited on its row) — the same 404 as a team
     // without an active binding.
@@ -711,6 +736,7 @@ export async function loadIdentities(teamId, { ctx, body }) {
     console.error(`[gpexe-identity] a load could not start: ${error?.code ?? error?.name ?? ""}`);
     throw refusal("internal_error");
   }
+  if (useDurableSourceFence) await purgeExpiredIdentities().catch(error => console.error(`[gpexe-identity] purge after a load claim failed: ${error?.code ?? ""}`));
   if (request.status === "completed") return resultOf(request, { replayed: false, unrecognised: 0 });
 
   // 3. The network part: no database connection is held.

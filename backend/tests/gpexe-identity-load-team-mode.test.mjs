@@ -17,6 +17,7 @@ import { enableTeamImportSwitch } from "./support/team-import-switch.mjs";
 
 if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL must be set (see backend/.env.example) to run this test.");
 const ORIGINAL_DATABASE_URL = process.env.DATABASE_URL;
+const identityFenceProof = process.env.OPTIMOVE_SOURCES_IDENTITY_FENCE_DRAFT === "1";
 const ORIGINAL_KEYS = process.env.SOURCE_CREDENTIAL_KEYS;
 const ORIGINAL_ACTIVE = process.env.SOURCE_CREDENTIAL_ACTIVE_KEY_VERSION;
 const ORIGINAL_ENV_TOKEN = process.env.GPEXE_API_TOKEN;
@@ -42,12 +43,21 @@ const logLines = [];
 const originalConsole = {};
 
 before(async () => {
-  db = await createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "idteam", roleRead: true });
+  if (identityFenceProof) {
+    const { createPagesDatabase } = await import("./support/dashboard-pages-db.mjs");
+    db = await createPagesDatabase({ through: "202612261000", label: "idteam_sources" });
+  } else db = await createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "idteam", roleRead: true });
   admin = new pg.Client({ connectionString: db.url });
   await admin.connect();
-  await setSourceConnectFixture(admin, true);
+  if (identityFenceProof) {
+    await admin.query(`
+      alter table public.users alter column first_name set default 'Fixture', alter column last_name set default 'User';
+      alter table public.athletes alter column athlete_id set default gen_random_uuid()::text,
+        alter column first_name set default 'Fixture', alter column last_name set default 'Athlete'
+    `);
+  } else await setSourceConnectFixture(admin, true);
   assert.equal((await admin.query("select current_database() as db")).rows[0].db, db.name, "SAFETY: unexpected database");
-  assert.match(db.name, DISPOSABLE_DB_NAME_PATTERN, "SAFETY: a disposable database only");
+  assert.match(db.name, identityFenceProof ? /^optimove_tests_dashboard_idteam_sources_[a-f0-9]+$/ : DISPOSABLE_DB_NAME_PATTERN, "SAFETY: a disposable database only");
   // The real public.athletes has birth_date (athleteProfile.js); the legacy test scaffold does not.
   await admin.query(`alter table public.athletes add column if not exists birth_date date`);
   process.env.DATABASE_URL = db.url;
@@ -531,4 +541,112 @@ test("7. info hiding comes first (the Nezavisni revizor's L1): a coach whose tea
   await teamMode(o, "team", true);
   const own = await bogus();
   assert.deepEqual([own.status, own.body.error], [400, "invalid_body"], "with the right, the body's own refusal");
+});
+
+test("Sources Identity Load and provider Test fence each other across real committed requests", { skip: !identityFenceProof }, async () => {
+  const { o, conn } = await ready(1, 901);
+  await scriptG(901, FIRST, LAST, DOB(901));
+  await teamMode(o);
+
+  // Sandbox-only preview of the reverse rule on the exact v124 SQL body.
+  const [previous] = await q(`select md5(prosrc) as hash, pg_get_functiondef(oid) as ddl
+    from pg_proc where oid='training_load.source_provider_claim_command(text,uuid,bytea,uuid,uuid,uuid,uuid,text,text,text,uuid,text,integer,integer,text)'::regprocedure`);
+  assert.equal(previous.hash, "7317867b2c029535d06a5d4167b98568");
+  const anchor = "    with elapsed as (";
+  assert.equal(previous.ddl.split(anchor).length, 2);
+  await q(previous.ddl.replace(anchor, `    if exists (
+      select from training_load.gpexe_athlete_identity_requests
+      where owner_team_id=any(selected_teams) and status='running'
+        and started_at>clock_timestamp()-interval '180 seconds'
+    ) then return 'busy'; end if;
+
+${anchor}`));
+  const { openClaimStoreFixture } = await import("./support/source-provider-v121-lab-admission.mjs");
+  await openClaimStoreFixture(admin);
+
+  const { default: express } = await import("express");
+  const { authMiddleware, attachAuthorizationContext, requireAuth } = await import("../src/auth.js");
+  const { createGpexeIdentityLoadHandler } = await import("../src/routes/gpexeImport.js");
+  const app = express();
+  app.use(express.json(), authMiddleware, requireAuth, attachAuthorizationContext);
+  app.post("/teams/:teamId/athlete-identities/loads", createGpexeIdentityLoadHandler({ useDurableSourceFence: true }));
+  const rehearsal = http.createServer(app);
+  await new Promise(resolve => rehearsal.listen(0, "127.0.0.1", resolve));
+
+  const loadChecked = async (cookie, teamId = o.teamId, requestKey = crypto.randomUUID()) => {
+    const response = await fetch(`http://127.0.0.1:${rehearsal.address().port}/teams/${teamId}/athlete-identities/loads`, {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ requestKey }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const [session] = await q("select id from public.auth_sessions where user_id=$1", [o.padmin.id]);
+  const command = async (phase, attempt, outcome = null) => (await q(
+    `select training_load.source_provider_claim_command($1,$2,$3,$4,$5,$6,$7,'platform','platform_admin','test',null,null,20000,5000,$8) as result`,
+    [phase, attempt.id, attempt.nonce, o.padmin.id, session.id, o.clubId, conn.id, outcome],
+  ))[0].result;
+  const attempt = () => ({ id: crypto.randomUUID(), nonce: crypto.randomBytes(32) });
+  const held = attempt();
+  const paused = gate();
+  const entered = gate();
+  let loading;
+  try {
+    assert.equal(await command("reserve", held), "reserved");
+    assert.equal(await command("consume", held), "dispatching");
+    const before = src.calls.length;
+    const busy = await loadChecked(o.coach.cookie);
+    assert.equal(busy.status, 409);
+    assert.equal(busy.body.error, "try_again");
+    assert.deepEqual(await requestsOf(o.teamId), []);
+    assert.equal(src.calls.length, before);
+    const foreign = await loadChecked(o.coach.cookie, crypto.randomUUID());
+    const stranger = await loadChecked(await cookieFor(await makeUser("not a coach")));
+    assert.deepEqual(stranger, foreign);
+    assert.equal(foreign.status, 404);
+    assert.equal(await command("finalize", held, "not_sent"), "not_sent");
+
+    identity.setIdentityFetchForTests(async (url, options) => {
+      entered.release();
+      await paused.p;
+      return src.fetchImpl(url, options);
+    });
+    const requestKey = crypto.randomUUID();
+    loading = loadChecked(o.coach.cookie, o.teamId, requestKey);
+    await Promise.race([entered.p, new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error("identity provider gate not reached")), 3000);
+      timer.unref();
+    })]);
+    assert.equal((await requestsOf(o.teamId))[0].status, "running");
+    const blocked = attempt();
+    assert.equal(await command("reserve", blocked), "busy");
+    assert.equal((await q("select id from training_load.source_provider_attempts where id=$1", [blocked.id])).length, 0);
+    paused.release();
+    const done = await loading;
+    assert.equal(done.status, 200);
+    assert.equal(done.body.loaded, 1);
+    const replayed = await loadChecked(o.coach.cookie, o.teamId, requestKey);
+    assert.equal(replayed.status, 200);
+    assert.equal(replayed.body.replayed, true);
+    assert.ok((await rowsOf(o.teamId)).length === 1);
+    // A crashed historical load must not block Test indefinitely. Its
+    // original request key keeps the existing abandoned repair answer.
+    const staleKey = crypto.randomUUID();
+    await q(`insert into training_load.gpexe_athlete_identity_requests
+      (owner_team_id,binding_id,requested_by_user_id,request_key,status,targets,started_at)
+      select owner_team_id,binding_id,requested_by_user_id,$2,'running',1,clock_timestamp()-interval '10 minutes'
+      from training_load.gpexe_athlete_identity_requests where request_key=$1`, [requestKey, staleKey]);
+    const recovered = attempt();
+    assert.equal(await command("reserve", recovered), "reserved");
+    assert.equal(await command("consume", recovered), "dispatching");
+    assert.equal(await command("finalize", recovered, "not_sent"), "not_sent");
+    const abandoned = await loadChecked(o.coach.cookie, o.teamId, staleKey);
+    assert.equal(abandoned.status, 409);
+    assert.equal(abandoned.body.error, "identity_load_abandoned");
+  } finally {
+    paused.release();
+    await loading?.catch(() => {});
+    identity.setIdentityFetchForTests(null);
+    rehearsal.closeAllConnections();
+    await new Promise(resolve => rehearsal.close(resolve));
+  }
 });

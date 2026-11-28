@@ -613,10 +613,13 @@ router.get("/teams/:teamId/athlete-identities", identityHandle(async (req, res, 
 
 // Body: { requestKey } and nothing else. The athletes are derived by the
 // server; the answer carries counts only.
-router.post("/teams/:teamId/athlete-identities/loads", identityHandle(async (req, res, access, ctx) => {
-  const answer = await identity.loadIdentities(access.teamId, { ctx, body: req.body });
-  res.json(ctx.basis === "team_coach" ? identity.coachResult(answer) : answer);
-}, identity.identityLoadBasis));
+export function createGpexeIdentityLoadHandler({ useDurableSourceFence = false } = {}) {
+  return identityHandle(async (req, res, access, ctx) => {
+    const answer = await identity.loadIdentities(access.teamId, { ctx, body: req.body }, { useDurableSourceFence });
+    res.json(ctx.basis === "team_coach" ? identity.coachResult(answer) : answer);
+  }, identity.identityLoadBasis);
+}
+router.post("/teams/:teamId/athlete-identities/loads", createGpexeIdentityLoadHandler());
 
 // U3: suggested pairs. Audience: the identity administrators and the team's
 // own coach in that team's workspace (pairSuggestionBasis); the three lists
