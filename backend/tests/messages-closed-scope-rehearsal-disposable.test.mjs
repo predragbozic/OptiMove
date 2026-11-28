@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
@@ -12,6 +13,10 @@ test("the closed Messages scope draft is private, reversible and transparent to 
   const lab=await createPagesDatabase({through:"202612231000",label:"message_scope"});
   const {client}=lab;
   let server;
+  let roleAdmin;
+  const createdRoles=[];
+  const extraRole="message_fixture_extra_"+randomUUID().replaceAll("-","");
+  const limitedWriter="message_fixture_writer_"+randomUUID().replaceAll("-","");
   try {
     const world=fixtures(client);
     const club=await world.club("Scoped Messages club");
@@ -33,16 +38,24 @@ test("the closed Messages scope draft is private, reversible and transparent to 
     assert.equal((await post(`/${oldId}/messages`,{body:"Before closed scope"})).status,201);
     const beforeRows=await world.one("select to_jsonb(c) as row from public.message_conversations c where id=$1",[oldId]);
 
+    const roleAdminUrl=new URL(lab.url);
+    roleAdminUrl.pathname="/postgres";
+    roleAdmin=new client.constructor({connectionString:roleAdminUrl.href});
+    await roleAdmin.connect();
+    for(const role of ["anon","authenticated","service_role",extraRole,limitedWriter]){
+      if ((await roleAdmin.query("select 1 from pg_roles where rolname=$1",[role])).rowCount) continue;
+      try {
+        await roleAdmin.query(`create role ${role} nologin`);
+        createdRoles.push(role);
+      } catch (error) {
+        if (error.code!=="42710") throw error;
+      }
+    }
     await client.query(`
-      create role anon nologin;
-      create role authenticated nologin;
-      create role service_role nologin;
-      create role message_fixture_extra nologin;
-      create role message_fixture_legacy_writer nologin;
-      alter default privileges grant usage on schemas to anon,message_fixture_extra;
-      alter default privileges grant all on tables to authenticated,message_fixture_extra;
-      alter default privileges grant execute on functions to service_role,message_fixture_extra;
-      grant insert on public.message_conversations to message_fixture_legacy_writer;
+      alter default privileges grant usage on schemas to anon,${extraRole};
+      alter default privileges grant all on tables to authenticated,${extraRole};
+      alter default privileges grant execute on functions to service_role,${extraRole};
+      grant insert on public.message_conversations to ${limitedWriter};
     `);
     const dumpDb=new URL(lab.url);
     assert.ok(["127.0.0.1","localhost","[::1]"].includes(dumpDb.hostname));
@@ -69,17 +82,17 @@ test("the closed Messages scope draft is private, reversible and transparent to 
       await verify("postcheck");
       assert.deepEqual(await world.one("select to_jsonb(c) as row from public.message_conversations c where id=$1",[oldId]),beforeRows);
       const extra=await world.one(`
-        select has_schema_privilege('message_fixture_extra','messages_staff','usage') as schema,
-          has_table_privilege('message_fixture_extra','messages_staff.scope','references,trigger,select') as table,
-          has_function_privilege('message_fixture_extra','messages_staff.assert_scope_agrees()','execute') as fn
-      `);
+        select has_schema_privilege($1,'messages_staff','usage') as schema,
+          has_table_privilege($1,'messages_staff.scope','references,trigger,select') as table,
+          has_function_privilege($1,'messages_staff.assert_scope_agrees()','execute') as fn
+      `,[extraRole]);
       assert.deepEqual(extra,{schema:false,table:false,fn:false});
-      await client.query("grant select on messages_staff.scope to message_fixture_extra");
+      await client.query(`grant select on messages_staff.scope to ${extraRole}`);
       await assert.rejects(verify("postcheck"), /closed catalogue or ACL changed/);
       await client.query("rollback");
       await assert.rejects(client.query(rollback), /closed catalogue or ACL changed/);
       await client.query("rollback");
-      await client.query("revoke select on messages_staff.scope from message_fixture_extra");
+      await client.query(`revoke select on messages_staff.scope from ${extraRole}`);
       await assert.rejects(client.query("update messages_staff.admission set enabled=true"),{code:"55000"});
       await assert.rejects(client.query(`
         insert into public.message_conversations(conversation_type,source_type,source_id)
@@ -91,7 +104,7 @@ test("the closed Messages scope draft is private, reversible and transparent to 
         [oldId,club,team,low,high]),{code:"55000"});
       await client.query("begin");
       try {
-        await client.query("set local role message_fixture_legacy_writer");
+        await client.query(`set local role ${limitedWriter}`);
         await client.query("insert into public.message_conversations(conversation_type) values('direct')");
       } finally { await client.query("rollback"); }
       assert.equal((await post("/direct",{coachUserId:coach})).body.conversationId,oldId);
@@ -152,6 +165,18 @@ test("the closed Messages scope draft is private, reversible and transparent to 
     });
   } finally {
     try { await server?.stop(); }
-    finally { await lab.drop(); process.env.DATABASE_URL=savedUrl; }
+    finally {
+      try {
+        await lab.drop();
+        for(const role of createdRoles.reverse()) await roleAdmin.query(`drop role ${role}`);
+        if(roleAdmin) {
+          const result=await roleAdmin.query("select rolname from pg_roles where rolname=any($1::text[])",[createdRoles]);
+          assert.deepEqual(result.rows,[]);
+        }
+      } finally {
+        await roleAdmin?.end();
+        process.env.DATABASE_URL=savedUrl;
+      }
+    }
   }
 });
