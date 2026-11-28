@@ -292,13 +292,20 @@ router.put("/teams/:teamId/session-timezone", handle(async (req, res) => {
   }
 }));
 
-router.post("/teams/:teamId/checks", handle(async (req, res) => {
-  const access = await teamAccess(req, res);
-  if (!access) return;
-  const window = service.resolveCheckWindow({ from: req.body?.from, to: req.body?.to });
-  const check = await service.startCheck(access.teamId, { userId: req.user.id, window, adminViewer: adminViewerOf(req) });
-  res.status(202).json({ check, importSwitch: service.applySwitchInfo() });
-}));
+// The existing mount uses the legacy default. An isolated rehearsal can
+// exercise the same route and authorization boundary with the fence enabled.
+export function createGpexeCheckStartHandler({ useDurableSourceFence = false } = {}) {
+  return handle(async (req, res) => {
+    const access = await teamAccess(req, res);
+    if (!access) return;
+    const window = service.resolveCheckWindow({ from: req.body?.from, to: req.body?.to });
+    const fence = useDurableSourceFence ? { fencedCheckAuthority: { access, sessionToken: req.sessionToken } } : undefined;
+    const check = await service.startCheck(access.teamId, { userId: req.user.id, window, adminViewer: adminViewerOf(req) }, fence);
+    res.status(202).json({ check, importSwitch: service.applySwitchInfo() });
+  });
+}
+
+router.post("/teams/:teamId/checks", createGpexeCheckStartHandler());
 
 router.get("/teams/:teamId/checks/:checkId", handle(async (req, res) => {
   const access = await teamAccess(req, res);

@@ -1473,9 +1473,9 @@ test("20. a typed value outside its variable version's limits is refused with va
   }
 });
 
-test("Sources draft: running Check refuses a reserve and Undo waits, removes once, and replays under a later fence", {
+test("Sources draft: running Check refuses a reserve and Undo waits, removes once, and replays under a later fence; opted-in Check and Approve honor the same team fences", {
   skip: !sourceFenceDraft,
-}, async () => {
+}, async (t) => {
   const team = await setupTeam();
   const imported = await importSession(team, bundleOf({ sessionId: 9777, ids: [101, 102] }));
   const runbook = (direction) => fs.readFileSync(new URL(
@@ -1485,6 +1485,35 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
   await draft("up");
   await draft("rollback");
   await draft("up");
+
+  const directUndoAsRestrictedApp = async (expected) => {
+    await admin.query("begin");
+    try {
+      await admin.query(`
+        create role opt_undo_rehearsal_app;
+        grant usage on schema training_load,public to opt_undo_rehearsal_app;
+        grant select,update on public.users,public.user_global_roles,public.teams,public.clubs,
+          training_load.gpexe_team_import_switch,training_load.gpexe_import_candidates to opt_undo_rehearsal_app;
+        grant select on training_load.gpexe_session_undo_requests,training_load.gpexe_import_approvals to opt_undo_rehearsal_app;
+        grant execute on function training_load.source_provider_team_is_fenced(uuid) to opt_undo_rehearsal_app;
+        set local role opt_undo_rehearsal_app;
+      `);
+      const { rows: [privilege] } = await admin.query(`
+        select
+          has_table_privilege(current_user,'training_load.source_provider_attempts','SELECT') as attempts,
+          has_table_privilege(current_user,'training_load.source_provider_attempt_teams','SELECT') as teams,
+          has_function_privilege(current_user,'training_load.source_provider_team_is_fenced(uuid)','EXECUTE') as checker
+      `);
+      assert.deepEqual(privilege, { attempts: false, teams: false, checker: true });
+      await assert.rejects(admin.query(
+        "select * from training_load.undo_imported_session($1,$2,$3,$4,$5,$6,$7)",
+        [team.padmin.id, team.teamId, imported.candidateId, key(), "fixture wrong event", key(), null],
+      ), expected);
+    } finally {
+      await admin.query("rollback");
+    }
+  };
+  await directUndoAsRestrictedApp({ code: "55000", message: "session_undo:event_mismatch" });
   const { openClaimStoreFixture } = await import("./support/source-provider-v121-lab-admission.mjs");
   await openClaimStoreFixture(admin);
   const actor = team.padmin.id;
@@ -1495,6 +1524,14 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
     "select training_load.source_provider_claim_command($1,$2,$3,$4,$5,$6,$7,'platform','platform_admin','bind',$8,$9,15000,5000,$10) status",
     [action, ...request, outcome],
   )).rows[0].status;
+  const settle = async (request) => {
+    for (let i = 0; i < 100; i++) {
+      const result = await command("finalize", request, "not_sent");
+      if (result !== "busy") return result;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    assert.fail("the fake settlement could not obtain the team try-lock");
+  };
   const gate = { reached: false, p: null };
   let releaseCheck;
   gate.p = new Promise((resolve) => { releaseCheck = resolve; });
@@ -1524,14 +1561,20 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
   const pending = attempt();
   assert.equal(await command("reserve", pending), "reserved");
   assert.equal(await command("consume", pending), "dispatching");
+  await directUndoAsRestrictedApp({ code: "55P03", message: "source_provider:undo_team_fenced" });
   const requestKey = key();
   const reason = "incorrect session selected";
   const input = [actor, team.teamId, imported.candidateId, requestKey, reason, imported.eventId, null];
+  const noUndoRight = await makeUser("No Undo authority");
   for (const lastArgument of ["", ",null::text"]) {
     await assert.rejects(admin.query(
       "select * from training_load.undo_imported_session($1,$2,$3,$4,$5,$6,$7" + lastArgument + ")",
       input,
     ), { code: "55P03", message: "source_provider:undo_team_fenced" });
+    await assert.rejects(admin.query(
+      "select * from training_load.undo_imported_session($1,$2,$3,$4,$5,$6,$7" + lastArgument + ")",
+      [noUndoRight, ...input.slice(1)],
+    ), { code: "42501" });
   }
   const exists = async () => (await admin.query(
     "select exists(select from training_load.metric_events where id=$1) as event", [imported.eventId],
@@ -1546,7 +1589,7 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
   await new Promise((resolve) => setTimeout(resolve, 250));
   assert.equal(completed, false);
   assert.equal(await exists(), true);
-  assert.equal(await command("finalize", pending, "not_sent"), "not_sent");
+  assert.equal(await settle(pending), "not_sent");
   const result = await request;
   assert.equal(result.status, 200, result.text);
   assert.equal(await exists(), false);
@@ -1556,5 +1599,115 @@ test("Sources draft: running Check refuses a reserve and Undo waits, removes onc
   const replay = await post();
   assert.equal(replay.status, 200, replay.text);
   assert.equal(replay.body.undo.replayed, true, replay.text);
-  assert.equal(await command("finalize", second, "not_sent"), "not_sent");
+  assert.equal(await settle(second), "not_sent");
+
+  const following = bundleOf({ sessionId: 9778, hour: 13, ids: [101, 102] });
+  await checkNow(team, [following]);
+  const listed = await api("/teams/" + team.teamId + "/candidates", { cookie: team.padmin.cookie });
+  const candidate = listed.body.candidates.find((item) => item.gpexeTeamSessionId === "9778" && item.status === "pending");
+  assert.ok(candidate);
+  const checkCount = async () => (await admin.query(
+    "select count(*)::int n from training_load.gpexe_import_checks where owner_team_id=$1", [team.teamId],
+  )).rows[0].n;
+  const checkFence = attempt();
+  assert.equal(await command("reserve", checkFence), "reserved");
+  assert.equal(await command("consume", checkFence), "dispatching");
+  const staleCheck = (await admin.query(`
+    insert into training_load.gpexe_import_checks
+      (owner_team_id,requested_by_user_id,window_from,window_to,gpexe_team_id,
+       source_path,source_connection_id,source_binding_id,source_team_id,source_host_key,heartbeat_at)
+    select owner_team_id,requested_by_user_id,window_from,window_to,gpexe_team_id,
+       source_path,source_connection_id,source_binding_id,source_team_id,source_host_key,
+       clock_timestamp()-interval '1 hour'
+    from training_load.gpexe_import_checks where owner_team_id=$1
+    order by started_at desc limit 1 returning id
+  `, [team.teamId])).rows[0].id;
+  const staleStatus = async () => (await admin.query(
+    "select status,error_code from training_load.gpexe_import_checks where id=$1", [staleCheck],
+  )).rows[0];
+  const count = await checkCount();
+  const previousCalls = src.calls.length;
+  const { default: express } = await import("express");
+  const { createGpexeCheckStartHandler } = await import("../src/routes/gpexeImport.js");
+  const { authMiddleware, attachAuthorizationContext, requireAuth } = await import("../src/auth.js");
+  const rehearsal = express();
+  rehearsal.use(express.json(), authMiddleware, requireAuth, attachAuthorizationContext);
+  rehearsal.post("/teams/:teamId/checks", createGpexeCheckStartHandler({ useDurableSourceFence: true }));
+  const rehearsalServer = http.createServer(rehearsal);
+  await new Promise((resolve) => rehearsalServer.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    service.setImportSourcePreReadHoldForTests(null);
+    rehearsalServer.closeAllConnections();
+    await new Promise((resolve) => rehearsalServer.close(resolve));
+  });
+  const mountedCheck = async (cookie, teamId = team.teamId) => {
+    const response = await fetch("http://127.0.0.1:" + rehearsalServer.address().port + "/teams/" + teamId + "/checks", {
+      method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: D1, to: D1 }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const fencedAt = performance.now();
+  assert.deepEqual(await mountedCheck(team.coach.cookie), {
+    status: 409,
+    body: { error: "gpexe_change_busy", message: "A GPEXE check, import or connection change is running for this team. Try again when it has finished." },
+  });
+  const fencedFor = performance.now() - fencedAt;
+  assert.ok(fencedFor >= 2750 && fencedFor < 6000, "local fenced Check elapsed " + fencedFor + " ms");
+  const ownPreference = () => setWorkspace(team.coach.id, "team", team.teamId);
+  service.setImportSourcePreReadHoldForTests(async () => {
+    await admin.query("delete from public.user_workspace_preferences where user_id=$1", [team.coach.id]);
+  });
+  const afterPreferenceLost = await mountedCheck(team.coach.cookie);
+  assert.deepEqual(afterPreferenceLost, await mountedCheck(team.coach.cookie, key()));
+  assert.deepEqual(afterPreferenceLost, { status: 404, body: { error: "notFound" } });
+  service.setImportSourcePreReadHoldForTests(null);
+  await ownPreference();
+  service.setImportSourcePreReadHoldForTests(async () => {
+    await admin.query("delete from public.auth_sessions where user_id=$1", [team.coach.id]);
+  });
+  assert.deepEqual(await mountedCheck(team.coach.cookie), afterPreferenceLost);
+  service.setImportSourcePreReadHoldForTests(null);
+  team.coach.cookie = "optimove_session=" + await createSession(team.coach.id);
+  assert.equal(await checkCount(), count);
+  assert.equal(src.calls.length, previousCalls);
+  assert.deepEqual(await staleStatus(), { status: "running", error_code: null });
+  assert.equal(await settle(checkFence), "not_sent");
+  const recovery = await mountedCheck(team.coach.cookie);
+  assert.equal(recovery.status, 202, JSON.stringify(recovery.body));
+  assert.deepEqual(await staleStatus(), { status: "failed", error_code: "abandoned" });
+  const recoveryId = recovery.body.check.id;
+  for (let i = 0; i < 200; i++) {
+    const state = (await admin.query("select status from training_load.gpexe_import_checks where id=$1", [recoveryId])).rows[0].status;
+    if (state !== "running") {
+      assert.equal(state, "succeeded");
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+
+  const approvalFence = attempt();
+  assert.equal(await command("reserve", approvalFence), "reserved");
+  assert.equal(await command("consume", approvalFence), "dispatching");
+  process.env.GPEXE_IMPORT_APPLY_ENABLED = "true";
+  try {
+    const approve = (actor) => service.approveCandidate(team.teamId, candidate.id, {
+      userId: actor, previewHash: candidate.previewHash, expectedClubId: team.clubId,
+    }, { checkDurableFence: true });
+    await assert.rejects(approve(await makeUser("No approval authority")), { status: 403, code: "not_an_approver" });
+    let approved = false;
+    const approval = approve(actor).finally(() => { approved = true; });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(approved, false);
+    const approvals = async () => (await admin.query(
+      "select count(*)::int n from training_load.gpexe_import_approvals where candidate_id=$1", [candidate.id],
+    )).rows[0].n;
+    assert.equal(await approvals(), 0);
+    assert.equal(await settle(approvalFence), "not_sent");
+    assert.ok((await approval).approval.id);
+    assert.equal(await approvals(), 1);
+  } finally {
+    delete process.env.GPEXE_IMPORT_APPLY_ENABLED;
+  }
 });

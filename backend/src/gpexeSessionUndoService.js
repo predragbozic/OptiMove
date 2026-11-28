@@ -112,28 +112,35 @@ const undoLockBudgetMs = 5000;
 async function runUndoTransaction(fn, options) {
   const deadline = performance.now() + undoLockBudgetMs;
   let fenced;
-  while (true) {
+  const lockTimeout = () => {
+    if (!fenced) return undoLockBudgetMs;
     const remaining = Math.ceil(deadline - performance.now());
-    if (fenced && remaining <= 0) throw fenced;
+    if (remaining <= 0) throw fenced;
+    return remaining;
+  };
+  while (true) {
     try {
-      return await inTransaction(fn, { ...options, lockTimeoutMs: Math.max(1, remaining) });
+      lockTimeout();
+      return await inTransaction(fn, { ...options, lockTimeout });
     } catch (error) {
       // The SQL fence unwinds and releases the client before waiting.
       // Legacy lock failures and uncertain commits are never retried.
       if (error?.code !== "55P03" || error.message !== "source_provider:undo_team_fenced") throw error;
       fenced = error;
       const delay = Math.min(40, deadline - performance.now());
-      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (delay <= 0) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
 }
 
-async function inTransaction(fn, { keep, lockTimeoutMs }) {
+async function inTransaction(fn, { keep, lockTimeout }) {
   const client = await pool.connect();
   let released = false;
   const onError = () => {};
   client.on("error", onError);
   try {
+    const lockTimeoutMs = lockTimeout();
     await client.query("begin isolation level read committed");
     // Bounded before the first lock (the importer's own bounds are 5 s / 10 s / 10 s).
     await client.query("select set_config('lock_timeout', $1, true), set_config('statement_timeout', '20s', true), set_config('idle_in_transaction_session_timeout', '15s', true)", [`${lockTimeoutMs}ms`]);

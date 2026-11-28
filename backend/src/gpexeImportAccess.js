@@ -13,6 +13,7 @@
 //     coaching it; since U2 (v56) also the club admin and the team's coaches
 //     while the team's switch is on in mode 'team'. canApproveGpexeImport() below is what the F1 screens show;
 //     the approval itself re-checks it in the database, in its transaction.
+import { createHash } from "node:crypto";
 import { canManageTeamById, holdsClubAdminRole, isPlatformAdministrator } from "./authz.js";
 import { resolveActiveWorkspace } from "./workspace.js";
 
@@ -115,4 +116,57 @@ export function importAudienceOf(authz, access) {
   if (access.clubId && holdsClubAdminRole(authz, access.clubId)
     && access.workspace?.type === "club" && String(access.workspace.scopeId) === String(access.clubId)) return "club_admin";
   return "other";
+}
+
+// Separate from R4 authorization: reuse the exact current native workspaces
+// available to the mounted import route. The request's normal workspace
+// resolver has already stored any valid fallback before reaching this code.
+export async function lockFencedCheckAuthority(client, { userId, sessionToken, access }) {
+  const refused = () => new ApprovalTeamGoneError();
+  if (!sessionToken || !access?.workspace || !access.clubId) throw refused();
+  const { type, scopeId } = access.workspace;
+  if (!["platform", "club", "team"].includes(type)) throw refused();
+  if (type === "club" && scopeId !== access.clubId) throw refused();
+  if (type === "team" && scopeId !== access.teamId) throw refused();
+  const hash = createHash("sha256").update(String(sessionToken)).digest("base64url");
+  const activeUser = await client.query("select id from public.users where id=$1 and is_active for share", [userId]);
+  if (!activeUser.rowCount) throw refused();
+  const platform = await client.query(
+    "select id from public.user_global_roles where user_id=$1 and role='platform_admin' and is_active order by id for share",
+    [userId],
+  );
+  if (Boolean(platform.rowCount) !== access.platformAdmin) throw refused();
+  if (type === "platform" && !platform.rowCount) throw refused();
+  if (type === "club") {
+    const club = await client.query(
+      "select id from public.user_club_roles where user_id=$1 and club_id=$2 and role='club_admin' and is_active order by id for share",
+      [userId, scopeId],
+    );
+    if (!club.rowCount) throw refused();
+  }
+  if (type === "team") {
+    const team = await client.query(
+      "select id from public.user_team_roles where user_id=$1 and team_id=$2 and role='team_coach' and is_active order by id for share",
+      [userId, scopeId],
+    );
+    if (!team.rowCount) throw refused();
+  }
+  const preference = await client.query(
+    "select scope_id from public.user_workspace_preferences where user_id=$1 and workspace_type=$2 and scope_id is not distinct from $3::uuid for share",
+    [userId, type, scopeId],
+  );
+  if (!preference.rowCount) throw refused();
+  const session = await client.query(
+    "select id from public.auth_sessions where user_id=$1 and token_hash=$2 and expires_at>clock_timestamp() for share",
+    [userId, hash],
+  );
+  if (!session.rowCount) throw refused();
+
+  return async () => {
+    await lockApprovalTeam(client, access.teamId, access.clubId);
+    const current = await client.query(
+      "select id from public.auth_sessions where id=$1 and expires_at>clock_timestamp()", [session.rows[0].id],
+    );
+    if (!current.rowCount) throw refused();
+  };
 }

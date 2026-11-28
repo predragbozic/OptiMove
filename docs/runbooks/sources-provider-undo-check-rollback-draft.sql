@@ -16,26 +16,26 @@ begin
     or exists (select from training_load.source_provider_attempt_teams)
   then raise exception 'Sources Undo/Check: expected closed, empty v122 store'; end if;
 
+  if not exists (
+    select from pg_proc where oid='training_load.source_provider_team_is_fenced(uuid)'::regprocedure
+      and proowner=current_user::regrole and prosecdef and proconfig=array['search_path=pg_catalog']
+      and md5(prosrc)='9cf4c8769f92f006705b90199ceda3c5'
+  ) or exists (
+    select from pg_proc p
+    cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+    where p.oid='training_load.source_provider_team_is_fenced(uuid)'::regprocedure and a.grantee<>p.proowner
+  ) then raise exception 'Sources Undo/Check: private team checker changed'; end if;
+
   target := 'training_load.undo_imported_session(uuid,uuid,uuid,uuid,text,uuid,text,text)'::regprocedure;
   select pg_get_functiondef(oid) into strict definition from pg_proc
-    where oid=target and proowner=current_user::regrole and md5(prosrc)='27bf583dcd3b13aeae713d417f7fb12e';
-  if cardinality(string_to_array(definition,$anchor$  if exists (
-    select from training_load.source_provider_attempts a
-    join training_load.source_provider_attempt_teams t on t.attempt_id=a.id
-    where t.team_id=p_team and a.state in ('reserved','dispatching','unknown')
-      and a.expires_at>clock_timestamp()
-  ) then
+    where oid=target and proowner=current_user::regrole and md5(prosrc)='443078cd7462fdbf7cd097cc23bbf705';
+  if cardinality(string_to_array(definition,$anchor$  if training_load.source_provider_team_is_fenced(p_team) then
     raise exception 'source_provider:undo_team_fenced' using errcode='55P03';
   end if;
 
   -- 4. The event the requested candidate$anchor$))<>2
   then raise exception 'Sources Undo/Check: ambiguous function seam'; end if;
-  execute replace(definition,$anchor$  if exists (
-    select from training_load.source_provider_attempts a
-    join training_load.source_provider_attempt_teams t on t.attempt_id=a.id
-    where t.team_id=p_team and a.state in ('reserved','dispatching','unknown')
-      and a.expires_at>clock_timestamp()
-  ) then
+  execute replace(definition,$anchor$  if training_load.source_provider_team_is_fenced(p_team) then
     raise exception 'source_provider:undo_team_fenced' using errcode='55P03';
   end if;
 
@@ -63,4 +63,5 @@ begin
   then raise exception 'Sources Undo/Check: unexpected installed function'; end if;
 end
 $patch$;
+drop function training_load.source_provider_team_is_fenced(uuid);
 commit;
