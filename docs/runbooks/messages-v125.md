@@ -1,0 +1,31 @@
+# Scoped Messages send rollout
+
+The v123 admission row stays false at epoch zero. The v125 installer adds an unmounted, invoker-only write command and retains the existing v123 guards and private schema. The HTTP adapter takes a recipient, optional conversation, body, and a retry key. It derives the sender and session from the authenticated request and the exact native club or team from the stored preference. The database rechecks the session, active native holding, club ceiling, `messages.send`, and recipient eligibility on the transaction client. An unavailable recipient or conversation uses the same response as a missing one.
+
+## Retry, delivery and audit
+
+Require a client-generated request UUID for each deliberate send. The client holds it until it gets a definite response and reuses it when the result is uncertain. An actor-scoped transaction advisory lock on the request UUID serializes competing requests before taking the existing unordered conversation-pair lock. Permission, recipient and current block checks still run before replay discloses a receipt. A matching receipt returns its conversation and message IDs. Reusing that UUID with a different scope, recipient, supplied conversation or normalized body refuses the request without publishing another message. The receipt stores those IDs, a fingerprint and the owning scope without storing a second copy of the body.
+
+Insert the message, immutable audit receipt and pending delivery row in the same transaction. The receipt records the actor, source scope, recipient and time. The first committed scoped message also sets a sticky singleton timestamp. A rollback leaves the message, receipt, delivery row and first-use timestamp unchanged. An already committed replay returns the matching receipt and creates zero more intents or audit entries. An authorized retry after a lost response can recover the IDs. The unmounted consumer processes one pending delivery per call using the indexed pending set and a short PostgreSQL transaction. It either stores a hidden message_received notification with the existing dedupe index or records a privacy suppression decision. These steps and the one-way delivery update commit atomically. Pending work remains available after a transaction failure. The consumer emits the existing messages_changed hint after commit. A process crash between commit and the hint can lose that transient hint, as today. Existing inbox reads remain authoritative and the hidden notification does not affect the bell or unread count.
+
+## Authorization rollout
+
+Install and verify the closed command first. A separate role bridge must stage only the existing native `messages.send` word. Check and document the exact role layers before any seed. The current scoped rollout includes no inferred grants from unrelated permissions. Existing personal messages and participant reads never depend on the new word. Drain binaries that can start or send on the reserved marker before a separate reviewed admission change. Until then the handler stays unmounted and all production scoped writes are refused by v123.
+
+Before mounting, prove concurrent same-key retries, conflicting key reuse, same-pair grants/revocations and blocks, commit failure/recovery, one notification and audit intent, and legacy direct/contact/read behavior. A separate review must pin private ACLs and the future rollback boundary after first durable use.
+
+## Activation contract for later review
+
+The closed package does not require activation to release. Before a separate opening migration, verify the worker and web builds that understand the reserved marker are live and every older instance is drained. Record the actual deployed predecessor, the active instances and the observed closed database checks. Schedule the reviewed bounded worker as a separate step while admission is closed. Show that the old personal inbox, direct coach flow and block controls still work.
+
+A separate controlled change must replace the hard-closed trigger and constraint with a single operator-owned admission path. The path must keep the admission epoch monotonic, recheck the exact installed command, private ACLs, empty readiness evidence and approved worker state, and fail closed if any check disagrees. The installer cannot prove which binaries are serving requests. After first durable scoped use, recovery closes admission and preserves history. A destructive rollback is refused.
+
+Use the current native Club or Team role and staff eligibility for both the send control and the server recheck. Offer the control only for an authorized active workspace and scope-eligible recipients while admission is open. The Settings change uses the existing permission word and role editor after the closed writer and all old writers are settled. Leave grants empty until the intended Club and Team role layers are agreed. Prior conversations remain visible to their participants. A scope or grant change leaves the composer text intact and shows one unavailable message. The composer retains a request key for an uncertain response and only replaces it when the coach deliberately starts a new send.
+
+## Installation and rollback
+
+The numbered migration requires the exact v123 and v124 registry entries. Run the read-only preflight, apply v125 through the repository migration runner, and run the read-only postcheck. Both SQL files are in this runbook directory. The postcheck verifies the exact installed checksum, trigger and function catalogue, empty use state, and absence of Messages Send grants.
+
+Run the local rehearsal using either v125 script in backend/scripts. Set OPTIMOVE_MESSAGES_SCOPED_PREVIOUS_SERVER to a clean checkout of the exact v124 build with backend dependencies installed. The wrapper accepts a loopback DATABASE_URL or a local port and PGPASSWORD. PowerShell can prompt for a password. Use Node 20 or newer and a private PostgreSQL 17 cluster.
+
+The rollback locks the migration registry and private readiness tables before checking evidence. It restores the v124 permission evaluator and removes v125's private objects and registry entry only while the command has no use or grants and v125 is the last applied migration. It preserves v123 scope schema and old conversations.
