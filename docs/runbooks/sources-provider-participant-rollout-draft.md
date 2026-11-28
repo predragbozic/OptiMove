@@ -119,11 +119,11 @@ resuming the same connection with one legacy exchange and one legacy read
 after settlement. The team-only pending case and direct operator/drain evidence
 still need isolated release proof.
 
-The dark-only candidate based on released v124 includes the route and worker
+The dark-only candidate based on released v125 includes the route and worker
 adapter, unchanged default routes, the legacy participant seam, and these
 disposable proofs. The raw writer tests adopt additional trigger labels inside
 disposable databases only. The application has neither a selection flag nor
-new migration. Its archived predecessor HTTP fixture pins the exact v124
+new migration. Its archived predecessor HTTP fixture pins the exact v125
 build. The legacy post-answer check refuses if the same session expired before
 applying a result and records the already reached attempt through the existing
 counted compensation path.

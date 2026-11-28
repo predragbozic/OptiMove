@@ -15,7 +15,7 @@ import { openClaimStoreFixture } from "./support/source-provider-v121-lab-admiss
 import { readBasisRunbook } from "./support/source-provider-platform-owning-club-fixture.mjs";
 
 const v122Previous = "93e0c1bf2488a578a3e444cb8318f6e143ce5b43";
-const darkPrevious = "76919be6556a80dad29911cf18680c1c5649629a";
+const darkPrevious = "20a76dc8dc3e9270144351f87e8e114ad9e0ee01";
 const attempts = "training_load.source_provider_attempts";
 
 test("a platform grant in the owning club stays distinct from native Sources authority",async t => {
@@ -74,7 +74,7 @@ test("a platform grant in the owning club stays distinct from native Sources aut
     const priorPath = darkPreviousPath ?? process.env.OPTIMOVE_SOURCES_PLATFORM_PREVIOUS_SERVER;
     const previousBuild = darkPreviousPath ? darkPrevious : v122Previous;
     await t.test("the exact mounted legacy Test reaches its normal no-credential response only in the owning club",{
-      skip:!priorPath && "Set the exact v124 dark predecessor or the historical v122 predecessor",
+      skip:!priorPath && "Set the exact v125 dark predecessor or the historical v122 predecessor",
     },async () => {
       const location = path.resolve(priorPath);
       const previousGit = (...args) => execFileSync("git",["-C",location,...args],{encoding:"utf8"}).trim();
