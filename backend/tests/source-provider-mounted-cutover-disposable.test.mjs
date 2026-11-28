@@ -16,6 +16,7 @@ test("armed Test mount keeps the first epoch legacy and never falls back after c
   const keyEntry = generateKeyEntry(1);
   let server;
   let unarmed;
+  let previous;
   let setFetch;
   let allowLegacy;
   let legacy;
@@ -44,6 +45,18 @@ test("armed Test mount keeps the first epoch legacy and never falls back after c
     ({setSourceFetchForTests:setFetch}=await import("../src/sourceConnectionService.js"));
     const cookie=await server.cookieFor(actor);
     const call=()=>server.api(cookie,"/api/training-load/sources/gpexe/connections/"+id+"/test",{method:"POST",body:{}});
+    previous = await previousDashboardServer(lab.url, { OPTIMOVE_SOURCES_TEST_ROUTE: "false" },
+      "d113bd569b209b8f2dbe7f14414b34be7ab7b3bc");
+    const testPath = "/api/training-load/sources/gpexe/connections/" + id + "/test";
+    const invalidBody = { unexpected: true };
+    const previousInvalid = await fetch(previous.baseUrl + testPath, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify(invalidBody),
+    });
+    const armedInvalid = await server.api(cookie, testPath, { method: "POST", body: invalidBody });
+    assert.equal(previousInvalid.status, 400);
+    assert.deepEqual([armedInvalid.status, armedInvalid.body], [previousInvalid.status, await previousInvalid.json()]);
     let notifyLegacy;
     const reachedLegacy=new Promise(resolve => { notifyLegacy=resolve; });
     const holdLegacy=new Promise(resolve => { allowLegacy=resolve; });
@@ -101,6 +114,7 @@ test("armed Test mount keeps the first epoch legacy and never falls back after c
     await legacy?.catch(()=>{});
     setFetch?.(null);
     await unarmed?.stop();
+    await previous?.stop();
     await server?.stop();
     for(const [key,value] of Object.entries(originals)) {
       if(value===undefined) delete process.env[key];
