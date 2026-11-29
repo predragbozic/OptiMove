@@ -79,6 +79,11 @@ test("31. old-vs-new: for every account of R1's matrix, every one of the 52 word
   const testsScheduleBridge = "tests.schedule.manage";
   assert.ok(perms.HONOURED_PERMISSIONS.includes(testsScheduleBridge));
   assert.ok(perms.STORABLE_PERMISSIONS.includes(testsScheduleBridge));
+  const stagedImports = ["import.check", "import.link"];
+  for (const word of stagedImports) {
+    assert.ok(!perms.HONOURED_PERMISSIONS.includes(word));
+    assert.ok(!perms.STORABLE_PERMISSIONS.includes(word));
+  }
   const sourcesConnect = "sources.connect";
   assert.ok(!perms.HONOURED_PERMISSIONS.includes(sourcesConnect));
   assert.ok(!perms.STORABLE_PERMISSIONS.includes(sourcesConnect));
@@ -143,16 +148,17 @@ test("31. old-vs-new: for every account of R1's matrix, every one of the 52 word
           const seededVariablesManage = word === variablesManage && ctx.platformRoles.length === 0 && clubAdminHere;
           const seededMappingsManage = word === mappingsManage && ctx.platformRoles.length === 0 && clubAdminHere;
           const seededSourcesConnect = word === sourcesConnect && ctx.platformRoles.length === 0 && clubAdminHere;
-          if (word === sourcesConnect && ctx.platformRoles.length === 0 && (type === "club" || type === "team")) {
+          const seededImports = stagedImports.includes(word) && ctx.platformRoles.length === 0 && oracle.canR1(ctx, "org.view", scope);
+          if ((word === sourcesConnect || stagedImports.includes(word)) && ctx.platformRoles.length === 0 && (type === "club" || type === "team")) {
             const projection = perms.permissionsForWorkspace(ctx, { type, scopeId: scope.id });
-            assert.equal(projection.permissions.includes(word), false, "Sources remains hidden before exposure");
+            assert.equal(projection.permissions.includes(word), false, "staged words remain hidden before exposure");
           }
-          const expected = seededSourcesConnect || seededMappingsManage || seededVariablesManage || seededVariablesRenameArchive || seededTestsSchedule || seededProgramEdit || seededProgramAssignment || rolesManage || seededView || seededCalendar || seededSchedule || seededRoster || seededEstimates || seededActivities || seededDashboards || seededBuilderRpe || seededExerciseWrite ? true : r1;
+          const expected = seededImports || seededSourcesConnect || seededMappingsManage || seededVariablesManage || seededVariablesRenameArchive || seededTestsSchedule || seededProgramEdit || seededProgramAssignment || rolesManage || seededView || seededCalendar || seededSchedule || seededRoster || seededEstimates || seededActivities || seededDashboards || seededBuilderRpe || seededExerciseWrite ? true : r1;
           if ((word === rosterDecide || word === estimatesManage || word === activitiesManage || word === dashboardsManage || word === builderRpe || word === programEdit || word === testsScheduleBridge || word === variablesRenameArchive || word === variablesManage || word === mappingsManage || programAssignmentBridge.includes(word) || exerciseWrites.includes(word)) && ctx.platformRoles.length === 0 && (type === "club" || type === "team")) {
             const projection = perms.permissionsForWorkspace(ctx, { type, scopeId: scope.id });
             assert.equal(projection.permissions.includes(word), expected, `${name}: exposed ${word} on ${scopeName}`);
           }
-          if (expected !== r1 && !seededView && !seededCalendar && !seededSchedule && !seededRoster && !seededEstimates && !seededActivities && !seededDashboards && !seededBuilderRpe && !seededExerciseWrite && !seededProgramEdit && !seededProgramAssignment && !seededTestsSchedule && !seededVariablesRenameArchive && !seededVariablesManage && !seededMappingsManage && !seededSourcesConnect) differences++;
+          if (expected !== r1 && !seededView && !seededCalendar && !seededSchedule && !seededRoster && !seededEstimates && !seededActivities && !seededDashboards && !seededBuilderRpe && !seededExerciseWrite && !seededProgramEdit && !seededProgramAssignment && !seededTestsSchedule && !seededVariablesRenameArchive && !seededVariablesManage && !seededMappingsManage && !seededSourcesConnect && !seededImports) differences++;
           assert.equal(now, expected, `${name}: can(${word}) on ${scopeName}`);
           assert.equal(sql, expected, `${name}: twin(${word}) on ${scopeName}`);
           cells++;

@@ -20,9 +20,11 @@ import path from "node:path";
 import pg from "pg";
 import { runMigrations } from "../src/migrate.js";
 import { MODULE_PARENTS, effectiveClosedModules } from "../src/permissionModules.js";
-import { asActor, buildDatabase, fixtures, key, MIGRATIONS, RUNBOOKS, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
+import { asActor, buildDatabase, fixtures, key, MIGRATIONS, migrationsWithout, RUNBOOKS, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
 
 const V96_FILE = "202611281000_roles_v96_licence_hierarchy.sql";
+// v128 pins the later permission evaluator; historical v96 fixtures intentionally omit or roll back v96.
+const HISTORICAL_FRONTIER = "202612291000_training_load_v127_sources_raw_team_participants.sql";
 const V96_NAME = `migrations_v2/${V96_FILE}`;
 const BEFORE_MD5 = {
   user_has_permission: "3ee2c276f7caf9fb50066aa753e7c079",
@@ -38,12 +40,21 @@ const V96_MD5 = {
 };
 const FAMILY = ["training_load", "dashboards", "imports", "data_configuration"];
 
+async function runHistoricalMigrations(databaseUrl) {
+  const temporary = migrationsWithout([], HISTORICAL_FRONTIER);
+  try {
+    await runMigrations({ databaseUrl, migrationsRoot: temporary.dir });
+  } finally {
+    temporary.cleanup();
+  }
+}
+
 let db, k, F, app;
 before(async () => {
   // Production's order: every other migration first (v97 included, already applied there), v96 last. On a fresh
   // database v96 (202611281000) applies before v97 (202611291000); test 1c covers that order.
-  db = await buildDatabase({ label: "v96", upTo: "all", skip: [V96_FILE] });
-  await runMigrations({ databaseUrl: db.url, migrationsRoot: MIGRATIONS });
+  db = await buildDatabase({ label: "v96", upTo: HISTORICAL_FRONTIER, skip: [V96_FILE] });
+  await runHistoricalMigrations(db.url);
   k = new pg.Client({ connectionString: db.url });
   await k.connect();
   F = fixtures(k);
@@ -142,7 +153,7 @@ test("1. the migration: v96 recorded with the file's sha256, the bodies v96's an
   assert.deepEqual(await md5s(), BEFORE_MD5);
   assert.equal((await one(`select count(*)::int as n from public.schema_migrations where migration_name = $1`, [V96_NAME])).n, 0);
   assert.equal(await twin(w.admin, "variables.view", "club", w.club), true, "before v96 the child stayed open");
-  await runMigrations({ databaseUrl: db.url, migrationsRoot: MIGRATIONS });
+  await runHistoricalMigrations(db.url);
   assert.deepEqual(await md5s(), V96_MD5);
   assert.equal(await twin(w.admin, "variables.view", "club", w.club), false);
   // A later migration recorded: refused, nothing changed.
@@ -167,13 +178,13 @@ test("1. the migration: v96 recorded with the file's sha256, the bodies v96's an
 });
 
 test("1b. the migration refuses, changing nothing, when a body it replaces is not the one it expects", async () => {
-  const pre = await buildDatabase({ label: "v96_refuse", upTo: "all", skip: [V96_FILE] });
+  const pre = await buildDatabase({ label: "v96_refuse", upTo: HISTORICAL_FRONTIER, skip: [V96_FILE] });
   const c = new pg.Client({ connectionString: pre.url });
   await c.connect();
   try {
     await c.query(`create or replace function public.permission_club_rule7_ok(p_club uuid) returns boolean
       language sql stable set search_path = pg_catalog, public as $$ select true $$`);
-    await assert.rejects(runMigrations({ databaseUrl: pre.url, migrationsRoot: MIGRATIONS }), /roles_v96_licence_hierarchy\.sql" \(SQLSTATE 23514\)/);
+    await assert.rejects(runHistoricalMigrations(pre.url), /roles_v96_licence_hierarchy\.sql" \(SQLSTATE 23514\)/);
     assert.equal((await c.query(`select count(*)::int as n from public.schema_migrations where migration_name = $1`, [V96_NAME])).rows[0].n, 0);
     assert.equal((await c.query(`select to_regprocedure('public.permission_module_parent(text)') is null as x`)).rows[0].x, true);
   } finally {
@@ -183,7 +194,7 @@ test("1b. the migration refuses, changing nothing, when a body it replaces is no
 });
 
 test("1c. the fresh order (v96 before v97, by file name): both apply; the effective ceiling is the same; the v96 rollback then refuses (v97 was applied after it), changing nothing", async () => {
-  const fresh = await buildDatabase({ label: "v96_fresh", upTo: "all" });
+  const fresh = await buildDatabase({ label: "v96_fresh", upTo: HISTORICAL_FRONTIER });
   const c = new pg.Client({ connectionString: fresh.url });
   await c.connect();
   try {
@@ -277,7 +288,7 @@ test("4. rule 7 and R2's dominance read the effective ceiling: with Training Loa
 });
 
 test("4b. before v96 (its bodies rolled back) the same Club admin version is refused by rule 7: the child stayed open", async () => {
-  const pre = await buildDatabase({ label: "v96_rule7", upTo: "all", skip: [V96_FILE] });
+  const pre = await buildDatabase({ label: "v96_rule7", upTo: HISTORICAL_FRONTIER, skip: [V96_FILE] });
   const c = new pg.Client({ connectionString: pre.url });
   await c.connect();
   try {

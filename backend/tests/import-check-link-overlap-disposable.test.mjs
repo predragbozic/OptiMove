@@ -117,6 +117,52 @@ test("fresh v128 preserves native Imports while the prior build and independent 
     `),{enabled:false,epoch:0});
     await assert.rejects(client.query("update messages_staff.admission set enabled=true"),{code:"55000"});
     await assert.rejects(client.query("update training_load.source_provider_admission set enabled=true"),{code:"55000"});
+    const settings = "/api/organization/roles";
+    const platformCookie = matrix.find(row => row.isPlatform).cookie;
+    const words = ["import.check","import.link"];
+    const retained = items => words.filter(word => items.includes(word));
+    const postSettings = (tail,body={}) => current.api(platformCookie,settings+tail,{
+      method:"POST",body:{requestKey:randomUUID(),reason:"Disposable v128 Settings proof",...body},
+    });
+    for (const roleId of [ROLE_IDS.club_admin,ROLE_IDS.team_coach]) {
+      const details = await current.api(platformCookie,settings+"/"+roleId+"?clubId="+club);
+      assert.equal(details.status,200,details.text);
+      assert.deepEqual(retained(details.body.items),words);
+      const kept = await postSettings("/"+roleId+"/change",{
+        expectedRevision:details.body.revision,items:details.body.items,description:"An ordinary Settings edit",
+      });
+      assert.equal(kept.status,200,kept.text);
+      assert.deepEqual(retained(kept.body.role.items),words);
+      const omitted = await postSettings("/"+roleId+"/change",{
+        expectedRevision:kept.body.role.revision,items:kept.body.role.items.filter(word=>!words.includes(word)),
+      });
+      assert.deepEqual([omitted.status,omitted.body.error],[409,"permission_not_available_yet"]);
+    }
+    const copied = await postSettings("/"+ROLE_IDS.team_coach+"/copy",{clubId:club,name:"Disposable native copy"});
+    assert.equal(copied.status,200,copied.text);
+    assert.deepEqual(retained(copied.body.role.items),[]);
+    assert.deepEqual(copied.body.dropped.filter(drop=>words.includes(drop.word)).map(drop=>drop.word).sort(),words);
+
+    const clubRoles=await current.api(platformCookie,settings+"/clubs/"+club+"/roles");
+    assert.equal(clubRoles.status,200,clubRoles.text);
+    const clubRole=clubRoles.body.systemRoles.find(role=>role.roleId===ROLE_IDS.club_admin);
+    assert.deepEqual(retained(clubRole.effectiveItems),words);
+    const version=await postSettings("/"+ROLE_IDS.club_admin+"/clubs/"+club+"/version",{
+      expectedRevision:clubRole.version?.revision??null,add:[],remove:["calendar.settings.manage"],
+    });
+    assert.equal(version.status,200,version.text);
+    assert.deepEqual(retained(version.body.role.effectiveItems),words);
+    const userPath="/users/"+customCoach+"/clubs/"+club;
+    const person=await current.api(platformCookie,settings+userPath);
+    assert.equal(person.status,200,person.text);
+    const custom=person.body.holdings.find(holding=>holding.roleId===ROLE_IDS.team_coach).custom;
+    assert.deepEqual(retained(custom.items),words);
+    const saved=await postSettings(userPath+"/custom",{
+      expectedRevision:custom.revision,roleId:ROLE_IDS.team_coach,scopeType:"team",scopeId:team,
+      add:[],remove:["calendar.events.manage"],
+    });
+    assert.equal(saved.status,200,saved.text);
+    assert.deepEqual(retained(saved.body.custom.items),words);
     const status = async () => (await now("/status")).body.viewer;
     assert.deepEqual([(await status()).canCheck, (await status()).canLink], [true, true]);
     await editVariablesManageTestRole(client, "import.link", false, ROLE_IDS.team_coach);
