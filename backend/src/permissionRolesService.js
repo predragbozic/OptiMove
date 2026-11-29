@@ -29,6 +29,7 @@
 import crypto from "node:crypto";
 import pg from "pg";
 import { pool } from "./db.js";
+import {importsApproveAvailable} from './importsApprovePhase.js';
 import { can, clubScope, GLOBAL_SCOPE, HONOURED_PERMISSIONS, PERMISSION_GROUPS, PERMISSIONS, STORABLE_PERMISSIONS, teamScope } from "./permissions.js";
 import { clubOfScope, lockClubCeiling } from "./clubCeilingLock.js";
 
@@ -357,11 +358,12 @@ export async function getCatalog(ctx, query) {
       const rows = (await client.query(`select word from public.permissions p where public.user_has_permission($1, p.word, 'club', $2) order by p.sort_order`, [ctx.userId, clubId])).rows;
       held = rows.map((r) => r.word);
     }
+    const approveAvailable=await importsApproveAvailable(client);
     const permissions = (await client.query(`select p.word, p.module_word, p.platform_only, p.system_role_only,
         array(select s.scope_type from public.permission_scope_types s where s.permission_word = p.word order by 1) as scope_types
       from public.permissions p order by p.sort_order`)).rows.map((p) => ({
       word: p.word, module: p.module_word, scopeTypes: p.scope_types, platformOnly: p.platform_only,
-      systemRoleOnly: p.system_role_only, honoured: HONOURED.has(p.word), storable: STORABLE.has(p.word), checked: HONOURED.has(p.word),
+      systemRoleOnly: p.system_role_only, honoured: HONOURED.has(p.word)||(p.word==='import.approve'&&approveAvailable), storable: STORABLE.has(p.word)||(p.word==='import.approve'&&approveAvailable), checked: HONOURED.has(p.word)||(p.word==='import.approve'&&approveAvailable),
     }));
     const modules = (await client.query(`select word, label from public.permission_modules order by sort_order`)).rows;
     const systemOnly = new Set(permissions.filter((p) => p.systemRoleOnly).map((p) => p.word));
@@ -589,12 +591,12 @@ async function lockedRole(client, roleId) {
 }
 
 // The item rules of contract 2.4 and 3.3, in the order of the refusals.
-function itemRuleRefusal(words, { basicKey, scopeTypes }) {
+function itemRuleRefusal(words, { basicKey, scopeTypes, approveAvailable=false }) {
   for (const w of words) if (PERMISSIONS[w].platformOnly) return refuse("permission_platform_only", { words: [w] });
   for (const w of words) if (PERMISSIONS[w].systemRoleOnly && basicKey !== "club_admin") return refuse("permission_not_delegable", { words: [w] });
-  for (const w of words) if (!STORABLE.has(w)) return refuse("permission_not_honoured", { words: [w] });
+  for (const w of words) if (!STORABLE.has(w)&&!(w==='import.approve'&&approveAvailable)) return refuse("permission_not_honoured", { words: [w] });
   // Roles R4 (O6): a storable word that no route checks yet is locked - never added, never taken away.
-  for (const w of words) if (!HONOURED.has(w)) return refuse("permission_not_available_yet", { words: [w] });
+  for (const w of words) if (!HONOURED.has(w)&&!(w==='import.approve'&&approveAvailable)) return refuse("permission_not_available_yet", { words: [w] });
   for (const w of words) if (scopeTypes.some((t) => !PERMISSIONS[w].scopeTypes.includes(t))) return refuse("permission_scope_mismatch", { words: [w] });
   return null;
 }
@@ -695,7 +697,7 @@ export async function createRole(ctx, body) {
       if (!(await roleStanding(ctx)(client, clubId))) throw NOT_FOUND();
       if (clubId && !(await activeClub(clubId, client))) throw NOT_FOUND();
       if (scopeTypes.some((t) => t === "private" || t === "global")) throw refuse("role_not_assignable_here");
-      const ruled = itemRuleRefusal(items, { basicKey: null, scopeTypes });
+      const ruled = itemRuleRefusal(items, { basicKey: null, scopeTypes,approveAvailable:items.includes('import.approve')&&await importsApproveAvailable(client) });
       if (ruled) throw ruled;
       const missing = await missingWords(client, ctx, items, clubId, basis);
       if (missing.length) throw refuse("permission_not_held", { words: missing });
@@ -768,11 +770,12 @@ export async function changeRole(ctx, roleIdRaw, body) {
       const newItems = items ?? role.items;
       const add = newItems.filter((w) => !role.items.includes(w));
       const remove = role.items.filter((w) => !newItems.includes(w));
-      const ruled = itemRuleRefusal(add, { basicKey: role.basic_key, scopeTypes: newTypes });
+      const approveAvailable=[...add,...remove].includes('import.approve')&&await importsApproveAvailable(client);
+      const ruled = itemRuleRefusal(add, { basicKey: role.basic_key, scopeTypes: newTypes,approveAvailable });
       if (ruled) throw ruled;
       // Roles R4 (O6): taking away a word no route checks yet is refused too, in every role (the basic roles
       // included: the seed is the only writer of their unchecked words, so a module's day-one old-vs-new holds).
-      const lockedOut = remove.filter((w) => !HONOURED.has(w));
+      const lockedOut = remove.filter((w) => !HONOURED.has(w)&&!(w==='import.approve'&&approveAvailable));
       if (lockedOut.length) throw refuse("permission_not_available_yet", { words: lockedOut });
       // Every kept item must cover a widened scope too.
       const uncovered = newItems.filter((w) => newTypes.some((t) => !PERMISSIONS[w].scopeTypes.includes(t)));
@@ -985,13 +988,14 @@ export async function copyRole(ctx, roleIdRaw, body) {
       if (src.archived_at) throw refuse("role_archived");
       const types = scopeTypesOf(src).filter((t) => t === "club" || t === "team");
       if (!types.length) throw refuse("role_not_assignable_here");
+      const approveAvailable=src.items.includes('import.approve')&&await importsApproveAvailable(client);
       const dropped = [];
       const items = [];
       for (const w of src.items) {
         if (PERMISSIONS[w].systemRoleOnly) dropped.push({ word: w, reason: "system_role_only" });
         // R4 (O6): a storable word no route checks yet is not copied (the copy is a new role; R2's rule that a role
         // holds only checked words stays); the answer names it as "not available yet".
-        else if (!HONOURED.has(w)) dropped.push({ word: w, reason: STORABLE.has(w) ? "not_available_yet" : "not_honoured" });
+        else if (!HONOURED.has(w)&&!(w==='import.approve'&&approveAvailable)) dropped.push({ word: w, reason: STORABLE.has(w) ? "not_available_yet" : "not_honoured" });
         else if (basis !== "platform_admin" && !(await holdsSql(client, ctx.userId, w, clubId))) dropped.push({ word: w, reason: "not_held" });
         else items.push(w);
       }
@@ -1209,6 +1213,7 @@ export async function revokeAssignment(ctx, assignmentIdRaw, body) {
 // refusals, one request record.
 export const rolesInternals = Object.freeze({
   runWrite, boundedRead, refuse, NOT_FOUND, bad, requireUuid, requireText, requireWords, requestHashOf, isUuid,
+  withinBound, guardClient, commitCertainlyRefused,
   itemRuleRefusal, lockActor, holdsSql, lockedRole, scopeTypesOf, activeClub, isPlatform, CLUB_ADMIN_ROLE_ID,
   RULE7_REQUIRED, HONOURED, PAIR_SQL, NIL,
 });
