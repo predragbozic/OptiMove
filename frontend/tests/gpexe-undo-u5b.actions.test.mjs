@@ -911,3 +911,14 @@ test("28. without manual values the undo sends no manual fingerprint and shows n
   await act("training-load-gpexe-undo-confirm");
   assert.equal(undoCalls()[0].body.manualValuesFingerprint, undefined);
 });
+
+
+test('30. confirmed deletion with unavailable details stays done and hides stale preview/result facts',async()=>{
+ setup({undo:()=>{performUndo();return {status:200,body:{undo:{committed:true,detailsAvailable:false}}};}});
+ await openImports();await openCandidate('cand-imp');await act('training-load-gpexe-undo-open');typedReason='Wrong source session';await act('training-load-gpexe-undo-confirm');
+ assert.equal(gx().undo.step,'done');assert.deepEqual(gx().undo.result,{committed:true,detailsAvailable:false});
+ // An old cached result must not become visible even if an integration retained it.
+ gx().undo.result={...okUndo({replayed:true}),committed:true,detailsAvailable:false};
+ const shown=undoSection();assert.match(shown,/The imported data is deleted\./);
+ assert.doesNotMatch(shown,/Deleted:|To import it again|session is back in Imports|answer saved for the same request|log-1|cand-imp/);
+});

@@ -255,6 +255,7 @@ test('Undo v133 closed mounted parity and private staged candidate-bound v88 com
  const distance=(await admin.query("select id from training_load.metric_definitions where owner_scope='system' and label like 'GPEXE total distance %'")).rows[0].id;
  const saved=await saveValues(manualSession,{athleteId:team.athleteIds[EVA],values:[{metricDefinitionId:distance,value:601}]},team.coach.cookie);assert.equal(saved.status,201,saved.text);
  const expiring=await importSession(team,bundleOf({sessionId:9793,hour:13,ids:[101,102]}));
+ const committedThenRevoked=await importSession(team,bundleOf({sessionId:9794,hour:15,ids:[101,102]}));
  const root='/teams/'+team.teamId;
  const preview=(s,who)=>api(root+'/candidates/'+s.candidateId+'/undo-preview',{cookie:who.cookie});
  const undo=(s,who,body)=>api(root+'/candidates/'+s.candidateId+'/undo-import',{method:'POST',cookie:who.cookie,body});
@@ -295,6 +296,21 @@ test('Undo v133 closed mounted parity and private staged candidate-bound v88 com
  assert.equal((await admin.query('select count(*)::int n from training_load.metric_events where id=$1',[expiring.eventId])).rows[0].n,1);
  assert.equal((await admin.query('select count(*)::int n from training_load.import_deletion_log where event_id=$1',[expiring.eventId])).rows[0].n,0);
  assert.equal((await admin.query('select count(*)::int n from training_load.gpexe_session_undo_requests where candidate_id=$1',[expiring.candidateId])).rows[0].n,0);
+ const committedBody={requestKey:key(),reason:'confirmed commit then native holding revoked'};
+ undoService.setUndoCommitBoundForTests(15000,async client=>{
+   await client.query('commit');
+   await admin.query("update public.user_team_roles set is_active=false where user_id=$1 and team_id=$2 and role='team_coach'",[team.coach.id,team.teamId]);
+ });
+ let confirmed;
+ try{confirmed=await undo(committedThenRevoked,team.coach,committedBody);}finally{undoService.setUndoCommitBoundForTests(null);}
+ assert.equal(confirmed.status,200,confirmed.text);assert.deepEqual(confirmed.body,{undo:{committed:true,detailsAvailable:false}});
+ assert.equal((await admin.query('select count(*)::int n from training_load.metric_events where id=$1',[committedThenRevoked.eventId])).rows[0].n,0);
+ assert.equal((await admin.query('select count(*)::int n from training_load.import_deletion_log where event_id=$1',[committedThenRevoked.eventId])).rows[0].n,1);
+ const durable=(await admin.query('select new_candidate_id,deletion_log_id from training_load.gpexe_session_undo_requests where candidate_id=$1 and request_key=$2',[committedThenRevoked.candidateId,committedBody.requestKey])).rows;assert.equal(durable.length,1);
+ assert.equal((await admin.query('select preview_hash from training_load.gpexe_import_candidates where id=$1',[durable[0].new_candidate_id])).rows[0].preview_hash,null,'lost scope cannot update offered preview after commit');
+ await admin.query("update public.user_team_roles set is_active=true where user_id=$1 and team_id=$2 and role='team_coach'",[team.coach.id,team.teamId]);
+ const restored=await undo(committedThenRevoked,team.coach,committedBody);assert.equal(restored.status,200,restored.text);assert.equal(restored.body.undo.replayed,true);assert.equal(restored.body.undo.deletionLogId,durable[0].deletion_log_id);
+ assert.equal((await admin.query('select count(*)::int n from training_load.import_deletion_log where event_id=$1',[committedThenRevoked.eventId])).rows[0].n,1);
  const sessionHash=crypto.createHash('sha256').update(team.coach.cookie.slice('optimove_session='.length)).digest('base64url');
  await admin.query("update public.auth_sessions set expires_at=clock_timestamp()-interval '1 second' where user_id=$1 and token_hash=$2",[team.coach.id,sessionHash]);
  const lost=await undo(staged,team.coach,body);assert.ok([401,403,404].includes(lost.status),lost.text);assert.ok(!lost.body.undo);

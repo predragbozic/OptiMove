@@ -446,7 +446,7 @@ async function refreshOfferedPreview(teamId, candidateId, userId, undoScope) {
       [candidateId, teamId, built.preview, built.previewHash, status],
     );
     const updated = undoScope ? await runUndoTransaction(async client=>{
-      await assertUndoAuthority(client,undoScope??authorityScope);const result=await update(client);await assertUndoAuthority(client,undoScope);return result;
+      await assertUndoAuthority(client,undoScope);const result=await update(client);await assertUndoAuthority(client,undoScope);return result;
     },{keep:true,authorityScope:undoScope}) : await update(pool);
     return updated.rowCount === 1;
   } catch (error) {
@@ -476,6 +476,9 @@ export async function undoImport(teamId, candidateId, { userId, requestKey, reas
     if (mapped) throw mapped;
     throw error;
   }
+  // The transaction has a confirmed result. Lost scope may suppress its details,
+  // but cannot turn that durable success into a refusal saying nothing happened.
+  try {
   const result = { ...shapeResult(row), replayed: row.replayed === true, offeredAgain: Boolean(row.new_candidate_id), previewReady: false };
   await checkedUndoRead(undoScope,async client=>{
     await withNames(result.rosterWork,client);await withManualNames(result.manualValues,client);
@@ -490,4 +493,9 @@ export async function undoImport(teamId, candidateId, { userId, requestKey, reas
   }
   await checkedUndoRead(undoScope,async()=>{});
   return result;
+  }catch(error){
+    if(undoScope && error?.status===404 && error?.code==='notFound')
+      return {committed:true,detailsAvailable:false};
+    throw error;
+  }
 }
