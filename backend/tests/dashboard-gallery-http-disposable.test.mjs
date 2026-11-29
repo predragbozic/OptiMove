@@ -37,10 +37,11 @@ test('Page query and copy remap shape bindings, preserve source, and keep constr
  const query=await api(`/api/training-load/dashboards/${dashboard.id}/pages/${target.id}/query`,period);assert.equal(query.status,200,query.text);assert.equal(query.body.widgets[0].gallery.status,'ready');
  const empty=await api(`/api/training-load/dashboards/${dashboard.id}/pages/${target.id}/query`,{...period,shellFilter:{clubIds:[],teamIds:[],athleteIds:[]}});assert.equal(empty.status,200,empty.text);assert.equal(empty.body.widgets[0].series[0].status,'ok');assert.deepEqual(empty.body.widgets[0].gallery.groups,[]);assert.equal(empty.body.widgets[0].gallery.status,'empty');
 });
-test('only the existing pilot audience receives the new editing capability',async()=>{
+test('the platform pilot and club Pages expose chart shapes through their respective editors',async()=>{
  const cap=await api(`/api/training-load/dashboards/${dashboard.id}` ,null,'GET');assert.equal(cap.body.chartShapes,true);
  const club=world.accounts.find(a=>a.role==='club_admin');const own=(await api('/api/training-load/dashboards',{name:'Coach ordinary'},'POST',club)).body.dashboard;
- const detail=await api(`/api/training-load/dashboards/${own.id}`,null,'GET',club);assert.equal(detail.body.chartShapes,undefined);
+ const detail=await api(`/api/training-load/dashboards/${own.id}`,null,'GET',club);
+ assert.equal(detail.body.chartShapes,true);assert.equal(detail.body.simplePreview,undefined);
 });
 for(const kind of ['combined','scatter','stacked'])test(kind+': real measured inputs produce paired or declared-component chart data',async()=>{
  definitions??=await seedGalleryMeasurements(q,{actorId:actor.id,clubId:world.ids.clubA,athleteIds:world.ids.athleteIds});

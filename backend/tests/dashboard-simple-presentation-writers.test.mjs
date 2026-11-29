@@ -32,6 +32,7 @@ if (needsModuleMocksRelaunch()) {
     dashboardVisibilitySql: () => "true",
     dataWorkspaceMatches: () => true,
     dashboardNamedAthletesAllowed: () => true,
+    dashboardActivityDescriptionsAllowed: () => true,
     dashboardWidgetsForViewer: (_req, widgets) => widgets,
     isDashboardsViewRequest: () => false,
     redactDashboardAthleteFilters: (parts) => parts,
