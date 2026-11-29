@@ -6161,6 +6161,7 @@ body.specific-program-open {
   border-top: 0;
 }
 
+
 .manage-account-row {
   display: flex;
   align-items: center;
@@ -27203,6 +27204,11 @@ body:not(.athlete-mode):not(.login-mode) .organization-manage-account-modal .man
   justify-content: space-between;
 }
 
+.manage-account-role-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--om-space-2);
+}
 body:not(.athlete-mode):not(.login-mode) .organization-manage-account-modal .manage-account-state {
   display: inline-flex;
   flex-wrap: wrap;

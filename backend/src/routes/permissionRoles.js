@@ -6,10 +6,12 @@
 // 404 {"error":"notFound"} (the catch-all at the end), so it never falls
 // through to the organization router behind requireCoach.
 import { Router } from "express";
-import { isPoolCheckoutTimeout, POOL_CHECKOUT_TIMEOUT } from "../db.js";
+import { pool, isPoolCheckoutTimeout, POOL_CHECKOUT_TIMEOUT } from "../db.js";
 import * as roles from "../permissionRolesService.js";
 import * as layers from "../permissionLayersService.js";
 
+import {createImportsClubPolicy} from '../importsClubPolicy.js';
+const importsPolicy=createImportsClubPolicy({pool,enabled:true});
 const router = Router();
 
 router.use((req, res, next) => {
@@ -17,7 +19,7 @@ router.use((req, res, next) => {
   next();
 });
 
-const ctxOf = (req) => ({ userId: req.user.id, authz: req.authz });
+const ctxOf = (req) => ({ userId: req.user.id, authz: req.authz, sessionToken:req.sessionToken });
 
 // A stable refusal answers its code and fixed sentence; a lost database
 // checkout is try_again; anything else is a sanitized 500 internal_error that
@@ -52,7 +54,7 @@ router.get("/clubs/:clubId/ceiling", answer((req) => layers.getCeiling(ctxOf(req
 router.post("/clubs/:clubId/ceiling", answer((req) => layers.setCeiling(ctxOf(req), req.params.clubId, req.body)));
 router.get("/clubs/:clubId/roles", answer((req) => layers.listClubRoles(ctxOf(req), req.params.clubId)));
 router.get("/clubs/:clubId/custom-drift", answer((req) => layers.getCustomDrift(ctxOf(req), req.params.clubId)));
-router.get("/users/:userId/clubs/:clubId", answer((req) => layers.getUserInClub(ctxOf(req), req.params.userId, req.params.clubId)));
+router.get("/users/:userId/clubs/:clubId", answer(async(req) => importsPolicy.decoratePerson(ctxOf(req),await layers.getUserInClub(ctxOf(req), req.params.userId, req.params.clubId))));
 router.post("/users/:userId/clubs/:clubId/custom", answer((req) => layers.changeCustom(ctxOf(req), req.params.userId, req.params.clubId, req.body)));
 router.post("/users/:userId/custom/:customId/end", answer((req) => layers.endCustom(ctxOf(req), req.params.userId, req.params.customId, req.body)));
 router.post("/:roleId/clubs/:clubId/version", answer((req) => layers.changeClubVersion(ctxOf(req), req.params.roleId, req.params.clubId, req.body)));
@@ -69,6 +71,8 @@ router.get("/:roleId", answer((req) => roles.getRole(ctxOf(req), req.params.role
 router.post("/:roleId/change", answer((req) => roles.changeRole(ctxOf(req), req.params.roleId, req.body)));
 router.post("/:roleId/archive", answer((req) => roles.archiveRole(ctxOf(req), req.params.roleId, req.body)));
 router.post("/:roleId/copy", answer((req) => roles.copyRole(ctxOf(req), req.params.roleId, req.body)));
+
+router.use(importsPolicy.router);
 
 // Every other path and method under the mount.
 router.use((req, res) => res.status(404).json({ error: "notFound" }));

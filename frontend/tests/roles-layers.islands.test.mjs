@@ -271,3 +271,62 @@ test("13. a role given or taken in Users (who-holds-what is read again) reads Ac
   actions.leaveRolesLayers();
   el.remove();
 });
+
+test("Person access shows approval only for the native club holding with server capability", async () => {
+  const el = host();
+  const approval = {
+    canManage: true, holdingId: "holding", holdingVersion: "opaque-version", revision: 0,
+    approveAllowed: true, availableOperations: ["approve"], enforcementActive: false,
+  };
+  const native = {
+    roleId: "r-admin", roleName: "Club admin", scopeType: "club", scopeId: "c1", source: "basic",
+    roleItems: ["org.view"], importsClubException: approval,
+  };
+  const other = { ...native, roleId: "r-own", source: "assignment" };
+  const props = personProps({ platform: true, view: { name: "Ana Test", holdings: [native, other] } });
+  const selector = "[data-person-import-approval]";
+  islands.mountIsland(el, islands.PersonAccess, props);
+  assert.equal(el.querySelectorAll(selector).length, 1);
+  assert.match(el.querySelector(selector).textContent, /Import approval · Allowed/);
+  assert.match(el.querySelector(selector).textContent, /takes effect when approval restrictions are turned on/);
+  assert.doesNotMatch(el.querySelector(selector).textContent, /Undo/);
+  click(el.querySelector(selector).querySelector("button"));
+  await tick();
+  assert.equal(el.querySelector(selector).querySelector(".data-sources-primary").disabled, true, "reason required");
+  click([...el.querySelector(selector).querySelectorAll("button")].find((button) => button.textContent === "Cancel"));
+  await tick();
+  assert.equal(Boolean(el.querySelector(selector).querySelector("textarea")), false);
+  assert.equal(document.activeElement === el.querySelector(selector).querySelector("button"), true, "Cancel restores focus");
+
+  islands.mountIsland(el, islands.PersonAccess, { ...props, platform: false });
+  assert.equal(el.querySelectorAll(selector).length, 0);
+  islands.mountIsland(el, islands.PersonAccess, {
+    ...props, view: { ...props.view, holdings: [{ ...native, importsClubException: undefined }] },
+  });
+  assert.equal(el.querySelectorAll(selector).length, 0, "old servers never advertise the control");
+  islands.unmountIsland(el);
+});
+
+test("Profile access opens the exact native role offered by the server with approval staged off", () => {
+  const el = host();
+  const club = {
+    roleId: "r-admin", roleName: "Club admin", scopeType: "club", scopeId: "c1", source: "basic",
+    actions: { change: true }, roleItems: ["org.view"],
+  };
+  const team = { ...club, roleId: "r-coach", roleName: "Team coach", scopeType: "team", scopeId: "t1" };
+  const props = personProps({
+    platform: true, directClubAccess: true, view: { name: "Ana Test", holdings: [club, team] },
+  });
+  islands.mountIsland(el, islands.PersonAccess, props);
+  assert.equal(el.querySelectorAll("[data-person-holding]").length, 1);
+  assert.match(el.textContent, /Change for Ana Test/);
+  assert.equal(Boolean(el.querySelector("[data-person-import-approval]")), false);
+  assert.equal(Boolean(el.querySelector("select")), false, "profile already identifies the person");
+  assert.doesNotMatch(el.textContent, /Team coach/);
+  islands.mountIsland(el, islands.PersonAccess, {
+    ...props, view: { ...props.view, holdings: [{ ...club, actions: { change: false } }] },
+  });
+  assert.equal(el.querySelectorAll("[data-person-holding]").length, 0);
+  assert.match(el.textContent, /Access for this person is no longer available/);
+  islands.unmountIsland(el);
+});

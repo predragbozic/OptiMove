@@ -3,9 +3,10 @@
 // ("<Role> (custom)", O4); change one person's permissions, or go back to the role. On top, the people whose custom
 // version still has permissions their role no longer gives (Q15), with Take it from them too. A pure view over
 // roles-layers-data.js; every change goes back through a callback.
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { RoleWords } from "./role-words.jsx";
 import { wordsText } from "../roles-layers-rules.js";
+import { canEditNativeClubHolding, personImportApproval } from "../roles-import-approval.js";
 
 const ddmmyyyy = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}.${d.getFullYear()}`; };
 
@@ -49,6 +50,42 @@ function Drift({ drift, busy, ask, onDriftAsk, onDriftReason, onDriftCancel, onD
   );
 }
 
+function ImportApproval({ policy, disabled, onSave, focusOnOpen = false }) {
+  const reasonId = useId();
+  const [editing, setEditing] = useState(false);
+  const [reason, setReason] = useState("");
+  const action = policy.approveAllowed ? "Restrict import approval" : "Allow import approval";
+  const actionButton = useRef(null);
+  const returnFocus = useRef(false);
+  useEffect(() => {
+    if (editing || !returnFocus.current) return;
+    returnFocus.current = false;
+    actionButton.current?.focus();
+  }, [editing]);
+  const close = () => { setEditing(false); setReason(""); };
+  return (
+    <div className="person-access-end" data-person-import-approval>
+      <p><strong>Import approval</strong> · {policy.approveAllowed ? "Allowed" : "Restricted"}</p>
+      {editing ? (
+        <>
+          <label className="search-field" htmlFor={reasonId}>
+            <span>Reason (kept in this person's history)</span>
+            <textarea id={reasonId} rows={2} maxLength={500} value={reason} disabled={disabled} autoFocus onChange={(e) => setReason(e.target.value)} />
+          </label>
+          <div className="data-sources-form-actions">
+            <button className="plain-button" type="button" disabled={disabled} onClick={() => { returnFocus.current = true; close(); }}>Cancel</button>
+            <button className="plain-button data-sources-primary" type="button" disabled={disabled || !reason.trim()} onClick={() => { onSave(policy, reason); close(); }}>{action}</button>
+          </div>
+        </>
+      ) : (
+        <button className="plain-button" type="button" disabled={disabled} autoFocus={focusOnOpen} ref={actionButton} onClick={() => setEditing(true)}>{action}</button>
+      )}
+      {policy.effectiveImportsClosed ? <p className="muted">Imports are closed for this club.</p> : null}
+      {!policy.enforcementActive ? <p className="muted">This setting takes effect when approval restrictions are turned on.</p> : null}
+    </div>
+  );
+}
+
 function Holding(props) {
   const { h, name, teamName, catalog, closedModules, platform, blocked, editing, draft, changes, reason, ending, endReason, command, onEdit, onCancel, onToggle, onReason, onSave, onAskEnd, onEndReason, onEnd } = props;
   const reasonId = useId();
@@ -58,6 +95,8 @@ function Holding(props) {
   const changed = changes.add.length + changes.remove.length;
   const stillHeld = Object.fromEntries((h.stillHeldThrough || []).map((s) => [s.word, s.roles]));
   const clubAdmin = h.scopeType === "club" && h.source === "basic";
+  const approval = blocked ? null : personImportApproval(h);
+  const canChange = !blocked && (props.directClubAccess ? h.actions?.change === true : h.actions?.change !== false);
   return (
     <section className="person-access-holding" data-person-holding={`${h.roleId}|${h.scopeType}|${h.scopeId}`}>
       <div className="person-access-holding-head">
@@ -65,7 +104,7 @@ function Holding(props) {
           <strong>{custom ? `${h.roleName} (custom)` : h.roleName}</strong>
           <small>{h.scopeType === "team" ? `Team · ${teamName || "a team"}` : "Whole club"}</small>
         </div>
-        {!editing && !ending && !blocked ? (
+        {!editing && !ending && canChange ? (
           <div className="person-access-holding-actions">
             <button className="plain-button" type="button" disabled={busy} onClick={() => onEdit()}>{`Change for ${name}`}</button>
             {custom ? <button className="plain-button" type="button" disabled={busy} onClick={() => onAskEnd()}>{`Back to ${h.roleName}`}</button> : null}
@@ -92,6 +131,15 @@ function Holding(props) {
             <button className="plain-button data-sources-primary" type="button" disabled={busy || !endReason.trim()} onClick={() => onEnd()}>{`Back to ${h.roleName}`}</button>
           </div>
         </div>
+      ) : null}
+      {approval ? (
+        <ImportApproval
+          key={`${approval.holdingId}|${approval.holdingVersion}|${approval.revision}`}
+          policy={approval}
+          disabled={busy || editing || ending || props.loading || Boolean(props.error) || props.noRole}
+          focusOnOpen={props.directClubAccess}
+          onSave={(policy, reason) => props.onSaveImportApproval(`${h.roleId}|${h.scopeType}|${h.scopeId}`, policy, reason)}
+        />
       ) : null}
       <RoleWords
         catalog={catalog}
@@ -137,7 +185,7 @@ export function PersonAccess(props) {
   const {
     clubName = "", people = [], userId = "", selfId = "", catalog = null, view = null, loading = false, error = "", noRole = false, editKey = "",
     endKey = "", command = null, notice = "", noticeTone = "ok", drift = null, driftError = "", platform = false, teams = [],
-    driftAsk = null, onPick, onCheck, onDriftAsk, onDriftReason, onDriftCancel, onDriftRemove, onRetry,
+    driftAsk = null, onPick, onCheck, onDriftAsk, onDriftReason, onDriftCancel, onDriftRemove, onRetry, directClubAccess = false,
   } = props;
   const titleId = useId();
   const pickId = useId();
@@ -150,12 +198,16 @@ export function PersonAccess(props) {
     return "";
   };
   const teamName = (id) => teams.find((t) => String(t.id) === String(id))?.name || "";
+  const holdings = directClubAccess ? (view?.holdings || []).filter(canEditNativeClubHolding) : (view?.holdings || []);
   return (
     <section className="panel person-access" aria-labelledby={titleId} data-person-access>
+      {directClubAccess ? (
+        <button className="plain-button" type="button" data-action="organization-manage-account-access-back" disabled={busy}>Back to account</button>
+      ) : null}
       <div className="person-access-head">
         <p className="eyebrow">Access</p>
         <h3 id={titleId}>{`Access in ${clubName || "this club"}`}</h3>
-        <p className="muted">Choose a person to see their roles here and change what one person may do.</p>
+        {directClubAccess ? null : <p className="muted">Choose a person to see their roles here and change what one person may do.</p>}
       </div>
       {command?.unconfirmed ? (
         <div className="data-sources-error" role="alert">
@@ -170,6 +222,7 @@ export function PersonAccess(props) {
           <div className="data-sources-form-actions"><button className="plain-button" type="button" disabled={busy} onClick={() => onRetry?.()}>Try again</button></div>
         </div>
       ) : null}
+      {!directClubAccess ? <>
       <Drift drift={drift} busy={busy} ask={driftAsk} onDriftAsk={onDriftAsk} onDriftReason={onDriftReason} onDriftCancel={onDriftCancel} onDriftRemove={onDriftRemove} />
       <label className="search-field person-access-pick" htmlFor={pickId}>
         <span>Person</span>
@@ -178,12 +231,13 @@ export function PersonAccess(props) {
           {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </label>
+      </> : null}
       {loading ? <p className="muted" role="status">Loading…</p> : null}
       {noRole ? <p className="muted" role="status">This person has no role in this club you can change.</p> : null}
-      {view && catalog ? (
+      {view && !noRole && catalog ? (
         <div className="person-access-holdings">
-          {!view.holdings.length ? <p className="muted">{`${name} has no role in this club yet.`}</p> : null}
-          {view.holdings.map((h) => {
+          {!holdings.length ? <p className="muted">{directClubAccess ? "Access for this person is no longer available." : `${name} has no role in this club yet.`}</p> : null}
+          {holdings.map((h) => {
             const key = `${h.roleId}|${h.scopeType}|${h.scopeId}`;
             return (
               <Holding
@@ -201,7 +255,7 @@ export function PersonAccess(props) {
               />
             );
           })}
-          {view.customHistory?.length ? (
+          {!directClubAccess && view.customHistory?.length ? (
             <details className="person-access-history">
               <summary>{`Earlier custom versions (${view.customHistory.length})`}</summary>
               <ul>{view.customHistory.map((c) => <li key={c.id}>{`${c.name}${c.endedAt ? ` · ended ${ddmmyyyy(c.endedAt)}` : ""}`}</li>)}</ul>

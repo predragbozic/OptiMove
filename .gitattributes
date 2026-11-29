@@ -241,3 +241,7 @@ docs/runbooks/import-approve-v129/*.sql text eol=lf
 backend/scripts/import-approve-v129-rehearsal.* text eol=lf
 # Unnumbered Imports Approve operator proof preserves stored function bodies.
 docs/runbooks/import-approve-scope-draft/*.sql text eol=lf
+
+migrations_v2/202701011000_training_load_v130_imports_club_policy_closed.sql text eol=lf
+docs/runbooks/imports-club-policy-v130/*.sql text eol=lf
+backend/scripts/imports-club-policy-v130-rehearsal.* text eol=lf
