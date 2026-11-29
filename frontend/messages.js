@@ -1,4 +1,6 @@
 import { api } from "./api.js";
+import { currentUserWorkspaceContextParts } from "./access.js";
+import { buildContextKey } from "./view-cache.js";
 import { scopedMessagesFocus, syncScopedMessages } from "./scoped-messages-island.js";
 import { els } from "./dom.js";
 import { state } from "./state.js";
@@ -18,21 +20,75 @@ export function isMobileMessagesViewport() {
   return !window.matchMedia("(min-width: 761px)").matches;
 }
 
+let inboxPollEnabled = false;
+let inboxPollRequest;
+let inboxRevision = 0;
+
+function inboxContext() {
+  return buildContextKey(currentUserWorkspaceContextParts());
+}
+
 export async function loadMessages({ silent = false } = {}) {
   if (!state.currentUser) return;
+  const revision = ++inboxRevision;
+  const user = state.currentUser;
+  const context = inboxContext();
+  const isCurrent = () => revision === inboxRevision && user === state.currentUser && context === inboxContext();
   state.messages.loading = !silent;
   try {
     const data = await api("/api/messages");
+    if (!isCurrent()) return;
+    inboxPollEnabled = data.inboxPolling === true;
     state.messages.rows = data.conversations || [];
     state.messages.staffSend = data.staffSend ?? null;
     state.messages.unreadCount = data.unreadCount || 0;
     state.messages.error = "";
   } catch (error) {
-    state.messages.error = error.message || "Could not load messages.";
+    if (isCurrent()) state.messages.error = error.message || "Could not load messages.";
   } finally {
-    state.messages.loading = false;
-    renderMessages();
+    if (isCurrent()) {
+      state.messages.loading = false;
+      renderMessages();
+    }
   }
+}
+
+export async function pollMessagesInbox() {
+  if (!inboxPollEnabled || inboxPollRequest || !state.currentUser || document.hidden || state.messages.loading) return;
+  const request = Symbol();
+  inboxPollRequest = request;
+  const revision = inboxRevision;
+  const user = state.currentUser;
+  const context = inboxContext();
+  const selected = state.messages.selectedId;
+  try {
+    const data = await api("/api/messages?refresh=inbox");
+    if (inboxPollRequest !== request || revision !== inboxRevision || user !== state.currentUser || context !== inboxContext()
+        || selected !== state.messages.selectedId || document.hidden) return;
+    inboxPollEnabled = data.inboxPolling === true;
+    if (!inboxPollEnabled) return;
+
+    state.messages.rows = data.conversations || [];
+    state.messages.unreadCount = data.unreadCount || 0;
+    updateMessageCount(els.messageToggle?.querySelector("[data-message-count]"));
+    if (!state.messages.open) return;
+    updateMessageCount(els.messagePanel?.querySelector("[data-inbox-message-count]"));
+    const list = els.messagePanel?.querySelector(".message-list");
+    if (list && !list.contains(document.activeElement)) {
+      const html = renderMessageListHtml();
+      if (list.innerHTML !== html) list.innerHTML = html;
+    }
+  } catch {
+    // A background refresh does not replace the foreground view or its error.
+  } finally {
+    if (inboxPollRequest === request) inboxPollRequest = undefined;
+  }
+}
+
+function updateMessageCount(count) {
+  if (!count) return;
+  count.textContent = String(state.messages.unreadCount || 0);
+  count.hidden = !state.messages.unreadCount;
 }
 
 // Tracks, across a re-render, whether the thread was scrolled near the
@@ -407,6 +463,9 @@ export function handleMessagesPanelInput(event) {
 // login (before the next session's data loads), so a search typed by one
 // user can never survive into the next session's Messages panel.
 export function resetMessagesState() {
+  inboxPollEnabled = false;
+  inboxPollRequest = undefined;
+  inboxRevision += 1;
   state.messages.search = "";
   state.messages.scopedStart = false;
   state.messages.staffSend = null;
@@ -416,23 +475,27 @@ export function resetMessagesState() {
   state.messages.selectedId = "";
   state.messages.detail = null;
   state.messages.error = "";
+  state.messages.loading = false;
   state.messages.menuOpen = false;
   state.messages.hideConfirmOpen = false;
   state.messages.draft = "";
 }
 
-function renderMessagePanelHtml() {
-  if (!state.currentUser) return "";
+function renderMessageListHtml() {
   const rows = state.messages.rows || [];
   const search = String(state.messages.search || "").trim();
   const filteredRows = filterConversationRows(rows, search);
-  const listContent = state.messages.loading && !state.messages.selectedId
+  return state.messages.loading && !state.messages.selectedId
     ? `<p class="empty-note">Loading messages...</p>`
     : state.messages.error && !state.messages.selectedId
       ? `<p class="form-error">${escapeHtml(state.messages.error)}</p>`
       : filteredRows.length
         ? filteredRows.map(renderConversationRow).join("")
         : `<p class="empty-note">${search ? "No conversations match this search." : "No messages yet."}</p>`;
+}
+
+function renderMessagePanelHtml() {
+  if (!state.currentUser) return "";
   const starting = Boolean(state.messages.scopedStart && state.messages.staffSend);
   const hasThread = Boolean(state.messages.selectedId || starting);
   return `
@@ -441,7 +504,7 @@ function renderMessagePanelHtml() {
         <div class="notification-panel-head message-inbox-head">
           <span class="message-inbox-head-title">
             <strong>Messages</strong>
-            ${state.messages.unreadCount ? `<span class="notification-count">${escapeHtml(String(state.messages.unreadCount))}</span>` : ""}
+            <span class="notification-count" data-inbox-message-count${state.messages.unreadCount ? "" : " hidden"}>${escapeHtml(String(state.messages.unreadCount || 0))}</span>
           </span>
           <button class="plain-button icon-button message-close-button" data-action="messages-close" type="button" aria-label="Close messages">
             ${ICON_CLOSE}
@@ -452,7 +515,7 @@ function renderMessagePanelHtml() {
           <input data-message-search type="search" value="${escapeAttr(state.messages.search || "")}" placeholder="Name, email, or message">
         </label>
         ${state.messages.staffSend ? `<button class="om-btn om-btn--primary message-new-scoped" data-action="message-new-scoped" type="button">New message</button>` : ""}
-        <div class="message-list">${listContent}</div>
+        <div class="message-list">${renderMessageListHtml()}</div>
       </section>
       <section class="message-inbox-thread" aria-label="Conversation">
         ${starting ? renderScopedStartHtml() : hasThread ? renderConversationHtml() : renderConversationPlaceholder()}

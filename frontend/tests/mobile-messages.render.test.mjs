@@ -226,7 +226,7 @@ test("openConversation() clears any leftover draft when switching to a (possibly
 // === Loading/error/empty states ===
 
 test("the list shows its own loading/error/empty/no-results states, and a thread-level error never overwrites the list once a thread is selected", () => {
-  const body = sliceFunction("renderMessagePanelHtml", 1800);
+  const body = sliceFunction("renderMessageListHtml", 900);
   assert.match(body, /state\.messages\.loading && !state\.messages\.selectedId/);
   assert.match(body, /state\.messages\.error && !state\.messages\.selectedId/);
   assert.match(body, /No conversations match this search\./);
@@ -279,7 +279,7 @@ test("the unread badge logic is unchanged: text content and hidden state both dr
 
 test("the mobile list header also shows the unread count next to the Messages title", () => {
   const body = sliceFunction("renderMessagePanelHtml", 1800);
-  assert.match(body, /\$\{state\.messages\.unreadCount \? `<span class="notification-count">\$\{escapeHtml\(String\(state\.messages\.unreadCount\)\)\}<\/span>` : ""\}/);
+  assert.match(body, /data-inbox-message-count/);
 });
 
 // === Close button ===
@@ -497,7 +497,7 @@ test("renderConversationRow never sets an inline height/flex-grow style that cou
 });
 
 test("the same .message-row markup is reused regardless of conversation count - list length only changes how many rows are joined, never their template", () => {
-  const start = source.indexOf("function renderMessagePanelHtml(");
+  const start = source.indexOf("function renderMessageListHtml(");
   assert.ok(start >= 0);
   const body = source.slice(start, start + 1800);
   assert.match(body, /\.map\(renderConversationRow\)\.join\(""\)|rows\.map\(/);

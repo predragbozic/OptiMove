@@ -200,6 +200,7 @@ import {
   handleMessagesBack,
   handleMessagesPanelInput,
   loadMessages,
+  pollMessagesInbox,
   openMessageConversation,
   renderMessages,
   resetMessagesState,
@@ -1914,6 +1915,7 @@ function startInboxPolling() {
   inboxPollId = window.setInterval(() => {
     if (!state.currentUser || document.hidden) return;
     void loadNotifications({ silent: true });
+    void pollMessagesInbox();
   }, 25000);
 }
 
