@@ -256,6 +256,8 @@ test('Undo v133 closed mounted parity and private staged candidate-bound v88 com
  const saved=await saveValues(manualSession,{athleteId:team.athleteIds[EVA],values:[{metricDefinitionId:distance,value:601}]},team.coach.cookie);assert.equal(saved.status,201,saved.text);
  const expiring=await importSession(team,bundleOf({sessionId:9793,hour:13,ids:[101,102]}));
  const committedThenRevoked=await importSession(team,bundleOf({sessionId:9794,hour:15,ids:[101,102]}));
+ const readFailure=await importSession(team,bundleOf({sessionId:9795,hour:17,ids:[101,102]}));
+ const unknownAck=await importSession(team,bundleOf({sessionId:9796,hour:19,ids:[101,102]}));
  const root='/teams/'+team.teamId;
  const preview=(s,who)=>api(root+'/candidates/'+s.candidateId+'/undo-preview',{cookie:who.cookie});
  const undo=(s,who,body)=>api(root+'/candidates/'+s.candidateId+'/undo-import',{method:'POST',cookie:who.cookie,body});
@@ -311,6 +313,26 @@ test('Undo v133 closed mounted parity and private staged candidate-bound v88 com
  await admin.query("update public.user_team_roles set is_active=true where user_id=$1 and team_id=$2 and role='team_coach'",[team.coach.id,team.teamId]);
  const restored=await undo(committedThenRevoked,team.coach,committedBody);assert.equal(restored.status,200,restored.text);assert.equal(restored.body.undo.replayed,true);assert.equal(restored.body.undo.deletionLogId,durable[0].deletion_log_id);
  assert.equal((await admin.query('select count(*)::int n from training_load.import_deletion_log where event_id=$1',[committedThenRevoked.eventId])).rows[0].n,1);
+ const unavailableBody={requestKey:key(),reason:'confirmed commit then checkout failure'};
+ const originalConnect=appPool.connect;let failedCheckouts=0;
+ undoService.setUndoCommitBoundForTests(15000,async client=>{
+   await client.query('commit');
+   appPool.connect=async()=>{appPool.connect=originalConnect;failedCheckouts++;throw Object.assign(new Error('forced postcommit checkout failure'),{code:'ETIMEDOUT'});};
+ });
+ let unavailable;
+ try{unavailable=await undo(readFailure,team.coach,unavailableBody);}finally{appPool.connect=originalConnect;undoService.setUndoCommitBoundForTests(null);}
+ assert.equal(failedCheckouts,1);assert.equal(unavailable.status,200,unavailable.text);assert.deepEqual(unavailable.body,{undo:{committed:true,detailsAvailable:false}});
+ assert.equal((await admin.query('select count(*)::int n from training_load.metric_events where id=$1',[readFailure.eventId])).rows[0].n,0);
+ assert.equal((await admin.query('select count(*)::int n from training_load.import_deletion_log where event_id=$1',[readFailure.eventId])).rows[0].n,1);
+ const recovered=await undo(readFailure,team.coach,unavailableBody);assert.equal(recovered.status,200,recovered.text);assert.equal(recovered.body.undo.replayed,true);
+ assert.equal((await admin.query('select count(*)::int n from training_load.gpexe_session_undo_requests where candidate_id=$1 and request_key=$2',[readFailure.candidateId,unavailableBody.requestKey])).rows[0].n,1);
+ const unknownBody={requestKey:key(),reason:'lost acknowledgement retains uncertain result'};
+ undoService.setUndoCommitBoundForTests(15000,async client=>{await client.query('commit');throw new Error('Connection terminated after commit acknowledgement was lost');});
+ let unknown;
+ try{unknown=await undo(unknownAck,team.coach,unknownBody);}finally{undoService.setUndoCommitBoundForTests(null);}
+ assert.equal(unknown.status,503,unknown.text);assert.equal(unknown.body.error,'outcome_unknown');assert.equal(unknown.body.undo,undefined);
+ const known=await undo(unknownAck,team.coach,unknownBody);assert.equal(known.status,200,known.text);assert.equal(known.body.undo.replayed,true);
+ assert.equal((await admin.query('select count(*)::int n from training_load.import_deletion_log where event_id=$1',[unknownAck.eventId])).rows[0].n,1);
  const sessionHash=crypto.createHash('sha256').update(team.coach.cookie.slice('optimove_session='.length)).digest('base64url');
  await admin.query("update public.auth_sessions set expires_at=clock_timestamp()-interval '1 second' where user_id=$1 and token_hash=$2",[team.coach.id,sessionHash]);
  const lost=await undo(staged,team.coach,body);assert.ok([401,403,404].includes(lost.status),lost.text);assert.ok(!lost.body.undo);

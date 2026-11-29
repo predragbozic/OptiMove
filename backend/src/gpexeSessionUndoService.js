@@ -494,8 +494,11 @@ export async function undoImport(teamId, candidateId, { userId, requestKey, reas
   await checkedUndoRead(undoScope,async()=>{});
   return result;
   }catch(error){
-    if(undoScope && error?.status===404 && error?.code==='notFound')
+    if(undoScope){
+      if(error?.status!==404||error?.code!=='notFound')
+        console.error(`[gpexe] undo: confirmed result details unavailable (${error?.code??error?.name??'error'})`);
       return {committed:true,detailsAvailable:false};
+    }
     throw error;
   }
 }
