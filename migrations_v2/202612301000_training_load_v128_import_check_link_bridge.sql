@@ -1,5 +1,4 @@
--- UNNUMBERED DRAFT. Resolve gated catalog tokens on the exact predecessor before rehearsal.
--- Stage Imports Check and Link for historically eligible native Club-admin layers for local writers.
+-- Stage Imports Check and Link for historically eligible native Club-admin and Team-coach layers for local writers.
 set local lock_timeout='5s';
 select pg_advisory_xact_lock(hashtextextended('import-check-link-bridge',0));
 do $standing$
@@ -20,7 +19,7 @@ lock table public.permission_roles, public.permission_role_items, public.permiss
   public.permission_custom_roles, public.permission_custom_role_items, public.permission_custom_role_changes in share row exclusive mode;
 
 do $$ begin
-  if not exists (select 1 from public.schema_migrations where migration_name='@@PREDECESSOR_MIGRATION_NAME@@' and checksum='@@PREDECESSOR_MIGRATION_SHA256@@') or exists (select 1 from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_' and migration_name > '@@PREDECESSOR_MIGRATION_NAME@@') then
+  if not exists (select 1 from public.schema_migrations where migration_name='migrations_v2/202612291000_training_load_v127_sources_raw_team_participants.sql' and checksum='68c4e3df45fcef5a913431525491b0c34f31cb4a199448a547c3617ec5dd3367') or exists (select 1 from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_' and migration_name > 'migrations_v2/202612291000_training_load_v127_sources_raw_team_participants.sql') then
     raise exception 'Imports bridge expects the exact registry predecessor';
   end if;
   if (select md5(prosrc) from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)')) is distinct from '31bede557dcc8efa2f27c04764083cc3' then
@@ -43,7 +42,19 @@ do $$ begin
 end $$;
 
 
-@@STAGED_EVALUATOR_DDL@@
+CREATE OR REPLACE FUNCTION public.permission_word_honoured(p_word text)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE
+ SET search_path TO 'pg_catalog', 'public'
+AS $function$
+    select p_word in ('org.view', 'org.teams.manage', 'org.club.edit', 'athletes.manage', 'athletes.remove',
+                      'staff.assign', 'roles.manage',
+                      'athletes.view', 'programs.view', 'exercises.use', 'presets.use', 'calendar.view',
+                      'load.view.team', 'load.view.athlete', 'dashboards.view', 'tests.view', 'tests.results.view',
+                      'variables.view', 'calendar.events.manage', 'calendar.settings.manage', 'load.schedule.manage', 'load.roster.decide', 'load.estimates.manage', 'load.activities.manage', 'dashboards.manage', 'programs.rpe_settings', 'exercises.add', 'exercises.remove', 'programs.edit', 'programs.assign', 'programs.publish', 'tests.schedule.manage', 'variables.rename_archive', 'variables.manage', 'mappings.manage', 'sources.connect', 'import.check', 'import.link', 'messages.send')
+  $function$
+;
 
 create table training_load.import_check_link_bridge_use (
   singleton boolean primary key default true check (singleton),
@@ -117,7 +128,7 @@ where c.ended_at is null
 update public.permission_roles r set revision=r.revision+1,updated_at=now()
 from training_load.import_check_link_seed s where s.layer='role' and s.id=r.id;
 insert into public.permission_role_changes (role_id,revision_after,kind,migration_name,items_added)
-select id,revision_before+1,'migration','@@MIGRATION_NAME@@',words
+select id,revision_before+1,'migration','migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql',words
 from training_load.import_check_link_seed where layer='role';
 insert into public.permission_role_items (role_id,permission_word)
 select id,unnest(words) from training_load.import_check_link_seed where layer='role';
@@ -128,7 +139,7 @@ update public.permission_club_role_versions v set revision=v.revision+1,
 from training_load.import_check_link_seed s,public.permission_roles r
 where s.layer='version' and s.id=v.id and r.id=v.system_role_id;
 insert into public.permission_club_role_version_changes (version_id,revision_after,kind,migration_name,items_added)
-select id,revision_before+1,'migration','@@MIGRATION_NAME@@',words
+select id,revision_before+1,'migration','migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql',words
 from training_load.import_check_link_seed where layer='version';
 insert into public.permission_club_role_version_items (version_id,permission_word)
 select id,unnest(words) from training_load.import_check_link_seed where layer='version';
@@ -136,7 +147,7 @@ select id,unnest(words) from training_load.import_check_link_seed where layer='v
 update public.permission_custom_roles c set revision=c.revision+1
 from training_load.import_check_link_seed s where s.layer='custom' and s.id=c.id;
 insert into public.permission_custom_role_changes (custom_role_id,revision_after,kind,migration_name,items_added)
-select id,revision_before+1,'migration','@@MIGRATION_NAME@@',words
+select id,revision_before+1,'migration','migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql',words
 from training_load.import_check_link_seed where layer='custom';
 insert into public.permission_custom_role_items (custom_role_id,permission_word)
 select id,unnest(words) from training_load.import_check_link_seed where layer='custom';

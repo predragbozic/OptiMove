@@ -1,4 +1,3 @@
--- UNNUMBERED DRAFT. Resolve gated catalog tokens on the exact predecessor before rehearsal.
 do $standing$
 begin
   if exists (
@@ -28,9 +27,9 @@ begin
   ) then raise exception 'Imports Check and Link private ACLs changed'; end if;
 end $privacy$;
 -- Read-only.
-select (select count(*) from public.schema_migrations where migration_name='@@MIGRATION_NAME@@'
-         and checksum='@@MIGRATION_SHA256@@')=1 as bridge_exact,
-       (select md5(prosrc) from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)'))='@@STAGED_EVALUATOR_MD5@@' as permission_body_exact,
+select (select count(*) from public.schema_migrations where migration_name='migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql'
+         and checksum='b243f382ef3d189906693f215fda3fe25a7763725304bc1ed25759bc5b1fb8c6')=1 as bridge_exact,
+       (select md5(prosrc) from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)'))='439322da5e9d1c759f59cfbe90074fc6' as permission_body_exact,
        public.permission_word_honoured('messages.send') and public.permission_word_honoured('variables.view') and public.permission_word_honoured('import.check') and public.permission_word_honoured('import.link')
          and public.permission_word_honoured('tests.schedule.manage') and public.permission_word_honoured('variables.rename_archive')
          and public.permission_word_honoured('variables.manage') and public.permission_word_honoured('mappings.manage') as required_words_staged,
@@ -64,11 +63,11 @@ select (select count(*) from public.schema_migrations where migration_name='@@MI
        not exists (
          with audit as (
            select 'role' as layer,role_id as id,revision_after,items_added from public.permission_role_changes
-           where migration_name='@@MIGRATION_NAME@@'
+           where migration_name='migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql'
            union all select 'version',version_id,revision_after,items_added from public.permission_club_role_version_changes
-           where migration_name='@@MIGRATION_NAME@@'
+           where migration_name='migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql'
            union all select 'custom',custom_role_id,revision_after,items_added from public.permission_custom_role_changes
-           where migration_name='@@MIGRATION_NAME@@'
+           where migration_name='migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql'
          )
          select 1 from training_load.import_check_link_seed s full join audit a using(layer,id)
          where a.revision_after is distinct from s.revision_before+1 or a.items_added is distinct from s.words

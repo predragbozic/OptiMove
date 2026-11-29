@@ -1,4 +1,3 @@
--- UNNUMBERED DRAFT. Resolve gated catalog tokens on the exact predecessor before rehearsal.
 do $standing$
 begin
   if exists (
@@ -12,8 +11,8 @@ begin
   ) then raise exception 'Imports Check and Link standing functions changed'; end if;
 end $standing$;
 -- Read-only. Pin the previous deployed build independently.
-select exists (select 1 from public.schema_migrations where migration_name='@@PREDECESSOR_MIGRATION_NAME@@' and checksum='@@PREDECESSOR_MIGRATION_SHA256@@') as predecessor_exact,
-       not exists (select 1 from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_' and migration_name > '@@PREDECESSOR_MIGRATION_NAME@@') as registry_matches,
+select exists (select 1 from public.schema_migrations where migration_name='migrations_v2/202612291000_training_load_v127_sources_raw_team_participants.sql' and checksum='68c4e3df45fcef5a913431525491b0c34f31cb4a199448a547c3617ec5dd3367') as predecessor_exact,
+       not exists (select 1 from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_' and migration_name > 'migrations_v2/202612291000_training_load_v127_sources_raw_team_participants.sql') as registry_matches,
        (select md5(prosrc) from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)'))='31bede557dcc8efa2f27c04764083cc3' as permission_body_exact,
        (select count(*) from public.permission_roles r where owner_scope='system' and basic_key in ('club_admin','team_coach') and archived_at is null)=2 as exact_native_seed_roles,
        not (exists (select 1 from public.permission_role_items where permission_word in ('import.check','import.link'))

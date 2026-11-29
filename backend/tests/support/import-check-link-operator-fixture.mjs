@@ -4,35 +4,19 @@ import { readFile } from "node:fs/promises";
 import { runRawParticipantsSql } from "./source-provider-raw-participants-fixture.mjs";
 
 export const PREVIOUS_CHECK_LINK_BUILD = "f8a2c16fe4d0751741ee2ea5a23414c504133388";
+const MIGRATION_NAME = "migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql";
+const MIGRATION_SHA256 = "b243f382ef3d189906693f215fda3fe25a7763725304bc1ed25759bc5b1fb8c6";
 
 export async function readCheckLinkOperator(client) {
   const upstream = await runRawParticipantsSql(client, "postcheck");
   assert.ok(Object.values(upstream).every(value => value === true), JSON.stringify(upstream));
-  const root = new URL("../../../docs/runbooks/import-check-link-bridge-draft/", import.meta.url);
+  const root = new URL("../../../docs/runbooks/import-check-link-v128/", import.meta.url);
   const read = name => readFile(new URL(name + ".sql", root), "utf8");
-  const [preflight, apply, postcheck, rollback] = await Promise.all(["preflight", "apply", "postcheck", "rollback"].map(read));
-  const { rows: [{ ddl, body }] } = await client.query("select pg_get_functiondef(oid) as ddl,prosrc as body from pg_proc where oid=to_regprocedure('public.permission_word_honoured(text)')");
-  const anchor = "'sources.connect'";
-  assert.equal(ddl.split(anchor).length, 2, "the pinned predecessor has one Sources Connect evaluator entry");
-  assert.equal(createHash("md5").update(body).digest("hex"), "31bede557dcc8efa2f27c04764083cc3");
-  const stagedBody = body.replace(anchor, anchor + ", 'import.check', 'import.link'");
-  const tokens = {
-    STAGED_EVALUATOR_MD5: createHash("md5").update(stagedBody).digest("hex"),
-    PREDECESSOR_MIGRATION_NAME: "migrations_v2/202612291000_training_load_v127_sources_raw_team_participants.sql",
-    PREDECESSOR_MIGRATION_SHA256: "68c4e3df45fcef5a913431525491b0c34f31cb4a199448a547c3617ec5dd3367",
-    MIGRATION_NAME: "migrations_v2/209912310000_import_check_link_disposable.sql",
-    PREVIOUS_EVALUATOR_DDL: ddl + ";",
-    STAGED_EVALUATOR_DDL: ddl.replace(anchor, anchor + ", 'import.check', 'import.link'") + ";",
-  };
-  const fill = sql => sql.replace(/@@([A-Z0-9_]+)@@/g, (_, key) => {
-    assert.ok(tokens[key], key);
-    return tokens[key];
-  });
-  tokens.MIGRATION_SHA256 = createHash("sha256").update(fill(apply)).digest("hex");
-  return {
-    apply: fill(apply), preflight: fill(preflight), postcheck: fill(postcheck), rollback: fill(rollback),
-    name: tokens.MIGRATION_NAME, checksum: tokens.MIGRATION_SHA256,
-  };
+  const [preflight, migration, postcheck, rollback] = await Promise.all([
+    read("preflight"), readFile(new URL("../../../"+MIGRATION_NAME,import.meta.url)), read("postcheck"), read("rollback"),
+  ]);
+  assert.equal(createHash("sha256").update(migration).digest("hex"), MIGRATION_SHA256);
+  return { preflight, postcheck, rollback, name:MIGRATION_NAME, checksum:MIGRATION_SHA256 };
 }
 
 export async function assertCheckLinkOperator(client, sql) {
@@ -40,17 +24,8 @@ export async function assertCheckLinkOperator(client, sql) {
   assert.ok(checks && Object.values(checks).every(value => value === true), JSON.stringify(checks));
 }
 
-export async function applyCheckLinkOperator(client, packet) {
-  await assertCheckLinkOperator(client, packet.preflight);
-  await client.query("begin");
-  try {
-    await client.query(packet.apply);
-    await client.query("insert into public.schema_migrations(migration_name,checksum,runner_version) values($1,$2,'fixture')",
-      [packet.name, packet.checksum]);
-    await client.query("commit");
-  } catch (error) {
-    await client.query("rollback");
-    throw error;
-  }
-  await assertCheckLinkOperator(client, packet.postcheck);
+export async function applyCheckLinkOperator(lab, packet) {
+  await assertCheckLinkOperator(lab.client, packet.preflight);
+  await lab.applyThrough("202612301000");
+  await assertCheckLinkOperator(lab.client, packet.postcheck);
 }

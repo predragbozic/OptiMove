@@ -1,4 +1,3 @@
--- UNNUMBERED DRAFT. Resolve gated catalog tokens on the exact predecessor before rehearsal.
 -- Only before bridge use and exposure. Drain the bridge and older writers first.
 begin;
 set local lock_timeout='5s';
@@ -43,8 +42,8 @@ end $privacy$;
 do $$
 declare v_applied timestamptz;
 begin
-  select applied_at into v_applied from public.schema_migrations where migration_name='@@MIGRATION_NAME@@' and checksum='@@MIGRATION_SHA256@@';
-  if v_applied is null or exists (select 1 from public.schema_migrations where migration_name<>'@@MIGRATION_NAME@@' and migration_name ~ '^migrations_v2/[0-9]{12}_' and (applied_at>=v_applied or migration_name>'@@MIGRATION_NAME@@')) then
+  select applied_at into v_applied from public.schema_migrations where migration_name='migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql' and checksum='b243f382ef3d189906693f215fda3fe25a7763725304bc1ed25759bc5b1fb8c6';
+  if v_applied is null or exists (select 1 from public.schema_migrations where migration_name<>'migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql' and migration_name ~ '^migrations_v2/[0-9]{12}_' and (applied_at>=v_applied or migration_name>'migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql')) then
     raise exception 'Imports bridge rollback refused: Imports bridge is missing, its checksum changed, or a later migration is recorded';
   end if;
   if (select count(*)=1 and bool_and(first_checked_write_at is null) from training_load.import_check_link_bridge_use) is distinct from true then
@@ -59,7 +58,7 @@ begin
          where oid=to_regprocedure('training_load.keep_import_check_link_bridge_use()'))='4198c9ce164bbd1bb720304bc1cd9307') is distinct from true then
     raise exception 'Imports bridge rollback refused: first-use evidence guard changed';
   end if;
-  if (select md5(prosrc) from pg_proc where oid = to_regprocedure('public.permission_word_honoured(text)')) is distinct from '@@STAGED_EVALUATOR_MD5@@' then
+  if (select md5(prosrc) from pg_proc where oid = to_regprocedure('public.permission_word_honoured(text)')) is distinct from '439322da5e9d1c759f59cfbe90074fc6' then
     raise exception 'Imports bridge rollback refused: the permission body changed';
   end if;
   if exists (select 1 from (values
@@ -109,9 +108,9 @@ begin
   if exists (
     select 1 from training_load.import_check_link_seed s
     full join (
-      select 'role' as layer,role_id as id,revision_after,items_added from public.permission_role_changes where migration_name='@@MIGRATION_NAME@@'
-      union all select 'version',version_id,revision_after,items_added from public.permission_club_role_version_changes where migration_name='@@MIGRATION_NAME@@'
-      union all select 'custom',custom_role_id,revision_after,items_added from public.permission_custom_role_changes where migration_name='@@MIGRATION_NAME@@'
+      select 'role' as layer,role_id as id,revision_after,items_added from public.permission_role_changes where migration_name='migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql'
+      union all select 'version',version_id,revision_after,items_added from public.permission_club_role_version_changes where migration_name='migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql'
+      union all select 'custom',custom_role_id,revision_after,items_added from public.permission_custom_role_changes where migration_name='migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql'
     ) a using(layer,id)
     where a.revision_after is distinct from s.revision_before+1 or a.items_added is distinct from s.words
   ) then
@@ -142,9 +141,9 @@ where s.layer='version' and i.version_id=s.id and i.permission_word=any(s.words)
 delete from public.permission_custom_role_items i using training_load.import_check_link_seed s
 where s.layer='custom' and i.custom_role_id=s.id and i.permission_word=any(s.words);
 
-delete from public.permission_role_changes where migration_name='@@MIGRATION_NAME@@';
-delete from public.permission_club_role_version_changes where migration_name='@@MIGRATION_NAME@@';
-delete from public.permission_custom_role_changes where migration_name='@@MIGRATION_NAME@@';
+delete from public.permission_role_changes where migration_name='migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql';
+delete from public.permission_club_role_version_changes where migration_name='migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql';
+delete from public.permission_custom_role_changes where migration_name='migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql';
 
 update public.permission_roles r set revision=s.revision_before,updated_at=s.updated_before
 from training_load.import_check_link_seed s where s.layer='role' and r.id=s.id;
@@ -168,7 +167,19 @@ alter table public.permission_custom_roles enable trigger permission_custom_role
 alter table public.permission_custom_roles enable trigger permission_custom_roles_complete;
 alter table public.permission_custom_role_changes enable trigger permission_custom_role_changes_append_only;
 
-@@PREVIOUS_EVALUATOR_DDL@@
+CREATE OR REPLACE FUNCTION public.permission_word_honoured(p_word text)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE
+ SET search_path TO 'pg_catalog', 'public'
+AS $function$
+    select p_word in ('org.view', 'org.teams.manage', 'org.club.edit', 'athletes.manage', 'athletes.remove',
+                      'staff.assign', 'roles.manage',
+                      'athletes.view', 'programs.view', 'exercises.use', 'presets.use', 'calendar.view',
+                      'load.view.team', 'load.view.athlete', 'dashboards.view', 'tests.view', 'tests.results.view',
+                      'variables.view', 'calendar.events.manage', 'calendar.settings.manage', 'load.schedule.manage', 'load.roster.decide', 'load.estimates.manage', 'load.activities.manage', 'dashboards.manage', 'programs.rpe_settings', 'exercises.add', 'exercises.remove', 'programs.edit', 'programs.assign', 'programs.publish', 'tests.schedule.manage', 'variables.rename_archive', 'variables.manage', 'mappings.manage', 'sources.connect', 'messages.send')
+  $function$
+;
 
 do $$ begin
   if exists (select 1 from (values
@@ -193,5 +204,5 @@ do $$ begin
 end $$;
 drop table training_load.import_check_link_bridge_use, training_load.import_check_link_seed;
 drop function training_load.keep_import_check_link_bridge_use();
-delete from public.schema_migrations where migration_name='@@MIGRATION_NAME@@' and checksum='@@MIGRATION_SHA256@@';
+delete from public.schema_migrations where migration_name='migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql' and checksum='b243f382ef3d189906693f215fda3fe25a7763725304bc1ed25759bc5b1fb8c6';
 commit;

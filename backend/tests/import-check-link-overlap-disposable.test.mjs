@@ -7,10 +7,10 @@ import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { previousDashboardServer } from "./support/dashboard-pages-old-server.mjs";
 import { applyCheckLinkOperator, PREVIOUS_CHECK_LINK_BUILD, readCheckLinkOperator } from "./support/import-check-link-operator-fixture.mjs";
 import { enableTeamImportSwitch } from "./support/team-import-switch.mjs";
-import { fixtures, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
+import { asActor, fixtures, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
 import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
 
-test("provisional raw Sources and checked Imports overlap on the real staged Check and Link operator SQL", async () => {
+test("fresh v128 preserves native Imports while the prior build and independent Sources fence stay compatible", async () => {
   const keys = ["DATABASE_URL", "OPTIMOVE_SOURCES_TEST_ROUTE", "SOURCE_CREDENTIAL_KEYS", "SOURCE_CREDENTIAL_ACTIVE_KEY_VERSION"];
   const original = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   let restoreFetch;
@@ -24,6 +24,37 @@ test("provisional raw Sources and checked Imports overlap on the real staged Che
     const team = await f.team(club);
     const coach = await f.user("Imports coach");
     const athleteUser = await f.user("Imports athlete");
+    const platform = await f.user("Imports platform matrix");
+    const owningAdmin = await f.user("Imports club matrix");
+    const customCoach = await f.user("Imports custom matrix");
+    const mixed = await f.user("Imports mixed matrix");
+    const foreignClub = await f.club("Imports foreign matrix");
+    const foreign = await f.team(foreignClub);
+    await f.grantPlatform(platform);
+    await f.grantClub(owningAdmin,club);
+    await f.grantTeam(customCoach,team);
+    await f.grantTeam(mixed,team);
+    await f.grantClub(mixed,foreignClub);
+    await client.query(`insert into public.user_workspace_preferences(user_id,workspace_type,scope_id)
+      values($1,'platform',null),($2,'club',$3),($4,'team',$5),($6,'team',$5)`,
+      [platform,owningAdmin,club,customCoach,team,mixed]);
+    await asActor(lab.url,platform,async actor => {
+      await actor.query("select public.lock_club_ceiling($1::uuid[],'exclusive')",[[club]]);
+      const {rows:[{id:custom}]}=await actor.query(`
+        insert into public.permission_custom_roles
+          (user_id,base_role_id,scope_type,scope_id,club_id,holding_row_table,holding_row_id,holding_row_version,
+           frozen_from,frozen_from_revision,created_by_user_id)
+        select $1,r.id,'team',$3,$4,'user_team_roles',h.id,h.updated_at,'default',r.revision,$5
+        from public.user_team_roles h cross join public.permission_roles r
+        where h.user_id=$1 and h.team_id=$3 and r.id=$2 returning id
+      `,[customCoach,ROLE_IDS.team_coach,team,club,platform]);
+      await actor.query(`insert into public.permission_custom_role_items
+        select $1,permission_word from public.permission_role_items where role_id=$2`,[custom,ROLE_IDS.team_coach]);
+      await actor.query(`insert into public.permission_custom_role_changes
+        (custom_role_id,revision_after,kind,performed_by_user_id,basis,reason,items_added)
+        values($1,1,'create',$2,'platform_admin','Disposable custom parity',
+          array(select permission_word from public.permission_custom_role_items where custom_role_id=$1))`,[custom,platform]);
+    });
     await f.grantTeam(coach, team);
     await f.makeAthlete(athleteUser);
     const { id: athlete } = await f.one("select id from public.athletes where user_id=$1", [athleteUser]);
@@ -48,8 +79,44 @@ test("provisional raw Sources and checked Imports overlap on the real staged Che
     const now = (tail, body) => current.api(cookie, teams + team + tail, { method: body ? "POST" : "GET", body });
     assert.equal((await old("/athlete-links")).status, 200);
     assert.equal((await now("/athlete-links")).status, 200);
+    await enableTeamImportSwitch(client,team,coach,{ mode:"team" });
+    const cases = [
+      [owningAdmin,team,200,false], [coach,team,200,false], [customCoach,team,200,false],
+      [mixed,team,200,false], [mixed,foreign,404,false], [owningAdmin,foreign,404,false],
+      [platform,team,200,true], [platform,randomUUID(),404,true],
+    ];
+    const matrix=await Promise.all(cases.map(async ([user,target,status,isPlatform]) => ({
+      cookie:await current.cookieFor(user),target,status,isPlatform,
+    })));
+    async function snapshot({cookie,target}) {
+      const status=await current.api(cookie,teams+target+"/status");
+      const links=await current.api(cookie,teams+target+"/athlete-links");
+      const check=await current.api(cookie,teams+target+"/checks",{
+        method:"POST",body:{from:"invalid",to:"invalid"},
+      });
+      const {canCheck,canLink,...viewer}=status.body.viewer ?? {};
+      return { stable:{status:status.status,links:links.status,check:check.status,viewer},canCheck,canLink };
+    }
+    const before=await Promise.all(matrix.map(snapshot));
     const packet = await readCheckLinkOperator(client);
-    await applyCheckLinkOperator(client, packet);
+    await applyCheckLinkOperator(lab, packet);
+    const staged=await Promise.all(matrix.map(snapshot));
+    for(const [index,{status,isPlatform}] of matrix.entries()) {
+      assert.equal(staged[index].stable.status,status);
+      assert.equal(staged[index].stable.links,status);
+      assert.equal(staged[index].stable.check,status===200?400:404);
+      assert.deepEqual(staged[index].stable,before[index].stable);
+      assert.deepEqual([staged[index].canCheck,staged[index].canLink],
+        status===200&&!isPlatform?[true,true]:[undefined,undefined]);
+    }
+    assert.deepEqual(await f.one(`
+      select enabled,epoch::int as epoch from training_load.source_provider_admission where singleton
+    `),{enabled:false,epoch:0});
+    assert.deepEqual(await f.one(`
+      select enabled,epoch::int as epoch from messages_staff.admission where singleton
+    `),{enabled:false,epoch:0});
+    await assert.rejects(client.query("update messages_staff.admission set enabled=true"),{code:"55000"});
+    await assert.rejects(client.query("update training_load.source_provider_admission set enabled=true"),{code:"55000"});
     const status = async () => (await now("/status")).body.viewer;
     assert.deepEqual([(await status()).canCheck, (await status()).canLink], [true, true]);
     await editVariablesManageTestRole(client, "import.link", false, ROLE_IDS.team_coach);

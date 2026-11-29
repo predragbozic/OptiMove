@@ -171,8 +171,8 @@ test("hidden Check and Link seed preserves native scope, rollback and existing S
         from public.permission_role_items where role_id=$1 and permission_word=any($2::text[])`, [roleId, words])).items, words);
     });
 
-    await t.test("the unnumbered operator draft applies, rolls back exactly, reapplies and refuses after evidence", async () => {
-      const operator = await createPagesDatabase({ through: "202612291000", label: "imports_operator_draft" });
+    await t.test("the real v128 migration applies, rolls back exactly, reapplies and refuses after evidence", async () => {
+      const operator = await createPagesDatabase({ through: "202612291000", label: "imports_operator_v128" });
       const { client } = operator;
       const f = fixtures(client);
       try {
@@ -186,7 +186,7 @@ test("hidden Check and Link seed preserves native scope, rollback and existing S
         await client.query("rollback");
 
         const before = await roleSnapshot(f);
-        await applyCheckLinkOperator(client, packet);
+        await applyCheckLinkOperator(operator, packet);
 
         await client.query("grant select on training_load.import_check_link_seed to public");
         await assert.rejects(client.query(packet.postcheck), /private ACLs changed/);
@@ -195,7 +195,7 @@ test("hidden Check and Link seed preserves native scope, rollback and existing S
         await client.query("revoke select on training_load.import_check_link_seed from public");
         await client.query(packet.rollback);
         assert.deepEqual(await roleSnapshot(f), before);
-        await applyCheckLinkOperator(client, packet);
+        await applyCheckLinkOperator(operator, packet);
         await client.query("update training_load.import_check_link_bridge_use set first_checked_write_at=clock_timestamp()");
         for (const alteration of ["update training_load.import_check_link_bridge_use set first_checked_write_at=null",
           "delete from training_load.import_check_link_bridge_use", "truncate training_load.import_check_link_bridge_use"]) {
