@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { after, before, test } from "node:test";
 import { readFile } from "node:fs/promises";
@@ -6,6 +7,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
 import { launch } from "../lib/browser.mjs";
+import { runScopedMessageDeliveryOnce } from "../../backend/src/scopedMessageDeliveryWorker.js";
+import { emitRealtimeEvent } from "../../backend/src/realtime.js";
 import { deliverNextScopedMessageNotification } from "../../backend/src/scopedMessageNotification.js";
 import { buildDatabase, fixtures, ROLE_IDS } from "../../backend/tests/support/permission-roles-world.mjs";
 import { editVariablesManageTestRole } from "../../backend/tests/support/variables-manage-grants.mjs";
@@ -263,4 +266,75 @@ test("role loss and a personal block refuse scoped sends while the participant k
   assert.notEqual(first.message_id, second.message_id);
   assert.equal(await consume(), null);
   assert.equal(notices.length, 2);
+});
+
+test("visible inbox refresh discovers a real send without SSE and keeps a focused composer mounted", async () => {
+  const { context, page } = await openBrowserAt(1280, coachToken);
+  const received = await openBrowserAt(1280, athleteToken);
+  try {
+    assert.equal((await current.api(athleteToken, "/api/messages/" + personalId + "/block", {
+      method: "POST", body: { blocked: false },
+    })).status, 200);
+    await received.page.bringToFront();
+    // This committed POST does not emit SSE. The recipient must discover it through the authenticated inbox.
+    const body = "Visible-tab polling delivery";
+    const sent = await current.api(coachToken, shipment, {
+      method: "POST", body: { recipientUserId: athleteId, requestId: crypto.randomUUID(), workspaceContext: "team:" + teamId, body },
+    });
+    assert.equal(sent.status, 201, sent.text);
+    await received.page.evaluate(async () => (await import("/messages.js")).pollMessagesInbox());
+    await received.page.getByText(body, { exact: true }).waitFor();
+    assert.equal(await received.page.locator("#messageToggle [data-message-count]").isVisible(), true);
+
+    await page.getByRole("button", { name: "New message" }).click();
+    await page.getByLabel("To", { exact: true }).selectOption({ label: "Alex Rivera" });
+    const input = page.getByRole("textbox", { name: "Message", exact: true });
+    await input.fill("Draft kept during inbox refresh");
+    await input.focus();
+    await page.evaluate(async () => (await import("/messages.js")).pollMessagesInbox());
+    assert.equal(await input.inputValue(), "Draft kept during inbox refresh");
+    assert.equal(await input.evaluate(node => node === document.activeElement), true);
+
+    await page.route("**/api/messages?refresh=inbox", async route => {
+      await page.evaluate(async () => {
+        const { state } = await import("/state.js");
+        const initial = state.currentUser;
+        state.currentUser = { ...initial, activeWorkspace: { type: "club", scopeId: "changed" } };
+        state.currentUser = { ...state.currentUser, activeWorkspace: initial.activeWorkspace };
+      });
+      await route.fulfill({ json: { inboxPolling: true, unreadCount: 99, conversations: [] } });
+    });
+    await page.evaluate(async () => (await import("/messages.js")).pollMessagesInbox());
+    assert.notEqual(await page.locator("#messageToggle [data-message-count]").textContent(), "99");
+    assert.equal(await input.inputValue(), "Draft kept during inbox refresh");
+  } finally {
+    await received.context.close();
+    await context.close();
+  }
+});
+
+test("durable scoped delivery leaves a revoked but connected session stream silent", async () => {
+  const { context, page } = await openBrowserAt(390, athleteToken);
+  try {
+    await page.evaluate(() => {
+      window.scopedDeliveryProbe = { ready: false, barrier: false, notices: [] };
+      const stream = new EventSource("/api/realtime");
+      stream.addEventListener("ready", () => { window.scopedDeliveryProbe.ready = true; });
+      stream.addEventListener("delivery_test_barrier", () => { window.scopedDeliveryProbe.barrier = true; });
+      stream.addEventListener("messages_changed", event => { window.scopedDeliveryProbe.notices.push(event.data); });
+    });
+    await page.waitForFunction(() => window.scopedDeliveryProbe.ready);
+    const hash = createHash("sha256").update(athleteToken.split("=")[1]).digest("base64url");
+    await client.query("delete from public.auth_sessions where token_hash=$1", [hash]);
+    assert.equal((await current.api(athleteToken, "/api/messages")).status, 401);
+
+    const { pool } = await import("../../backend/src/db.js");
+    const delivery = await runScopedMessageDeliveryOnce({ pool, env: { MESSAGES_DELIVERY_WORKER_ENABLED: "true" } });
+    assert.deepEqual(delivery, { state: "drained", published: 1, suppressed: 0 });
+    emitRealtimeEvent(athleteId, "delivery_test_barrier");
+    await page.waitForFunction(() => window.scopedDeliveryProbe.barrier);
+    assert.deepEqual(await page.evaluate(() => window.scopedDeliveryProbe.notices), []);
+  } finally {
+    await context.close();
+  }
 });

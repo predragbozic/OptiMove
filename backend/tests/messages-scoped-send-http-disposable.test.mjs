@@ -7,6 +7,7 @@ import express from "express";
 import { applyMessagesV125, checkMessagesV125, messagesV125Previous } from "./support/messages-staff-v125-fixture.mjs";
 import pg from "pg";
 import { deliverNextScopedMessageNotification } from "../src/scopedMessageNotification.js";
+import { runScopedMessageDeliveryOnce, startScopedMessageDeliverySchedule } from "../src/scopedMessageDeliveryWorker.js";
 import { scopedMessageSendHandler } from "../src/scopedMessageSend.js";
 import { buildDatabase, fixtures, ROLE_IDS } from "./support/permission-roles-world.mjs";
 import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
@@ -21,6 +22,9 @@ test("scoped Messages sends through real sessions only in the active native scop
   let server;
   try {
     await k.connect();
+    const workerEnv = { MESSAGES_DELIVERY_WORKER_ENABLED: "true" };
+    assert.deepEqual(await runScopedMessageDeliveryOnce({ env: {} }), { state: "disabled" });
+    assert.equal(startScopedMessageDeliverySchedule({ env: {} }).started, false);
     const f = fixtures(k);
     const club = await f.club("Scope club");
     const foreignClub = await f.club("Foreign club");
@@ -115,6 +119,7 @@ test("scoped Messages sends through real sessions only in the active native scop
     assert.equal(closed.status, 404);
     assert.deepEqual(await counts(), { scopes: 0, messages: 0 });
     assert.equal(await deliverNextScopedMessageNotification(query), null);
+    assert.deepEqual(await runScopedMessageDeliveryOnce({ pool: appPool, env: workerEnv }), { state: "drained", published: 0, suppressed: 0 });
     const oldRoute = await api("/api/messages/" + personal + "/messages", recipientCookie, { body: "Private reply" });
     assert.equal(oldRoute.status, 201, oldRoute.text);
     await k.query(await readFile(new URL("./support/messages-scoped-send-http.sql", import.meta.url), "utf8"));
@@ -185,7 +190,7 @@ test("scoped Messages sends through real sessions only in the active native scop
     await k.query(`alter table messages_staff.send_delivery
       add constraint test_delivery_commit_failure check(outcome<>'published') not valid`);
     try {
-      await assert.rejects(consume(), { code: "23514" });
+      await assert.rejects(runScopedMessageDeliveryOnce({ pool: appPool, env: workerEnv }), { code: "23514" });
       assert.equal(notices.length, 0);
       assert.equal((await f.one("select count(*)::int n from messages_staff.send_delivery where outcome='pending'")).n, 2);
       assert.equal((await f.one("select count(*)::int n from public.app_notifications where type='message_received'")).n, 0);
@@ -212,6 +217,72 @@ test("scoped Messages sends through real sessions only in the active native scop
     await assert.rejects(k.query("update messages_staff.send_delivery set outcome='suppressed'"), { code: "23514" });
     await k.query("delete from public.app_notifications where entity_id=$1", [deliveryA.message_id]);
     assert.equal(await consume(), null, "removing a hidden notice does not recreate it");
+    const single = new pg.Pool({ connectionString: db.url, max: 1 });
+    try {
+      await single.query("set statement_timeout = '11s'");
+      assert.deepEqual(await runScopedMessageDeliveryOnce({ pool: single, env: workerEnv }),
+        { state: "drained", published: 0, suppressed: 0 });
+      assert.equal((await single.query("show statement_timeout")).rows[0].statement_timeout, "11s");
+
+      const held = await single.connect();
+      let notifyCheckout;
+      const checkoutQueued = new Promise(resolve => { notifyCheckout = resolve; });
+      let queryCount = 0;
+      const observedPool = {
+        async connect() {
+          const checkout = single.connect();
+          notifyCheckout();
+          const checkoutClient = await checkout;
+          return {
+            query(...args) { queryCount += 1; return checkoutClient.query(...args); },
+            release(error) { checkoutClient.release(error); },
+          };
+        },
+      };
+      const queuedSchedule = startScopedMessageDeliverySchedule({
+        pool: observedPool, env: workerEnv, startupDelayMs: 0,
+      });
+      let stoppedWhileQueued;
+      try {
+        await Promise.race([checkoutQueued, new Promise((_, reject) => {
+          const timeout = setTimeout(() => reject(new Error("Delivery checkout was not queued.")), 3_000);
+          timeout.unref();
+        })]);
+      } finally {
+        stoppedWhileQueued = queuedSchedule.stop();
+        held.release();
+        await stoppedWhileQueued;
+      }
+      assert.equal(queryCount, 0, "stopping a queued delivery never opens a transaction");
+
+      await k.query("begin");
+      await k.query("select from messages_staff.admission for update");
+      const schedule = startScopedMessageDeliverySchedule({ pool: single, env: workerEnv, startupDelayMs: 0, intervalMs: 0 });
+      let finished = false;
+      try {
+        const deadline = Date.now() + 4_000;
+        let waiting = false;
+        while (!waiting && Date.now() < deadline) {
+          const blocked = await appPool.query("select exists(select 1 from pg_stat_activity where datname=current_database() and wait_event_type='Lock' and query='select * from messages_staff.deliver_next()') as waiting");
+          waiting = blocked.rows[0].waiting;
+          if (waiting) break;
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        assert.equal(waiting, true, "the in-flight delivery holds a pool client until stop can finish");
+        assert.equal(single.idleCount, 0);
+        const stopped = schedule.stop().then(() => { finished = true; });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(finished, false);
+        await k.query("commit");
+        await stopped;
+        assert.equal(single.idleCount, 1);
+      } finally {
+        await k.query("rollback");
+        await schedule.stop();
+      }
+    } finally {
+      await single.end();
+    }
     const personalRead = await api("/api/messages/" + personal, recipientCookie);
     assert.deepEqual(personalRead.data.messages.map(message => message.body), ["Private reply"]);
     const nativeRead = await api("/api/messages/" + thread, recipientCookie);
@@ -271,9 +342,21 @@ test("scoped Messages sends through real sessions only in the active native scop
     await k.query("delete from public.auth_sessions where token_hash=$1", [hash]);
     assert.equal((await send(adminCookie)).status, 401);
     await k.query("update public.users set is_active=false where id=$1", [recipient]);
-    const suppressed = await consume();
-    assert.equal(suppressed.outcome, "suppressed");
-    assert.equal(suppressed.message_id, clubSend.data.messageId);
+    const schedulers = Array.from({ length: 2 }, () => startScopedMessageDeliverySchedule({
+      pool: appPool, env: workerEnv, startupDelayMs: 0, intervalMs: 5_000,
+    }));
+    try {
+      const deadline = Date.now() + 5_000;
+      let outcome;
+      while (Date.now() < deadline) {
+        ({ outcome } = await f.one("select outcome from messages_staff.send_delivery where message_id=$1", [clubSend.data.messageId]));
+        if (outcome === "suppressed") break;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.equal(outcome, "suppressed");
+    } finally {
+      await Promise.all(schedulers.map(scheduler => scheduler.stop()));
+    }
     assert.equal(await consume(), null);
     assert.equal(notices.length, 2, "inactive recipients receive no delayed hints");
     assert.deepEqual(await f.one("select first_committed_send_at from messages_staff.send_state"), firstUse);

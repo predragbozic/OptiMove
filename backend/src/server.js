@@ -48,6 +48,7 @@ import sourceMetricsRouter from "./routes/sourceMetrics.js";
 import { startGpexeRetentionSchedule } from "./gpexeImportService.js";
 import { startConfirmationRemovalSchedule } from "./sourceMetricConfirmationRemoval.js";
 import { appErrorsRouter } from "./routes/appErrors.js";
+import { startScopedMessageDeliverySchedule } from "./scopedMessageDeliveryWorker.js";
 import { collectRouteWords, recordServerError, setRouteWords, startAppErrorRetentionSchedule } from "./appErrorTracking.js";
 import { attachAuthorizationContext, authMiddleware, requireAuth, requireCoach } from "./auth.js";
 import { organizationEntryGate } from "./organizationEntry.js";
@@ -356,7 +357,7 @@ if (isMainModule) {
         "Run `npm run build` in frontend/ (wired into the root build step - see package.json) before starting the server in production.",
     );
   }
-  app.listen(port, () => {
+  const server = app.listen(port, () => {
     console.log(`Optimove backend listening on http://localhost:${port}`);
   });
   // Purges expired raw GPEXE snapshots on start and every few hours. Not the
@@ -367,6 +368,15 @@ if (isMainModule) {
   // Removes the two athletes' values of a board confirmation past their 90 days (J18, C118).
   startConfirmationRemovalSchedule();
   startAppErrorRetentionSchedule();
+  const messageDelivery = startScopedMessageDeliverySchedule({ pool });
+  server.once("close", () => { void messageDelivery.stop(); });
+  if (messageDelivery.started && process.platform !== "win32") {
+    // An open SSE response can delay server.close(). Stop delivery immediately, then
+    // restore the normal host termination after the bounded transaction finishes.
+    process.once("SIGTERM", () => {
+      void messageDelivery.stop().finally(() => process.kill(process.pid, "SIGTERM"));
+    });
+  }
 }
 
 export { app };
