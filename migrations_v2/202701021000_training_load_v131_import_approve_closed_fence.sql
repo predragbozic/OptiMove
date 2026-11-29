@@ -1,5 +1,6 @@
 -- Install the Imports Approve write fence in the closed state. The Approve
 -- evaluator and role items remain unchanged. Undo is outside this migration.
+set local search_path=pg_catalog,public;
 set local lock_timeout='5s';
 lock table training_load.gpexe_import_approvals, training_load.gpexe_track_choices
   in share row exclusive mode nowait;
@@ -11,6 +12,11 @@ begin
           and checksum='433865d4f50e9f1e41f1a988b86a5d3a32d3d7d437b6ceca48f122dba6848e83')
      or exists(select from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_'
         and migration_name>'migrations_v2/202701011000_training_load_v130_imports_club_policy_closed.sql')
+     or ((select md5(string_agg(pg_get_triggerdef(g.oid)||':'||g.tgenabled::text,chr(10) order by g.tgrelid::regclass::text,g.tgname))
+  from pg_trigger g where not g.tgisinternal and g.tgrelid='training_load.gpexe_import_approvals'::regclass)='c964a4de951693536ba8310f21b4c4e8'
+and (select md5(string_agg(pg_get_triggerdef(g.oid)||':'||g.tgenabled::text,chr(10) order by g.tgrelid::regclass::text,g.tgname))
+  from pg_trigger g where not g.tgisinternal and g.tgrelid='training_load.gpexe_track_choices'::regclass)='0e6f1cce5dd899d5a0e54d3051cf7409'
+and (select md5(prosrc) from pg_proc where oid=to_regprocedure('training_load.import_approve_scope_track_inserted()'))='58bd0be2e3e5216f686addbc880c3fb8') is distinct from true
      or public.permission_word_honoured('import.approve') is distinct from false
      or public.permission_word_honoured('import.undo') is distinct from false
      or (select approve_active from training_load.imports_club_policy_stage()) is distinct from false
@@ -321,3 +327,25 @@ begin
 end
 $approval_status$;
 revoke all on function training_load.imports_club_policy_approval_status(uuid,text,uuid,uuid,text,uuid) from public;
+
+do $status_acl$
+declare recipient name;
+begin
+  for recipient in
+    select rolname from pg_roles where rolname in ('anon','authenticated','service_role')
+    union
+    select r.rolname from pg_proc p cross join lateral aclexplode(p.proacl) a
+      join pg_roles r on r.oid=a.grantee
+      where p.oid=to_regprocedure('training_load.imports_club_policy_approval_status(uuid,text,uuid,uuid,text,uuid)')
+        and a.grantee<>p.proowner
+  loop
+    execute format('revoke all on function training_load.imports_club_policy_approval_status(uuid,text,uuid,uuid,text,uuid) from %I',recipient);
+  end loop;
+  if not (exists(select from pg_proc p where p.oid=to_regprocedure('training_load.imports_club_policy_approval_status(uuid,text,uuid,uuid,text,uuid)')
+  and p.proowner=current_user::regrole::oid and p.prosecdef and p.provolatile='v' and p.proconfig=array['search_path=pg_catalog']
+  and not exists(select from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where a.grantee<>p.proowner)
+  and not exists(select from pg_roles r where r.rolname in ('anon','authenticated','service_role') and has_function_privilege(r.oid,p.oid,'EXECUTE')))) then
+    raise exception 'Imports Approve v131 status privileges changed' using errcode='23514';
+  end if;
+end
+$status_acl$;

@@ -15,4 +15,9 @@ select
     ('training_load.validate_gpexe_track_choice()','a11a2ab76528682aeafe610b003c86ff'),
     ('public.permission_word_honoured(text)','439322da5e9d1c759f59cfbe90074fc6')
   ) pinned(signature,body) left join pg_proc fn on fn.oid=to_regprocedure(pinned.signature)
-    where md5(fn.prosrc) is distinct from pinned.body or fn.proowner is distinct from current_user::regrole::oid) as exact_migrator_and_writers;
+    where md5(fn.prosrc) is distinct from pinned.body or fn.proowner is distinct from current_user::regrole::oid) as exact_migrator_and_writers,
+  ((select md5(string_agg(pg_get_triggerdef(g.oid)||':'||g.tgenabled::text,chr(10) order by g.tgrelid::regclass::text,g.tgname))
+  from pg_trigger g where not g.tgisinternal and g.tgrelid='training_load.gpexe_import_approvals'::regclass)='c964a4de951693536ba8310f21b4c4e8'
+and (select md5(string_agg(pg_get_triggerdef(g.oid)||':'||g.tgenabled::text,chr(10) order by g.tgrelid::regclass::text,g.tgname))
+  from pg_trigger g where not g.tgisinternal and g.tgrelid='training_load.gpexe_track_choices'::regclass)='0e6f1cce5dd899d5a0e54d3051cf7409'
+and (select md5(prosrc) from pg_proc where oid=to_regprocedure('training_load.import_approve_scope_track_inserted()'))='58bd0be2e3e5216f686addbc880c3fb8') as journal_triggers_exact;

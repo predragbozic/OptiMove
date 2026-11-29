@@ -58,13 +58,28 @@ test("numbered v131 installs closed with no callable opener and preserves exact 
     const rollback = await readSql(runbook + "rollback.sql");
     assert.ok(Object.values((await client.query(postcheck)).rows[0]).every(value => value === true));
 
-    const later = "migrations_v2/202701031000_fixture_later.sql";
-    await client.query("insert into public.schema_migrations(migration_name,checksum,runner_version) values($1,repeat('0',64),'test')",[later]);
-    await assert.rejects(client.query(rollback), { code: "55000" });
-    await client.query("rollback");
-    await client.query("delete from public.schema_migrations where migration_name=$1",[later]);
+    for (const later of ["migrations_v2/202701031000_fixture_later.sql", "migrations_v2/202701010959_fixture_backfill.sql"]) {
+      await client.query("insert into public.schema_migrations(migration_name,checksum,runner_version) values($1,repeat('0',64),'test')",[later]);
+      await assert.rejects(client.query(rollback), { code: "55000" });
+      await client.query("rollback");
+      await client.query("delete from public.schema_migrations where migration_name=$1",[later]);
+    }
     await client.query(rollback);
     assert.ok(Object.values((await client.query(preflight)).rows[0]).every(value => value === true));
+    const install = await readSql("../../migrations_v2/202701021000_training_load_v131_import_approve_closed_fence.sql");
+    await client.query("begin");
+    try {
+      await client.query("create role test_v131_default_execute");
+      await client.query("alter default privileges in schema training_load grant execute on functions to test_v131_default_execute");
+      await client.query(install);
+      const { rows: [privacy] } = await client.query(`
+        select has_function_privilege('test_v131_default_execute',
+          'training_load.imports_club_policy_approval_status(uuid,text,uuid,uuid,text,uuid)','EXECUTE') as executable
+      `);
+      assert.equal(privacy.executable,false);
+    } finally {
+      await client.query("rollback");
+    }
   } finally {
     attach?.setSourceFetchForTests(null);
     resolve?.setImportSourceFetchForTests(null);

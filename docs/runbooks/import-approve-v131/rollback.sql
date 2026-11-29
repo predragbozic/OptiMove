@@ -1,14 +1,21 @@
 begin;
+set local search_path=pg_catalog,public;
 set local lock_timeout='5s';
+do $lock$
+begin
+  if not pg_try_advisory_xact_lock(822026) then raise exception 'Migrator busy' using errcode='55P03'; end if;
+end
+$lock$;
 lock table training_load.gpexe_import_approvals, training_load.gpexe_track_choices
   in share row exclusive mode nowait;
 lock table training_load.imports_approve_phase_v131, training_load.imports_approve_phase_requests_v131
   in access exclusive mode nowait;
 do $guard$
 begin
-  if not exists(select from public.schema_migrations where migration_name='migrations_v2/202701021000_training_load_v131_import_approve_closed_fence.sql' and checksum='b6f4d7d53533040e4e6ab21f5de425d99a73076d6eaeeb61e499a4e06ed9ea50')
+  if not exists(select from public.schema_migrations where migration_name='migrations_v2/202701021000_training_load_v131_import_approve_closed_fence.sql' and checksum='8fef1bb3d7949ce86011e705e652576f10604ebc1d4fe253853147fc072fa175')
      or exists(select from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_'
-       and migration_name>'migrations_v2/202701021000_training_load_v131_import_approve_closed_fence.sql')
+       and migration_name<>'migrations_v2/202701021000_training_load_v131_import_approve_closed_fence.sql'
+       and (migration_name>'migrations_v2/202701021000_training_load_v131_import_approve_closed_fence.sql' or applied_at>=(select applied_at from public.schema_migrations where migration_name='migrations_v2/202701021000_training_load_v131_import_approve_closed_fence.sql')))
      or exists(select from (values
     ('training_load.import_approve_scope_right(uuid,uuid,uuid,boolean,text,boolean)','5258cff795b00ad275e2c1bb84d2623e'),
     ('training_load.import_approve_scope_track_right(uuid,uuid,text,boolean)','6fae1b315241e3c3069ed684ee6a05ce'),
@@ -19,6 +26,15 @@ begin
     ('training_load.guard_imports_approve_phase_v131()','474677aacd13c4695e1e86a473182284')
   ) pinned(signature,body) left join pg_proc fn on fn.oid=to_regprocedure(pinned.signature)
     where md5(fn.prosrc) is distinct from pinned.body or fn.proowner is distinct from current_user::regrole::oid)
+     or ((select md5(string_agg(pg_get_triggerdef(g.oid)||':'||g.tgenabled::text,chr(10) order by g.tgrelid::regclass::text,g.tgname))
+  from pg_trigger g where not g.tgisinternal and g.tgrelid='training_load.gpexe_import_approvals'::regclass)='c964a4de951693536ba8310f21b4c4e8'
+and (select md5(string_agg(pg_get_triggerdef(g.oid)||':'||g.tgenabled::text,chr(10) order by g.tgrelid::regclass::text,g.tgname))
+  from pg_trigger g where not g.tgisinternal and g.tgrelid='training_load.gpexe_track_choices'::regclass)='0e6f1cce5dd899d5a0e54d3051cf7409'
+and (select md5(prosrc) from pg_proc where oid=to_regprocedure('training_load.import_approve_scope_track_inserted()'))='58bd0be2e3e5216f686addbc880c3fb8') is distinct from true
+     or not (exists(select from pg_proc p where p.oid=to_regprocedure('training_load.imports_club_policy_approval_status(uuid,text,uuid,uuid,text,uuid)')
+  and p.proowner=current_user::regrole::oid and p.prosecdef and p.provolatile='v' and p.proconfig=array['search_path=pg_catalog']
+  and not exists(select from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where a.grantee<>p.proowner)
+  and not exists(select from pg_roles r where r.rolname in ('anon','authenticated','service_role') and has_function_privilege(r.oid,p.oid,'EXECUTE'))))
      or public.permission_word_honoured('import.approve') is distinct from false
      or not exists(select from training_load.imports_approve_phase_v131
        where singleton and revision=0 and not active and not legacy_retired)
@@ -146,5 +162,5 @@ drop function training_load.lock_imports_approve_write_phase_v131();
 drop table training_load.imports_approve_phase_requests_v131;
 drop table training_load.imports_approve_phase_v131;
 drop function training_load.guard_imports_approve_phase_v131();
-delete from public.schema_migrations where migration_name='migrations_v2/202701021000_training_load_v131_import_approve_closed_fence.sql' and checksum='b6f4d7d53533040e4e6ab21f5de425d99a73076d6eaeeb61e499a4e06ed9ea50';
+delete from public.schema_migrations where migration_name='migrations_v2/202701021000_training_load_v131_import_approve_closed_fence.sql' and checksum='8fef1bb3d7949ce86011e705e652576f10604ebc1d4fe253853147fc072fa175';
 commit;
