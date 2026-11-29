@@ -72,9 +72,18 @@ test("Manage account: rows read name and state, then the action; the login switc
   state.organizationUserManage = { open: true, userId: "u2", pending: false, error: "" };
   const html = renderManageAccountModal(data);
   const sections = [...html.matchAll(/<section class="manage-account-section[^"]*"[^>]*>\s*<p class="eyebrow">([^<]+)<\/p>/g)].map((m) => m[1]);
+  assert.deepEqual(sections.slice(0, 4), ["Club roles", "Team roles", "Platform access", "Private coaching"]);
   assert.equal(sections.at(-1), "Account status", sections.join(", "));
   assert.match(html, /manage-account-section manage-account-danger">\s*<p class="eyebrow">Account status<\/p>[\s\S]*?<span class="manage-account-state"><strong>Login<\/strong><span class="user-status-badge is-active">Active login<\/span><\/span>[\s\S]*?>Disable login<\/button>/);
-  assert.match(html, /<span class="manage-account-state"><span>Demo Club<\/span>[\s\S]*?Active<\/span><\/span>\s*<button[^>]*data-action="organization-club-role-remove"/);
+  const clubRow = /<span class="manage-account-state"><span>Demo Club<\/span>[\s\S]*?Active<\/span><\/span>\s*<span class="manage-account-role-actions">([\s\S]*?)<\/span>/;
+  const controls = clubRow.exec(html)?.[1];
+  assert.ok(controls, "club role state precedes its actions");
+  assert.doesNotMatch(controls, /organization-manage-account-edit-access/);
+  assert.match(controls, /<button[^>]*data-action="organization-club-role-remove"/);
+  state.organizationUserManage.editableClubIds = ["c1"];
+  const eligible = clubRow.exec(renderManageAccountModal(data))?.[1];
+  assert.ok(eligible, "eligible club role keeps its state and actions together");
+  assert.match(eligible, /<button[^>]*data-action="organization-manage-account-edit-access" data-club-id="c1"[^>]*>Edit access<\/button>\s*<button[^>]*data-action="organization-club-role-remove"/);
   assert.match(html, /<span class="manage-account-state"><strong>Platform administrator<\/strong><span class="user-status-badge is-inactive">Not assigned<\/span><\/span>/);
 });
 
