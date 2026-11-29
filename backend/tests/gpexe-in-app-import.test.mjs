@@ -2713,7 +2713,13 @@ test("I1: a succeeded check records the names of every field its answers carried
   for (const name of ["id", "athlete", "teamsession", "track", "drill"]) assert.ok(!has("athlete_session", name), `the structural key ${name} is never recorded`);
   assert.ok(has("athlete_session", "is_stats_valid"), "a flag beside them is kept");
   const all = JSON.stringify((await admin.query(`select * from training_load.source_field_observations`)).rows);
-  assert.doesNotMatch(all, /99999|secret-value-777/, "no value");
+  const plantedValue = /99999\.5|secret-value-777/;
+  // UUIDs can contain the truncated numeric prefix without carrying the value.
+  const uuidWithNumericPrefix = "99999c00-0000-4000-8000-000000000000";
+  assert.doesNotMatch(JSON.stringify({ id: uuidWithNumericPrefix }), plantedValue);
+  assert.match(JSON.stringify({ value: 99999.5 }), plantedValue);
+  assert.match(JSON.stringify({ value: "secret-value-777" }), plantedValue);
+  assert.doesNotMatch(all, plantedValue, "no value");
   for (const id of ["7601", ...Object.values(team.ids)]) assert.ok(!all.includes(`"${id}"`), `no session or athlete id (${id})`);
   // The stored snapshot is unchanged by the inventory: still projected to the consumed fields.
   const raw = JSON.stringify((await admin.query(`select raw_bundle from training_load.gpexe_import_candidates where owner_team_id = $1`, [team.teamId])).rows);
