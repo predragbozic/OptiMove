@@ -17,7 +17,10 @@ export function wordLock(word, { catalog, closedModules = [], basicKey = "", pla
   // O6: a word no part of the app checks yet is never added or taken away; it shows what is stored.
   if (!cat.checked) return "Not available yet";
   if (basicKey === "club_admin" && CLUB_ADMIN_REQUIRED.includes(word)) return "A Club admin always has this";
-  if (!platform && !ticked && !(catalog.held || []).includes(word)) return "You don't have this yourself";
+  const held = (catalog.held || []).includes(word);
+  // Team Approve may be retained in a role even when the club editor cannot delegate it.
+  if (word === "import.approve" && !held) return "You don't have permission to change import approval";
+  if (!platform && !ticked && !held) return "You don't have this yourself";
   return "";
 }
 
