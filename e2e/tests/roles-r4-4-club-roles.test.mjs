@@ -440,6 +440,10 @@ for (const width of [WIDTHS.desktop, WIDTHS.phone]) {
           await route.fulfill({ json: { canManage: true, approveAllowed: allowed, revision, replayed: true } });
         }
       });
+      // Browser contexts share the account's saved workspace with earlier tests.
+      const workspace = await request(context, world, "/api/auth/workspace", { method: "PUT", body: { type: "platform", scopeId: null } });
+      assert.equal(workspace.status, 200, workspace.text);
+      assert.equal(JSON.parse(workspace.text).activeWorkspace.type, "platform");
       await page.reload();
       await openSettings(page);
       await page.locator(".settings-tab[data-section=users]").click();
