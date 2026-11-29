@@ -1,3 +1,4 @@
+import { approvalScopeForRequest } from "../importApprovalScope.js";
 // In-app GPEXE import. Mounted at /api/training-load/gpexe behind
 // requireAuth. Check, candidates, previews, athlete links, approver grants
 // and retention status (phase F1); approving a candidate, the only route
@@ -419,9 +420,11 @@ router.get("/teams/:teamId/candidates/:candidateId", handle(async (req, res) => 
 router.post("/teams/:teamId/candidates/:candidateId/approve", handle(async (req, res) => {
   const access = await teamAccess(req, res);
   if (!access) return;
+  const approvalScope = await approvalScopeForRequest(query, req, access);
+  if (approvalScope === null) return notFound(res);
   if (!UUID.test(req.params.candidateId)) return notFound(res);
   const result = await service.approveCandidate(access.teamId, req.params.candidateId, {
-    userId: req.user.id, previewHash: req.body?.previewHash, acceptChanges: req.body?.acceptChanges, expectedClubId: access.clubId,
+    approvalScope, userId: req.user.id, previewHash: req.body?.previewHash, acceptChanges: req.body?.acceptChanges, expectedClubId: access.clubId,
     excludedAthleteIds: req.body?.excludedAthleteIds, subsetHash: req.body?.subsetHash,
     // ST-2: the session type the approver chose (bound by subsetHash, like the athletes left out).
     activityTypeKey: req.body?.activityTypeKey,
@@ -462,9 +465,11 @@ router.put("/teams/:teamId/candidates/:candidateId/track-choices/:gpexeAthleteId
   res.setHeader("Cache-Control", "no-store");
   const access = await teamAccess(req, res);
   if (!access) return;
+  const approvalScope = await approvalScopeForRequest(query, req, access, "track_choice");
+  if (approvalScope === null) return notFound(res);
   if (!UUID.test(req.params.candidateId)) return notFound(res);
   const result = await trackChoices.putTrackChoice(access.teamId, req.params.candidateId, req.params.gpexeAthleteId, {
-    userId: req.user.id, body: req.body, expectedClubId: access.clubId,
+    approvalScope, userId: req.user.id, body: req.body, expectedClubId: access.clubId,
   });
   res.status(result.status).json({
     ...result.body,
@@ -550,10 +555,12 @@ router.post("/teams/:teamId/candidates/:candidateId/preview", handle(async (req,
 router.post("/teams/:teamId/imports", handle(async (req, res) => {
   const access = await teamAccess(req, res);
   if (!access) return;
+  const approvalScope = await approvalScopeForRequest(query, req, access);
+  if (approvalScope === null) return notFound(res);
   const { candidates } = service.parseBatchApproveBody(req.body);
   // The batch answers the same neutral result for every level (blockedCode
   // only, J17 section 6.1), so it takes no audience.
-  res.json(await service.approveCandidates(access.teamId, candidates, { userId: req.user.id, expectedClubId: access.clubId }));
+  res.json(await service.approveCandidates(access.teamId, candidates, { userId: req.user.id, expectedClubId: access.clubId, approvalScope }));
 }));
 
 // One approval of the team, by id. With the candidate, this is how an

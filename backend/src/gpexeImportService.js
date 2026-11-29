@@ -1,3 +1,4 @@
+import { beginApprovalScope, finishApprovalScope, readWithApprovalScope } from "./importApprovalScope.js";
 // In-app GPEXE import: "Check now", candidates, previews, athlete links,
 // approver grants and retention of the raw snapshots (phase F1), and
 // approving a candidate, which imports it (phase F2, approveCandidate).
@@ -2779,7 +2780,7 @@ export async function approveCandidate(teamId, candidateId, input, { checkDurabl
   }
 }
 
-async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, acceptChanges, expectedClubId = undefined, excludedAthleteIds = undefined, subsetHash = undefined, activityTypeKey = undefined, replaceManualAthleteIds = undefined }, remainingTime = null) {
+async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, acceptChanges, expectedClubId = undefined, excludedAthleteIds = undefined, subsetHash = undefined, activityTypeKey = undefined, replaceManualAthleteIds = undefined, approvalScope = undefined }, remainingTime = null) {
   if (typeof previewHash !== "string" || !HASH.test(previewHash)) {
     throw refusal(400, "invalid_preview_hash", "previewHash must be the hash of the preview you reviewed.");
   }
@@ -2803,6 +2804,63 @@ async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, 
     throw refusal(400, "invalid_accept_changes", "acceptChanges must be true or false.");
   }
   if (!applyEnabled()) throw refusal(409, "import_switch_off", applySwitchInfo().message);
+
+  const assertReviewedCandidate = async (reader, row) => {
+    if (!row) throw refusal(404, "notFound", "Not found.");
+    if (row.status === "imported" && row.import_undone_at) throw refusal(409, "import_undone", "The import of this session was undone; find new sessions again to review it.");
+    if (row.status === "imported") throw refusal(409, "already_imported", "This candidate has already been imported.");
+    if (row.status === "superseded" && !row.superseded_by_candidate_id) {
+      throw refusal(409, "candidate_not_actionable", "This session is not confirmed for import yet; find new sessions again.");
+    }
+    if (row.status === "superseded") {
+      throw refusal(409, "superseded_by_newer_data", "GPEXE has newer data for this session; review the newer candidate.",
+        { reviewAgain: reviewAgain(teamId, row.superseded_by_candidate_id) });
+    }
+    if (row.status === "blocked") throw refusal(409, "blocked", "This session is blocked; the preview names the reason and the step that lifts it.");
+    // v33: only a candidate of a check that atomically succeeded, and (two or
+    // more drills) with a confirmed drill-parameter effect, is actionable. The
+    // database's approval trigger refuses the rest whoever writes it; this is
+    // the readable answer first. One generic sentence: no proof or reason.
+    if (!(await candidateActionable(reader, row, teamId))) {
+      throw refusal(409, "candidate_not_actionable", "This session is not confirmed for import yet; find new sessions again.");
+    }
+    if (!snapshotState(row).available) throw refusal(409, "snapshot_expired_check_again", "The GPEXE data of this candidate has expired; press \"Check now\" again.");
+    if (row.preview_hash !== previewHash) {
+      throw previewChanged(teamId, candidateId, "The preview was recomputed after you reviewed it; review the candidate again.");
+    }
+    if (row.preview?.status === "no_changes") throw refusal(409, "nothing_to_import", "This candidate would write nothing.");
+    // ST-2: a session without a decided type is imported only with the approver's choice. Decided again under the locks.
+    if (sessionTypeRequired(row.preview) && chosenType === undefined) throw refusal(409, "session_type_required", SESSION_TYPE_REQUIRED);
+    checkExclusionAgainstPreview(row.preview, excluded);
+    checkManualChoiceAgainstPreview(row.preview, replaced);
+    const changesToImported = row.preview?.changesToImported?.length ?? 0;
+    if (changesToImported > 0 && acceptChanges !== true) {
+      throw refusal(409, "changes_need_acceptance",
+        `This import changes ${changesToImported} already imported result(s); accept them explicitly (acceptChanges).`,
+        { changesToImported });
+    }
+
+    return changesToImported;
+  };
+  let reviewedRow;
+  if (approvalScope) {
+    try {
+      reviewedRow = await readWithApprovalScope(pool, approvalScope, candidateId, async reader => {
+    const row = (await reader.query(
+      `select id, gpexe_team_session_id, bundle_hash, raw_bundle, raw_expires_at, raw_purged_at, status,
+              superseded_by_candidate_id, preview, preview_hash, last_seen_check_id, drill_parameter_effect, import_undone_at
+         from training_load.gpexe_import_candidates where id = $1 and owner_team_id = $2`,
+      [candidateId, teamId],
+    )).rows[0];
+        await assertReviewedCandidate(reader, row);
+        return row;
+      });
+    } catch (error) {
+      if (error?.code === "42501") throw refusal(403, "not_an_approver", "You may not approve GPEXE imports for this team.");
+      if (error?.code === "55000" && error.message === "team_import_switch_off") throw teamSwitchRefusal();
+      throw error;
+    }
+  }
 
   const client = await pool.connect();
   let refreshed = null;
@@ -2828,6 +2886,12 @@ async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, 
     // lock; the COMMIT keeps only its own 15 s client bound (COMMIT_ANSWER_TIMEOUT_MS), and its deferred work is
     // fired before it by SET CONSTRAINTS ALL IMMEDIATE (below).
     await setImportTransactionBounds(client, remainingTime?.() ?? null);
+    try {
+      await beginApprovalScope(client, approvalScope, candidateId);
+    } catch (error) {
+      if (error?.code === "42501") throw refusal(403, "not_an_approver", "You may not approve GPEXE imports for this team.");
+      throw error;
+    }
     // J17 step 1: the approver's right, UNLOCKED, for the early 403. The
     // role, grant and user rows are locked only at step 6b, after every
     // registry row (R5).
@@ -2842,39 +2906,12 @@ async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, 
          from training_load.gpexe_import_candidates where id = $1 and owner_team_id = $2 for update`,
       [candidateId, teamId],
     )).rows[0];
-    if (!row) throw refusal(404, "notFound", "Not found.");
-    if (row.status === "imported" && row.import_undone_at) throw refusal(409, "import_undone", "The import of this session was undone; find new sessions again to review it.");
-    if (row.status === "imported") throw refusal(409, "already_imported", "This candidate has already been imported.");
-    if (row.status === "superseded" && !row.superseded_by_candidate_id) {
-      throw refusal(409, "candidate_not_actionable", "This session is not confirmed for import yet; find new sessions again.");
+    if (approvalScope && (!row || row.status !== reviewedRow.status
+      || row.superseded_by_candidate_id !== reviewedRow.superseded_by_candidate_id
+      || row.preview_hash !== reviewedRow.preview_hash || row.import_undone_at !== reviewedRow.import_undone_at)) {
+      throw previewChanged(teamId, candidateId, "The candidate changed while it was read; review it again.");
     }
-    if (row.status === "superseded") {
-      throw refusal(409, "superseded_by_newer_data", "GPEXE has newer data for this session; review the newer candidate.",
-        { reviewAgain: reviewAgain(teamId, row.superseded_by_candidate_id) });
-    }
-    if (row.status === "blocked") throw refusal(409, "blocked", "This session is blocked; the preview names the reason and the step that lifts it.");
-    // v33: only a candidate of a check that atomically succeeded, and (two or
-    // more drills) with a confirmed drill-parameter effect, is actionable. The
-    // database's approval trigger refuses the rest whoever writes it; this is
-    // the readable answer first. One generic sentence: no proof or reason.
-    if (!(await candidateActionable(client, row, teamId))) {
-      throw refusal(409, "candidate_not_actionable", "This session is not confirmed for import yet; find new sessions again.");
-    }
-    if (!snapshotState(row).available) throw refusal(409, "snapshot_expired_check_again", "The GPEXE data of this candidate has expired; press \"Check now\" again.");
-    if (row.preview_hash !== previewHash) {
-      throw previewChanged(teamId, candidateId, "The preview was recomputed after you reviewed it; review the candidate again.");
-    }
-    if (row.preview?.status === "no_changes") throw refusal(409, "nothing_to_import", "This candidate would write nothing.");
-    // ST-2: a session without a decided type is imported only with the approver's choice. Decided again under the locks.
-    if (sessionTypeRequired(row.preview) && chosenType === undefined) throw refusal(409, "session_type_required", SESSION_TYPE_REQUIRED);
-    checkExclusionAgainstPreview(row.preview, excluded);
-    checkManualChoiceAgainstPreview(row.preview, replaced);
-    const changesToImported = row.preview?.changesToImported?.length ?? 0;
-    if (changesToImported > 0 && acceptChanges !== true) {
-      throw refusal(409, "changes_need_acceptance",
-        `This import changes ${changesToImported} already imported result(s); accept them explicitly (acceptChanges).`,
-        { changesToImported });
-    }
+    const changesToImported = await assertReviewedCandidate(client, row);
 
     // J17 step 2: the team import lock, first among the importer's own locks.
     await lockTeamForImport(client, teamId);
@@ -2924,8 +2961,10 @@ async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, 
     let right;
     try {
       right = (await client.query(
-        `select basis, grant_id from training_load.lock_gpexe_import_approver($1, $2) limit 1`,
-        [userId, teamId],
+        approvalScope
+          ? "select basis, grant_id from training_load.import_approve_scope_right($1,$2,$3,false) limit 1"
+          : "select basis, grant_id from training_load.lock_gpexe_import_approver($1,$2) limit 1",
+        approvalScope ? [userId, teamId, candidateId] : [userId, teamId],
       )).rows[0];
     } catch (error) {
       if (error?.code === "42501") throw refusal(403, "not_an_approver", "You may not approve GPEXE imports for this team.");
@@ -3036,6 +3075,7 @@ async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, 
     // the COMMIT: a bounded wait or a refusal is still "nothing written". The
     // COMMIT that follows only ends the transaction and keeps its own client
     // bound (COMMIT_ANSWER_TIMEOUT_MS) and resolveUncertainCommit.
+    await finishApprovalScope(client, approvalScope, candidateId);
     await client.query("set constraints all immediate");
     // From here on "nothing was imported" can no longer be said: once the
     // COMMIT is sent, a missing answer is an unknown outcome.
@@ -3069,11 +3109,13 @@ async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, 
     return result;
   } catch (error) {
     if (!commitSent) await client.query("rollback").catch(() => {});
-    if (refreshed) {
+    if (refreshed && !approvalScope) {
       await storeRefreshedPreview(candidateId, refreshed)
         .catch((e) => console.error(`[gpexe] storing the refreshed preview of ${candidateId} failed: ${formatDbError(e)}`));
     }
     if (error instanceof DurableSourceWriteBusy || error instanceof GpexeImportServiceError) throw error;
+    if (approvalScope && error?.code === "55000" && error.message === "team_import_switch_off") throw teamSwitchRefusal();
+    if (approvalScope && error?.code === "42501") throw refusal(403, "not_an_approver", "You may not approve GPEXE imports for this team.");
     if (error instanceof ApprovalTeamGoneError) throw refusal(404, "notFound", "Not found.");
     // Switch condition 2: a wait the server bounded before the COMMIT (a lock
     // not granted in time, a statement ended by its bound, a deadlock), or a
@@ -3665,11 +3707,13 @@ function batchIneligibility(teamId, candidateId, row, previewHash, chosen = fals
   return null;
 }
 
-async function approvalIdOf(teamId, candidateId) {
+async function approvalIdOf(teamId, candidateId, approvalScope) {
   try {
-    const row = (await query(`select id from training_load.gpexe_import_approvals where candidate_id = $1 and owner_team_id = $2`, [candidateId, teamId])).rows[0];
+    const row = await readWithApprovalScope(pool, approvalScope, candidateId, async reader => (await reader.query(`select id from training_load.gpexe_import_approvals where candidate_id = $1 and owner_team_id = $2`, [candidateId, teamId])).rows[0]);
     return row?.id ?? null;
   } catch (error) {
+    if (approvalScope && error?.code === "55000" && error.message === "team_import_switch_off") throw teamSwitchRefusal();
+    if (approvalScope && error?.code === "42501") throw refusal(403, "not_an_approver", "You may not approve GPEXE imports for this team.");
     console.error(`[gpexe] reading the approval of imported candidate ${candidateId} failed: ${formatDbError(error)}`);
     return null;
   }
@@ -3679,26 +3723,28 @@ async function approvalIdOf(teamId, candidateId) {
 // single approval itself (approveCandidate), bound to the preview hash the
 // approver saw, never accepting changes. Never throws: every outcome is a
 // result.
-async function approveOneOfBatch(teamId, { candidateId, previewHash, activityTypeKey = undefined, subsetHash = undefined }, userId, expectedClubId) {
+async function approveOneOfBatch(teamId, { candidateId, previewHash, activityTypeKey = undefined, subsetHash = undefined }, userId, expectedClubId, approvalScope) {
   let early;
   try {
-    const row = (await query(
+    const row = await readWithApprovalScope(pool, approvalScope, candidateId, async reader => (await reader.query(
       `select c.status, c.preview, c.preview_hash, c.raw_expires_at, c.raw_purged_at, c.superseded_by_candidate_id,
               c.drill_parameter_effect, c.import_undone_at,
               (select k.status from training_load.gpexe_import_checks k where k.id = c.last_seen_check_id and k.owner_team_id = c.owner_team_id) as last_seen_check_status,
               (select a.id from training_load.gpexe_import_approvals a where a.candidate_id = c.id) as approval_id
          from training_load.gpexe_import_candidates c where c.id = $1 and c.owner_team_id = $2`,
       [candidateId, teamId],
-    )).rows[0];
+    )).rows[0]);
     early = row ? batchIneligibility(teamId, candidateId, row, previewHash, activityTypeKey !== undefined) : refusedResult(candidateId, "notFound");
   } catch (error) {
+    if (approvalScope && error?.code === "55000" && error.message === "team_import_switch_off") return refusedResult(candidateId, "team_import_switch_off");
+    if (approvalScope && error?.code === "42501") return refusedResult(candidateId, "not_an_approver");
     console.error(`[gpexe] batch: reading candidate ${candidateId} failed: ${formatDbError(error)}`);
     return refusedResult(candidateId, "internal_error");
   }
   if (early) return early;
   try {
     const done = await approveCandidate(teamId, candidateId, {
-      userId, previewHash, acceptChanges: false, expectedClubId,
+      userId, previewHash, acceptChanges: false, expectedClubId, approvalScope,
       ...(activityTypeKey !== undefined ? { activityTypeKey, subsetHash } : {}),
     });
     return batchResult(candidateId, "imported", null, { approvalId: done.approval.id, commitConfirmation: done.commitConfirmation });
@@ -3709,7 +3755,14 @@ async function approveOneOfBatch(teamId, { candidateId, previewHash, activityTyp
       console.error(`[gpexe] batch: approving candidate ${candidateId} failed: ${formatDbError(error)}`);
       return refusedResult(candidateId, "internal_error");
     }
-    if (error.code === "already_imported") return batchResult(candidateId, "already_imported", "already_imported", { approvalId: await approvalIdOf(teamId, candidateId) });
+    if (error.code === "already_imported") {
+      try {
+        const approvalId = await approvalIdOf(teamId, candidateId, approvalScope);
+        return batchResult(candidateId, "already_imported", "already_imported", { approvalId });
+      } catch (readError) {
+        return refusedResult(candidateId, readError instanceof GpexeImportServiceError ? readError.code : "internal_error");
+      }
+    }
     if (error.code === "import_outcome_unknown") {
       const verify = error.details?.verify ?? null;
       return batchResult(candidateId, "import_outcome_unknown", "import_outcome_unknown", { approvalId: verify?.approvalId ?? null, verify });
@@ -3741,19 +3794,23 @@ function batchSummary(results) {
 // Before any candidate: the import switch (the single approval's 409), the
 // caller's approver right (its 403), and every id must be a candidate of
 // this team (else the same 404 as a missing one, nothing attempted).
-export async function approveCandidates(teamId, candidates, { userId, expectedClubId = undefined }) {
+export async function approveCandidates(teamId, candidates, { userId, expectedClubId = undefined, approvalScope = undefined }) {
   const candidateIds = candidates.map((c) => c.candidateId);
   if (!applyEnabled()) throw refusal(409, "import_switch_off", applySwitchInfo().message);
   try {
-    const right = await canApproveGpexeImport({ query }, userId, teamId);
-    if (!right.hasRight) throw refusal(403, "not_an_approver", "You may not approve GPEXE imports for this team.");
-    if (!right.switchOn) throw teamSwitchRefusal();
-    const owned = (await query(
-      `select id from training_load.gpexe_import_candidates where owner_team_id = $2 and id = any($1::uuid[])`,
-      [candidateIds, teamId],
-    )).rows;
-    if (owned.length !== candidateIds.length) throw refusal(404, "notFound", "Not found.");
+    await readWithApprovalScope(pool, approvalScope, candidateIds[0], async reader => {
+      const right = await canApproveGpexeImport({ query: reader.query.bind(reader) }, userId, teamId);
+      if (!right.hasRight) throw refusal(403, "not_an_approver", "You may not approve GPEXE imports for this team.");
+      if (!right.switchOn) throw teamSwitchRefusal();
+      const owned = (await reader.query(
+        `select id from training_load.gpexe_import_candidates where owner_team_id = $2 and id = any($1::uuid[])`,
+        [candidateIds, teamId],
+      )).rows;
+      if (owned.length !== candidateIds.length) throw refusal(404, "notFound", "Not found.");
+      });
   } catch (error) {
+    if (approvalScope && error?.code === "55000" && error.message === "team_import_switch_off") throw teamSwitchRefusal();
+    if (approvalScope && error?.code === "42501") throw refusal(403, "not_an_approver", "You may not approve GPEXE imports for this team.");
     if (error instanceof GpexeImportServiceError) throw error;
     console.error(`[gpexe] batch approval of team ${teamId} could not start: ${formatDbError(error)}`);
     throw refusal(500, "internal_error", "The batch could not be started; nothing was imported.");
@@ -3773,7 +3830,7 @@ export async function approveCandidates(teamId, candidates, { userId, expectedCl
       outOfTime = true;
       continue;
     }
-    const result = await approveOneOfBatch(teamId, candidate, userId, expectedClubId);
+    const result = await approveOneOfBatch(teamId, candidate, userId, expectedClubId, approvalScope);
     results.push(result);
     if (result.outcome === "import_outcome_unknown" || (result.outcome === "refused" && BATCH_STOP_CODES.has(result.code))) stopped = true;
   }

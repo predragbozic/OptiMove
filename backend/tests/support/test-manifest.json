@@ -19,7 +19,9 @@
     "dashboard-pages-rehearsal-guards.test.mjs": "unit",
     "roles-r4-checked-gates.test.mjs": "unit",
     "roles-layers-v92-rehearsal-guards.test.mjs": "unit",
-    "dashboard-reference-query.test.mjs": "unit"
+    "dashboard-reference-query.test.mjs": "unit",
+    "imports-approve-mounted-disposable.test.mjs": "disposable",
+    "imports-approve-v129-runtime-closed.test.mjs": "disposable"
   },
   "kindOverrideNotes": {
     "calendar-m1-access.test.mjs": "reads the Calendar router stacks and pure permission predicates; its lazy pools never connect",
@@ -40,7 +42,9 @@
     "dashboard-pages-rehearsal-guards.test.mjs": "Imports only pure CLI argument/URL guards. The rehearsal connects only from runRehearsal(), never on import; the tests create no database or socket.",
     "roles-r4-checked-gates.test.mjs": "imports permissions.js (its authz.js imports db.js) with an unreachable loopback URL solely to construct the lazy pool, as permissions-r1 does; it only reads backend/src as text and the permission constants, so no database connection",
     "roles-layers-v92-rehearsal-guards.test.mjs": "imports backend/scripts/roles-layers-v92-rehearsal.mjs only for its pure guards (parseArgs, assertOwnName, urlFor); the script connects only when invoked as a command, and the bash wrapper is run with a non-loopback host it refuses before node starts, so no database connection is opened",
-    "dashboard-reference-query.test.mjs": "Replaces db.js with a fail-fast module mock before importing the reference query; all authorized query rows are injected in memory. Real database coverage is in dashboard-references-*-disposable tests."
+    "dashboard-reference-query.test.mjs": "Replaces db.js with a fail-fast module mock before importing the reference query; all authorized query rows are injected in memory. Real database coverage is in dashboard-references-*-disposable tests.",
+    "imports-approve-mounted-disposable.test.mjs": "Runs real HTTP workers using the disposable runner's local DATABASE_URL. Each worker creates and drops an isolated PostgreSQL database.",
+    "imports-approve-v129-runtime-closed.test.mjs": "Real HTTP worker owns/drops a private PostgreSQL database, applies actual merged numbered v129, and never activates Imports words."
   },
   "fileOptions": {},
   "knownFailures": [

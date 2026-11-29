@@ -1,3 +1,4 @@
+import { beginApprovalScope, finishApprovalScope } from "./importApprovalScope.js";
 // MT-A: the track choice of an athlete GPEXE recorded on more than one track (migration v67, gpexe_track_choices).
 //
 // Plan: docs/ai/mt-multiple-tracks-plan.md sections 5 and 8, with the Rukovodilac's decisions of 2026-11-12. The choice is
@@ -272,7 +273,7 @@ async function findStoredChoice(userId, requestKey, hash, ms) {
   }
 }
 
-export async function putTrackChoice(teamId, candidateId, gpexeAthleteId, { userId, body, expectedClubId = undefined }) {
+export async function putTrackChoice(teamId, candidateId, gpexeAthleteId, { userId, body, expectedClubId = undefined, approvalScope = undefined }) {
   if (!GPEXE_ID.test(String(gpexeAthleteId))) throw notFound();
   let input = null;
   let hash = null;
@@ -285,6 +286,12 @@ export async function putTrackChoice(teamId, candidateId, gpexeAthleteId, { user
   try {
     await client.query("begin isolation level read committed");
     await setImportTransactionBounds(client);
+    try {
+      await beginApprovalScope(client, approvalScope, candidateId);
+    } catch (error) {
+      if (error?.code === "42501") throw notFound();
+      throw error;
+    }
     // The route's audience, unlocked (the fast 404); the right that counts is the one locked at step 5.
     await assertTrackChoiceAudience(client, userId, teamId);
     // MT-B (L3): the body only after the audience, so a malformed body outside it is the identical 404 too.
@@ -298,6 +305,7 @@ export async function putTrackChoice(teamId, candidateId, gpexeAthleteId, { user
     );
     const prior = await readByRequest(client, userId, input.requestKey);
     if (prior) {
+      if (approvalScope) await client.query("select * from training_load.import_approve_scope_right($1,$2,$3,false,'track_choice',true)", [userId,teamId,candidateId]);
       if (prior.request_hash !== hash) throw refusal(409, "request_key_reused", "This requestKey was already used for a different request.");
       await client.query("rollback");
       return { status: 200, body: { choice: choiceView(prior) }, replayed: true };
@@ -352,7 +360,12 @@ export async function putTrackChoice(teamId, candidateId, gpexeAthleteId, { user
     await client.query(`select set_config('optimove.track_choice_actor', $1 || ':' || pg_current_xact_id()::text, true)`, [userId]);
     let right;
     try {
-      right = (await client.query(`select basis, grant_id from training_load.lock_gpexe_import_approver($1, $2) limit 1`, [userId, teamId])).rows[0];
+      right = (await client.query(
+        approvalScope
+          ? "select basis, grant_id from training_load.import_approve_scope_right($1,$2,$3,false,'track_choice') limit 1"
+          : "select basis, grant_id from training_load.lock_gpexe_import_approver($1,$2) limit 1",
+        approvalScope ? [userId,teamId,candidateId] : [userId,teamId],
+      )).rows[0];
     } catch (error) {
       if (error?.code === "42501") throw notFound();
       if (error?.code === "55000" && /team_import_pilot_mode/.test(String(error.message))) throw notFound();
@@ -382,6 +395,7 @@ export async function putTrackChoice(teamId, candidateId, gpexeAthleteId, { user
     const saved = await readByRequest(client, userId, input.requestKey);
     if (!saved || String(saved.id) !== String(inserted.id)) throw new Error("the inserted choice was not read back");
     if (testHooks.beforeCommit) await testHooks.beforeCommit({ client, teamId });
+    await finishApprovalScope(client, approvalScope, candidateId);
     commitSent = true;
     const committing = Promise.resolve().then(() => (testHooks.commit ? testHooks.commit(client) : client.query("commit")));
     committing.catch(() => {});
@@ -391,7 +405,7 @@ export async function putTrackChoice(teamId, candidateId, gpexeAthleteId, { user
     if (!commitSent) {
       await client.query("rollback").catch(() => { broken = true; });
       if (error instanceof GpexeImportServiceError) throw error;
-      if (error instanceof ApprovalTeamGoneError) throw notFound();
+      if (error instanceof ApprovalTeamGoneError || (approvalScope && error?.code === "42501")) throw notFound();
       if (isImportWaitError(error) || isSessionEndedError(error)) {
         if (isSessionEndedError(error)) broken = true;
         throw refusal(409, "try_again", TRY_AGAIN);
