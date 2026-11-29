@@ -1,4 +1,5 @@
 import {galleryDraftSettings,galleryEditorProblem,gallerySettingsChanged,galleryEditorPresentation} from './training-load-gallery-editor.js';
+import { normalizeTableDescriptions } from './training-load-dashboard-table.js';
 import {loadDashboardPages,pageApiPath} from './training-load-pages-data.js';
 import { loadTrainingLoadOrgPickerData } from "./training-load-data.js";
 import { api } from "./api.js";
@@ -1093,6 +1094,11 @@ export function analysisEditorDraftFromWidget(widget) {
     title: widget.title || "",
     widgetType: widget.widget_type,
     groupBy: widget.group_by || "day",
+    tableColumns: widget.display_config?.tableColumns ?? null,
+    tableDimensions: widget.display_config?.tableDimensions ?? null,
+    tableSummaries: widget.display_config?.tableSummaries ?? null,
+    tableCriteria: widget.display_config?.tableCriteria ?? null,
+    tablePresentation: widget.display_config?.tablePresentation ?? null,
     localFilterOverride: normalizedFilterOverride(widget.local_filter_override),
     series: sortedWidgetSeries(widget).map(editorEntryFor),
     removedIds: [],
@@ -1113,14 +1119,14 @@ export function editorSeriesEntry(draft, key) {
   return draft?.series.find((entry) => entry.key === key) || null;
 }
 
-export function addEditorSeries(draft) {
+export function addEditorSeries(draft, { chooseMetric = false } = {}) {
   const key = `new-${draft.nextKey}`;
   draft.nextKey += 1;
   const entry = {
     key, id: "", metric: null, sourceConnectionId: null, pendingAdd: null,
     fields: { displayLabel: null, axis: "primary", color: null, dataScopeLevel: "session", analyticalAggregation: "avg", sourcePolicy: null, aggregationRolePolicy: "standalone_and_source_rollup", coveragePolicy: "complete_and_partial", comparisonPeriod: null },
   };
-  setEditorSeriesMetric(entry, { kind: "builtin", key: "rpe" });
+  if (!chooseMetric) setEditorSeriesMetric(entry, { kind: "builtin", key: "rpe" });
   draft.series.push(entry);
   return key;
 }
@@ -1130,6 +1136,7 @@ export function removeEditorSeries(draft, key) {
   const index = draft.series.findIndex((entry) => entry.key === key);
   if (index < 0) return "";
   const [entry] = draft.series.splice(index, 1);
+  if (draft.tableColumns) draft.tableColumns = normalizeTableDescriptions(draft.tableColumns, draft.series.length);
   if (entry.id && !draft.removedIds.includes(entry.id)) draft.removedIds.push(entry.id);
   return (draft.series[index] || draft.series[index - 1])?.key || "";
 }
@@ -1189,6 +1196,8 @@ export function setEditorWidgetType(draft, widgetType) {
 // What would block a Save before any request is made ("" = nothing).
 export function analysisEditorProblem(draft) {
   if (!draft) return "";
+  if (draft.series.some(entry => !entry.metric)) return "Choose a variable for every column or remove the empty column.";
+  if (draft.widgetType === "table" && (draft.tableDimensions || draft.tableSummaries) && draft.series.some(entry => entry.fields.analyticalAggregation === "none")) return "Choose a calculation for each metric to use custom rows or summaries.";
   const galleryProblem=galleryEditorProblem(draft);if(galleryProblem)return galleryProblem;
   const title = draft.title.trim();
   if (!title) return "Give the widget a title.";
@@ -1219,6 +1228,15 @@ export function analysisEditorProblem(draft) {
   return "";
 }
 
+function editorTableConfig(widget, draft) {
+  const config = { ...(widget.display_config ?? { schemaVersion: 1 }) };
+  for (const key of ["tableColumns", "tableDimensions", "tableSummaries", "tableCriteria", "tablePresentation"]) {
+    if (draft[key] != null) config[key] = draft[key];
+    else delete config[key];
+  }
+  return config;
+}
+
 export function analysisEditorPlan(widget, draft) {
   if (!widget || !draft) return [];
   const rows = sortedWidgetSeries(widget);
@@ -1227,6 +1245,9 @@ export function analysisEditorPlan(widget, draft) {
   const ops = toRemove.map((seriesId) => ({ type: "deleteSeries", seriesId }));
 
   const widgetBody = {};
+  if (draft.widgetType === "table" && ["tableColumns", "tableDimensions", "tableSummaries", "tableCriteria", "tablePresentation"].some(key => JSON.stringify(draft[key] ?? null) !== JSON.stringify(widget.display_config?.[key] ?? null))) {
+    widgetBody.displayConfig = editorTableConfig(widget, draft);
+  }
   if (draft.title.trim() !== widget.title) widgetBody.title = draft.title.trim();
   if (draft.widgetType !== widget.widget_type) widgetBody.widgetType = draft.widgetType;
   if (draft.groupBy !== (widget.group_by || "day")) widgetBody.groupBy = draft.groupBy;
@@ -1295,8 +1316,12 @@ export function analysisEditorPlan(widget, draft) {
   const galleryChanged=gallerySettingsChanged(widget,draft);
   const shape=widget.presentation_config?.schemaVersion===1?widget.presentation_config.chartShape:null;
   const modifiesBinding=ops.some(op=>op.type!=='patchWidget'||Object.keys(op.body).some(k=>k!=='title'));
-  if(shape&&modifiesBinding)ops.unshift({type:'patchWidget',body:{presentation:{mode:'clear'}}});
-  if(galleryChanged||shape&&modifiesBinding||(draft.galleryKind&&draft.galleryKind!=='standard'&&modifiesBinding))ops.push({type:'gallery'});
+  const convertGalleryToTable = shape && widgetBody.widgetType === 'table' && !widget.presentation_config.referenceConfig;
+  if (convertGalleryToTable) widgetBody.presentation = { mode: 'clear' };
+  else {
+    if(shape&&modifiesBinding)ops.unshift({type:'patchWidget',body:{presentation:{mode:'clear'}}});
+    if(galleryChanged||shape&&modifiesBinding||(draft.galleryKind&&draft.galleryKind!=='standard'&&modifiesBinding))ops.push({type:'gallery'});
+  }
   return ops;
 }
 
@@ -1318,6 +1343,68 @@ function editorSeriesPostBody(entry, seriesOrder) {
   }
   if (body.sourcePolicy === "source_connection" && entry.sourceConnectionId) body.sourceConnectionId = entry.sourceConnectionId;
   return body;
+}
+
+export function analysisEditorCanPreview(editor = state.trainingLoad.analysis.editor) {
+  const a = state.trainingLoad.analysis;
+  const widget = a.widgets.find(row => row.id === editor?.widgetId);
+  return Boolean(a.pagesAvailable && a.selectedPageId && widget && editor?.open && editor.draft
+    && !widget.presentation_config?.referenceConfig
+    && !editor.saving && !editor.previewLoading
+    && !analysisEditorProblem(editor.draft) && editor.draft.series.every(entry => ["builtin","metric"].includes(entry.metric?.kind)));
+}
+
+export function analysisEditorPreviewBody(editor = state.trainingLoad.analysis.editor) {
+  const a = state.trainingLoad.analysis;
+  const widget = a.widgets.find(row => row.id === editor?.widgetId);
+  if (!editor?.draft || !widget || editor.draft.series.some(entry => !entry.metric)) return null;
+  const draft = editor.draft;
+  const series = draft.series.map((entry, index) => ({
+    draftId: entry.id || `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+    ...(entry.id ? { previousSeriesId: entry.id } : {}),
+    settings: editorSeriesPostBody(entry, index + 1),
+  }));
+  let chartShape;
+  if (draft.galleryKind && draft.galleryKind !== "standard") {
+    const draftWithIds = { ...draft, series: draft.series.map((entry, index) => ({ ...entry, id: series[index].draftId })) };
+    chartShape = galleryEditorPresentation(widget, draftWithIds).chartShape;
+  }
+  const chartDay = analysisChartDay();
+  return JSON.stringify({
+    dateFrom: chartDay ?? a.period.dateFrom, dateTo: chartDay ?? a.period.dateTo,
+    ...analysisRuntimeFilterPayload(),
+    advancedPreview: {
+      widgetId: widget.id, expectedWidgetRevision: widget.revision,
+      title: draft.title.trim(), widgetType: draft.widgetType, groupBy: draft.groupBy,
+      localFilterOverride: draft.localFilterOverride, series,
+      ...(draft.widgetType === "table" ? { displayConfig: editorTableConfig(widget, draft) } : {}),
+      ...(chartShape ? { chartShape } : {}),
+    },
+  });
+}
+
+export async function previewAnalysisWidgetEditor(onPainted) {
+  const a = state.trainingLoad.analysis;
+  const editor = a.editor;
+  if (!analysisEditorCanPreview(editor)) return;
+  ensureAnalysisPeriod();
+  const body = analysisEditorPreviewBody(editor);
+  const path = `${analysisPageWriteBase()}/query`;
+  editor.previewLoading = true;
+  editor.preview = null;
+  editor.previewError = "";
+  onPainted?.();
+  try {
+    const result = await api(path, { method: "POST", body });
+    if (a.editor === editor && body === analysisEditorPreviewBody(editor)) editor.preview = { ...result, body };
+  } catch (error) {
+    if (a.editor === editor && body === analysisEditorPreviewBody(editor)) editor.previewError = error.status === 409
+      ? "This widget changed. Reopen its settings to preview again."
+      : "Could not preview these settings. Check the selected metrics and try again.";
+  } finally {
+    editor.previewLoading = false;
+    if (a.editor === editor) onPainted?.();
+  }
 }
 
 // After a failed/partial save and the reload: line the draft up with what
@@ -1349,7 +1436,7 @@ export function rebaseAnalysisEditorDraft(widget, draft, base = null) {
   }
   const serverDraft = analysisEditorDraftFromWidget(widget);
   if (base) {
-    for (const key of ["title", "widgetType", "groupBy"]) if (draft[key] === base[key]) draft[key] = serverDraft[key];
+    for (const key of ["title", "widgetType", "groupBy", "tableColumns", "tableDimensions", "tableSummaries", "tableCriteria", "tablePresentation"]) if (JSON.stringify(draft[key]) === JSON.stringify(base[key])) draft[key] = serverDraft[key];
     if (JSON.stringify(draft.localFilterOverride) === JSON.stringify(base.localFilterOverride)) draft.localFilterOverride = serverDraft.localFilterOverride;
     const baseById = new Map(base.series.map((entry) => [entry.id, entry]));
     const serverById = new Map(serverDraft.series.map((entry) => [entry.id, entry]));
@@ -1415,6 +1502,7 @@ export async function saveAnalysisWidgetEditor(onPainted) {
     return true;
   }
   const widgetUrl = `${analysisPageWriteBase()}/widgets/${encodeURIComponent(widget.id)}`;
+  const scopedGallery = Boolean(a.pagesAvailable && a.selectedPageId && ['club','team'].includes(a.dashboard?.data_workspace_type));
   const seriesUrl = `${widgetUrl}/series`;
   const send = (method, url, body) => api(url, { method, body: JSON.stringify(body) });
   const failure = (message, cause) => { const err = new Error(message); err.status = cause?.status; err.cause = cause; err.userFacing = true; return err; };
@@ -1467,13 +1555,20 @@ export async function saveAnalysisWidgetEditor(onPainted) {
     for (const op of plan) {
       const entry = op.key ? editorSeriesEntry(draft, op.key) : null;
       if(op.type==='gallery'){
-        written(await send('PATCH',widgetUrl,{expectedWidgetRevision:revision,presentation:{mode:'replace',value:galleryEditorPresentation(widget,draft)}}));
+        const config=galleryEditorPresentation(widget,draft);
+        written(await send('PATCH',widgetUrl,{expectedWidgetRevision:revision,
+          ...(scopedGallery?{chartShape:config.chartShape??null}:{presentation:{mode:'replace',value:config}})}));
       } else if (op.type === "deleteSeries") {
         await deleteSeries(op.seriesId);
         draft.removedIds = draft.removedIds.filter((id) => id !== op.seriesId);
         draft.staleIds = draft.staleIds.filter((id) => id !== op.seriesId);
       } else if (op.type === "patchWidget") {
-        written(await send("PATCH", widgetUrl, { expectedWidgetRevision: revision, ...op.body }));
+        const body={...op.body};
+        if(scopedGallery&&body.presentation?.mode==='clear'){
+          delete body.presentation;
+          body.chartShape=null;
+        }
+        written(await send("PATCH", widgetUrl, { expectedWidgetRevision: revision, ...body }));
         if (op.body.widgetType) currentType = op.body.widgetType;
       } else if (op.type === "resolveSeries") {
         written(await send("POST", `${seriesUrl}/${encodeURIComponent(op.seriesId)}/resolve`, { expectedWidgetRevision: revision, metricDefinitionId: op.metricDefinitionId }));

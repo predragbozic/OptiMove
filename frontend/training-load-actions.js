@@ -1,3 +1,5 @@
+import {GALLERY_CHOICES} from './training-load-gallery-editor.js';
+import { defaultTableDescriptions, tableDescriptionChoices, tablePresentationDefaults, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
 import { canManageExternalSchedules } from "./permission-nav.js";
 import { loadReferenceSection, referenceState, referencesMayBeLeft, referenceAction } from "./dashboard-references.js";
 import {formatDate as formatDashboardReportDate} from './utils.js';
@@ -8,7 +10,7 @@ import { closeImportsOverlays } from "./gpexe-period-data.js";
 import { applyRpeChangeAnswer, rpeChangeFormFields, rpeChangeIsUnchanged, rpeChangeRequestBody } from "./rpe-answer-change.js";
 import { handleGpexeImportAction } from "./gpexe-import-actions.js";
 import { simpleEditor, openSimpleEditor, leaveSimpleEditor, handleSimpleEditorAction } from './training-load-simple-actions.js';
-import { previewAnalysisMetricPanel } from './training-load-analysis-data.js';
+import { analysisEditorPlan, previewAnalysisMetricPanel, previewAnalysisWidgetEditor } from './training-load-analysis-data.js';
 import {api} from './api.js';
 import {
   clearGpexeIdentities, closeGpexeCandidate, importsUnloadShouldWarn, loadGpexeImports, reloadGpexeCandidates } from "./gpexe-import-data.js";
@@ -54,6 +56,7 @@ import {
   BUILT_IN_FIXED_SCOPE,
   BUILT_IN_SERIES,
   addEditorSeries,
+  analysisSeriesLimit,
   analysisEditorIsDirty,
   applyAnalysisPeriodPreset,
   archiveAnalysisDashboard,
@@ -258,7 +261,7 @@ export function confirmLeaveTrainingLoad(_nextTab, { discard = true } = {}) {
   // Data configuration: a variable being saved, a result not confirmed or a
   // form not saved is asked about; the reset of a workspace switch or the
   // leave below drops it.
-  if (state.trainingLoad.section === "references" && !referencesMayBeLeft()) return false;
+  if ((state.trainingLoad.section === "references" || state.trainingLoad.analysis.editor?.tableCriteriaEditing) && !referencesMayBeLeft()) return false;
   if (state.trainingLoad.section === "variables" && !variablesMayBeLeft()) return false;
   if (state.trainingLoad.section === "source-fields" && !sourceFieldsMayBeLeft()) return false;
   if (state.trainingLoad.section === "mappings" && !mappingsMayBeLeft()) return false;
@@ -350,6 +353,11 @@ export function closeTrainingLoadAnalysisOverlay() {
   if (closeAnalysisPopovers()) return true;
   if (a.dashboardForm && !a.dashboardForm.submitting) { a.dashboardForm = null; return true; }
   if (a.metricPanel && !a.metricPanel.saving) { a.metricPanel = null; return true; }
+  if (a.editor?.tableCriteriaEditing) {
+    if (!referencesMayBeLeft()) return false;
+    a.editor.tableCriteriaEditing = false;
+    return true;
+  }
   // H3: the advanced editor closes too - asking first when it holds unsaved changes.
   if (a.editor?.open && !a.editor.saving) return releaseAnalysisEditorDraft();
   return false;
@@ -375,6 +383,7 @@ export function setTrainingLoadAnalysisSearch(kind, value) {
   const a = state.trainingLoad.analysis;
   if (kind === "picker") a.picker.search = value ?? "";
   else if (kind === "metric" && a.metricPanel) a.metricPanel.search = value ?? "";
+  else if (kind === "advanced") a.metricPicker.search = value ?? "";
 }
 
 function openAnalysisMetricPanel(widget = null) {
@@ -657,7 +666,90 @@ function analysisIsInteractiveTarget(target) {
   return Boolean(target.closest?.("button, input, select, textarea, a, [role='button'], [data-action], .tl-popover, .tl-analysis-widget-body"));
 }
 
+async function loadCriteriaVersion(editor, binding, render) {
+  const versions = editor.tableCriteriaVersions ??= {};
+  if (Object.hasOwn(versions,binding.versionId)) return;
+  versions[binding.versionId] = null;
+  try {
+    versions[binding.versionId] = await api(`/api/training-load/reference-tables/${encodeURIComponent(binding.tableId)}/versions/${encodeURIComponent(binding.versionId)}`);
+  } catch {
+    delete versions[binding.versionId];
+    return;
+  }
+  if (editor===state.trainingLoad.analysis.editor) render?.();
+}
+
 export function bindTrainingLoadAnalysisLayoutInteractions(root = document, renderTrainingLoad) {
+  const displayPicker = root.querySelector?.(".tl-display-picker");
+  displayPicker?.closest(".tl-analysis-editor")?.addEventListener("pointerdown", event => {
+    if (displayPicker.open && !displayPicker.contains(event.target)) displayPicker.open = false;
+  });
+  displayPicker?.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !displayPicker.open) return;
+    event.stopPropagation();
+    displayPicker.open = false;
+    displayPicker.querySelector("summary")?.focus();
+  });
+  const criteria = root.querySelector?.("[data-table-criteria-disclosure]");
+  criteria?.addEventListener("toggle", () => {
+    if (!criteria.isConnected) return;
+    state.trainingLoad.analysis.editor.tableCriteriaOpen = criteria.open;
+    if (criteria.open && !state.trainingLoad.references?.initialized && !state.trainingLoad.references?.loading) void loadReferenceSection(renderTrainingLoad);
+    if (criteria.open) {
+      const editor=state.trainingLoad.analysis.editor;
+      for (const binding of Object.values(editor.draft?.tableCriteria??{})) void loadCriteriaVersion(editor,binding,renderTrainingLoad);
+    }
+  });
+  const grouping = root.querySelector?.("[data-table-group-disclosure]");
+  grouping?.addEventListener("toggle", () => {
+    if (grouping.isConnected) state.trainingLoad.analysis.editor.tableGroupOpen = grouping.open;
+  });
+  const workspace = root.querySelector?.(".tl-analysis-table-settings .tl-editor-variable-workspace");
+  if (workspace) {
+    let drag = null;
+    const clearDrop = () => workspace.querySelector("[data-drop-side]")?.removeAttribute("data-drop-side");
+    workspace.addEventListener("dragstart", event => {
+      const source = event.target.closest("[data-table-metric-token], [data-table-metric-move]");
+      if (!source || source.disabled || !event.dataTransfer) return;
+      drag = { ...source.dataset };
+      event.dataTransfer.setData("text/plain", "dashboard-metric");
+    });
+    workspace.addEventListener("dragover", event => {
+      const target = event.target.closest("[data-table-metric-column], [data-table-metric-end]");
+      clearDrop();
+      if (!drag || !target) return;
+      event.preventDefault();
+      const box = target.getBoundingClientRect();
+      target.dataset.dropSide = event.clientY < box.top + box.height / 2 ? "before" : "after";
+    });
+    workspace.addEventListener("drop", event => {
+      const target = event.target.closest("[data-table-metric-column], [data-table-metric-end]");
+      if (!drag || !target) return;
+      event.preventDefault();
+      const box = target.getBoundingClientRect();
+      const dataset = { ...drag, targetKey: target.dataset.tableMetricColumn, after: event.clientY >= box.top + box.height / 2 };
+      drag = null;
+      clearDrop();
+      void handleTrainingLoadAction({ dataset: { ...dataset, action: "training-load-analysis-table-add-metric" } }, { renderTrainingLoad });
+    });
+    workspace.addEventListener("dragend", () => { drag = null; clearDrop(); });
+  }
+  for (const grip of root.querySelectorAll?.("[data-table-dimension-grip]") ?? []) {
+    grip.addEventListener("pointerdown", event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      grip.setPointerCapture(event.pointerId);
+    });
+    grip.addEventListener("pointerup", event => {
+      if (!event.isPrimary || !grip.hasPointerCapture(event.pointerId)) return;
+      const target = grip.ownerDocument.elementFromPoint(event.clientX, event.clientY)?.closest("[data-table-dimension-row]");
+      if (!target || target.closest("[data-table-dimension-list]") !== grip.closest("[data-table-dimension-list]")) return;
+      void handleTrainingLoadAction({ dataset: {
+        action: "training-load-analysis-table-dimension-move",
+        column: grip.dataset.tableDimensionGrip,
+        targetColumn: target.dataset.tableDimensionRow,
+      } }, { renderTrainingLoad });
+    });
+  }
   const widgets = root.querySelectorAll?.("[data-analysis-widget-id]") || [];
   widgets.forEach((widget) => {
     const dragHandle = widget.querySelector("[data-analysis-drag-handle='true']");
@@ -1671,6 +1763,14 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     renderTrainingLoad();
     return true;
   }
+  if (type === "training-load-analysis-editor-preview") {
+    const editor = state.trainingLoad.analysis.editor;
+    await previewAnalysisWidgetEditor(renderTrainingLoad);
+    if (state.trainingLoad.analysis.editor === editor && (editor.preview || editor.previewError)) {
+      document.querySelector(".tl-analysis-editor .tl-advanced-preview")?.focus();
+    }
+    return true;
+  }
   if(type==='training-load-analysis-chart-period'){
     const a=state.trainingLoad.analysis;if(a.queryLoading||!a.widgets.some(w=>w.id===action.dataset.widgetId)||JSON.stringify(a.period)!==action.dataset.boundPeriod||Number(action.dataset.boundGeneration)!==analysisChartInteractionGeneration())return true;
     const from=action.dataset.dateFrom,to=action.dataset.dateTo;
@@ -1701,6 +1801,64 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     else d.galleryAdditive=action.checked;
     renderTrainingLoad();return true;
   }
+  if(type==="training-load-analysis-table-appearance"){
+    const editor=state.trainingLoad.analysis.editor;
+    const key=action.dataset.option;
+    if(editor?.draft?.widgetType!=="table"||editor.saving||!Object.hasOwn(tablePresentationDefaults,key))return true;
+    const next={...editor.draft.tablePresentation};
+    next[key]=action.checked;
+    if(action.checked===tablePresentationDefaults[key])delete next[key];
+    editor.draft.tablePresentation=Object.keys(next).length?next:null;
+    editor.tableAppearanceOpen=true;
+    renderTrainingLoad();
+    return true;
+  }
+  if (["training-load-analysis-table-dimension", "training-load-analysis-table-dimension-move", "training-load-analysis-table-summary"].includes(type)) {
+    const editor = state.trainingLoad.analysis.editor;
+    if (editor?.draft?.widgetType !== "table" || editor.saving) return true;
+    const draft = editor.draft;
+    if (type.endsWith("-summary")) {
+      const { scope, method } = action.dataset;
+      if (!["athlete","table"].includes(scope) || !["sum","avg","min","max"].includes(method)) return true;
+      const previous = draft.tableSummaries?.[scope] ?? [];
+      const selected = action.checked ? [...new Set([...previous, method])] : previous.filter(item => item !== method);
+      draft.tableSummaries = { ...draft.tableSummaries, [scope]: selected };
+      if (!Object.values(draft.tableSummaries).some(items => items.length)) draft.tableSummaries = null;
+    } else {
+      const key = action.dataset.column;
+      if (!["athlete","date","week","activity","type","team"].includes(key) || !draft.tableDimensions) return true;
+      const dimensions = [...draft.tableDimensions];
+      const index = dimensions.indexOf(key);
+      if (type.endsWith("-move")) {
+        const target = action.dataset.targetColumn ? dimensions.indexOf(action.dataset.targetColumn) : index + Number(action.dataset.direction);
+        if (index < 0 || index === target || !Number.isInteger(target) || target < 0 || target >= dimensions.length) return true;
+        dimensions.splice(index, 1);
+        dimensions.splice(target, 0, key);
+      } else if (action.checked && index < 0) dimensions.push(key);
+      else if (!action.checked && index >= 0 && dimensions.length > 1) dimensions.splice(index, 1);
+      draft.tableDimensions = dimensions;
+      draft.tableColumns = dimensions.map((item, position) => ({ key: item, position }));
+    }
+    renderTrainingLoad();
+    if (type.endsWith("dimension-move") && action.dataset.direction) {
+      const row = globalThis.document?.querySelector(`[data-table-dimension-row="${action.dataset.column}"]`);
+      const sameDirection = row?.querySelector(`[data-direction="${action.dataset.direction}"]:enabled`);
+      (sameDirection ?? row?.querySelector("button:enabled"))?.focus();
+    }
+    return true;
+  }
+  if (type === "training-load-analysis-table-description") {
+    const editor=state.trainingLoad.analysis.editor;
+    if(editor?.draft?.widgetType!=="table"||editor.saving)return true;
+    const draft=editor.draft,key=action.dataset.column;
+    if(!tableDescriptionChoices(draft.groupBy,draft.tableDimensions).includes(key))return true;
+    const columns=orderedTableEditorColumns(draft.series,draft.tableColumns??defaultTableDescriptions(draft.groupBy,draft.tableDimensions))
+      .filter(column=>column.key!==key);
+    if(action.dataset.add==="true"||action.checked)columns.push({key});
+    draft.tableColumns=columns.flatMap((column,position)=>column.key?[{key:column.key,position}]:[]);
+    renderTrainingLoad();
+    return true;
+  }
   if (type === "training-load-analysis-widget-title" || type === "training-load-analysis-widget-type" || type === "training-load-analysis-widget-group") {
     const editor = state.trainingLoad.analysis.editor;
     if (!editor?.draft || editor.saving) return true;
@@ -1709,8 +1867,43 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
       if (editor.draft.title === (action.value ?? "")) return true;
       editor.draft.title = action.value ?? "";
     }
-    else if (type.endsWith("type")) setEditorWidgetType(editor.draft, action.value || editor.draft.widgetType);
-    else editor.draft.groupBy = action.value || editor.draft.groupBy;
+    else if (type.endsWith("type")) {
+      const analysis=state.trainingLoad.analysis;
+      const draft=editor.draft;
+      const kind=action.value;
+      if(kind==="radar"){
+        const widget=analysis.widgets.find(row=>row.id===action.dataset.widgetId);
+        if(!analysis.referencesAvailable||!["line_chart","bar_chart"].includes(widget?.widget_type)){
+          editor.error="Save this widget as Line or Bar before setting up Radar.";
+        }else if(analysisEditorPlan(widget,draft).length){
+          editor.error="Save your widget changes before setting up Radar.";
+        }else{
+          await referenceAction('openBinding',widget.id);
+          if(analysis.referenceEditorOpen){
+            analysis.editor=closedAnalysisWidgetEditor();
+            await referenceAction('bindingField',{key:'mode',value:'radar'});
+          }
+        }
+        renderTrainingLoad();
+        return true;
+      }
+      const gallery=analysis.chartShapes&&kind!=="standard"&&GALLERY_CHOICES.some(([key])=>key===kind);
+      if(!gallery&&!["kpi","table","line_chart","bar_chart"].includes(kind))return true;
+      editor.error="";
+      setEditorWidgetType(draft,gallery?(kind==="area"?"line_chart":"bar_chart"):kind);
+      if(draft.galleryKind!==(gallery?kind:"standard")){
+        draft.galleryKind=gallery?kind:"standard";
+        draft.galleryKeys=null;
+      }
+    }
+    else {
+      const draft = editor.draft;
+      if (draft.widgetType === "table") {
+        draft.tableDimensions = action.value === "custom" ? ["athlete", "week"] : null;
+        draft.groupBy = draft.tableDimensions ? "athlete" : action.value || draft.groupBy;
+        draft.tableColumns = defaultTableDescriptions(draft.groupBy, draft.tableDimensions);
+      } else draft.groupBy = action.value || draft.groupBy;
+    }
     renderTrainingLoad();
     return true;
   }
@@ -1738,11 +1931,120 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     renderTrainingLoad();
     return true;
   }
+  if (type === "training-load-analysis-table-criteria-edit" || type === "training-load-analysis-table-criteria-back") {
+    const editor = state.trainingLoad.analysis.editor;
+    if (editor?.draft?.widgetType !== "table" || editor.saving) return true;
+    if (type.endsWith("-back")) {
+      if (!referencesMayBeLeft()) return true;
+      editor.tableCriteriaEditing = false;
+      referenceState().requestedTarget = null;
+    } else {
+      const table = state.trainingLoad.references?.tables?.find(item=>item.id===action.dataset.tableId);
+      if (!table) return true;
+      await referenceAction('open',table.id);
+      if (editor!==state.trainingLoad.analysis.editor || state.trainingLoad.references?.detail?.table.id!==table.id) return true;
+      const reference=referenceState();
+      reference.requestedTarget=null;
+      if(action.dataset.historyShortcut==="true"){
+        const metric=action.dataset.metricId;
+        const binding=editor.draft.tableCriteria?.[metric];
+        const targets=reference.draft?.fixedThresholds?.[metric]?.targets??[];
+        const name=binding?.targetName??(targets.some(target=>target.name==="normal")?"normal":targets[0]?.name);
+        const index=targets.findIndex(target=>target.name===name);
+        if(index>=0)reference.requestedTarget={tableId:table.id,metric,index,history:true};
+      }
+      editor.tableCriteriaEditing = true;
+    }
+    renderTrainingLoad();
+    return true;
+  }
+  if (type === "training-load-analysis-table-criteria" || type === "training-load-analysis-table-criteria-name") {
+    const editor = state.trainingLoad.analysis.editor;
+    const draft = editor?.draft;
+    const id = action.dataset.metricId;
+    if (draft?.widgetType !== "table" || editor.saving || !draft.series.some(item=>item.metric?.kind==="metric"&&item.metric.id===id)) return true;
+    const next = { ...draft.tableCriteria };
+    if(type.endsWith('-name')) {
+      const binding=next[id];
+      const policy=editor.tableCriteriaVersions?.[binding?.versionId]?.fixedThresholds?.[id];
+      if(!policy?.targets?.some(target=>target.name===action.value))return true;
+      next[id]={...binding,targetName:action.value};
+    } else if (!action.value) delete next[id];
+    else {
+      const table = state.trainingLoad.references?.tables?.find(t=>t.id===action.value&&t.published_version_id&&!t.archived);
+      if (!table) return true;
+      next[id] = { tableId:table.id, versionId:table.published_version_id };
+      void loadCriteriaVersion(editor,next[id],renderTrainingLoad);
+    }
+    draft.tableCriteria = Object.keys(next).length ? next : null;
+    renderTrainingLoad();
+    return true;
+  }
+  if (type === "training-load-analysis-table-toggle-catalog" || type === "training-load-analysis-table-add-metric") {
+    const analysis = state.trainingLoad.analysis;
+    const editor = analysis.editor;
+    if (editor?.draft?.widgetType !== "table" || editor.saving) return true;
+    if (type.endsWith("toggle-catalog")) {
+      const replace = action.dataset.replaceMetric === "true";
+      editor.tableMetricPickerOpen = replace || !editor.tableMetricPickerOpen;
+      editor.tableMetricReplace = replace;
+      if (editor.tableMetricPickerOpen) analysis.metricPicker.search = "";
+    } else {
+      const { tableMetricMove, tableMetricKind, tableMetricToken, targetKey, after } = action.dataset;
+      const draft = editor.draft;
+      if (tableMetricMove && tableMetricMove === targetKey) return true;
+      let entry;
+      if (tableMetricMove && !tableMetricMove.startsWith("description:")) entry = editorSeriesEntry(draft, tableMetricMove);
+      else if (tableMetricMove) {
+        if (!tableDescriptionChoices(draft.groupBy, draft.tableDimensions).includes(tableMetricMove.slice(12))) return true;
+      }
+      else {
+        const definition = analysis.metricPicker.definitions?.find(item => item.id === tableMetricToken);
+        const builtin = tableMetricKind === "builtin" && BUILT_IN_SERIES.some(item => item.key === tableMetricToken);
+        const visibleMetric = tableMetricKind === "metric" && definition && !isHiddenInClub(definition);
+        if ((!editor.tableMetricReplace && draft.series.length >= analysisSeriesLimit("table")) || (!builtin && !visibleMetric)) return true;
+        entry = editor.tableMetricReplace ? editorSeriesEntry(draft, editor.seriesKey) : editorSeriesEntry(draft, addEditorSeries(draft, { chooseMetric: true }));
+        if (!entry) return true;
+        setEditorSeriesMetric(entry, builtin ? { kind: "builtin", key: tableMetricToken } : { kind: "metric", id: tableMetricToken });
+      }
+      if (!entry && !tableMetricMove) return true;
+      if (!editor.tableMetricReplace || tableMetricMove) {
+        const token = column => column.item?.key ?? "description:" + column.key;
+        const columns = orderedTableEditorColumns(draft.series, draft.tableColumns ?? defaultTableDescriptions(draft.groupBy, draft.tableDimensions));
+        const source = columns.findIndex(column => token(column) === (tableMetricMove ?? entry.key));
+        if (source < 0) return true;
+        const [moving] = columns.splice(source, 1);
+        const anchor = columns.findIndex(column => token(column) === targetKey);
+        const position = anchor < 0 ? columns.length : anchor + Number(Boolean(after));
+        if (tableMetricMove && position === source) return true;
+        columns.splice(position, 0, moving);
+        draft.series = columns.flatMap(column => column.item ? [column.item] : []);
+        draft.tableColumns = columns.flatMap((column, position) => column.key ? [{ key: column.key, position }] : []);
+      }
+      if (entry) editor.seriesKey = entry.key;
+      editor.tableMetricPickerOpen = false;
+      editor.tableMetricReplace = false;
+    }
+    renderTrainingLoad();
+    const doc = globalThis.document;
+    if (editor.tableMetricPickerOpen) doc?.querySelector("#tl-table-metric-catalog input")?.focus();
+    else {
+      const mobileButton = doc?.querySelector(".tl-table-open-catalog");
+      const selectedRow = doc?.querySelector('.tl-analysis-table-settings .tl-analysis-series-row[aria-pressed="true"]');
+      (mobileButton?.getClientRects().length && !mobileButton.disabled ? mobileButton : selectedRow)?.focus({ preventScroll: true });
+    }
+    return true;
+  }
   if (type === "training-load-analysis-add-series") {
     const editor = state.trainingLoad.analysis.editor;
     if (!editor?.draft || editor.saving) return true;
-    editor.seriesKey = addEditorSeries(editor.draft);
+    const chooseMetric = action.dataset.chooseMetric === "true";
+    editor.seriesKey = addEditorSeries(editor.draft, { chooseMetric });
+    if (chooseMetric) state.trainingLoad.analysis.metricPicker.search = "";
     renderTrainingLoad();
+    if (chooseMetric) {
+      document.querySelector(".tl-analysis-editor [data-action='training-load-analysis-metric-search']")?.focus();
+    }
     return true;
   }
   if (type === "training-load-analysis-select-series") {
@@ -1768,15 +2070,32 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   if (type === "training-load-analysis-series-up" || type === "training-load-analysis-series-down") {
     const editor = state.trainingLoad.analysis.editor;
     if (!editor?.draft || editor.saving) return true;
-    moveEditorSeries(editor.draft, action.dataset.seriesKey, type.endsWith("up") ? -1 : 1);
+    const draft=editor.draft;
+    const direction=type.endsWith("up")?-1:1;
+    if(draft.widgetType==="table"){
+      const columns=orderedTableEditorColumns(draft.series,draft.tableColumns??defaultTableDescriptions(draft.groupBy,draft.tableDimensions));
+      const index=columns.findIndex(column=>action.dataset.column ? column.key===action.dataset.column : column.item?.key===action.dataset.seriesKey);
+      const target=index+direction;
+      if(index<0||target<0||target>=columns.length)return true;
+      [columns[index],columns[target]]=[columns[target],columns[index]];
+      draft.series=columns.flatMap(column=>column.item?[column.item]:[]);
+      draft.tableColumns=columns.flatMap((column,position)=>column.key?[{key:column.key,position}]:[]);
+    }else moveEditorSeries(draft,action.dataset.seriesKey,direction);
     renderTrainingLoad();
+    const row = [...document.querySelectorAll(".tl-editor-variable-row")].find(element =>
+      element.querySelector(".tl-analysis-series-row")?.dataset.seriesKey === action.dataset.seriesKey);
+    (row?.querySelector(`[data-action="${type}"]:not(:disabled)`) ?? row?.querySelector(".tl-analysis-series-row"))?.focus({ preventScroll: true });
     return true;
   }
   if (type === "training-load-analysis-delete-series") {
     const editor = state.trainingLoad.analysis.editor;
     if (!editor?.draft || editor.saving) return true;
-    editor.seriesKey = removeEditorSeries(editor.draft, action.dataset.seriesKey);
+    const key = action.dataset.seriesKey;
+    const nextKey = removeEditorSeries(editor.draft, key);
+    if (!editorSeriesEntry(editor.draft, editor.seriesKey)) editor.seriesKey = nextKey;
     renderTrainingLoad();
+    const dialog = globalThis.document?.querySelector(".tl-analysis-editor");
+    (dialog?.querySelector(".tl-analysis-series-row.is-active") ?? dialog?.querySelector("[data-choose-metric]"))?.focus({ preventScroll: true });
     return true;
   }
   if (type?.startsWith("training-load-analysis-series-")) {
@@ -1806,6 +2125,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     }
   }
   if (type === "training-load-analysis-metric-search") {
+    if (state.trainingLoad.analysis.metricPicker.search === (action.value ?? "")) return true;
     state.trainingLoad.analysis.metricPicker.search = action.value ?? "";
     renderTrainingLoad();
     return true;

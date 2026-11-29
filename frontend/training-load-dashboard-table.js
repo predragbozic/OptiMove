@@ -1,4 +1,4 @@
-import { escapeHtml, formatDate } from "./utils.js";
+import { escapeAttr, escapeHtml, formatDate } from "./utils.js";
 import { sortAthletes } from "./athlete-list-tools.js";
 
 const uuid = /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i;
@@ -10,6 +10,237 @@ export function formatDashboardValue(value, model) {
   if (Array.isArray(value)) return JSON.stringify(value);
   if (typeof value === "number") return Number.isInteger(value) ? String(value) : value.toFixed(model.config.effective.numberFormat.maximumFractionDigits);
   return String(value);
+}
+
+function tableNumberFormat(model) {
+  const maximumFractionDigits = Math.min(2, model.config.effective.numberFormat.maximumFractionDigits);
+  return { config: { effective: { numberFormat: { maximumFractionDigits } } } };
+}
+
+function metricCellText(row, mixed, format) {
+  if (row?.status === "conflict") return row.reasons.map(reason => conflictLabels[reason]).filter(Boolean).join(" / ") || "Conflict";
+  if (row?.status === "error") return "Unavailable";
+  if (row?.status !== "value") return "—";
+  if (mixed) return "Unit conflict";
+  if (typeof row.value === "object" || uuid.test(String(row.value))) return "Unavailable";
+  return formatDashboardValue(row.value, format);
+}
+
+const descriptionLabels = { athlete: "Athlete", date: "Date", week: "Week", activity: "Activity", type: "Activity type", team: "Team" };
+
+export function tableDescriptionChoices(groupBy, dimensions) {
+  if (dimensions?.length) return dimensions;
+  if (groupBy === "session") return ["athlete", "activity", "date", "type", "team"];
+  if (groupBy === "day") return ["athlete", "date"];
+  if (groupBy === "week") return ["athlete", "week"];
+  return groupBy === "athlete" || groupBy === "component" ? ["athlete"] : [];
+}
+
+export function defaultTableDescriptions(groupBy, dimensions) {
+  return (dimensions ?? tableDescriptionChoices(groupBy).slice(0, groupBy === "session" ? 3 : 2)).map((key, position) => ({ key, position }));
+}
+
+export function tableDescriptionLabel(key) {
+  return descriptionLabels[key];
+}
+
+export function normalizeTableDescriptions(descriptions, metricCount) {
+  const order = Array(metricCount).fill(null);
+  for (const { key, position } of descriptions.slice().sort((a, b) => a.position - b.position)) {
+    order.splice(position, 0, key);
+  }
+  return order.flatMap((key, position) => key ? [{ key, position }] : []);
+}
+
+export function orderedTableEditorColumns(series, descriptions) {
+  const columns = series.map(item=>({ item }));
+  for(const {key,position} of normalizeTableDescriptions(descriptions,series.length))columns.splice(position,0,{key});
+  return columns;
+}
+
+export const tableSummaryLabels = { sum: "Total", avg: "Average", min: "Minimum", max: "Maximum" };
+
+export const tablePresentationDefaults = Object.freeze({
+  names: true, icons: true, units: true, domains: true, categories: true, info: true,
+});
+export const tablePresentationLabels = Object.freeze({
+  names: 'Variable names', icons: 'Icons', units: 'Units',
+  domains: 'Domains', categories: 'Categories', info: 'Info & legend',
+});
+
+function tableHeadingGroups(columns, field) {
+  const groups = [];
+  for (const column of columns) {
+    const label = column[field] ?? '';
+    const parent = field === 'category' ? column.domain : null;
+    const previous = groups.at(-1);
+    if (label && previous?.label === label && previous.parent === parent) previous.span++;
+    else groups.push({ label, parent, span: 1 });
+  }
+  if (!groups.some(group => group.label)) return '';
+  return '<tr class="tl-table-heading-groups">' + groups.map(({label,span}) =>
+    `<th ${label?'scope="colgroup"':''} colspan="${span}">${escapeHtml(label)}</th>`).join('') + '</tr>';
+}
+export function renderConfiguredDashboardTable(model, athletes, descriptions, describeSeries, { dimensions, summaries, presentation, historyRule } = {}) {
+  if (model.series.some(series => series.definition.analytical_aggregation === "none")) return null;
+  const names = new Map(athletes.map(({ id, name }) => [String(id).toLowerCase(), name]));
+  const rows = new Map();
+  const columns = model.series.map((series, index) => {
+    const units = new Set();
+    for (const row of series.current) {
+      const { athleteId, bucketKey, unit } = row.identity;
+      const key = JSON.stringify([athleteId, bucketKey]);
+      if (!rows.has(key)) rows.set(key, { athleteId, bucketKey, activity: null, cells: [] });
+      const entry = rows.get(key);
+      if (row.raw?.activity) entry.activity = row.raw.activity;
+      if (row.raw?.tableLabels) entry.tableLabels = row.raw.tableLabels;
+      if (entry.cells[index]) {
+        const prior = entry.cells[index];
+        entry.cells[index] = { ...prior, status: "conflict", reasons: [...new Set([...prior.reasons, ...row.reasons, prior.identity.unit === unit ? "conflict" : "unitConflict"])] };
+      } else entry.cells[index] = row;
+      if (row.status === "value") units.add(unit ?? null);
+    }
+    const { label, icon, unit, domain, category } = describeSeries(series.definition);
+    return { index, label: uuid.test(label) ? "Metric" : label, icon, domain, category, unit: units.size === 1 ? [...units][0] : units.size === 0 ? unit : null, mixed: units.size > 1, status: series.status };
+  });
+  if (!rows.size) return model.series.some(series => series.status === "error") ? '<p role="status">Metric data could not be loaded.</p>' : '<p class="muted">No data for this period.</p>';
+  for (const { key, position } of descriptions.slice().sort((a, b) => a.position - b.position)) {
+    if (tableDescriptionChoices(model.groupBy, dimensions).includes(key)) columns.splice(position, 0, { key, label: tableDescriptionLabel(key) });
+  }
+  const options = { ...tablePresentationDefaults, ...presentation };
+  const format = tableNumberFormat(model);
+  const text = (row, column) => {
+    if (!column.key) return column.status === "ready" ? metricCellText(row.cells[column.index], column.mixed, format) : "Unavailable";
+    const activity = row.activity;
+    const date = model.groupBy === "day" ? row.bucketKey : activity?.date;
+    const values = {
+      athlete: names.get(String(row.athleteId).toLowerCase()),
+      date: dateKey.test(date ?? "") ? formatDate(date) : null,
+      week: dateKey.test(row.bucketKey ?? "") ? formatDate(row.bucketKey) : null,
+      activity: activity?.name,
+      type: activity?.type?.replaceAll("_", " "),
+      team: activity?.team,
+    };
+    const custom = row.tableLabels?.[column.key];
+    const value = dimensions && column.key !== "athlete"
+      ? (["date","week"].includes(column.key) && dateKey.test(custom ?? "") ? formatDate(custom) : custom?.replaceAll?.("_", " "))
+      : values[column.key];
+    return value && !uuid.test(value) ? value : "—";
+  };
+  const sorted = [...rows.values()].sort((a, b) => text(a, { key: "athlete" }).localeCompare(text(b, { key: "athlete" }))
+    || String(a.activity?.date ?? a.bucketKey).localeCompare(String(b.activity?.date ?? b.bucketKey)));
+  const summaryRows = (items, methods, scope) => (methods ?? []).filter(method => Object.hasOwn(tableSummaryLabels, method)).map(method => {
+    const label = escapeHtml(scope + " · " + tableSummaryLabels[method]);
+    const cells = columns.filter(column => !column.key).map(column => {
+      const values = items.map(row => row.cells[column.index]).filter(cell => cell?.status === "value" && Number.isFinite(cell.value)).map(cell => cell.value);
+      let value = "—";
+      if (!column.mixed && values.length) {
+        if (method === "min" || method === "max") value = values.reduce(method === "min" ? (a, b) => Math.min(a, b) : (a, b) => Math.max(a, b));
+        else {
+          const total = values.reduce((sum, number) => sum + number, 0);
+          value = method === "avg" ? total / values.length : total;
+        }
+      }
+      return [column.index, escapeHtml(typeof value === "number" ? formatDashboardValue(value, format) : value)];
+    });
+    const byIndex = new Map(cells);
+    const labelIndex = columns.findIndex(column => column.key);
+    return '<tr class="tl-table-summary-row">' + columns.map((column, index) => column.key
+      ? (index === labelIndex ? '<th scope="row">' + label + '</th>' : '<td></td>')
+      : '<td>' + (labelIndex < 0 && index === 0 ? '<strong>' + label + '</strong> ' : '') + byIndex.get(column.index) + '</td>').join("") + '</tr>';
+  }).join("");
+  const athleteRows = new Map();
+  for (const row of sorted) {
+    const key = row.athleteId;
+    if (!athleteRows.has(key)) athleteRows.set(key, []);
+    athleteRows.get(key).push(row);
+  }
+  const historyDetails = [];
+  const body = [...athleteRows].map(([id, items]) =>
+    items.map(row => '<tr>' + columns.map(column => {
+      const value = escapeHtml(text(row, column));
+      const reference = !column.key && !column.mixed && row.cells[column.index]?.raw?.fixedReference;
+      if (!options.info && reference?.history) return `<td class="tl-fixed-criteria-cell" data-tone="${escapeHtml(reference.zone?.tone??'neutral')}">${value}</td>`;
+      if (reference?.history) {
+        const {history}=reference;
+        const measurement=(number,unit)=>`${escapeHtml(formatDashboardValue(number,format))} ${unit}`;
+        const sessions=history.included.map(session=>`<li>${escapeHtml(session.date)} · ${escapeHtml(session.name??session.activityType)}${session.matchCycle?` · ${escapeHtml(session.matchCycle.day.replace('-','−'))} · ${session.matchCycle.length===null?'unknown cycle length':escapeHtml(session.matchCycle.length)+' days'}`:''} · ${measurement(session.minutes,'min')} · ${measurement(session.distance,'m')}</li>`).join('');
+        const sample=`${history.included.length} of ${history.required} required sessions`;
+        const outcome=history.status==='available'?`Target ${measurement(history.target,'m')} · ${measurement(history.metersPerMinute,'m/min')}`:
+          ({insufficientHistory:'Not enough valid sessions',missingCurrentMinutes:'No comparable playing time for this session',noPositiveReference:'No positive historical distance'})[history.status];
+        const tone=['neutral','positive','caution','negative'].includes(reference.zone?.tone)?reference.zone.tone:'neutral';
+        const context = [text(row, { key: 'athlete' }), row.activity?.date ?? row.bucketKey, row.activity?.name, column.label]
+          .filter(part => part && part !== '—' && !uuid.test(part)).join(' · ');
+        historyDetails.push(`<details><summary>${escapeHtml(context)} · ${history.included.length} ${history.included.length === 1 ? 'session' : 'sessions'}</summary>
+          <p>${escapeHtml(reference.zone?.label ?? '')} ${outcome}</p><p>${sample}</p>${sessions ? `<ul>${sessions}</ul>` : ''}</details>`);
+        return `<td class="tl-fixed-criteria-cell" data-tone="${tone}">${value}</td>`;
+      }
+      if (reference?.status !== 'matched') return '<td>' + value + '</td>';
+      const tone = ['neutral','positive','caution','negative'].includes(reference.zone.tone) ? reference.zone.tone : 'neutral';
+      if (!options.info) return `<td class="tl-fixed-criteria-cell" data-tone="${tone}">${value}</td>`;
+      const limit = number => number === null ? 'Open' : `${formatDashboardValue(number, format)} ${reference.unit}`;
+      const bands = reference.bands.map(band => `<li>${escapeHtml(band.label)} · ${escapeHtml(limit(band.min))} – ${escapeHtml(limit(band.max))}</li>`).join('');
+      return `<td class="tl-fixed-criteria-cell" data-tone="${tone}">${value} <details><summary aria-label="Criteria: ${escapeAttr(reference.zone.label)}">ⓘ</summary><strong>${escapeHtml(reference.zone.label)}</strong><p>${escapeHtml(reference.table)} · v${escapeHtml(reference.version)} · ${escapeHtml(formatDashboardValue(reference.percent,format))}%</p><ul>${bands}</ul></details></td>`;
+    }).join('') + '</tr>').join('')
+    + (id ? summaryRows(items, summaries?.athlete, text(items[0], { key: "athlete" })) : "")).join("");
+  const totals = summaryRows(sorted, summaries?.table, "Whole table");
+  const hasTargets=sorted.some(row=>row.cells.some(cell=>cell?.raw?.fixedReference?.status==="matched"&&!cell.raw.fixedReference.history));
+  const legend = options.info ? `<details class="tl-table-legend"><summary aria-label="Table info and legend">ⓘ Info</summary>
+    <ul>${columns.filter(column=>!column.key).map(column=>`<li>${column.icon??''}${escapeHtml(column.label)}${column.unit?' · '+escapeHtml(column.unit):''}</li>`).join('')}</ul>
+    ${hasTargets?'<p>Open the info next to a value to see its fixed target and zone boundaries.</p>':''}
+    ${historyRule??''}${historyDetails.length?`<details class="tl-table-history"><summary>History</summary>${historyDetails.join('')}</details>`:''}</details>` : '';
+  const headings = (options.domains ? tableHeadingGroups(columns, 'domain') : '')
+    + (options.categories ? tableHeadingGroups(columns, 'category') : '');
+  return legend + '<div class="tl-analysis-table-wrap" role="region" aria-label="Metric values" tabindex="0"><table class="tl-analysis-table tl-analysis-pivot-table tl-configured-dashboard-table"><caption>Current period values</caption><thead>' + headings + '<tr>'
+    + columns.map(({ key, label, icon, unit }) => {
+      const showName=key || options.names || !icon || !options.icons;
+      return `<th scope="col"${showName?'':` aria-label="${escapeHtml(label)}"`}>${options.icons?(icon||''):''}${showName?escapeHtml(label):''}${options.units&&unit&&!uuid.test(unit)?' ('+escapeHtml(unit)+')':''}</th>`;
+    }).join('')
+    + '</tr></thead><tbody>' + body + '</tbody>' + (totals ? '<tfoot>' + totals + '</tfoot>' : '') + '</table></div>';
+}
+
+export function renderDashboardPivotTable(model, athletes, describeSeries) {
+  if (!["day", "athlete"].includes(model.groupBy) || model.series.length < 2) return null;
+  const names = new Map(athletes.map(({ id, name }) => [String(id).toLowerCase(), name]));
+  const rows = new Map();
+  const columns = [];
+  for (const [index, series] of model.series.entries()) {
+    if (series.status !== "ready" || series.definition.analytical_aggregation === "none") return null;
+    const units = new Set();
+    for (const row of series.current) {
+      const { athleteId, bucketKey, unit } = row.identity;
+      const isDay = model.groupBy === "day";
+      const id = athleteId ?? (!isDay && uuid.test(bucketKey ?? "") ? bucketKey : null);
+      const date = isDay ? bucketKey : "";
+      if ((isDay && !dateKey.test(date ?? "")) || (!isDay && !id)
+        || (row.status === "value" && typeof row.value === "object")) return null;
+      const normalizedId = id ? String(id).toLowerCase() : "";
+      const key = JSON.stringify([normalizedId, date]);
+      if (!rows.has(key)) {
+        const name = names.get(normalizedId);
+        rows.set(key, { id, name: id ? (name && !uuid.test(name) ? name : "Athlete name unavailable") : "", date, cells: [] });
+      }
+      const entry = rows.get(key);
+      if (entry.cells[index]) return null;
+      entry.cells[index] = row;
+      if (row.status === "value") units.add(unit || null);
+    }
+    const { label, icon = "", unit = null } = describeSeries(series.definition);
+    columns.push({ label: uuid.test(label) ? "Metric" : label, icon, unit: units.size === 1 ? [...units][0] : units.size === 0 ? unit : null, mixed: units.size > 1 });
+  }
+
+  if (!rows.size) return '<p class="muted">No data for this period.</p>';
+  const sorted = sortAthletes([...rows.values()].sort((a, b) => a.date.localeCompare(b.date)));
+  const showAthlete = sorted.some(row => row.id);
+  const showDate = model.groupBy === "day";
+  const format = tableNumberFormat(model);
+  return `<div class="tl-analysis-table-wrap" role="region" aria-label="Metric values" tabindex="0">
+    ${columns.some(column => column.mixed) ? '<p role="status">Values use different or unknown units. Choose one unit to compare them.</p>' : ''}
+    <table class="tl-analysis-table tl-analysis-pivot-table"><caption>Current period values</caption>
+      <thead><tr>${showAthlete ? '<th scope="col" class="tl-editor-athlete-cell">Athlete</th>' : ''}${showDate ? '<th scope="col">Date</th>' : ''}${columns.map(({ label, icon, unit }) => `<th scope="col" class="tl-dashboard-value-cell">${icon}${escapeHtml(label)}${unit && !uuid.test(unit) ? ` (${escapeHtml(unit)})` : ''}</th>`).join("")}</tr></thead>
+      <tbody>${sorted.map(({ name, date, cells }) => `<tr>${showAthlete ? `<td class="tl-editor-athlete-cell">${escapeHtml(name || "—")}</td>` : ''}${showDate ? `<td>${escapeHtml(formatDate(date))}</td>` : ''}${columns.map((column, index) => `<td class="tl-dashboard-value-cell">${escapeHtml(metricCellText(cells[index], column.mixed, format))}</td>`).join("")}</tr>`).join("")}</tbody>
+    </table>
+  </div>`;
 }
 
 export function renderDashboardMetricTable(model, athletes = [], label = "Metric") {
@@ -39,22 +270,13 @@ export function renderDashboardMetricTable(model, athletes = [], label = "Metric
   const units = new Set(series.current.filter(row => row.status === "value").map(row => row.identity.unit || null));
   const unit = units.size === 1 ? [...units][0] : null;
   const mixed = units.size > 1;
-  const precision = Math.min(2, model.config.effective.numberFormat.maximumFractionDigits);
-  const formatOptions = { config: { effective: { numberFormat: { maximumFractionDigits: precision } } } };
+  const format = tableNumberFormat(model);
   const safeLabel = uuid.test(label) ? "Metric" : label;
-  function cell(row) {
-    if (row.status === "conflict") return row.reasons.map(reason => conflictLabels[reason]).filter(Boolean).join(" / ") || "Conflict";
-    if (row.status === "error") return "Unavailable";
-    if (row.status !== "value") return "—";
-    if (mixed) return "Unit conflict";
-    if (typeof row.value === "object" || uuid.test(String(row.value))) return "Unavailable";
-    return formatDashboardValue(row.value, formatOptions);
-  }
   return `<div class="tl-analysis-table-wrap" role="region" aria-label="Metric values" tabindex="0">
     ${mixed ? '<p role="status">Values use different or unknown units. Choose one unit to compare them.</p>' : ''}
     <table class="tl-analysis-table"><caption>Current period values</caption>
       <thead><tr>${showAthlete ? '<th scope="col">Athlete</th>' : ''}${showDate ? '<th scope="col">Date</th>' : ''}<th scope="col">${escapeHtml(safeLabel)}${unit && !uuid.test(unit) ? ` (${escapeHtml(unit)})` : ''}</th></tr></thead>
-      <tbody>${sorted.map(({ row, name, date }) => `<tr>${showAthlete ? `<td>${escapeHtml(name || "—")}</td>` : ''}${showDate ? `<td>${date ? escapeHtml(formatDate(date)) : "—"}</td>` : ''}<td>${escapeHtml(cell(row))}</td></tr>`).join("")}</tbody>
+      <tbody>${sorted.map(({ row, name, date }) => `<tr>${showAthlete ? `<td>${escapeHtml(name || "—")}</td>` : ''}${showDate ? `<td>${date ? escapeHtml(formatDate(date)) : "—"}</td>` : ''}<td>${escapeHtml(metricCellText(row, mixed, format))}</td></tr>`).join("")}</tbody>
     </table>
   </div>`;
 }

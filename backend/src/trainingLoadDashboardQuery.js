@@ -157,10 +157,12 @@ async function fetchCanonicalFactsForActivities(activityIds, queryRunner, clubDi
      )` : "";
   const r = await queryRunner(
     `${clubDistanceCandidates}
-     select a.id as activity_id, a.occurred_local_date::text as local_date, a.started_at,
+     select a.id as activity_id, a.occurred_local_date::text as local_date, a.started_at, a.name, a.activity_type_key, a.owner_team_id, a.team_name,
             r.canonical_activity_id, r.canonical_participant_id, r.athlete_id, r.fact_kind, r.detail
      from (
-       select a.id, a.occurred_local_date, a.started_at from training.activities a
+       select a.id, a.occurred_local_date, a.started_at, a.name, a.activity_type_key, a.owner_team_id,
+         (select name from public.teams where id = a.owner_team_id) as team_name
+       from training.activities a
        where a.id = any($1::uuid[]) ${clubActivityPredicate}
        offset 0
      ) a
@@ -171,7 +173,7 @@ async function fetchCanonicalFactsForActivities(activityIds, queryRunner, clubDi
   const activityDT = {};
   for (const row of r.rows) {
     if (!activityDT[row.activity_id]) {
-      activityDT[row.activity_id] = { localDate: row.local_date, startedAt: row.started_at ? row.started_at.toISOString() : null };
+      activityDT[row.activity_id] = { localDate: row.local_date, startedAt: row.started_at ? row.started_at.toISOString() : null, name: row.name, type: row.activity_type_key, team: row.team_name, teamId: row.owner_team_id };
     }
   }
   return { factRows: r.rows, activityDT };
@@ -418,7 +420,7 @@ async function buildRangeContext({ dataWorkspaceType, dataWorkspaceScopeId, data
       for (const [definitionId, list] of facts) facts.set(definitionId, list.filter((f) => MEASURED_ENTRY_METHODS.has(f.entryMethod) && f.calculated !== true));
     }
   }
-  return { currentDefinitions: new Map(Object.values(versionInfo).filter(v => v.is_current).map(v => [v.metric_definition_id, v])), authorizedActivityIds, metricFactsByDefinition, clubDistanceFactsByDefinition, rpeFacts, participantRows, dayLevelFactsByDefinition, builtinCatalog };
+  return { currentDefinitions: new Map(Object.values(versionInfo).filter(v => v.is_current).map(v => [v.metric_definition_id, v])), authorizedActivityIds, activityDT, metricFactsByDefinition, clubDistanceFactsByDefinition, rpeFacts, participantRows, dayLevelFactsByDefinition, builtinCatalog };
 }
 
 // ------------------------------------------------------------
@@ -521,6 +523,7 @@ function reduceTyped(items, method, valueType) {
   const nums = items.map((i) => Number(i.value));
   if (effectiveMethod === "sum") return nums.reduce((a, b) => a + b, 0);
   if (effectiveMethod === "avg") return nums.reduce((a, b) => a + b, 0) / nums.length;
+  if (effectiveMethod === "min") return nums.reduce((lowest, value) => Math.min(lowest, value), Infinity);
   if (effectiveMethod === "max") return Math.max(...nums);
   throw new Error(`reduceTyped: unknown aggregation method ${effectiveMethod}`);
 }
@@ -809,6 +812,8 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
   async function runOne(spec) {
     if (spec.shellConstrained && spec.athleteIds.length === 0) return { current: [], comparison: spec.comparisonPeriod ? [] : null, comparisonRange: spec.comparisonPeriod ? shiftDateRange(dateFrom, dateTo, spec.comparisonPeriod) : null };
     const groupBy = spec.groupBy || "day";
+    const tableBySession = spec.tableContext && groupBy === "session";
+    const dimensions = spec.tableDimensions;
     const analyticalAggregation = spec.analyticalAggregation || "sum";
     // The 'athlete' data workspace ALWAYS narrows to that one athlete,
     // regardless of any athleteIds filter (default/runtime/override can
@@ -825,6 +830,25 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
             sourcePolicy: spec.sourcePolicy, sourceConnectionId: spec.sourceConnectionId, athleteIds: effectiveAthleteIds,
             includeClubDistance:includeClubDistance&&!referenceMeasurementsOnly&&spec.allowClubDistance!==false,
           });
+      function customIdentity(athleteId, fact) {
+        if (fact.activityId && activityDimensions && !authorizedActivities.has(fact.activityId)) return null;
+        const activity = ctx.activityDT[fact.activityId];
+        const keys = {
+          athlete: athleteId, date: fact.date, week: fact.date ? isoWeekKey(fact.date) : null,
+          activity: fact.activityId, type: activity?.type, team: activity?.teamId,
+        };
+        if (dimensions.includes("activity") && !keys.activity) return null;
+        const identity = { athleteId: dimensions.includes("athlete") ? athleteId : null,
+          bucketKey: JSON.stringify(dimensions.map(key => keys[key] ?? null)) };
+        const labels = { date: keys.date, week: keys.week, activity: activity?.name, type: activity?.type, team: activity?.team };
+        const labelKeys=dimensions.includes('activity')&&!dimensions.includes('date')?[...dimensions,'date']:dimensions;
+        return { ...identity, tableLabels: Object.fromEntries(labelKeys.filter(key => key !== "athlete").map(key => [key, labels[key] ?? null])) };
+      }
+      const activityDimensions = dimensions?.some(key => ["activity", "type", "team"].includes(key));
+      const authorizedActivities = activityDimensions ? new Set(ctx.authorizedActivityIds) : null;
+      if (activityDimensions && !spec.includeActivityDescriptions) {
+        return { ordinary: true, current: [] };
+      }
       const definition = ctx.currentDefinitions.get(spec.metricDefinitionId);
       const calculation = definition?.calculation;
       assertDashboardAggregation(calculation, analyticalAggregation, spec.aggregationRolePolicy ?? 'standalone_and_source_rollup');
@@ -838,10 +862,17 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
         // Target identity does not include a definition: never resolve different metrics together.
         const ratioRows = resolveFactsToRows(allFacts.get(spec.metricDefinitionId) ?? [], options);
         const inputRows = (calculation.inputs ?? []).flatMap(id => resolveFactsToRows(allFacts.get(id) ?? [], options));
+        const customLabels = new Map();
         const seedFor = f => {
+          if (dimensions) {
+            const identity = customIdentity(f.athleteId, f);
+            if (!identity) return null;
+            customLabels.set(identity.bucketKey, identity.tableLabels);
+            return { occasionId: f.occasionId, athleteId: identity.athleteId, bucketKey: identity.bucketKey, instant: f.occasionStart ?? f.startedAt };
+          }
           const bucketKey = groupBy === 'day' ? f.date : groupBy === 'week' ? isoWeekKey(f.date) : groupBy === 'athlete' ? f.athleteId : groupBy === 'cohort' ? 'all'
             : groupBy === 'session' ? (f.grain === 'component' ? f.activityId : f.grain === 'session' ? f.grainKey : null) : f.grain === 'component' ? f.grainKey : null;
-          return bucketKey == null ? null : { occasionId: f.occasionId, athleteId: groupBy === 'athlete' || analyticalAggregation === 'none' ? f.athleteId : null, bucketKey, instant: f.occasionStart ?? f.startedAt };
+          return bucketKey == null ? null : { occasionId: f.occasionId, athleteId: groupBy === 'athlete' || tableBySession || analyticalAggregation === 'none' ? f.athleteId : null, bucketKey, instant: f.occasionStart ?? f.startedAt };
         };
         const blockedOccasions = new Set();
         const conflicts = new Map();
@@ -866,17 +897,43 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
           const seed = seedFor(f);
           if (seed) seeds.set(f.occasionId, { ...seed, ratioValueAllowed: eligibleOccasions.has(f.occasionId) });
         }
-        const ratioKey = JSON.stringify([rDateFrom,rDateTo,filterKeyFor(spec.athleteIds,spec.activityId,spec.componentId),spec.metricDefinitionId,spec.dataScopeLevel,analyticalAggregation,groupBy,spec.sourcePolicy,spec.sourceConnectionId,spec.coveragePolicy]);
+        const ratioKey = JSON.stringify([rDateFrom,rDateTo,filterKeyFor(spec.athleteIds,spec.activityId,spec.componentId),spec.metricDefinitionId,spec.dataScopeLevel,analyticalAggregation,groupBy,Boolean(tableBySession),dimensions,spec.sourcePolicy,spec.sourceConnectionId,spec.coveragePolicy]);
         if (!ratioCache.has(ratioKey)) ratioCache.set(ratioKey, queryRatioBuckets(queryRunner, [...seeds.values()], spec.metricDefinitionId, analyticalAggregation, definition.id));
         const result = await ratioCache.get(ratioKey);
-        return { ratio: true, calculationKey: result.calculationKey, current: [...result.rows.filter(row => !conflicts.has(rowKey(row))), ...conflicts.values()], coverage: result.coverage,
+        return { ratio: true, calculationKey: result.calculationKey, current: [...result.rows.filter(row => !conflicts.has(rowKey(row))), ...conflicts.values()].map(row => dimensions ? { ...row, tableLabels: customLabels.get(row.bucketKey) } : row), coverage: result.coverage,
           calculation: result.calculation ?? { kind: 'ratio', scale: calculation.scale, unit: definition.unit } };
+      }
+      if (dimensions) {
+        const groups = new Map();
+        for (const row of rows) {
+          const add = (fact, field, item) => {
+            const identity = customIdentity(row.athleteId, fact);
+            if (!identity) return;
+            if (!groups.has(identity.bucketKey)) groups.set(identity.bucketKey, { identity, rows: new Map() });
+            const partition = groups.get(identity.bucketKey).rows;
+            if (!partition.has(row.athleteId)) partition.set(row.athleteId, { athleteId: row.athleteId, values: [], targetConflicts: [] });
+            partition.get(row.athleteId)[field].push(item);
+          };
+          for (const fact of row.values) add(fact, "values", fact);
+          for (const conflict of row.targetConflicts ?? []) add(conflict.candidates[0], "targetConflicts", conflict);
+        }
+        const current = [...groups.values()].flatMap(group => reduceRows([...group.rows.values()], { groupBy: "cohort", analyticalAggregation })
+          .map(row => ({ ...row, ...group.identity })));
+        return { ordinary: true, current };
       }
       return { ordinary: true, current: reduceRows(rows, { groupBy, analyticalAggregation }), calculation: calculation ? { kind: calculation.kind, unit: definition.unit } : null };
     }
 
     const currentResult = await runForRange(dateFrom, dateTo);
-    const current = currentResult?.ratio || currentResult?.ordinary ? currentResult.current : currentResult;
+    let current = currentResult?.ratio || currentResult?.ordinary ? currentResult.current : currentResult;
+    if (tableBySession && spec.includeActivityDescriptions && current.length) {
+      const ctx = await contextFor(dateFrom, dateTo, spec.athleteIds, spec.activityId, spec.componentId);
+      const allowed = new Set(ctx.authorizedActivityIds);
+      current = current.map(row => {
+        const activity = allowed.has(row.bucketKey) ? ctx.activityDT[row.bucketKey] : null;
+        return activity ? { ...row, activity: { date: activity.localDate, name: activity.name, type: activity.type, team: activity.team } } : row;
+      });
+    }
     let comparison = null;
     let comparisonRange = null;
     if (spec.comparisonPeriod) {
@@ -924,7 +981,7 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
 // dashboard" cost a small, range-and-filter-bounded number of queries
 // regardless of how many widgets/series it holds.
 // ------------------------------------------------------------
-export async function queryDashboard(dataWorkspaceArgs, widgetsWithSeries, { dateFrom, dateTo }, { defaultFilter, requestFilter, shellFilter = null, shellCohort, queryRunner = query, includeClubDistance = false } = {}) {
+export async function queryDashboard(dataWorkspaceArgs, widgetsWithSeries, { dateFrom, dateTo }, { defaultFilter, requestFilter, shellFilter = null, shellCohort, queryRunner = query, includeClubDistance = false, includeActivityDescriptions = false } = {}) {
   const cohort = shellCohort === undefined ? await resolveShellCohort(dataWorkspaceArgs, shellFilter, queryRunner) : shellCohort;
   const specs = [];
   const placeholders = [];
@@ -957,6 +1014,9 @@ export async function queryDashboard(dataWorkspaceArgs, widgetsWithSeries, { dat
         metricDefinitionId: series.metric_definition_id, builtInSeriesKey: series.built_in_series_key,
         dataScopeLevel: series.data_scope_level, aggregationRolePolicy: series.aggregation_role_policy,
         coveragePolicy: series.coverage_policy, sourcePolicy: series.source_policy, sourceConnectionId: series.source_connection_id,
+        includeActivityDescriptions,
+        tableDimensions: widget.widget_type === "table" && widget.display_config?.tableDimensions?.length ? widget.display_config.tableDimensions : null,
+        tableContext: widget.widget_type === "table" && (Array.isArray(widget.display_config?.tableColumns) || Boolean(widget.display_config?.tableSummaries) || Boolean(widget.display_config?.tableCriteria)),
         groupBy: widget.group_by, analyticalAggregation: series.analytical_aggregation, comparisonPeriod: series.comparison_period,
         athleteIds, activityId, componentId, shellConstrained: cohort !== null,
         allowClubDistance:!widget.presentation_config?.referenceConfig,
@@ -982,7 +1042,7 @@ export async function queryDashboard(dataWorkspaceArgs, widgetsWithSeries, { dat
 export const NAMED_ATHLETES_REQUIRED = "namedAthletesRequired";
 
 export function athleteLevelWidget(widget, { defaultFilter, requestFilter, shellFilter } = {}) {
-  if (widget.group_by !== "cohort") return true;
+  if (widget.group_by !== "cohort" || widget.widget_type === "table" && widget.display_config?.tableDimensions?.length) return true;
   if ((widget.series || []).some((series) => series.analytical_aggregation === "none")) return true;
   if (shellFilter?.athleteIds?.length) return true;
   const effective = mergeFilters(defaultFilter, requestFilter, widget.local_filter_override);
