@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { runRawParticipantsSql } from "./source-provider-raw-participants-fixture.mjs";
 
-export const PREVIOUS_CHECK_LINK_BUILD = "ffe3339d58a8b32d625fa4b3d0126beda2f82c6e";
+export const PREVIOUS_CHECK_LINK_BUILD = "f8a2c16fe4d0751741ee2ea5a23414c504133388";
 
 export async function readCheckLinkOperator(client) {
   const upstream = await runRawParticipantsSql(client, "postcheck");
