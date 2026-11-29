@@ -1,3 +1,4 @@
+import {effectiveApprovalStatus} from '../importsApprovalStatus.js';
 import { approvalScopeForRequest } from "../importApprovalScope.js";
 // In-app GPEXE import. Mounted at /api/training-load/gpexe behind
 // requireAuth. Check, candidates, previews, athlete links, approver grants
@@ -199,6 +200,7 @@ router.get("/teams/:teamId/status", handle(async (req, res) => {
     service.lastSucceededCheck(access.teamId),
     canApproveGpexeImport({ query }, req.user.id, access.teamId),
   ]);
+  const effectiveApproval=await effectiveApprovalStatus(query,req,access,approval);
   res.json({
     settings: settings && (access.platformAdmin ? settings : { gpexeTeamId: settings.gpexeTeamId, configuredAt: settings.configuredAt }),
     importSwitch: service.applySwitchInfo(),
@@ -210,7 +212,7 @@ router.get("/teams/:teamId/status", handle(async (req, res) => {
     teamImportSwitch: { enabled: approval.switchOn, mode: approval.switchMode ?? "pilot" },
     viewer: {
       ...access.checkLink,
-      canApprove: approval.canApprove, hasApprovalRight: approval.hasRight, approvalBasis: approval.basis, isPlatformAdmin: access.platformAdmin,
+      canApprove: effectiveApproval.canApprove, hasApprovalRight: effectiveApproval.hasRight, approvalBasis: effectiveApproval.basis, isPlatformAdmin: access.platformAdmin,
       ...(identity.identityAdminBasis(req, access) ? { identityAdmin: true } : {}),
       // v76: whether this viewer may delete (undo) an imported session of the team - the approval right's basis, whatever
       // the switch. Only when true; the undo routes and the database decide again.
