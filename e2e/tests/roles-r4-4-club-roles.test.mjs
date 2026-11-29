@@ -386,3 +386,75 @@ test("Mappings Manage and Variables Manage can be edited independently for Club 
     await context.close();
   }
 });
+
+for (const width of [WIDTHS.desktop, WIDTHS.phone]) {
+  test(`Import approval fits Settings Users and replays an unconfirmed save (${width}px)`, async () => {
+    const administrator = world.accounts.find((account) => account.role === "club_admin");
+    const { context, page, pageErrors } = await openAs(browser, world, "platform_admin", width);
+    const personPath = `${R}/users/${administrator.id}/clubs/${world.ids.clubA}`;
+    const holdingId = crypto.randomUUID();
+    let allowed = true;
+    let revision = 0;
+    const payloads = [];
+    try {
+      // The browser exercises the real Settings/Users shell and person read. Simulate the optional capability
+      // and write receipt so this presentation check also runs with the management stage closed.
+      await page.route(`**${personPath}`, async (route) => {
+        const response = await route.fetch();
+        const payload = await response.json();
+        for (const holding of payload.holdings) {
+          if (holding.scopeType === "club" && holding.source === "basic") {
+            holding.importsClubException = {
+              canManage: true, holdingId, holdingVersion: 2, revision, approveAllowed: allowed,
+              availableOperations: ["approve"], enforcementActive: true, effectiveImportsClosed: true,
+            };
+          }
+        }
+        await route.fulfill({ response, json: payload });
+      });
+      await page.route(`**${personPath}/native-holdings/${holdingId}/import-operations`, async (route) => {
+        const body = route.request().postDataJSON();
+        payloads.push(body);
+        if (payloads.length === 1) {
+          allowed = body.allowed;
+          revision += 1;
+          await route.fulfill({ status: 503, json: { error: "outcome_unknown" } });
+        } else {
+          await route.fulfill({ json: { canManage: true, approveAllowed: allowed, revision, replayed: true } });
+        }
+      });
+      await page.reload();
+      await openSettings(page);
+      await page.locator(".settings-tab[data-section=users]").click();
+      const access = page.locator("[data-person-access]");
+      const accountRow = page.getByRole("button", { name: "Manage account" }).and(page.locator(`[data-user-id="${administrator.id}"]`));
+      await accountRow.click();
+      const shortcut = page.getByRole("dialog", { name: "Manage account" }).getByRole("button", { name: "Edit access", exact: true });
+      assert.equal(await shortcut.count() <= 1, true);
+      await shortcut.click();
+      assert.equal(await page.getByRole("dialog", { name: "Manage account" }).getByText(administrator.label, { exact: true }).count(), 1);
+      const approval = access.locator("[data-person-import-approval]");
+      await approval.getByText(/Import approval · Allowed/).waitFor();
+      assert.equal(await approval.getByText("Imports are closed for this club.").count(), 1);
+      await approval.getByRole("button", { name: "Restrict import approval", exact: true }).click();
+      const reason = approval.getByRole("textbox", { name: /Reason/ });
+      await reason.fill("Approval is reserved for team staff");
+      assert.equal(await noSideScroll(page), true);
+      assert.deepEqual(await smallTargets(page, "[data-person-import-approval]"), []);
+      assert.deepEqual(await smallFonts(page, "[data-person-import-approval]"), []);
+      await approval.getByRole("button", { name: "Restrict import approval", exact: true }).click();
+      await access.getByText("Result not confirmed.").waitFor();
+      assert.equal(await approval.getByRole("button", { name: "Restrict import approval", exact: true }).isDisabled(), true);
+      await access.getByRole("button", { name: "Check result" }).click();
+      await approval.getByRole("button", { name: "Allow import approval", exact: true }).waitFor();
+      assert.equal(payloads.length, 2);
+      assert.deepEqual(payloads[0], payloads[1]);
+      const { requestKey, ...write } = payloads[0];
+      assert.match(requestKey, /^[\da-f-]{36}$/i);
+      assert.deepEqual(write, { expectedHoldingVersion: 2, expectedRevision: 0, operation: "approve", allowed: false, reason: "Approval is reserved for team staff" });
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await context.close();
+    }
+  });
+}
