@@ -20,6 +20,10 @@ export async function readImportsPolicyPhase(client){
 export async function importsApproveAvailable(client){
  const phase=await readImportsPolicyPhase(client);
  if(!phase?.approve_active)return false;
+ const statusSignature='training_load.imports_club_policy_approval_status(uuid,text,uuid,uuid,text,uuid)';
+ const statusQuery=typeof client==='function'?client:client.query.bind(client);
+ const status=(await statusQuery("select to_regprocedure($1) is not null and has_function_privilege(current_user,to_regprocedure($1),'EXECUTE') as ready",[statusSignature])).rows[0]?.ready;
+ if(!status)return false;
  const query=typeof client==='function'?client:client.query.bind(client);
  return (await query("select public.permission_word_honoured('import.approve') as honoured")).rows[0]?.honoured===true;
 }
