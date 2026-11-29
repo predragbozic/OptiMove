@@ -23,7 +23,7 @@ with expected(signature,body,ddl,volatility,defaults,fixed_path) as (values
     and left(p.proname::text,length('import_undo_scope_'))='import_undo_scope_'
 ), installed as (
   select applied_at from public.schema_migrations
-    where migration_name='migrations_v2/202701041000_training_load_v133_import_undo_closed.sql' and checksum='49abddcb85e5ff85992c9e6bb778e0266a272147730c5af91366d03238dd3ddd'
+    where migration_name='migrations_v2/202701041000_training_load_v133_import_undo_closed.sql' and checksum='3f7ac8883aeeca6c1061da30cd2d244b448b3362dd6e06d775f463086bd8a685'
 )
 select
   (select count(*)=1 from installed) and not exists (

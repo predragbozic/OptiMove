@@ -68,6 +68,16 @@ test("v133 closed Undo install preserves archived HTTP writes and refuses unsafe
     await assert.rejects(executeMigration(client, sql), { code: "23514" });
     await client.query("alter table training_load.import_deletion_log enable trigger import_deletion_log_no_truncate");
 
+    const reserved = "training_load.import_undo_scope_unexpected_lab()";
+    await client.query(`create function ${reserved} returns boolean language sql as $$select true$$`);
+    assert.equal((await readChecks(client, preflight)).undo_closed_uninstalled, false);
+    await assert.rejects(executeMigration(client, sql), { code: "23514" });
+    const { rows: [reservedRoutine] } = await client.query(`select
+      exists(select from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+        where p.oid=$1::regprocedure and a.grantee=0 and a.privilege_type='EXECUTE') as public_grant`, [reserved]);
+    assert.equal(reservedRoutine.public_grant, true);
+    await client.query(`drop function ${reserved}`);
+
     process.env.SOURCE_CREDENTIAL_KEYS = generateKeyEntry(1);
     process.env.SOURCE_CREDENTIAL_ACTIVE_KEY_VERSION = "1";
     process.env.GPEXE_IMPORT_APPLY_ENABLED = "true";

@@ -6,7 +6,8 @@ select
   and not exists(select from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_'
     and migration_name>'migrations_v2/202701031000_training_load_v132_import_approve_activation.sql') as registry_exact,
   public.permission_word_honoured('import.undo') is false and public.permission_word_honoured('import.approve') is true
-    and to_regprocedure('training_load.import_undo_scope_phase()') is null
+    and not exists(select from pg_proc where pronamespace='training_load'::regnamespace
+      and starts_with(proname::text,'import_undo_scope_'))
     and to_regclass('training_load.import_undo_scope_use') is null
     and to_regclass('training_load.import_undo_scope_witness') is null as undo_closed_uninstalled,
   not exists (

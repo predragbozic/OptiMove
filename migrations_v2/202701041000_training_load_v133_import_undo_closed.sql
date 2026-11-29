@@ -10,6 +10,8 @@ begin
       and checksum='b01711aa828a087ee3a404d29f72af4875f6d48d367b5528bd4de4d3594f69f5')
     or exists (select from public.schema_migrations where migration_name ~ '^migrations_v2/[0-9]{12}_'
       and migration_name>'migrations_v2/202701031000_training_load_v132_import_approve_activation.sql')
+    or exists (select from pg_proc where pronamespace='training_load'::regnamespace
+      and starts_with(proname::text,'import_undo_scope_'))
     or public.permission_word_honoured('import.undo') is distinct from false
     or public.permission_word_honoured('import.approve') is distinct from true then
     raise exception 'Undo v133 predecessor or permission phase differs' using errcode='23514';
