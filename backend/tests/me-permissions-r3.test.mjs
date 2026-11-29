@@ -34,7 +34,7 @@ const sorted = (list) => [...list].sort();
 // athletes.view, roles V-3 calendar.view, roles V-4 tests.view and tests.results.view.
 // Calendar M-1 adds event management to both basic roles and Settings management to Club admin.
 const CLUB_ADMIN = ["athletes.manage", "athletes.remove", "athletes.view", "calendar.events.manage", "calendar.settings.manage", "calendar.view", "dashboards.manage", "dashboards.view", "exercises.add", "exercises.remove", "exercises.use", "load.activities.manage", "load.estimates.manage", "load.roster.decide", "load.schedule.manage", "load.view.athlete", "load.view.team", "mappings.manage", "org.club.edit", "org.teams.manage", "org.view", "presets.use", "programs.assign", "programs.edit", "programs.publish", "programs.rpe_settings", "programs.view", "roles.manage", "staff.assign", "tests.results.view", "tests.schedule.manage", "tests.view", "variables.manage", "variables.rename_archive", "variables.view"];
-const TEAM_COACH = ["athletes.manage", "athletes.remove", "athletes.view", "calendar.events.manage", "calendar.view", "dashboards.manage", "dashboards.view", "exercises.add", "exercises.remove", "exercises.use", "load.activities.manage", "load.estimates.manage", "load.roster.decide", "load.schedule.manage", "load.view.athlete", "load.view.team", "org.view", "presets.use", "programs.assign", "programs.edit", "programs.publish", "programs.rpe_settings", "programs.view", "tests.results.view", "tests.schedule.manage", "tests.view", "variables.rename_archive", "variables.view"];
+const TEAM_COACH = ["athletes.manage", "athletes.remove", "athletes.view", "calendar.events.manage", "calendar.view", "dashboards.manage", "dashboards.view", "exercises.add", "exercises.remove", "exercises.use", "import.approve", "load.activities.manage", "load.estimates.manage", "load.roster.decide", "load.schedule.manage", "load.view.athlete", "load.view.team", "org.view", "presets.use", "programs.assign", "programs.edit", "programs.publish", "programs.rpe_settings", "programs.view", "tests.results.view", "tests.schedule.manage", "tests.view", "variables.rename_archive", "variables.view"];
 
 
 async function person(label, setup = async () => {}) {
@@ -216,12 +216,15 @@ test("7. equality: for every account, each of its workspaces and every catalog w
       const user = await inWorkspace(who, ws.type, ws.scopeId);
       const authz = await A.loadAuthorizationContext(row);
       const scope = scopeOf(ws, who.id);
+      const closed = P.permissionsForWorkspace(authz, ws, { importsApproveActive: false }).permissions;
       for (const word of Object.keys(P.PERMISSIONS)) {
         // Since v92 (R4-1) a non-admin's role also holds unchecked VIEW words; /me offers only checked words (its
         // candidates are HONOURED_PERMISSIONS, contract 5.1), so an unchecked word is never in the list.
-        const offered = authz.platformRoles.length > 0 || P.HONOURED_PERMISSIONS.includes(word);
-        const expected = scope && offered ? P.can(authz, word, scope) : false;
-        assert.equal(user.permissions.includes(word), expected, `${ws.type} ${word}`);
+        const offeredClosed = authz.platformRoles.length > 0 || P.HONOURED_PERMISSIONS.includes(word);
+        const ownsWord = scope ? P.can(authz, word, scope) : false;
+        assert.equal(closed.includes(word), offeredClosed && ownsWord, `closed ${ws.type} ${word}`);
+        const offeredActive = offeredClosed || (ws.type === "team" && word === "import.approve");
+        assert.equal(user.permissions.includes(word), offeredActive && ownsWord, `active ${ws.type} ${word}`);
         cells += 1;
       }
       assert.equal(new Set(user.permissions).size, user.permissions.length, "no duplicates");

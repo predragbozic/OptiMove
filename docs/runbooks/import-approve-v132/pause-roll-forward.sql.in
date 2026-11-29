@@ -1,0 +1,36 @@
+-- Copy into a separately approved, later migration only after replacing the
+-- exact active build, migration checksum and pause evidence digest.
+set local search_path=pg_catalog,public;
+set local lock_timeout='3s';
+lock table training_load.gpexe_import_approvals, training_load.gpexe_track_choices
+  in share row exclusive mode nowait;
+lock table training_load.imports_approve_phase_v131, training_load.imports_approve_phase_requests_v131
+  in share row exclusive mode nowait;
+do $pause$
+declare
+  activation_checksum constant text := '__ACTIVATION_SHA256__';
+  active_build constant text := '__ACTUAL_ACTIVE_BUILD__';
+  pause_evidence constant text := '__PAUSE_EVIDENCE_SHA256__';
+begin
+  if activation_checksum !~ '^[0-9a-f]{64}$' or active_build !~ '^[0-9a-f]{40}$'
+     or pause_evidence !~ '^[0-9a-f]{64}$'
+     or not exists(select from public.schema_migrations where
+       migration_name='migrations_v2/202701031000_training_load_v132_import_approve_activation.sql'
+       and checksum=activation_checksum)
+     or public.permission_word_honoured('import.approve') is distinct from true
+     or public.permission_word_honoured('import.undo') is distinct from false
+     or (select count(*)=1 and bool_and(revision=1 and expected_revision=0 and active)
+       from training_load.imports_approve_phase_requests_v131) is distinct from true
+     or (select count(*)=1 and bool_and(singleton and revision=1 and active and legacy_retired)
+       from training_load.imports_approve_phase_v131) is distinct from true
+  then raise exception 'Imports Approve pause prerequisites changed' using errcode='23514'; end if;
+
+  update training_load.imports_approve_phase_v131
+    set revision=2,active=false
+    where singleton and revision=1 and active and legacy_retired;
+  if not found then raise exception 'Imports Approve phase changed' using errcode='40001'; end if;
+  insert into training_load.imports_approve_phase_requests_v131
+    (request_id,operator_login,predecessor_build,deployment_evidence,expected_revision,active,revision)
+    values('77bd1320-9cec-4ee5-afc7-88c6179b5975',session_user,active_build,pause_evidence,1,false,2);
+end
+$pause$;
