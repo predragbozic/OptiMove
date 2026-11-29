@@ -330,3 +330,40 @@ test("Profile access opens the exact native role offered by the server with appr
   assert.match(el.textContent, /Access for this person is no longer available/);
   islands.unmountIsland(el);
 });
+
+test("retained Team Approve stays checked and read-only without exact catalog authority", () => {
+  const el = host();
+  const approvalWord = { word: "import.approve", module: "imports", scopeTypes: ["team"], checked: true };
+  const catalog = {
+    ...CATALOG,
+    permissions: [...CATALOG.permissions, approvalWord],
+    groups: CATALOG.groups.map((group) => group.key === "imports"
+      ? { ...group, permissions: [...group.permissions, approvalWord.word] } : group),
+  };
+  const role = { ...COACH, effectiveItems: ["org.view", "calendar.edit", approvalWord.word] };
+  const props = clubProps({ openRoleId: role.roleId, view: { systemRoles: [role], closedModules: [] }, catalog });
+  islands.mountIsland(el, islands.ClubRoles, props);
+  const approve = () => el.querySelector('[data-role-word="import.approve"]');
+  assert.equal(approve().checked, true);
+  assert.equal(approve().disabled, true);
+  assert.match(approve().closest("li").textContent, /You don't have permission to change import approval/);
+  assert.equal(el.querySelector('[data-role-word="calendar.edit"]').disabled, false, "a different retained unheld permission can still be removed");
+
+  islands.mountIsland(el, islands.ClubRoles, { ...props, draft: ["org.view"] });
+  assert.equal(approve().checked, false);
+  assert.equal(approve().disabled, true, "Approving cannot be added without the same authority");
+
+  islands.mountIsland(el, islands.ClubRoles, {
+    ...props, platform: true, catalog: { ...catalog, held: [...catalog.held, approvalWord.word] },
+  });
+  assert.equal(approve().checked, true);
+  assert.equal(approve().disabled, false, "Platform may change approval when the server includes it in held");
+
+  islands.mountIsland(el, islands.ClubRoles, {
+    ...props, platform: true,
+    catalog: { ...catalog, held: [...catalog.held, approvalWord.word], permissions: [...CATALOG.permissions, { ...approvalWord, checked: false }] },
+  });
+  assert.equal(approve().disabled, true);
+  assert.match(approve().closest("li").textContent, /Not available yet/);
+  islands.unmountIsland(el);
+});
