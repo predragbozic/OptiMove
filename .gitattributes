@@ -216,6 +216,8 @@ migrations_v2/202612241000_training_load_v122_sources_provider_platform_basis.sq
 docs/runbooks/sources-provider-v122-*.sql text eol=lf
 backend/scripts/sources-provider-v122-rehearsal.* text eol=lf
 
+docs/runbooks/import-check-link-v128/*.sql text eol=lf
+backend/scripts/import-check-link-v128-rehearsal.* text eol=lf
 migrations_v2/202612251000_messages_v123_closed_scope.sql text eol=lf
 docs/runbooks/messages-v123-*.sql text eol=lf
 backend/scripts/messages-v123-rehearsal.* text eol=lf

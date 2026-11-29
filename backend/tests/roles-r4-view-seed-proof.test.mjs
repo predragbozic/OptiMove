@@ -93,9 +93,9 @@ test("1. every seeded view word: the seeded holders pass the module's read gate 
     }
     proven.push(...row.words);
   }
-  // Every VIEW word seeded by v92 has its row. Later Calendar, schedule and roster seeds are Manage words.
+  // Every VIEW word seeded by v92 has its row. Later write words (including staged Imports words) are outside this View proof.
   const seeded = (await k.query(`select permission_word from public.permission_role_items where role_id = '00000000-0000-4000-8000-000000000843'
-      and permission_word not in ('org.view', 'athletes.manage', 'athletes.remove', 'calendar.events.manage', 'load.roster.decide', 'load.schedule.manage', 'load.estimates.manage', 'load.activities.manage', 'dashboards.manage', 'programs.rpe_settings', 'exercises.add', 'exercises.remove', 'programs.edit', 'programs.assign', 'programs.publish', 'tests.schedule.manage', 'variables.rename_archive') order by 1`)).rows.map((r) => r.permission_word);
+      and permission_word not in ('org.view', 'athletes.manage', 'athletes.remove', 'calendar.events.manage', 'load.roster.decide', 'load.schedule.manage', 'load.estimates.manage', 'load.activities.manage', 'dashboards.manage', 'programs.rpe_settings', 'exercises.add', 'exercises.remove', 'programs.edit', 'programs.assign', 'programs.publish', 'tests.schedule.manage', 'variables.rename_archive', 'import.check', 'import.link') order by 1`)).rows.map((r) => r.permission_word);
   assert.deepEqual([...proven].sort(), seeded);
   void crypto;
 });
