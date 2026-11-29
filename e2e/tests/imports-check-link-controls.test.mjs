@@ -9,7 +9,7 @@ import { launch, openAs, openImportsTab, openTrainingLoad, WIDTHS } from "../lib
 import { prepareImports } from "../lib/imports-setup.mjs";
 import { startWorld } from "../lib/world.mjs";
 
-const previousBuild = "76919be6556a80dad29911cf18680c1c5649629a";
+const previousBuild = "f8a2c16fe4d0751741ee2ea5a23414c504133388";
 
 test("real Imports browser controls follow separate staged Check and Link rights", async t => {
   const browser = await launch();
@@ -56,26 +56,13 @@ test("real Imports browser controls follow separate staged Check and Link rights
       }
     };
 
-    await t.test("unstaged team coach retains both existing controls", () =>
-      see(world, "team_coach", WIDTHS.desktop, true, true, { staged: false }));
-
-    const { rows: [{ name, evaluator }] } = await client.query(`
-      select current_database() as name, pg_get_functiondef('public.permission_word_honoured(text)'::regprocedure) as evaluator
+    const { rows } = await client.query(`
+      select checksum from public.schema_migrations
+       where migration_name='migrations_v2/202612301000_training_load_v128_import_check_link_bridge.sql'
     `);
-    assert.match(name, /^optimove_tests_/);
-    const staged = evaluator.replace("'sources.connect'", "'sources.connect', 'import.check', 'import.link'");
-    assert.notEqual(staged, evaluator);
-    await client.query(staged);
-    await client.query(`
-      create table training_load.import_check_link_bridge_use
-        (singleton boolean primary key check (singleton), first_checked_write_at timestamptz);
-      insert into training_load.import_check_link_bridge_use(singleton) values (true);
-    `);
-    for (const word of ["import.check", "import.link"]) {
-      await editVariablesManageTestRole(client, word, true, ROLE_IDS.club_admin);
-      await editVariablesManageTestRole(client, word, true, ROLE_IDS.team_coach);
-    }
-
+    assert.deepEqual(rows,[{checksum:"b243f382ef3d189906693f215fda3fe25a7763725304bc1ed25759bc5b1fb8c6"}]);
+    await t.test("fresh v128 team coach retains both existing desktop controls", () =>
+      see(world, "team_coach", WIDTHS.desktop, true, true));
     await t.test("staged team coach sees both controls on phone", () =>
       see(world, "team_coach", WIDTHS.phone, true, true));
     await t.test("busy Sources refusal on phone keeps the exact search available to retry", async () => {
