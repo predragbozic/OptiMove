@@ -8,7 +8,7 @@ import { startServer } from "./support/permission-roles-world.mjs";
 import { createFakeSource } from "./support/gpexe-fake-source.mjs";
 import { archivedOperations, seedCandidates, seedTeam } from "./support/import-approve-archived-scenarios.mjs";
 
-const predecessor = "c2cef5614525c44e039d34b863d6e526c836c0a5";
+const predecessor = "1b3908a0b0d9b3e3828cb8841e1fad03a73fc38a";
 
 test("numbered v131 installs closed with no callable opener and preserves exact predecessor HTTP writes", async () => {
   const original = Object.fromEntries(
