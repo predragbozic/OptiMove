@@ -449,9 +449,11 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
   }
   if (type === "organization-manage-account-access-back") {
     if (writeOpen(person)) return true;
+    const clubId = state.organizationUserManage.personAccessClubId;
     delete state.organizationUserManage.personAccessClubId;
     await renderOrganizationPanel({ refresh: false });
-    document.querySelector(".organization-manage-account-modal [data-action='organization-manage-account-edit-access']")?.focus();
+    const shortcuts = document.querySelectorAll(".organization-manage-account-modal [data-action='organization-manage-account-edit-access']");
+    [...shortcuts].find((button) => button.dataset.clubId === clubId)?.focus();
     return true;
   }
   if (type === "organization-manage-account-give-role") {

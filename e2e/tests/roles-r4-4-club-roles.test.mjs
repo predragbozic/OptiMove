@@ -391,7 +391,18 @@ for (const width of [WIDTHS.desktop, WIDTHS.phone]) {
   test(`Import approval fits Settings Users and replays an unconfirmed save (${width}px)`, async () => {
     const administrator = world.accounts.find((account) => account.role === "club_admin");
     const { context, page, pageErrors } = await openAs(browser, world, "platform_admin", width);
-    const personPath = `${R}/users/${administrator.id}/clubs/${world.ids.clubA}`;
+    const fixture = new pg.Client({ connectionString: world.databaseUrl });
+    await fixture.connect();
+    try {
+      await fixture.query(
+        `insert into public.user_club_roles (user_id, club_id, role, is_active) values ($1, $2, 'club_admin', true)
+         on conflict (user_id, club_id, role) do nothing`, [administrator.id, world.ids.clubB],
+      );
+    } finally {
+      await fixture.end();
+    }
+    const personPath = `${R}/users/${administrator.id}/clubs/${world.ids.clubB}`;
+    const holdingVersion = "opaque-holding-version";
     const holdingId = crypto.randomUUID();
     let allowed = true;
     let revision = 0;
@@ -399,13 +410,19 @@ for (const width of [WIDTHS.desktop, WIDTHS.phone]) {
     try {
       // The browser exercises the real Settings/Users shell and person read. Simulate the optional capability
       // and write receipt so this presentation check also runs with the management stage closed.
+      await page.route(`**${R}/users/${administrator.id}/clubs/${world.ids.clubA}`, async (route) => {
+        const response = await route.fetch();
+        const payload = await response.json();
+        for (const holding of payload.holdings) holding.actions = { change: true };
+        await route.fulfill({ response, json: payload });
+      });
       await page.route(`**${personPath}`, async (route) => {
         const response = await route.fetch();
         const payload = await response.json();
         for (const holding of payload.holdings) {
           if (holding.scopeType === "club" && holding.source === "basic") {
             holding.importsClubException = {
-              canManage: true, holdingId, holdingVersion: 2, revision, approveAllowed: allowed,
+              canManage: true, holdingId, holdingVersion, revision, approveAllowed: allowed,
               availableOperations: ["approve"], enforcementActive: true, effectiveImportsClosed: true,
             };
           }
@@ -429,15 +446,28 @@ for (const width of [WIDTHS.desktop, WIDTHS.phone]) {
       const access = page.locator("[data-person-access]");
       const accountRow = page.getByRole("button", { name: "Manage account" }).and(page.locator(`[data-user-id="${administrator.id}"]`));
       await accountRow.click();
-      const shortcut = page.getByRole("dialog", { name: "Manage account" }).getByRole("button", { name: "Edit access", exact: true });
-      assert.equal(await shortcut.count() <= 1, true);
-      await shortcut.click();
+      const dialog = page.getByRole("dialog", { name: "Manage account" });
+      const firstShortcut = dialog.locator(`[data-action="organization-manage-account-edit-access"][data-club-id="${world.ids.clubA}"]`);
+      const shortcut = dialog.locator(`[data-action="organization-manage-account-edit-access"][data-club-id="${world.ids.clubB}"]`);
+      await firstShortcut.waitFor();
+      await shortcut.press("Enter");
       assert.equal(await page.getByRole("dialog", { name: "Manage account" }).getByText(administrator.label, { exact: true }).count(), 1);
       const approval = access.locator("[data-person-import-approval]");
       await approval.getByText(/Import approval · Allowed/).waitFor();
       assert.equal(await approval.getByText("Imports are closed for this club.").count(), 1);
-      await approval.getByRole("button", { name: "Restrict import approval", exact: true }).click();
+      const restrict = approval.getByRole("button", { name: "Restrict import approval", exact: true });
       const reason = approval.getByRole("textbox", { name: /Reason/ });
+      await restrict.press("Enter");
+      assert.equal(await reason.evaluate((el) => document.activeElement === el), true);
+      await approval.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
+      await restrict.waitFor();
+      assert.equal(await restrict.evaluate((el) => document.activeElement === el), true);
+      await dialog.getByRole("button", { name: "Back to account" }).press("Enter");
+      await shortcut.waitFor();
+      assert.equal(await shortcut.evaluate((el) => document.activeElement === el), true);
+      assert.equal(await firstShortcut.evaluate((el) => document.activeElement === el), false);
+      await shortcut.press("Enter");
+      await restrict.press("Enter");
       await reason.fill("Approval is reserved for team staff");
       assert.equal(await noSideScroll(page), true);
       assert.deepEqual(await smallTargets(page, "[data-person-import-approval]"), []);
@@ -451,7 +481,7 @@ for (const width of [WIDTHS.desktop, WIDTHS.phone]) {
       assert.deepEqual(payloads[0], payloads[1]);
       const { requestKey, ...write } = payloads[0];
       assert.match(requestKey, /^[\da-f-]{36}$/i);
-      assert.deepEqual(write, { expectedHoldingVersion: 2, expectedRevision: 0, operation: "approve", allowed: false, reason: "Approval is reserved for team staff" });
+      assert.deepEqual(write, { expectedHoldingVersion: holdingVersion, expectedRevision: 0, operation: "approve", allowed: false, reason: "Approval is reserved for team staff" });
       assert.deepEqual(pageErrors, []);
     } finally {
       await context.close();

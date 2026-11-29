@@ -275,7 +275,7 @@ test("13. a role given or taken in Users (who-holds-what is read again) reads Ac
 test("Person access shows approval only for the native club holding with server capability", async () => {
   const el = host();
   const approval = {
-    canManage: true, holdingId: "holding", holdingVersion: 1, revision: 0,
+    canManage: true, holdingId: "holding", holdingVersion: "opaque-version", revision: 0,
     approveAllowed: true, availableOperations: ["approve"], enforcementActive: false,
   };
   const native = {
@@ -296,6 +296,7 @@ test("Person access shows approval only for the native club holding with server 
   click([...el.querySelector(selector).querySelectorAll("button")].find((button) => button.textContent === "Cancel"));
   await tick();
   assert.equal(Boolean(el.querySelector(selector).querySelector("textarea")), false);
+  assert.equal(document.activeElement === el.querySelector(selector).querySelector("button"), true, "Cancel restores focus");
 
   islands.mountIsland(el, islands.PersonAccess, { ...props, platform: false });
   assert.equal(el.querySelectorAll(selector).length, 0);

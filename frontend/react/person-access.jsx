@@ -3,7 +3,7 @@
 // ("<Role> (custom)", O4); change one person's permissions, or go back to the role. On top, the people whose custom
 // version still has permissions their role no longer gives (Q15), with Take it from them too. A pure view over
 // roles-layers-data.js; every change goes back through a callback.
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { RoleWords } from "./role-words.jsx";
 import { wordsText } from "../roles-layers-rules.js";
 import { canEditNativeClubHolding, personImportApproval } from "../roles-import-approval.js";
@@ -55,6 +55,13 @@ function ImportApproval({ policy, disabled, onSave, focusOnOpen = false }) {
   const [editing, setEditing] = useState(false);
   const [reason, setReason] = useState("");
   const action = policy.approveAllowed ? "Restrict import approval" : "Allow import approval";
+  const actionButton = useRef(null);
+  const returnFocus = useRef(false);
+  useEffect(() => {
+    if (editing || !returnFocus.current) return;
+    returnFocus.current = false;
+    actionButton.current?.focus();
+  }, [editing]);
   const close = () => { setEditing(false); setReason(""); };
   return (
     <div className="person-access-end" data-person-import-approval>
@@ -66,12 +73,12 @@ function ImportApproval({ policy, disabled, onSave, focusOnOpen = false }) {
             <textarea id={reasonId} rows={2} maxLength={500} value={reason} disabled={disabled} autoFocus onChange={(e) => setReason(e.target.value)} />
           </label>
           <div className="data-sources-form-actions">
-            <button className="plain-button" type="button" disabled={disabled} onClick={close}>Cancel</button>
+            <button className="plain-button" type="button" disabled={disabled} onClick={() => { returnFocus.current = true; close(); }}>Cancel</button>
             <button className="plain-button data-sources-primary" type="button" disabled={disabled || !reason.trim()} onClick={() => { onSave(policy, reason); close(); }}>{action}</button>
           </div>
         </>
       ) : (
-        <button className="plain-button" type="button" disabled={disabled} autoFocus={focusOnOpen} onClick={() => setEditing(true)}>{action}</button>
+        <button className="plain-button" type="button" disabled={disabled} autoFocus={focusOnOpen} ref={actionButton} onClick={() => setEditing(true)}>{action}</button>
       )}
       {policy.effectiveImportsClosed ? <p className="muted">Imports are closed for this club.</p> : null}
       {!policy.enforcementActive ? <p className="muted">This setting takes effect when approval restrictions are turned on.</p> : null}
