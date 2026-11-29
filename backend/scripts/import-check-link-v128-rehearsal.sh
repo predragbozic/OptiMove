@@ -11,6 +11,13 @@ try {
     ["host","hostaddr","service"].some(key=>url.searchParams.has(key))) process.exit(1);
 } catch { process.exit(1); }
 JS
+# Git Bash's tar treats native drive-letter archives as remote. The archived
+# server helper uses native Windows paths, so select the Windows tar there.
+case "$(uname -s)" in
+  MINGW*|MSYS*)
+    export PATH="$(cygpath -u "${SystemRoot:-C:/Windows}")/System32:$PATH"
+    ;;
+esac
 cd "$root"
 node scripts/test-runner.mjs --project backend --kind disposable --file import-check-link-hidden-seed.test.mjs --file import-check-link-overlap-disposable.test.mjs
 printf '%s\n' 'RESULT: PASS'
