@@ -5,9 +5,17 @@ const signature='training_load.imports_club_policy_approval_status(uuid,text,uui
 export async function effectiveApprovalStatus(query,req,access,native){
  // The native read just proved the live global Platform basis; preserve that independent lane during a pause.
  if(native.basis==='platform_admin')return native;
- const active=(await query("select public.permission_word_honoured('import.approve') as active")).rows[0]?.active;
- if(active!==true)return native;
  const denied={...native,canApprove:false,hasRight:false,basis:null};
+ const presence=(await query(`
+  select to_regprocedure('public.permission_word_honoured(text)') is not null as evaluator,
+         (to_regprocedure('training_load.imports_club_policy_stage()') is not null
+          or to_regprocedure($1) is not null
+          or to_regclass('training_load.imports_approve_phase_v131') is not null) as staged
+ `,[signature])).rows[0];
+ if(presence?.evaluator!==true)return presence?.evaluator===false&&presence.staged===false?native:denied;
+ const active=(await query("select public.permission_word_honoured('import.approve') as active")).rows[0]?.active;
+ if(active===false)return native;
+ if(active!==true)return denied;
  try{
   if(!req.sessionToken||!(await importsApproveAvailable(query)))return denied;
   const allowed=(await query("select to_regprocedure($1) is not null and has_function_privilege(current_user,to_regprocedure($1),'EXECUTE') as allowed",[signature])).rows[0]?.allowed;
