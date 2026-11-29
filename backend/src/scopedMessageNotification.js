@@ -1,6 +1,6 @@
 import { emitRealtimeEventForUsers } from "./realtime.js";
 
-// Supply the pool-level autocommit query. A transaction-bound client can return before commit.
+// The supplied query must return only once the delivery is committed.
 export async function deliverNextScopedMessageNotification(queryAutocommit, emit = emitRealtimeEventForUsers) {
   const { rows: [delivery] } = await queryAutocommit("select * from messages_staff.deliver_next()");
   if (delivery?.outcome === "published") {
