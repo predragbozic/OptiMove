@@ -8,6 +8,8 @@ export const IMPORTS_POLICY_SIGNATURES=Object.freeze([
 ]);
 export async function readImportsPolicyPhase(client){
  const query=typeof client==='function'?client:client.query.bind(client);
+ const schema=(await query("select has_schema_privilege(current_user,'training_load','USAGE') as ready")).rows[0]?.ready;
+ if(!schema)return null;
  const installed=(await query('select bool_and(to_regprocedure(s) is not null) as ready from unnest($1::text[]) s',[IMPORTS_POLICY_SIGNATURES])).rows[0]?.ready;
  if(!installed)return null;
  const grants=(await query("select bool_and(has_function_privilege(current_user,to_regprocedure(s),'EXECUTE')) as ready from unnest($1::text[]) s",[IMPORTS_POLICY_SIGNATURES])).rows[0]?.ready;

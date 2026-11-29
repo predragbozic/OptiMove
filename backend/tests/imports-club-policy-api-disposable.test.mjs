@@ -117,5 +117,20 @@ test('mounted Roles Approve policy remains invisible and inert on exact closed v
     const service=createImportsClubPolicy({pool,enabled:true});await assert.rejects(service.read(ctx,{userId:target,clubId:club,holdingId:holding}),e=>e.status===404);
    }finally{await pool.end();await db.client.query('drop owned by '+role);await db.client.query('drop role '+role);}
   });
+  await t.test('effective schema USAGE is required even with every helper EXECUTE grant',async()=>{
+   const role='policy_no_usage_'+randomUUID().replaceAll('-','').slice(0,12);
+   const prior=(await db.client.query("select exists(select from pg_namespace n,aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a where n.nspname='training_load' and a.grantee=0 and a.privilege_type='USAGE') as allowed")).rows[0].allowed;
+   await db.client.query('create role '+role+' nologin');
+   const {IMPORTS_POLICY_SIGNATURES}=await import('../src/importsApprovePhase.js');
+   for(const signature of IMPORTS_POLICY_SIGNATURES)await db.client.query('grant execute on function '+signature+' to '+role);
+   await db.client.query('revoke usage on schema training_load from public');
+   const pool=new pg.Pool({connectionString:db.url,options:'-c role='+role,max:1,connectionTimeoutMillis:2000});
+   try{
+    assert.equal((await pool.query("select has_schema_privilege(current_user,'training_load','USAGE') as allowed")).rows[0].allowed,false);
+    const {createImportsClubPolicy}=await import('../src/importsClubPolicy.js'),{loadAuthorizationContext}=await import('../src/authz.js');
+    const ctx={userId:platformOnly,sessionToken:cookies.platformOnly.slice('optimove_session='.length),authz:await loadAuthorizationContext({id:platformOnly},app.pool.query.bind(app.pool))};
+    await assert.rejects(createImportsClubPolicy({pool,enabled:true}).read(ctx,{userId:target,clubId:club,holdingId:holding}),e=>e.status===404);
+   }finally{await pool.end();if(prior)await db.client.query('grant usage on schema training_load to public');await db.client.query('drop owned by '+role);await db.client.query('drop role '+role);}
+  });
  }finally{await app?.stop();await db.drop();}
 });
