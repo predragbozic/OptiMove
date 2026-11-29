@@ -1,3 +1,4 @@
+import {undoScopeForRequest,assertUndoAuthority} from '../importUndoScope.js';
 import {effectiveApprovalStatus} from '../importsApprovalStatus.js';
 import { approvalScopeForRequest } from "../importApprovalScope.js";
 // In-app GPEXE import. Mounted at /api/training-load/gpexe behind
@@ -710,7 +711,11 @@ async function undoBasis(req, access) {
 async function undoAccess(req, res, param = "candidateId") {
   const access = await teamAccess(req, res);
   if (!access) return null;
-  if (!(await undoBasis(req, access))) { notFound(res); return null; }
+  const nativeBasis=await undoBasis(req,access);
+  const scope=await undoScopeForRequest(query,req,{...access,platformAdmin:nativeBasis==='platform_admin'});
+  if(scope===null||(!scope&&!nativeBasis)){notFound(res);return null;}
+  if(scope){try{await assertUndoAuthority(query,scope);}catch(error){if(error?.code==='42501'){notFound(res);return null;}throw error;}}
+  access.undoScope=scope;
   if (!UUID.test(req.params[param])) { notFound(res); return null; }
   return access;
 }
@@ -721,7 +726,7 @@ router.get("/teams/:teamId/activities/:activityId/import-undo", handle(async (re
   res.set("Cache-Control", "no-store");
   const access = await undoAccess(req, res, "activityId");
   if (!access) return;
-  const candidateId = await sessionUndo.importCandidateOfActivity(access.teamId, req.params.activityId);
+  const candidateId = await sessionUndo.importCandidateOfActivity(access.teamId, req.params.activityId, {undoScope:access.undoScope});
   if (!candidateId) return notFound(res);
   res.json({ importUndo: { candidateId } });
 }));
@@ -730,7 +735,7 @@ router.get("/teams/:teamId/candidates/:candidateId/undo-preview", handle(async (
   res.set("Cache-Control", "no-store");
   const access = await undoAccess(req, res);
   if (!access) return;
-  res.json({ undoPreview: await sessionUndo.undoPreview(access.teamId, req.params.candidateId, { userId: String(req.user.id) }) });
+  res.json({ undoPreview: await sessionUndo.undoPreview(access.teamId, req.params.candidateId, { userId: String(req.user.id), undoScope:access.undoScope }) });
 }));
 
 router.post("/teams/:teamId/candidates/:candidateId/undo-import", handle(async (req, res) => {
@@ -740,7 +745,7 @@ router.post("/teams/:teamId/candidates/:candidateId/undo-import", handle(async (
   const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
   const expected = body.expected && typeof body.expected === "object" ? body.expected : {};
   res.json({ undo: await sessionUndo.undoImport(access.teamId, req.params.candidateId, {
-    userId: String(req.user.id), requestKey: body.requestKey, reason: body.reason, expectedEventId: expected.eventId ?? null,
+    userId: String(req.user.id), undoScope:access.undoScope, requestKey: body.requestKey, reason: body.reason, expectedEventId: expected.eventId ?? null,
     // v60 (O1): later roster changes are removed only with their fingerprint, the confirmation of exactly the listed ones.
     laterRosterFingerprint: body.laterRosterFingerprint,
     // v88 (ST-4): manual values are removed only with their fingerprint, the confirmation of exactly the listed ones.
