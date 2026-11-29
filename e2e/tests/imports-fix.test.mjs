@@ -223,10 +223,18 @@ for (const width of [1280, 390, 360]) {
         await admin.page.locator(".imports-fix.is-open .imports-fix-choice").first().click();
         if (width >= 760) {
           // A keyboard: the arrow key moves the choice and the focus stays on the radios (the repaint gives it back).
+          const radios = admin.page.locator(".imports-fix.is-open .imports-fix-choice input[type=radio]");
+          const firstRadioId = await radios.nth(0).getAttribute("id");
+          const nextRadioId = await radios.nth(1).getAttribute("id");
+          assert.match(nextRadioId, /^fix-track-\d+-/);
+          assert.notEqual(nextRadioId, firstRadioId);
+          const waitForSelectedFocus = id => admin.page.waitForFunction(radioId => {
+            const active = document.activeElement;
+            return active?.id === radioId && active.checked === true;
+          }, id, { timeout: 5_000 });
+          await waitForSelectedFocus(firstRadioId);
           await admin.page.keyboard.press("ArrowDown");
-          const focus = await admin.page.evaluate(() => ({ id: document.activeElement?.id || "", checked: document.activeElement?.checked === true }));
-          assert.match(focus.id, /^fix-track-\d+-/, `the focus stays on a radio (${focus.id})`);
-          assert.equal(focus.checked, true, "and that radio is the choice");
+          await waitForSelectedFocus(nextRadioId);
           await admin.page.locator(".imports-fix.is-open .imports-fix-choice").first().click();
         }
         await admin.page.click('.imports-fix.is-open [data-action="training-load-gpexe-fix-track-save"]');
