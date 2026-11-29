@@ -243,18 +243,44 @@ end
 $install$;
 
 do $acl$
-declare role_name text; privilege_target text; proc record;
+declare table_row record; function_row record; grant_row record; grantee_sql text;
 begin
-  for role_name in select rolname from pg_roles where rolname in ('anon','authenticated','service_role')
-    union all select 'PUBLIC'
+  for table_row in select c.oid,c.relowner,c.relacl from pg_class c where c.oid in (
+    'training_load.import_undo_scope_witness'::regclass,'training_load.import_undo_scope_use'::regclass
+  )
   loop
-    privilege_target:=case when role_name='PUBLIC' then 'PUBLIC' else quote_ident(role_name) end;
-    execute 'revoke all on training_load.import_undo_scope_witness, training_load.import_undo_scope_use from '||privilege_target;
-    for proc in select p.oid::regprocedure as signature from pg_proc p
-      where p.pronamespace='training_load'::regnamespace and p.proname like 'import_undo_scope_%'
+    for grant_row in
+      select distinct a.grantee from aclexplode(coalesce(table_row.relacl,acldefault('r',table_row.relowner))) a
+        where a.grantee<>table_row.relowner
     loop
-      execute format('revoke all on function %s from %s',proc.signature,privilege_target);
+      grantee_sql:=case when grant_row.grantee=0 then 'PUBLIC' else quote_ident(pg_get_userbyid(grant_row.grantee)) end;
+      execute format('revoke all on table %s from %s',table_row.oid::regclass,grantee_sql);
     end loop;
   end loop;
+
+  for function_row in
+    select p.oid,p.proowner,p.proacl from pg_proc p where p.pronamespace='training_load'::regnamespace
+      and starts_with(p.proname::text,'import_undo_scope_')
+  loop
+    for grant_row in
+      select distinct a.grantee from aclexplode(coalesce(function_row.proacl,acldefault('f',function_row.proowner))) a
+        where a.grantee<>function_row.proowner
+    loop
+      grantee_sql:=case when grant_row.grantee=0 then 'PUBLIC' else quote_ident(pg_get_userbyid(grant_row.grantee)) end;
+      execute format('revoke all on function %s from %s',function_row.oid::regprocedure,grantee_sql);
+    end loop;
+  end loop;
+
+  if exists (
+    select from pg_class c cross join lateral aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a
+    where c.oid in ('training_load.import_undo_scope_witness'::regclass,'training_load.import_undo_scope_use'::regclass)
+      and a.grantee<>c.relowner
+  ) or exists (
+    select from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+    where p.pronamespace='training_load'::regnamespace and starts_with(p.proname::text,'import_undo_scope_')
+      and a.grantee<>p.proowner
+  ) then
+    raise exception 'Undo v133 scoped grants are not owner only' using errcode='23514';
+  end if;
 end
 $acl$;

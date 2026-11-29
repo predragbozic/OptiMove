@@ -36,7 +36,7 @@ with expected(signature,body,ddl,volatility,defaults,fixed_path) as (values
     and left(p.proname::text,length('import_undo_scope_'))='import_undo_scope_'
 ), installed as (
   select applied_at from public.schema_migrations
-    where migration_name='migrations_v2/202701041000_training_load_v133_import_undo_closed.sql' and checksum='9511dde3391507d17695d198ef4051b4fcd2c077e00d8c01fb6e80386a307dcf'
+    where migration_name='migrations_v2/202701041000_training_load_v133_import_undo_closed.sql' and checksum='49abddcb85e5ff85992c9e6bb778e0266a272147730c5af91366d03238dd3ddd'
 )
 select
   (select count(*)=1 from installed) and not exists (
@@ -99,5 +99,5 @@ drop function training_load.import_undo_scope_phase();
 drop table training_load.import_undo_scope_use, training_load.import_undo_scope_witness;
 drop function training_load.import_undo_scope_keep_use();
 drop function training_load.import_undo_scope_require_finish();
-delete from public.schema_migrations where migration_name='migrations_v2/202701041000_training_load_v133_import_undo_closed.sql' and checksum='9511dde3391507d17695d198ef4051b4fcd2c077e00d8c01fb6e80386a307dcf';
+delete from public.schema_migrations where migration_name='migrations_v2/202701041000_training_load_v133_import_undo_closed.sql' and checksum='49abddcb85e5ff85992c9e6bb778e0266a272147730c5af91366d03238dd3ddd';
 commit;

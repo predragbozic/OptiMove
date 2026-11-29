@@ -101,12 +101,17 @@ test("v133 closed Undo install preserves archived HTTP writes and refuses unsafe
     await archiveUndo(before, randomUUID());
 
     // Exercise actual named-role default grants, then prove the new objects remain private.
-    for (const name of ["anon", "authenticated", "service_role"]) {
+    for (const name of ["anon", "authenticated", "service_role", "undo_default_grant_lab"]) {
       await client.query(`do $$ begin if not exists(select from pg_roles where rolname='${name}') then create role ${name}; end if; end $$`);
       await client.query(`alter default privileges in schema training_load grant execute on functions to ${name}`);
       await client.query(`alter default privileges in schema training_load grant select,update on tables to ${name}`);
     }
     await executeMigration(client, sql);
+    const arbitraryGrantee = (await client.query(`select
+      has_function_privilege('undo_default_grant_lab','training_load.import_undo_scope_phase()','EXECUTE') as helper,
+      has_table_privilege('undo_default_grant_lab','training_load.import_undo_scope_witness','SELECT,UPDATE') as witness,
+      has_table_privilege('undo_default_grant_lab','training_load.import_undo_scope_use','SELECT,UPDATE') as marker`)).rows[0];
+    assert.deepEqual(arbitraryGrantee, { helper: false, witness: false, marker: false });
     const post = await readChecks(client, postcheck);
     assert.equal(Object.keys(post).length, 6);
     assert.ok(Object.values(post).every(value => value === true), JSON.stringify(post));
