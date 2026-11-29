@@ -64,6 +64,9 @@ router.post("/direct", async (req, res, next) => {
 
 router.get("/", async (req, res, next) => {
   try {
+    const polling = req.query.refresh === "inbox";
+    const inboxPolling = await scopedMessagesAdmissionOpen(query);
+    if (polling && !inboxPolling) return res.json({ inboxPolling: false });
     const rows = await query(
       `select c.id, c.conversation_type, c.title, c.last_message_at, c.updated_at,
               me.blocked_at is not null as blocked_by_me,
@@ -116,8 +119,8 @@ router.get("/", async (req, res, next) => {
       [req.user.id],
     );
     const unreadCount = rows.rows.reduce((sum, row) => sum + Number(row.unread_count || 0), 0);
-    const staffSend = await loadScopedMessagesAudience(query, req);
-    res.json({ conversations: rows.rows, unreadCount, ...(staffSend ? { staffSend } : {}) });
+    const staffSend = polling || !inboxPolling ? null : await loadScopedMessagesAudience(query, req);
+    res.json({ conversations: rows.rows, unreadCount, ...(inboxPolling ? { inboxPolling } : {}), ...(staffSend ? { staffSend } : {}) });
   } catch (error) {
     next(error);
   }
