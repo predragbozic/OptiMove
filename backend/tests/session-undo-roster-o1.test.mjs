@@ -764,9 +764,15 @@ test("15. the signature: the six-argument v57 function is gone, the seven-argume
   // v88 (ST-4) added an eighth argument with a default: the service builds both calls in one place and sends the eighth
   // only with a manual-values confirmation, so without one it still calls with seven (this suite's database is through v60).
   const source = fs.readFileSync(new URL("../src/gpexeSessionUndoService.js", import.meta.url), "utf8");
-  assert.equal(source.split("training_load.undo_imported_session(").length - 1, 1, "one call builder");
-  assert.ok(source.includes(`undoCall("gen_random_uuid(), 'preview', null, $4", "$5")`), "the preview: seven arguments, eight with a manual confirmation");
-  assert.ok(source.includes(`undoCall("$4, $5, $6, $7", "$8")`), "the undo: seven arguments, eight with a manual confirmation");
+  assert.equal((source.match(/function undoCall\(/g) ?? []).length, 1, "one call builder");
+  assert.ok(source.includes("(scoped ? 'import_undo_scope_command' : 'undo_imported_session')"), "exact checked and legacy command names");
+  assert.ok(source.includes("'($1, $2, $3, '"), "both commands take the same leading actor, team and candidate");
+  assert.ok(source.includes('return { seven: `${head}${middle})`, eight: `${head}${middle}, ${manual})` };'),
+    "the eighth parameter is appended only to the confirmed shape");
+  assert.ok(source.includes(`undoCall("gen_random_uuid(), 'preview', null, $4", "$5", Boolean(undoScope))`),
+    "preview chooses the command by scope and preserves both arities");
+  assert.ok(source.includes(`undoCall("$4, $5, $6, $7", "$8", Boolean(undoScope))`),
+    "execution chooses the command by scope and preserves both arities");
 });
 
 async function booleansOf(client, sql) {
