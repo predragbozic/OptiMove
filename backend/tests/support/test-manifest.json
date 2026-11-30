@@ -23,7 +23,8 @@
     "imports-approve-mounted-disposable.test.mjs": "disposable",
     "imports-approve-v129-runtime-closed.test.mjs": "disposable",
     "imports-approve-v131-status-http.test.mjs": "disposable",
-    "imports-undo-v133-http.test.mjs": "disposable"
+    "imports-undo-v133-http.test.mjs": "disposable",
+    "imports-undo-roles-http.test.mjs": "disposable"
   },
   "kindOverrideNotes": {
     "calendar-m1-access.test.mjs": "reads the Calendar router stacks and pure permission predicates; its lazy pools never connect",
@@ -48,7 +49,8 @@
     "imports-approve-mounted-disposable.test.mjs": "Runs real HTTP workers using the disposable runner's local DATABASE_URL. Each worker creates and drops an isolated PostgreSQL database.",
     "imports-approve-v129-runtime-closed.test.mjs": "Real HTTP worker owns/drops a private PostgreSQL database, applies actual merged numbered v129, and never activates Imports words.",
     "imports-approve-v131-status-http.test.mjs": "Real HTTP worker creates/drops a private PostgreSQL database and applies actual numbered closed v131; no word/operator activation.",
-    "imports-undo-v133-http.test.mjs": "Real loopback HTTP worker creates/drops its own private PostgreSQL database, applies actual closed Undo SQL and tests private disposable phase only; no hosted calls."
+    "imports-undo-v133-http.test.mjs": "Real loopback HTTP worker creates/drops its own private PostgreSQL database, applies actual closed Undo SQL and tests private disposable phase only; no hosted calls.",
+    "imports-undo-roles-http.test.mjs": "Real loopback HTTP worker owns/drops its private PostgreSQL database, tests closed Undo policy/fence/retention and disposable-only operation activation; legacy receipt parity included."
   },
   "fileOptions": {},
   "knownFailures": [

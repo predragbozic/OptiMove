@@ -510,7 +510,7 @@ export async function savePersonCustom(render, { check = false } = {}) {
 }
 
 // Change approval on the selected native holding using the server-provided identity and revision.
-export async function savePersonImportApproval(render, { key, policy, reason = "", check = false } = {}) {
+export async function savePersonImportApproval(render, { key, policy, reason = "", operation = "approve", check = false } = {}) {
   if (person.command?.busy) return;
   let command;
   if (check) {
@@ -519,24 +519,25 @@ export async function savePersonImportApproval(render, { key, policy, reason = "
   } else {
     if (person.command || person.loading || person.error || person.noRole) return;
     const holding = holdingOf(key);
-    const current = personImportApproval(holding);
+    const current = personImportApproval(holding, operation);
+    const allowedField = operation === "undo" ? "undoAllowed" : "approveAllowed";
     const trimmedReason = reason.trim();
     if (!trimmedReason || !current || String(holding.scopeId) !== person.clubId || !policy
         || current.holdingId !== policy.holdingId || current.holdingVersion !== policy.holdingVersion
-        || current.revision !== policy.revision || current.approveAllowed !== policy.approveAllowed) return;
+        || current.revision !== policy.revision || current[allowedField] !== policy[allowedField]) return;
     command = {
       kind: "importApproval",
       path: `/users/${enc(person.userId)}/clubs/${enc(person.clubId)}/native-holdings/${enc(current.holdingId)}/import-operations`,
       body: {
         requestKey: newCentralCalendarRequestKey(), expectedHoldingVersion: current.holdingVersion,
-        expectedRevision: current.revision, operation: "approve", allowed: !current.approveAllowed, reason: trimmedReason,
+        expectedRevision: current.revision, operation, allowed: !current[allowedField], reason: trimmedReason,
       },
     };
   }
   await runCommand(person, command, render, {
     check,
     onSaved: () => {
-      person.notice = "Import approval access saved.";
+      person.notice = command.body.operation === "undo" ? "Import undo access saved." : "Import approval access saved.";
       person.noticeTone = "ok";
     },
     onRefused: (info) => {
