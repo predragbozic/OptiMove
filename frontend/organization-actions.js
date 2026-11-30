@@ -1157,7 +1157,7 @@ async function loadManageAccountClubAccess(userId, renderOrganizationPanel) {
     holdingsByClub.get(clubId)?.some((holding) => holding.scopeType === "team" && String(holding.scopeId) === id
       && holding.source === "basic" && holding.actions?.change === true));
   if (!manage.editableClubIds.length && !manage.editableTeams.length) return;
-  void renderOrganizationPanel({ refresh: false });
+  void renderOrganizationPanel?.({ refresh: false });
 }
 
 async function loadManageAccountBlocks(userId, renderOrganizationPanel, note = "") {
@@ -1420,7 +1420,7 @@ async function performScopedRoleChange(action, { endpoint, method, confirmMessag
     await refreshOrganizationData?.();
     if (state.organizationUserManage !== manage) return;
     manage.pending = false;
-    await loadManageAccountClubAccess(manage.userId, renderOrganizationPanel);
+    await loadManageAccountClubAccess(manage.userId);
     await renderOrganizationPanel({ refresh: false });
   } catch (error) {
     if (state.organizationUserManage !== manage) return;
