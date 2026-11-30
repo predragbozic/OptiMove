@@ -8,20 +8,6 @@ jobs:
   disposable-postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 12
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 4s
-          --health-retries 12
-    env:
-      DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,9 +15,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22.23.5
+      - name: Prepare PostgreSQL 17 binaries
+        run: |
+          if [ ! -x /usr/lib/postgresql/17/bin/initdb ]; then
+            . /etc/os-release
+            curl --fail --silent --show-error https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo tee /usr/share/keyrings/pgdg.asc > /dev/null
+            echo "deb [signed-by=/usr/share/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends postgresql-17
+          fi
       - run: npm --prefix backend ci --no-audit --no-fund
       - name: Closed snapshot and real POSIX shutdown
         run: |
+          export PATH="/usr/lib/postgresql/17/bin:$PATH"
+          pgdata="$(mktemp -d "$RUNNER_TEMP/messages-pg.XXXXXX")"
+          initdb -D "$pgdata" -U postgres --auth=trust --encoding=UTF8 --no-locale > /dev/null
+          pg_ctl -D "$pgdata" -l "$RUNNER_TEMP/messages-postgres.log" -o "-h 127.0.0.1 -p 55470" -w start
+          trap 'pg_ctl -D "$pgdata" -m fast -w stop' EXIT
+          export DATABASE_URL=postgresql://postgres@127.0.0.1:55470/postgres
           set +e
           node --test backend/tests/messages-closed-readiness-disposable.test.mjs > "$RUNNER_TEMP/messages-rehearsal.tap" 2>&1
           result=$?
