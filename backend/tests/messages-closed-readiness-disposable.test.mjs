@@ -87,8 +87,8 @@ test("running server drains a blocked Messages transaction on SIGTERM with admis
       await client.query("commit");
       const boundedExit = await Promise.race([exit, delay(5_000, null, { ref: false })]);
       assert.deepEqual(boundedExit, { code: null, signal: "SIGTERM" });
-      const read = (await scanner.query("select enabled,epoch from messages_staff.admission")).rows[0];
-      assert.deepEqual(read, { enabled: false, epoch: 0 });
+      const read = (await scanner.query("select enabled,epoch::text as epoch from messages_staff.admission")).rows[0];
+      assert.deepEqual(read, { enabled: false, epoch: "0" });
     } finally {
       await scanner.end();
     }
