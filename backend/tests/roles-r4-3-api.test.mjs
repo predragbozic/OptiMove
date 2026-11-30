@@ -765,5 +765,7 @@ test("21. paused Approve retains canonical Team maintenance without enabling pro
   ok(await endCustom(w.adminA,w.coach.id,c.custom.id));
   code(await version(w.adminA,ROLE_IDS.team_coach,w.A,{expectedRevision:1,remove:['import.approve']}),409,'permission_not_available_yet');
   assert.equal((await one("select public.permission_word_honoured('import.approve') as yes")).yes,true);
+  assert.equal((await one("select active from training_load.import_undo_scope_phase()")).active,true,
+    "pausing Approve leaves Undo active");
  }finally{await changeApprovalFixturePhase(k,revision+1,true);}
 });

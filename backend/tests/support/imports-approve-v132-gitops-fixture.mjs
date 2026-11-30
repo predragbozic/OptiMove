@@ -35,9 +35,13 @@ export async function changeApprovalFixturePhase(client, expected, active) {
         "select checksum from public.schema_migrations where migration_name=$1",
         ["migrations_v2/202701031000_training_load_v132_import_approve_activation.sql"]
       );
-      const template=await readFile(new URL(
-        "../../../docs/runbooks/import-approve-v132/pause-roll-forward.sql.in",import.meta.url
-      ),"utf8");
+      const { rows: [undoState] } = await client.query(
+        "select public.permission_word_honoured('import.undo') as active"
+      );
+      const pausePath = undoState.active
+        ? "../../../docs/runbooks/import-undo-v135/pause-approve-roll-forward.sql.in"
+        : "../../../docs/runbooks/import-approve-v132/pause-roll-forward.sql.in";
+      const template=await readFile(new URL(pausePath,import.meta.url),"utf8");
       await client.query(template.replace("__ACTIVATION_SHA256__",entry.checksum)
         .replace("__ACTUAL_ACTIVE_BUILD__","9f2b8d40a6f00e2a68a15ba4da45c5dddc9a85b6")
         .replace("__PAUSE_EVIDENCE_SHA256__","c".repeat(64)));

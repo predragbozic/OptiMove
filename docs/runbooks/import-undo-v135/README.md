@@ -9,3 +9,5 @@ The migration seeds the existing native Team coach layers through audited role c
 There is no reverse migration that restores the old native writer. An emergency pause is a new reviewed forward migration that takes the journal exclusively, moves the phase to paused and preserves the activation and write receipts. At pause, authenticated scoped requests are held and no legacy native fallback opens.
 
 Local release gate: run the existing Imports Undo disposable family, the targeted Settings Chrome test, frontend-fast, backend-fast and the full backend disposable runner on the frozen candidate and compare with its base. No fixture or production account write is required to verify the deploy and postcheck.
+
+To pause Approve independently after this activation, use this directory’s `pause-approve-roll-forward.sql.in` as the starting point for a separately reviewed migration. It pins v135 and preserves the Undo phase and its receipts. The earlier v132 pause template applies only while Undo is closed.
