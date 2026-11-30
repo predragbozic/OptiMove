@@ -50,11 +50,14 @@ function Drift({ drift, busy, ask, onDriftAsk, onDriftReason, onDriftCancel, onD
   );
 }
 
-function ImportApproval({ policy, disabled, onSave, focusOnOpen = false }) {
+function ImportApproval({ policy, operation, disabled, onSave, focusOnOpen = false }) {
   const reasonId = useId();
   const [editing, setEditing] = useState(false);
   const [reason, setReason] = useState("");
-  const action = policy.approveAllowed ? "Restrict import approval" : "Allow import approval";
+  const undo = operation === "undo";
+  const label = undo ? "Import undo" : "Import approval";
+  const allowed = undo ? policy.undoAllowed : policy.approveAllowed;
+  const action = `${allowed ? "Restrict" : "Allow"} ${label.toLowerCase()}`;
   const actionButton = useRef(null);
   const returnFocus = useRef(false);
   useEffect(() => {
@@ -64,8 +67,8 @@ function ImportApproval({ policy, disabled, onSave, focusOnOpen = false }) {
   }, [editing]);
   const close = () => { setEditing(false); setReason(""); };
   return (
-    <div className="person-access-end" data-person-import-approval>
-      <p><strong>Import approval</strong> · {policy.approveAllowed ? "Allowed" : "Restricted"}</p>
+    <div className="person-access-end" data-person-import-approval={undo ? undefined : ""} data-person-import-undo={undo ? "" : undefined}>
+      <p><strong>{label}</strong> · {allowed ? "Allowed" : "Restricted"}</p>
       {editing ? (
         <>
           <label className="search-field" htmlFor={reasonId}>
@@ -81,7 +84,8 @@ function ImportApproval({ policy, disabled, onSave, focusOnOpen = false }) {
         <button className="plain-button" type="button" disabled={disabled} autoFocus={focusOnOpen} ref={actionButton} onClick={() => setEditing(true)}>{action}</button>
       )}
       {policy.effectiveImportsClosed ? <p className="muted">Imports are closed for this club.</p> : null}
-      {!policy.enforcementActive ? <p className="muted">This setting takes effect when approval restrictions are turned on.</p> : null}
+      {!undo && !policy.enforcementActive ? <p className="muted">This setting takes effect when approval restrictions are turned on.</p> : null}
+      {undo && !policy.undoEnforcementActive ? <p className="muted">This setting takes effect when undo restrictions are turned on.</p> : null}
     </div>
   );
 }
@@ -95,7 +99,10 @@ function Holding(props) {
   const changed = changes.add.length + changes.remove.length;
   const stillHeld = Object.fromEntries((h.stillHeldThrough || []).map((s) => [s.word, s.roles]));
   const clubAdmin = h.scopeType === "club" && h.source === "basic";
-  const approval = blocked ? null : personImportApproval(h);
+  const importOperations = blocked ? [] : ["approve", "undo"].flatMap((operation) => {
+    const policy = personImportApproval(h, operation);
+    return policy ? [{ operation, policy }] : [];
+  });
   const canChange = !blocked && (props.directClubAccess ? h.actions?.change === true : h.actions?.change !== false);
   return (
     <section className="person-access-holding" data-person-holding={`${h.roleId}|${h.scopeType}|${h.scopeId}`}>
@@ -132,15 +139,16 @@ function Holding(props) {
           </div>
         </div>
       ) : null}
-      {approval ? (
+      {importOperations.map(({ operation, policy }, index) => (
         <ImportApproval
-          key={`${approval.holdingId}|${approval.holdingVersion}|${approval.revision}`}
-          policy={approval}
+          key={`${operation}|${policy.holdingId}|${policy.holdingVersion}|${policy.revision}`}
+          policy={policy}
+          operation={operation}
           disabled={busy || editing || ending || props.loading || Boolean(props.error) || props.noRole}
-          focusOnOpen={props.directClubAccess}
-          onSave={(policy, reason) => props.onSaveImportApproval(`${h.roleId}|${h.scopeType}|${h.scopeId}`, policy, reason)}
+          focusOnOpen={props.directClubAccess && index === 0}
+          onSave={(policy, reason) => props.onSaveImportApproval(`${h.roleId}|${h.scopeType}|${h.scopeId}`, policy, reason, operation)}
         />
-      ) : null}
+      ))}
       <RoleWords
         catalog={catalog}
         items={editing && draft ? draft : (custom ? custom.items : h.roleItems)}

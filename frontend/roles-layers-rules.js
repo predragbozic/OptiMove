@@ -18,8 +18,9 @@ export function wordLock(word, { catalog, closedModules = [], basicKey = "", pla
   if (!cat.checked) return "Not available yet";
   if (basicKey === "club_admin" && CLUB_ADMIN_REQUIRED.includes(word)) return "A Club admin always has this";
   const held = (catalog.held || []).includes(word);
-  // Team Approve may be retained in a role even when the club editor cannot delegate it.
+  // Existing Team import rights may be retained even when the club editor cannot delegate them.
   if (word === "import.approve" && !held) return "You don't have permission to change import approval";
+  if (word === "import.undo" && !held) return "You don't have permission to change import undo";
   if (!platform && !ticked && !held) return "You don't have this yourself";
   return "";
 }

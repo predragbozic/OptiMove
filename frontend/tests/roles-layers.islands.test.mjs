@@ -290,6 +290,7 @@ test("Person access shows approval only for the native club holding with server 
   assert.match(el.querySelector(selector).textContent, /Import approval · Allowed/);
   assert.match(el.querySelector(selector).textContent, /takes effect when approval restrictions are turned on/);
   assert.doesNotMatch(el.querySelector(selector).textContent, /Undo/);
+  assert.equal(el.querySelector("[data-person-import-undo]"), null);
   click(el.querySelector(selector).querySelector("button"));
   await tick();
   assert.equal(el.querySelector(selector).querySelector(".data-sources-primary").disabled, true, "reason required");
@@ -297,6 +298,16 @@ test("Person access shows approval only for the native club holding with server 
   await tick();
   assert.equal(Boolean(el.querySelector(selector).querySelector("textarea")), false);
   assert.equal(document.activeElement === el.querySelector(selector).querySelector("button"), true, "Cancel restores focus");
+
+  const both = { ...approval, availableOperations: ["approve", "undo"], undoAllowed: false };
+  islands.mountIsland(el, islands.PersonAccess, {
+    ...props, view: { ...props.view, holdings: [{ ...native, importsClubException: both }, { ...other, importsClubException: both }] },
+  });
+  assert.match(el.querySelector(selector).textContent, /Import approval · Allowed/);
+  const undo = el.querySelectorAll("[data-person-import-undo]");
+  assert.equal(undo.length, 1);
+  assert.match(undo[0].textContent, /Import undo · Restricted/);
+  assert.equal(undo[0].querySelector("button").textContent, "Allow import undo");
 
   islands.mountIsland(el, islands.PersonAccess, { ...props, platform: false });
   assert.equal(el.querySelectorAll(selector).length, 0);

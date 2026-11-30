@@ -117,7 +117,7 @@ function personProps(host) {
     onToggle: (word) => { togglePersonWord(word); rerender(); },
     onReason: (text) => { person.reason = text; rerender(); },
     onSave: () => { void savePersonCustom(rerender); },
-    onSaveImportApproval: (key, policy, reason) => { void savePersonImportApproval(rerender, { key, policy, reason }); },
+    onSaveImportApproval: (key, policy, reason, operation) => { void savePersonImportApproval(rerender, { key, policy, reason, operation }); },
     onAskEnd: (key) => { if (!person.command) { person.endKey = key; person.editKey = ""; person.draft = null; person.endReason = ""; } rerender(); },
     onEndReason: (text) => { person.endReason = text; rerender(); },
     onEnd: () => { void endPersonCustom(rerender); },

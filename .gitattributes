@@ -253,3 +253,6 @@ migrations_v2/202701031000_training_load_v132_import_approve_activation.sql text
 docs/runbooks/import-approve-v132/*.sql text eol=lf
 migrations_v2/202701041000_training_load_v133_import_undo_closed.sql text eol=lf
 docs/runbooks/import-undo-v133/*.sql text eol=lf
+
+migrations_v2/202701051000_training_load_v134_import_undo_roles_closed.sql text eol=lf
+docs/runbooks/import-undo-v134/*.sql text eol=lf

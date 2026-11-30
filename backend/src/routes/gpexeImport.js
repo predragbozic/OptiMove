@@ -1,3 +1,4 @@
+import {effectiveUndoStatus} from '../importsUndoStatus.js';
 import {undoScopeForRequest,assertUndoAuthority} from '../importUndoScope.js';
 import {effectiveApprovalStatus} from '../importsApprovalStatus.js';
 import { approvalScopeForRequest } from "../importApprovalScope.js";
@@ -202,6 +203,7 @@ router.get("/teams/:teamId/status", handle(async (req, res) => {
     canApproveGpexeImport({ query }, req.user.id, access.teamId),
   ]);
   const effectiveApproval=await effectiveApprovalStatus(query,req,access,approval);
+  const effectiveUndo=await effectiveUndoStatus(query,req,access,{canUndo:Boolean(approval.basis),hasRight:Boolean(approval.basis),basis:approval.basis});
   res.json({
     settings: settings && (access.platformAdmin ? settings : { gpexeTeamId: settings.gpexeTeamId, configuredAt: settings.configuredAt }),
     importSwitch: service.applySwitchInfo(),
@@ -217,7 +219,7 @@ router.get("/teams/:teamId/status", handle(async (req, res) => {
       ...(identity.identityAdminBasis(req, access) ? { identityAdmin: true } : {}),
       // v76: whether this viewer may delete (undo) an imported session of the team - the approval right's basis, whatever
       // the switch. Only when true; the undo routes and the database decide again.
-      ...(approval.basis ? { undoImport: true } : {}),
+      ...(effectiveUndo.canUndo ? { undoImport: true } : {}),
       // Whether this viewer may read and set the team's session time zone (a platform admin; the team's own club admin in
       // that club's workspace). Only when true, as identityAdmin; the session-timezone routes decide again.
       ...(sessionTimezoneBasis(req, access) ? { sessionTimezoneAdmin: true } : {}),
