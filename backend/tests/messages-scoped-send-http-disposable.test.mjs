@@ -393,6 +393,19 @@ test("scoped Messages sends through real sessions only in the active native scop
     assert.deepEqual(await f.one("select outcome from messages_staff.send_delivery where message_id=$1",
       [messageAtPause]), { outcome: "pending" });
 
+    const noDelivery = startScopedMessageDeliverySchedule({ pool: appPool, env: {}, startupDelayMs: 0 });
+    assert.equal(noDelivery.started, false);
+    assert.equal(await f.one("select count(*)::int as n from public.app_notifications where entity_id=$1",
+      [messageAtPause]).then(row => row.n), 0);
+    const recipientInbox = await api("/api/messages", recipientCookie);
+    assert.equal(recipientInbox.status, 200, recipientInbox.text);
+    assert.ok(recipientInbox.data.conversations.some((conversation) => conversation.id === thread),
+      "the recipient sees the conversation with delivery off");
+    const recipientThread = await api("/api/messages/" + thread, recipientCookie);
+    assert.equal(recipientThread.status, 200, recipientThread.text);
+    assert.ok(recipientThread.data.messages.some((message) => message.id === messageAtPause),
+      "the recipient can read the committed message before notification delivery");
+
     const stateBeforePause = await f.one(`select (select count(*)::int from messages_staff.scope) as scopes,
       (select count(*)::int from messages_staff.send_receipt) as receipts,
       (select count(*)::int from messages_staff.send_delivery) as intents`);
