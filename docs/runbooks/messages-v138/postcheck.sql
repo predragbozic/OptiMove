@@ -10,7 +10,8 @@ select
     and not exists(select from messages_staff.admission_permit)
     and not exists(select from messages_staff.admission_audit)
     and exists(select from pg_constraint where conrelid='messages_staff.admission'::regclass
-      and conname='messages_staff_admission_phase' and convalidated) as prepared_closed,
+      and conname='messages_staff_admission_phase' and contype='c' and convalidated
+      and pg_get_expr(conbin,conrelid)='(((epoch = 0) AND (NOT enabled)) OR (epoch = 1))') as prepared_closed,
   not exists(
     select from (values
         ('public.message_conversations'::regclass,'messages_staff_marker_guard',23,false,'messages_staff.guard_conversation_marker()'),
@@ -19,6 +20,7 @@ select
         ('messages_staff.scope'::regclass,'messages_staff_scope_immutable',58,false,'messages_staff.refuse_scope_change()'),
       ('messages_staff.admission'::regclass,'messages_staff_admission_update',19,false,'messages_staff.guard_admission()'),
       ('messages_staff.admission'::regclass,'messages_staff_admission_keep',46,false,'messages_staff.refuse_scope_change()'),
+      ('messages_staff.admission_audit'::regclass,'messages_staff_admission_audit_keep',58,false,'messages_staff.refuse_scope_change()'),
       ('messages_staff.scope'::regclass,'messages_staff_scope_open',7,false,'messages_staff.guard_scope_insert()'),
       ('public.messages'::regclass,'messages_staff_receipt',5,true,'messages_staff.guard_receipt()')
     ) e(relation,name,events,deferred,handler) left join pg_trigger t on t.tgrelid=e.relation and t.tgname=e.name
@@ -66,7 +68,9 @@ select
     and exists(select from pg_trigger where tgrelid='messages_staff.send_delivery'::regclass
       and tgname='messages_staff_delivery_held' and tgenabled='O' and tgtype=23
       and tgfoid=to_regprocedure('messages_staff.reject_delivery_while_held()')) as delivery_held,
-  not exists(select from messages_staff.scope)
+  (select count(*)=1 and bool_and(singleton and first_committed_send_at is null) from messages_staff.send_state)
+    and not exists(select from public.message_conversations where source_type='staff_scoped')
+    and not exists(select from messages_staff.scope)
     and not exists(select from messages_staff.send_receipt)
     and not exists(select from messages_staff.send_delivery)
     and not exists(select from public.permission_role_items where permission_word='messages.send')

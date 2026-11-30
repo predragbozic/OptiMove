@@ -23,9 +23,10 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     "public.club_permission_ceiling", "public.permission_roles", "public.user_role_assignments",
     "public.permission_custom_roles", "public.permission_custom_role_items", "public.permission_club_role_versions",
     "public.permission_club_role_version_items", "public.permission_role_items"];
-  const check = async (name) => {
+  const check = async (name, { inTransaction = false } = {}) => {
     const sql = await readFile(new URL(name, checks), "utf8");
-    const results = await client.query(sql);
+    const query = inTransaction ? sql.replace(/^begin read only;\s*/i, "").replace(/commit;\s*$/i, "") : sql;
+    const results = await client.query(query);
     return results.find((result) => result.command === "SELECT").rows[0];
   };
 
@@ -48,6 +49,31 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     const postcheck = await check("postcheck.sql");
     assert.equal(Object.keys(postcheck).length, 7);
     for (const [name, passed] of Object.entries(postcheck)) assert.equal(passed, true, name);
+
+    const driftCases = [
+      ["write_fences", "alter table messages_staff.admission_audit disable trigger messages_staff_admission_audit_keep"],
+      ["prepared_closed", `alter table messages_staff.admission
+        drop constraint messages_staff_admission_phase,
+        add constraint messages_staff_admission_phase check (epoch >= 0)`],
+      ["unused_without_grants", "update messages_staff.send_state set first_committed_send_at=clock_timestamp()"],
+      ["unused_without_grants", `alter table public.message_conversations disable trigger messages_staff_marker_guard;
+        alter table public.message_conversations disable trigger messages_staff_marker_has_scope;
+        insert into public.message_conversations (conversation_type,source_type,source_id)
+        values ('direct','staff_scoped',gen_random_uuid());
+        alter table public.message_conversations enable trigger messages_staff_marker_guard;
+        alter table public.message_conversations enable trigger messages_staff_marker_has_scope`],
+    ];
+    for (const [expectedFailure, drift] of driftCases) {
+      await client.query("begin");
+      try {
+        await client.query(drift);
+        const result = await check("postcheck.sql", { inTransaction: true });
+        assert.deepEqual(result, { ...postcheck, [expectedFailure]: false }, drift);
+      } finally {
+        await client.query("rollback");
+      }
+    }
+    assert.deepEqual(await check("postcheck.sql"), postcheck);
 
     const f = fixtures(client);
     const club = await f.club("v138 club");
