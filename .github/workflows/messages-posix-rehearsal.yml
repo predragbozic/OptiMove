@@ -33,24 +33,11 @@ jobs:
       - name: Closed snapshot and real POSIX shutdown
         run: |
           set +e
-          node scripts/test-runner.mjs --project backend --file messages-closed-readiness-disposable.test.mjs --json "$RUNNER_TEMP/messages-result.json"
+          node --test backend/tests/messages-closed-readiness-disposable.test.mjs > "$RUNNER_TEMP/messages-rehearsal.tap" 2>&1
           result=$?
-          node --input-type=module - <<'NODE'
-          import {readFileSync, existsSync} from 'node:fs';
-          const file = process.env.RUNNER_TEMP + '/messages-result.json';
-          if (!existsSync(file)) {
-            console.log('::error title=Messages POSIX rehearsal::No structured test report was generated.');
-            process.exit(0);
-          }
-          const report = JSON.parse(readFileSync(file, 'utf8'));
-          for (const step of report.steps ?? []) for (const row of step.results ?? []) {
-            console.log('**' + row.file + '**');
-            console.log();
-            console.log('Status: ' + (row.status ?? 'unknown'));
-            for (const entry of row.failureDetails ?? []) {
-              console.log('::error title=Messages POSIX rehearsal::' + String(entry.name ?? entry.test ?? 'Failure') + ': ' +
-                String(entry.message ?? '').replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[local database]').replace(/[\r\n]+/g, ' ').slice(0, 350));
-            }
-          }
-          NODE
+          if [ "$result" -ne 0 ]; then
+            echo "::error title=Messages test exit::$result"
+            grep -m 8 -E '(^not ok|^  (error|code|expected|actual):|^# Error)' "$RUNNER_TEMP/messages-rehearsal.tap" | sed -E 's|postgres(ql)?://[^[:space:]]+|[local database]|g' | cut -c 1-350 | while IFS= read -r line; do echo "::error title=Messages rehearsal::$line"; done
+          fi
+          tail -n 20 "$RUNNER_TEMP/messages-rehearsal.tap"
           exit "$result"
