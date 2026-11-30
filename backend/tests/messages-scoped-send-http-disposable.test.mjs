@@ -387,9 +387,28 @@ test("scoped Messages sends through real sessions only in the active native scop
     await editVariablesManageTestRole(k, "messages.send", true, ROLE_IDS.team_coach);
     const oldPersonalWrite = await archivedPost(personal, recipientCookie);
     assert.equal(oldPersonalWrite.status, 201, await oldPersonalWrite.text());
-    const pendingAtPause = await send(coachCookie, recipient, { conversationId: thread });
-    assert.equal(pendingAtPause.status, 201, pendingAtPause.text);
-    const messageAtPause = pendingAtPause.data.messageId;
+    const installed = await readFile(new URL("./support/messages-command-held-lab.sql", import.meta.url), "utf8");
+    await k.query("begin");
+    try {
+      await k.query(installed);
+      await k.query("commit");
+    } catch (error) {
+      await k.query("rollback");
+      throw error;
+    }
+    const sessionHash = createHash("sha256").update(coachCookie.split("=")[1]).digest("base64url");
+    const args = [coach, sessionHash, "team", team, recipient, thread, "Held delivery proof", randomUUID()];
+    const v2Sql = "select * from messages_staff.send_v2($1,$2,$3,$4,$5,$6,$7,$8)";
+    await assert.rejects(k.query("select * from messages_staff.send($1,$2,$3,$4,$5,$6,$7,$8)", args), { code: "55000" });
+    assert.deepEqual(await send(coachCookie, recipient, { conversationId: thread }), closed);
+    const { rows: [sentV2] } = await k.query(v2Sql, args);
+    assert.equal(sentV2.replayed, false);
+    const messageAtPause = sentV2.message_id;
+    const { rows: [replayed] } = await k.query(v2Sql, args);
+    assert.deepEqual(replayed, { ...sentV2, replayed: true });
+    assert.equal(await consume(), null, "v125 consumer leaves the new delivery pending during open admission");
+    await assert.rejects(k.query("update messages_staff.send_delivery set outcome='suppressed' where message_id=$1",
+      [messageAtPause]), { code: "55000", message: "Scoped Messages delivery is held" });
     assert.deepEqual(await f.one("select outcome from messages_staff.send_delivery where message_id=$1",
       [messageAtPause]), { outcome: "pending" });
 
@@ -415,7 +434,7 @@ test("scoped Messages sends through real sessions only in the active native scop
       await stale.query("begin isolation level repeatable read");
       assert.equal((await stale.query("select enabled from messages_staff.admission")).rows[0].enabled, true);
       await k.query("select messages_staff.set_rehearsal_admission(false)");
-      await assert.rejects(stale.query("select messages_staff.require_rehearsal_open()"), { code: "40001" });
+      await assert.rejects(stale.query(v2Sql, [...args.slice(0, -1), randomUUID()]), { code: "40001" });
       await stale.query("rollback");
     } finally { await stale.end(); }
     assert.deepEqual(await f.one("select enabled,epoch from messages_staff.admission"), { enabled: false, epoch: "1" });
