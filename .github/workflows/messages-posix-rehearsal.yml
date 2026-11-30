@@ -29,8 +29,15 @@ jobs:
         run: |
           export PATH="/usr/lib/postgresql/17/bin:$PATH"
           pgdata="$(mktemp -d "$RUNNER_TEMP/messages-pg.XXXXXX")"
-          initdb -D "$pgdata" -U postgres --auth=trust --encoding=UTF8 --no-locale > /dev/null
-          pg_ctl -D "$pgdata" -l "$RUNNER_TEMP/messages-postgres.log" -o "-h 127.0.0.1 -p 55470" -w start
+          if ! initdb -D "$pgdata" -U postgres --auth=trust --encoding=UTF8 --no-locale > "$RUNNER_TEMP/messages-initdb.log" 2>&1; then
+            echo "::error title=initdb::$(tail -n 4 "$RUNNER_TEMP/messages-initdb.log" | tr "\n" " ")"
+            exit 1
+          fi
+          mkdir "$pgdata/socket"
+          if ! pg_ctl -D "$pgdata" -l "$RUNNER_TEMP/messages-postgres.log" -o "-h 127.0.0.1 -p 55470 -k $pgdata/socket" -w start; then
+            echo "::error title=pg_ctl::$(tail -n 5 "$RUNNER_TEMP/messages-postgres.log" | tr "\n" " ")"
+            exit 1
+          fi
           trap 'pg_ctl -D "$pgdata" -m fast -w stop' EXIT
           export DATABASE_URL=postgresql://postgres@127.0.0.1:55470/postgres
           set +e
