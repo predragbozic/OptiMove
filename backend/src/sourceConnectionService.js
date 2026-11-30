@@ -1030,7 +1030,7 @@ class DurableLegacyTransportBusy extends Error {
   }
 }
 
-async function sourceProviderCutoverState(executor, lock) {
+export async function sourceProviderCutoverState(executor = pool, lock = false) {
   const text = `select epoch>0 as started,
     (to_jsonb(admission)->'test_only' = 'true'::jsonb) is true as test_only
     from training_load.source_provider_admission admission where singleton`;
