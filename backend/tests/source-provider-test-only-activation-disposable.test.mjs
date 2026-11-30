@@ -67,12 +67,31 @@ test("disposable Sources admission runs only durable Test and preserves its evid
     assert.deepEqual(await w.one("select count(*)::int as n from training_load.source_provider_attempts"), { n: 0 });
     let sends = 0;
     setFetch(async (url, init) => {
+      sends++;
       assert.equal(String(url), "https://server3.gpexe.com/rest/v1/team/");
       assert.equal(init.headers.Authorization, "Token " + secret);
-      sends++;
       return new Response(JSON.stringify([{ id: 9101, name: "Fixture team" }]),
         { headers: { "content-type": "application/json", "x-total-count": "1" } });
     });
+    const unopened = randomUUID();
+    await client.query(`
+      insert into training_load.source_credential_connections(id,source_system,owner_scope,owner_club_id,host_key,
+        account_label,credential_kind,created_by_user_id,state)
+      values($1,'gpexe','club',$2,'server3','Unconnected Test','exchanged_token',$3,'not_connected')
+    `, [unopened, club, actor]);
+    const requestBody = { username: "synthetic-user", password: "synthetic-password" };
+    const root = "/api/training-load/sources/gpexe/connections/";
+    for (const [operation, body] of [
+      ["connect", requestBody],
+      ["reconnect", { ...requestBody, confirmation: { sourceSystem: "gpexe", ownerClubId: club, affectedTeamCount: 0 } }],
+      ["bindings", { teamId: team, sourceTeamId: "9101" }],
+    ]) {
+      const blocked = await server.api(cookie, root + (operation === "connect" ? unopened : id) + "/" + operation, { method: "POST", body });
+      assert.equal(blocked.status, 409, operation + ": " + blocked.text);
+      assert.equal(blocked.body.error, "try_again", operation + ": " + blocked.text);
+    }
+    assert.equal(sends, 0, "only Test can send a provider request in this admission");
+    assert.deepEqual(await w.one("select count(*)::int as n from training_load.source_provider_attempts"), { n: 0 });
     const tested = await call();
     assert.equal(tested.status, 200, tested.text);
     assert.equal(tested.body.result.state, "verified");

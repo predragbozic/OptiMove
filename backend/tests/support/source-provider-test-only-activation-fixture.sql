@@ -43,6 +43,8 @@ begin
 end
 $gate$;
 
+-- Distinguish this limited admission from the ordinary checked-overlap mode.
+alter table training_load.source_provider_admission add column test_only boolean not null default false;
 -- The fixture physically disallows all durable operations except Test.
 alter table training_load.source_provider_attempts add constraint source_provider_test_rehearsal_operation
   check (operation = 'test' and admission_epoch = 1);
@@ -52,4 +54,4 @@ alter table training_load.source_provider_admission drop constraint source_provi
 alter table training_load.source_provider_admission disable trigger source_provider_admission_keep_closed;
 alter table training_load.source_provider_attempts disable trigger source_provider_attempts_keep_closed;
 alter table training_load.source_provider_attempt_teams disable trigger source_provider_attempt_teams_keep_closed;
-update training_load.source_provider_admission set enabled = true, epoch = 1 where singleton;
+update training_load.source_provider_admission set enabled = true, epoch = 1, test_only = true where singleton;
