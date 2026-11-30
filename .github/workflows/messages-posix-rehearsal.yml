@@ -35,11 +35,11 @@ jobs:
           set +e
           node scripts/test-runner.mjs --project backend --file messages-closed-readiness-disposable.test.mjs --json "$RUNNER_TEMP/messages-result.json"
           result=$?
-          node --input-type=module - <<'NODE' >> "$GITHUB_STEP_SUMMARY"
+          node --input-type=module - <<'NODE'
           import {readFileSync, existsSync} from 'node:fs';
           const file = process.env.RUNNER_TEMP + '/messages-result.json';
           if (!existsSync(file)) {
-            console.log('No structured test report was generated.');
+            console.log('::error title=Messages POSIX rehearsal::No structured test report was generated.');
             process.exit(0);
           }
           const report = JSON.parse(readFileSync(file, 'utf8'));
@@ -48,8 +48,8 @@ jobs:
             console.log();
             console.log('Status: ' + (row.status ?? 'unknown'));
             for (const entry of row.failureDetails ?? []) {
-              console.log('- ' + String(entry.name ?? entry.test ?? 'Failure') + ': ' +
-                String(entry.message ?? '').replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[local database]').slice(0, 350));
+              console.log('::error title=Messages POSIX rehearsal::' + String(entry.name ?? entry.test ?? 'Failure') + ': ' +
+                String(entry.message ?? '').replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[local database]').replace(/[\r\n]+/g, ' ').slice(0, 350));
             }
           }
           NODE
