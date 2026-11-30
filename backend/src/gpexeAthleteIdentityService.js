@@ -38,7 +38,7 @@
 import { isPoolCheckoutTimeout, pool } from "./db.js";
 import { holdsClubAdminRole, holdsTeamCoachRole } from "./authz.js";
 import { computePairSuggestions } from "./gpexePairMatching.js";
-import { legacySourceStoreClosed, sourceProviderCutoverStarted } from "./sourceConnectionService.js";
+import { legacySourceStoreClosed, sourceProviderCutoverState } from "./sourceConnectionService.js";
 import { assertSourceTeamUnfenced, DurableSourceWriteBusy } from "./sourceLocalWriteFence.js";
 import {
   IMPORT_SOURCE_SYSTEM, PATH_SOURCE_CONNECTION, SourceAdapterError, SourceImportResolveError,
@@ -653,7 +653,8 @@ export async function loadIdentities(teamId, { ctx, body }, { useDurableSourceFe
     await client.query(`set local statement_timeout = '${t("statementTimeout", IDENTITY_STATEMENT_TIMEOUT_MS)}ms'`);
     await client.query(`set local lock_timeout = '${IDENTITY_ROW_LOCK_TIMEOUT_MS}ms'`);
     await client.query(`set local idle_in_transaction_session_timeout = '${IDENTITY_STATEMENT_TIMEOUT_MS * 3}ms'`);
-    const useFence = useDurableSourceFence || (checkCutover && await sourceProviderCutoverStarted(client, true));
+    const cutover = checkCutover ? await sourceProviderCutoverState(client, true) : null;
+    const useFence = useDurableSourceFence || cutover?.started;
     try {
       facts = await resolveImportSourceFacts(client, { teamId });
     } catch (error) {
@@ -662,6 +663,7 @@ export async function loadIdentities(teamId, { ctx, body }, { useDurableSourceFe
     if (facts.path !== PATH_SOURCE_CONNECTION) throw notAvailable();
     if (useFence || checkCutover) {
       if (!(await rightHolds(client, ctx, facts.teamClubId, { teamId, teamMode: true }))) throw notAvailable();
+      if (cutover?.test_only) throw refusal("try_again");
       // Match reserve and old connection operations: connection before team.
       const connection = await client.query(`
         select id from training_load.source_credential_connections

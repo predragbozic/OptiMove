@@ -1030,13 +1030,20 @@ class DurableLegacyTransportBusy extends Error {
   }
 }
 
-export async function sourceProviderCutoverStarted(executor = pool, lock = false) {
-  const text = "select epoch>0 as started from training_load.source_provider_admission where singleton";
+export async function sourceProviderCutoverState(executor = pool, lock = false) {
+  const text = `select epoch>0 as started,
+    (to_jsonb(admission)->'test_only' = 'true'::jsonb) is true as test_only
+    from training_load.source_provider_admission admission where singleton`;
   const { rows: [row] } = await (lock
     ? executor.query(text + " for share")
     : executor.query({ text, query_timeout: ROW_LOCK_TIMEOUT_MS }));
   if (!row) throw refusal(503, "try_again", "The source connection could not be checked right now. Try again in a moment.");
-  return row.started;
+  return row;
+}
+
+export async function sourceProviderCutoverStarted(executor = pool, lock = false) {
+  const state = await sourceProviderCutoverState(executor, lock);
+  return state.started;
 }
 
 export async function legacySourceStoreClosed(client = pool) {
@@ -1130,7 +1137,8 @@ async function legacyAttempt({ ctx, sourceSystem, id, action, pair, confirmation
     if (requirePhysicalClosure && !await legacySourceStoreClosed(client)) {
       throw refusal(409, "try_again", "The source connection could not be checked right now. Try again in a moment.");
     }
-    if (checkCutover && await sourceProviderCutoverStarted(client, true)) {
+    const cutover = checkCutover ? await sourceProviderCutoverState(client, true) : null;
+    if (cutover?.started) {
       if (action === "test") {
         throw refusal(409, "try_again", "The connection could not be tested right now. Try again in a moment.");
       }
@@ -1173,6 +1181,9 @@ async function legacyAttempt({ ctx, sourceSystem, id, action, pair, confirmation
     await client.query(`set local lock_timeout = '${ROW_LOCK_TIMEOUT_MS}ms'`);
     if (durableFence && !(await lockLegacyTransportStanding(client,ctx,pre.owner_club_id,sessionToken))) {
       await client.query("rollback"); released=true; release(); return null;
+    }
+    if (cutover?.test_only) {
+      throw refusal(409, "try_again", "Only Test connection is available right now.");
     }
     if (durableFence && (await pendingLegacyTransport(client,ctx.userId,null,[])).actor) {
       throw new DurableLegacyTransportBusy("actor");

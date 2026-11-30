@@ -37,7 +37,7 @@ import { normalizeImportAudience, projectBlockedCodes, projectPreview } from "./
 import {
   blockedByMapping, buildCandidatePreview, canonicalJson, importTransactionBounds, isImportWaitError, isSessionEndedError, previewLocked, setImportTransactionBounds, sha256Hex,
 } from "./gpexeImportPreview.js";
-import { nativeSourceConnectionStanding, recordNativeSourceConnectUse, sourceProviderCutoverStarted } from "./sourceConnectionService.js";
+import { nativeSourceConnectionStanding, recordNativeSourceConnectUse, sourceProviderCutoverState } from "./sourceConnectionService.js";
 import { lockClubCeiling } from "./clubCeilingLock.js";
 import { lockTeamForImport } from "./gpexeImportWriter.js";
 import { prepareImportCheckLinkStanding } from "./gpexeImportCheckLinkAccess.js";
@@ -1049,12 +1049,17 @@ async function startCheckOnce(teamId, { userId, window, wait = false, adminViewe
     // after the advisory wait, not at the transaction's first statement.
     await lockClient.query("begin isolation level read committed");
     await lockClient.query(`set local lock_timeout = '${remainingTime?.() ?? SETTINGS_LOCK_TIMEOUT_MS}ms'`);
-    const useFence = checkCutover ? await sourceProviderCutoverStarted(lockClient, true) : Boolean(remainingTime);
+    const cutover = checkCutover ? await sourceProviderCutoverState(lockClient, true) : null;
+    const useFence = cutover?.started ?? Boolean(remainingTime);
     const confirmSourcesAccess = useFence && !staffAccess && fencedCheckAuthority
       ? await lockFencedGpexeTeamAuthority(lockClient, { ...fencedCheckAuthority, userId })
       : null;
     const requireCurrentSession = await lockCheckLinkWriter(lockClient, teamId, userId, staffAccess, "import.check");
     if (confirmSourcesAccess) await confirmSourcesAccess();
+    if (cutover?.test_only) {
+      if (staffAccess) await requireCurrentSession();
+      throw new GpexeImportServiceError(409, "try_again", "Import Check is paused while the source connection is being tested.");
+    }
     remainingTime?.();
     if (useFence) await assertSourceTeamUnfenced(lockClient, teamId);
     if (staffAccess) ({ gpexeTeamId, preFacts, client } = await preflightCheckSource(lockClient, teamId));
