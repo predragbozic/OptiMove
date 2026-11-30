@@ -425,6 +425,42 @@ test("scoped Messages sends through real sessions only in the active native scop
     assert.ok(recipientThread.data.messages.some((message) => message.id === messageAtPause),
       "the recipient can read the committed message before notification delivery");
 
+    const oldApi = (path, cookie, body) => fetch(archived.baseUrl + "/api/messages" + path, {
+      ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+      headers: { cookie, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    });
+    const outOfScope = await oldApi("", foreignCookie);
+    assert.equal(outOfScope.status, 200);
+    assert.ok(!(await outOfScope.json()).conversations.some(conversation => conversation.id === thread));
+    const participants = async () => (await k.query(
+      "select * from public.message_participants where conversation_id=$1 order by user_id", [thread],
+    )).rows;
+    const beforeForeign = await participants();
+    for (const [suffix, body] of [["", undefined], ["/hide", {}], ["/block", { blocked: true }]]) {
+      const foreign = await oldApi("/" + thread + suffix, foreignCookie, body);
+      const missing = await oldApi("/" + randomUUID() + suffix, foreignCookie, body);
+      assert.equal(foreign.status, 404, suffix);
+      assert.equal(missing.status, foreign.status, suffix);
+      assert.equal(await foreign.text(), await missing.text(), suffix);
+    }
+    assert.deepEqual(await participants(), beforeForeign);
+    const ownHistory = await oldApi("/" + thread, recipientCookie);
+    assert.equal(ownHistory.status, 200);
+    assert.ok((await ownHistory.json()).messages.some(message => message.id === messageAtPause));
+    const ownBlock = await oldApi("/" + thread + "/block", recipientCookie, { blocked: true });
+    assert.equal(ownBlock.status, 200);
+    assert.equal((await ownBlock.json()).blocked, true);
+    const ownHide = await oldApi("/" + thread + "/hide", recipientCookie, {});
+    assert.equal(ownHide.status, 200);
+    const afterOwn = await participants();
+    assert.deepEqual(afterOwn.filter(row => row.user_id !== recipient), beforeForeign.filter(row => row.user_id !== recipient));
+    const own = afterOwn.find(row => row.user_id === recipient);
+    assert.ok(own.last_read_at && own.hidden_at && own.blocked_at);
+    assert.equal(own.blocked_by_user_id, recipient);
+    const unblock = await oldApi("/" + thread + "/block", recipientCookie, { blocked: false });
+    assert.equal(unblock.status, 200);
+    assert.equal((await unblock.json()).blocked, false);
+
     const stateBeforePause = await f.one(`select (select count(*)::int from messages_staff.scope) as scopes,
       (select count(*)::int from messages_staff.send_receipt) as receipts,
       (select count(*)::int from messages_staff.send_delivery) as intents`);
