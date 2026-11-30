@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { undoV134Section } from "./support/imports-undo-v134-sql.mjs";
 import { test } from "node:test";
 import { Client } from "pg";
@@ -66,7 +67,7 @@ test("disposable Undo phase interlocks direct and archived legacy journals witho
     await holder.query("lock table training_load.import_deletion_log in row exclusive mode");
     await assert.rejects(installClosedFence(client, sql), { code: "55P03" });
     await holder.query("rollback");
-    await installClosedFence(client, sql);
+    await lab.applyThrough("202701051000");
     assert.deepEqual((await client.query("select phase,retired_legacy from training_load.import_undo_cutover_state")).rows,
       [{ phase: "closed", retired_legacy: false }]);
     const openState = "update training_load.import_undo_cutover_state set phase='active',retired_legacy=true where singleton";
@@ -91,24 +92,18 @@ test("disposable Undo phase interlocks direct and archived legacy journals witho
     await holder.query("begin isolation level repeatable read");
     await holder.query("select txid_current_snapshot()");
 
-    await client.query("begin");
-    try {
-      await client.query("lock table training_load.import_deletion_log in access exclusive mode nowait");
-      await client.query("alter table training_load.import_undo_cutover_state drop constraint import_undo_cutover_closed");
-      await client.query("update training_load.import_undo_cutover_state set phase='active',retired_legacy=true where singleton");
-      const { rows: [word] } = await client.query(`select pg_get_functiondef(
-        'public.permission_word_honoured(text)'::regprocedure) as ddl`);
-      const withUndo = word.ddl.replace("'import.approve')", "'import.approve', 'import.undo')");
-      assert.notEqual(withUndo, word.ddl);
-      await client.query(withUndo);
-      await client.query(`create or replace function training_load.import_undo_scope_phase()
-        returns table(contract_version integer,active boolean) language sql stable set search_path=pg_catalog
-        as $$ select 1,phase='active' from training_load.import_undo_cutover_state where singleton $$`);
-      await client.query("commit");
-    } catch (error) {
-      await client.query("rollback");
-      throw error;
-    }
+    await lab.applyThrough("202701061000");
+    const checks = await readFile(new URL("../../docs/runbooks/import-undo-v135/postcheck.sql", import.meta.url), "utf8");
+    const postcheck = (await client.query(checks)).find((result) => result.command === "SELECT").rows[0];
+    assert.equal(Object.keys(postcheck).length, 6);
+    for (const [name, value] of Object.entries(postcheck)) assert.equal(value, true, name);
+    const { rows: [receipt] } = await client.query(`select previous_live_build,evidence_sha256
+      from training_load.import_undo_activation_receipt where singleton`);
+    assert.equal(receipt.previous_live_build, "330575fdba3036c913c6041c2f87c46d60be2125");
+    assert.match(receipt.evidence_sha256, /^[0-9a-f]{64}$/);
+    await assert.rejects(client.query("delete from training_load.import_undo_activation_receipt"),
+      { code: "55000", message: "Undo activation receipt is immutable" });
+    assert.equal((await client.query("select count(*)::int as count from training_load.import_undo_activation_seed where layer='role'")).rows[0].count, 1);
 
     await assert.rejects(holder.query("select training_load.import_undo_legacy_journal_fence($1)", ["club_admin"]),
       { code: "40001" }, "a pre-cutover snapshot cannot reopen legacy Undo");
@@ -144,12 +139,36 @@ test("disposable Undo phase interlocks direct and archived legacy journals witho
     assert.equal(replay.body.undo.eventId, response.body.undo.eventId);
     assert.equal((await client.query("select public.permission_word_honoured('import.approve') as still_on")).rows[0].still_on, true);
 
+    await holder.query("begin isolation level repeatable read");
+    await holder.query("select txid_current_snapshot()");
+    const policyHolder = await client.query(
+      "select id, updated_at::text as version from public.user_club_roles where user_id=$1 and club_id=$2 and role='club_admin' and is_active",
+      [org.coach, org.club],
+    );
+    const { id, version } = policyHolder.rows[0];
+    const platformHash = createHash("sha256").update(org.platformCookie.slice("optimove_session=".length)).digest("base64url");
+    const policySql = "select training_load.imports_club_policy_undo_change($1,$2,$3,$4,$5,$6,$7,$8,0,false,$9)";
+    const args = [org.platform, platformHash, org.club, org.coach, id, randomUUID(), "a".repeat(64), version, "Pause regression"];
+    const policyReceipts = "select count(*)::int as count from training_load.imports_club_policy_requests";
+    const receiptsBefore = (await client.query(policyReceipts)).rows[0].count;
     const pause = "update training_load.import_undo_cutover_state set phase='paused' where singleton";
     await assert.rejects(client.query(pause), { code: "55000" });
     await client.query("begin");
     await client.query("lock table training_load.import_deletion_log in access exclusive mode nowait");
     await client.query(pause);
     await client.query("commit");
+    await holder.query("savepoint before_undo");
+    const sessionToken = org.cookie.slice("optimove_session=".length);
+    const sessionHash = createHash("sha256").update(sessionToken).digest("base64url");
+    await assert.rejects(holder.query(
+      "select training_load.import_undo_scope_begin($1,$2,$3,$4,'club',$4,$5)",
+      [org.coach, org.team, scoped.id, org.club, sessionHash],
+    ), { code: "40001" }, "a pre-pause snapshot cannot create a scoped Undo witness");
+    await holder.query("rollback to savepoint before_undo");
+    await assert.rejects(holder.query(policySql, args), { code: "40001" },
+      "a pre-pause snapshot cannot change Undo access or write a policy receipt");
+    await holder.query("rollback");
+    assert.equal((await client.query(policyReceipts)).rows[0].count, receiptsBefore);
     await client.query("begin");
     await client.query("lock table training_load.import_deletion_log in access exclusive mode nowait");
     await assert.rejects(client.query("update training_load.import_undo_cutover_state set phase='active' where singleton"),
