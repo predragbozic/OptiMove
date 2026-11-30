@@ -492,3 +492,57 @@ for (const width of [WIDTHS.desktop, WIDTHS.phone]) {
     }
   });
 }
+
+test("Platform admin changes one Team coach's permissions from Manage account", async () => {
+  const { context, page, pageErrors } = await openAs(browser, world, "platform_admin", WIDTHS.phone);
+  const coach = world.accounts.find((account) => account.role === "team_coach");
+  const personPath = `${R}/users/${coach.id}/clubs/${world.ids.clubA}`;
+  try {
+    const workspace = await request(context, world, "/api/auth/workspace", {
+      method: "PUT", body: { type: "platform", scopeId: null },
+    });
+    assert.equal(workspace.status, 200, workspace.text);
+    const original = await request(context, world, personPath);
+    assert.equal(original.status, 200, original.text);
+    const team = JSON.parse(original.text).holdings.find((holding) => holding.scopeType === "team" && holding.source === "basic");
+    assert.equal(team.actions.change, true);
+    const teamRolePath = `/api/organization/users/${coach.id}/team-roles/${team.scopeId}/team_coach`;
+    const inactive = await request(context, world, teamRolePath, { method: "DELETE" });
+    assert.equal(inactive.status, 200, inactive.text);
+    await page.reload();
+    await openSettings(page);
+    await page.locator(".settings-tab[data-section=users]").click();
+    await page.getByRole("button", { name: "Manage account" }).and(page.locator(`[data-user-id="${coach.id}"]`)).click();
+    const dialog = page.getByRole("dialog", { name: "Manage account" });
+    const shortcut = dialog.getByRole("button", { name: "Edit access" }).and(dialog.locator(`[data-team-id="${team.scopeId}"]`));
+    assert.equal(await shortcut.count(), 0);
+    await dialog.locator('[data-manage-account-add="team"] select').selectOption(team.scopeId);
+    await dialog.getByRole("button", { name: "Add team coach" }).click();
+    await shortcut.click();
+    const holding = dialog.locator("[data-person-holding]");
+    await holding.getByRole("button", { name: "Change for Coach Example" }).click();
+    assert.equal(await holding.count(), 1);
+    const checkbox = firstChangeable(holding);
+    const word = await checkbox.getAttribute("data-role-word");
+    await checkbox.uncheck();
+    const save = holding.locator("[data-person-save]");
+    await save.locator("textarea").fill("Keep this season focused");
+    await save.getByRole("button", { name: /Save for Coach Example/ }).click();
+    await dialog.getByText("Saved: Team coach (custom) for Coach Example.").waitFor();
+    const actual = await request(context, world, personPath);
+    assert.equal(actual.status, 200, actual.text);
+    const updated = JSON.parse(actual.text).holdings.find((item) => item.roleId === team.roleId && item.scopeId === team.scopeId);
+    assert.ok(updated.custom.removed.includes(word));
+    await holding.getByRole("button", { name: "Back to Team coach" }).click();
+    const end = holding.locator("[data-person-end]");
+    await end.locator("textarea").fill("Restore standard team access");
+    await end.getByRole("button", { name: "Back to Team coach" }).click();
+    await dialog.getByText("Coach Example is back to Team coach.").waitFor();
+    await dialog.getByRole("button", { name: "Back to account" }).click();
+    await shortcut.waitFor();
+    assert.equal(await shortcut.evaluate((element) => document.activeElement === element), true);
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    await context.close();
+  }
+});

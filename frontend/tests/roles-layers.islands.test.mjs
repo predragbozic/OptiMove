@@ -367,3 +367,27 @@ test("retained Team Approve stays checked and read-only without exact catalog au
   assert.match(approve().closest("li").textContent, /Not available yet/);
   islands.unmountIsland(el);
 });
+
+test("Account opens only the selected native Team coach holding", () => {
+  const el = host();
+  const selected = {
+    roleId: "r-coach", roleName: "Team coach", scopeType: "team", scopeId: "t1", source: "basic",
+    actions: { change: true }, roleItems: ["org.view"],
+  };
+  const props = personProps({
+    platform: true, directClubAccess: true, directTeamId: "t1",
+    view: { name: "Ana Test", holdings: [
+      { ...selected, scopeType: "club", scopeId: "c1" },
+      { ...selected, scopeId: "t2" }, selected,
+    ] },
+  });
+  islands.mountIsland(el, islands.PersonAccess, props);
+  assert.deepEqual([...el.querySelectorAll("[data-person-holding]")].map((holding) => holding.dataset.personHolding), ["r-coach|team|t1"]);
+  assert.match(el.textContent, /Change for Ana Test/);
+  islands.mountIsland(el, islands.PersonAccess, { ...props, view: { ...props.view, holdings: [
+    { ...selected, source: "assignment" }, { ...selected, actions: { change: false } },
+  ] } });
+  assert.equal(el.querySelector("[data-person-holding]"), null);
+  assert.match(el.textContent, /Access for this person is no longer available/);
+  islands.unmountIsland(el);
+});

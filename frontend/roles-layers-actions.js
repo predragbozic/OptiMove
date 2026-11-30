@@ -90,9 +90,11 @@ function personProps(host) {
     .sort((a, b) => a.name.localeCompare(b.name));
   const base = { clubName: host.dataset.clubName || "", people, selfId: String(state.currentUser?.id || ""), platform: Boolean(data.isPlatformAdmin), teams: (data.teams || []).filter((t) => String(t.club_id) === clubId) };
   const directClubAccess = host.hasAttribute("data-direct-club-access");
+  const directTeamId = directClubAccess ? host.dataset.teamId || "" : "";
   if (!same || (directClubAccess && host.dataset.userId !== person.userId)) return { ...base, directClubAccess, loading: true };
   return {
     directClubAccess,
+    directTeamId,
     ...base,
     userId: person.userId,
     catalog: person.catalog,

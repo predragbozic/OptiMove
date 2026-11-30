@@ -106,3 +106,19 @@ test("review fixes: a save's error is said inside the footer; a disabled login s
   const namelessHead = nameless.slice(nameless.indexOf("organization-dialog-head"), nameless.indexOf("organization-dialog-close"));
   assert.equal((namelessHead.match(/coach@example\.invalid/g) || []).length, 1, "the email is the title, not repeated as the subtitle");
 });
+
+test("Manage account offers Edit access only for the exact active team approved by the server", () => {
+  reset();
+  const team = { teamId: "t1", teamName: "First team", clubId: "c1", clubName: "Demo Club", role: "team_coach" };
+  const profile = { ...data, users: [{ ...user, teamRoles: [
+    { ...team, isActive: true },
+    { ...team, teamId: "t2", teamName: "Second team", isActive: false },
+    { ...team, teamId: "t3", teamName: "Third team", isActive: true },
+  ] }] };
+  state.organizationUserManage = { open: true, userId: "u2", editableTeams: [{ id: "t1", clubId: "c1" }, { id: "t2", clubId: "c1" }] };
+  const html = renderManageAccountModal(profile);
+  assert.deepEqual([...html.matchAll(/data-action="organization-manage-account-edit-access" data-club-id="([^"]+)" data-team-id="([^"]+)"/g)]
+    .map(match => match.slice(1)), [["c1", "t1"]]);
+  Object.assign(state.organizationUserManage, { personAccessClubId: "c1", personAccessTeamId: "t1" });
+  assert.match(renderManageAccountModal(profile), /data-direct-club-access[^>]*data-club-name="Demo Club" data-team-id="t1"/);
+});
