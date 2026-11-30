@@ -30,7 +30,7 @@ export function scopedMessageSendHandler(query, { requireWorkspaceContext = fals
              and ($7::text is null or workspace_type || ':' || scope_id::text=$7)
          )
          select sent.* from workspace w cross join lateral
-           messages_staff.send($1,$2,w.workspace_type,w.scope_id,$3,$4,$5,$6) sent`,
+           messages_staff.send_v2($1,$2,w.workspace_type,w.scope_id,$3,$4,$5,$6) sent`,
         [req.user.id, sessionHash, input.recipientUserId, input.conversationId ?? null, input.body, input.requestId, expectedScope ? expectedScope[1] + ":" + expectedScope[2].toLowerCase() : null],
       );
       if (!receipt) return unavailable();
@@ -38,13 +38,14 @@ export function scopedMessageSendHandler(query, { requireWorkspaceContext = fals
         conversationId: receipt.conversation_id, messageId: receipt.message_id,
       });
     } catch (error) {
-      if (error.code === "55000" || error.code === "P0002") return unavailable();
+      if (error.code === "55000" || error.code === "P0002" || error.code === "42883") return unavailable();
       if (error.code === "22000" && error.message === "Scoped Messages request already used") {
         return res.status(409).json({ error: "Send the message again with a new request." });
       }
       if (error.code === "42501" && error.message === "This conversation is blocked") {
         return res.status(403).json({ error: "This conversation is blocked." });
       }
+      if (error.code === "42501") return unavailable();
       return next(error);
     }
   };
