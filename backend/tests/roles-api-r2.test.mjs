@@ -88,7 +88,7 @@ async function clubAdminItems(pa, items) {
 const VIEW_SEED = ["athletes.view", "calendar.view", "dashboards.view", "exercises.use", "load.view.athlete", "load.view.team",
   "presets.use", "programs.view", "tests.results.view", "tests.view", "variables.view"];
 const SHARED_BASIC_SCOPE_SEED = [...VIEW_SEED, "calendar.events.manage", "dashboards.manage", "load.roster.decide", "load.schedule.manage", "load.estimates.manage", "load.activities.manage", "programs.rpe_settings", "exercises.add", "exercises.remove", "programs.edit", "programs.assign", "programs.publish", "tests.schedule.manage", "variables.rename_archive", "import.check", "import.link"];
-const TEAM_COACH_SCOPE_SEED = [...SHARED_BASIC_SCOPE_SEED, "import.approve"];
+const TEAM_COACH_SCOPE_SEED = [...SHARED_BASIC_SCOPE_SEED, "import.approve", "import.undo"];
 const CLUB_ADMIN_SEED = ["athletes.manage", "athletes.remove", "org.club.edit", "org.teams.manage", "org.view", "roles.manage", "staff.assign", "calendar.settings.manage", "variables.manage", "mappings.manage", "sources.connect", ...SHARED_BASIC_SCOPE_SEED];
 
 // ---------------------------------------------------------------------------
@@ -111,7 +111,7 @@ test("17. ceiling: a club's admin adds a word it does not hold, a platform-only 
   } finally {
     await clubAdminItems(w.pa, CLUB_ADMIN_SEED);
   }
-  code(await change(w.pa, ROLE_IDS.team_coach, { expectedRevision: await revision(ROLE_IDS.team_coach), items: ["org.view", "athletes.manage", "athletes.remove", "import.undo", ...TEAM_COACH_SCOPE_SEED] }), 409, "permission_not_honoured");
+  code(await change(w.pa, ROLE_IDS.team_coach, { expectedRevision: await revision(ROLE_IDS.team_coach), items: ["org.view", "athletes.manage", "athletes.remove", "messages.send", ...TEAM_COACH_SCOPE_SEED] }), 409, "permission_not_honoured");
   // A club's own role holding athletes.remove, held by one person: the narrowing does not reach it (S4).
   const own = ok(await createRole(w.adminA, { clubId: w.A, items: ["athletes.remove"] })).role;
   ok(await grant(w.adminA, { userId: w.target.id, roleId: own.id, scopeType: "club", scopeId: w.A }));

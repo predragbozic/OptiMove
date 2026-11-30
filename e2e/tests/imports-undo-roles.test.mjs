@@ -60,3 +60,44 @@ for (const width of [WIDTHS.phone, WIDTHS.desktop]) {
     }
   });
 }
+
+test("Edit and save Undo imports directly in Settings Roles", async () => {
+  const { context, page, pageErrors } = await openAs(browser, world, "platform_admin", WIDTHS.desktop);
+  try {
+    const workspace = await request(context, world, "/api/auth/workspace", { method: "PUT", body: { type: "platform", scopeId: null } });
+    assert.equal(workspace.status, 200, workspace.text);
+    await page.reload();
+    await openSettings(page);
+    await page.locator(".settings-tab[data-section=roles]").click();
+    const coach = page.locator(".roles-row").filter({ has: page.getByText("Team coach", { exact: true }) });
+    const edit = coach.getByRole("button", { name: "Edit", exact: true });
+    const form = page.locator('[data-roles-form="role"]');
+    const undo = form.getByRole("checkbox", { name: "Undo imports", exact: true });
+    const approve = form.getByRole("checkbox", { name: "Approve imports", exact: true });
+    const save = async (reason) => {
+      await form.getByRole("textbox", { name: /Reason/ }).fill(reason);
+      const saved = page.waitForResponse((response) =>
+        response.request().method() === "POST" && /\/api\/organization\/roles\/[^/]+\/change$/.test(new URL(response.url()).pathname));
+      await form.getByRole("button", { name: "Save changes", exact: true }).click();
+      const response = await saved;
+      assert.equal(response.status(), 200, await response.text());
+      await edit.click();
+      await undo.waitFor();
+    };
+    await edit.click();
+    await undo.waitFor();
+    assert.equal(await undo.isChecked(), true);
+    assert.equal(await approve.isChecked(), true);
+    await undo.uncheck();
+    await save("Test removal of Undo rights");
+    assert.equal(await undo.isChecked(), false);
+    assert.equal(await approve.isChecked(), true);
+    await undo.check();
+    await save("Restore Undo rights");
+    assert.equal(await undo.isChecked(), true);
+    assert.equal(await approve.isChecked(), true);
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    await context.close();
+  }
+});
