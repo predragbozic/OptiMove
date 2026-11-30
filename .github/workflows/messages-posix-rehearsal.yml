@@ -31,5 +31,26 @@ jobs:
           node-version: 22.23.5
       - run: npm --prefix backend ci --no-audit --no-fund
       - name: Closed snapshot and real POSIX shutdown
-        run: node scripts/test-runner.mjs --project backend --file messages-closed-readiness-disposable.test.mjs
-
+        run: |
+          set +e
+          node scripts/test-runner.mjs --project backend --file messages-closed-readiness-disposable.test.mjs --json "$RUNNER_TEMP/messages-result.json"
+          result=$?
+          node --input-type=module - <<'NODE' >> "$GITHUB_STEP_SUMMARY"
+          import {readFileSync, existsSync} from 'node:fs';
+          const file = process.env.RUNNER_TEMP + '/messages-result.json';
+          if (!existsSync(file)) {
+            console.log('No structured test report was generated.');
+            process.exit(0);
+          }
+          const report = JSON.parse(readFileSync(file, 'utf8'));
+          for (const step of report.steps ?? []) for (const row of step.results ?? []) {
+            console.log('**' + row.file + '**');
+            console.log();
+            console.log('Status: ' + (row.status ?? 'unknown'));
+            for (const entry of row.failureDetails ?? []) {
+              console.log('- ' + String(entry.name ?? entry.test ?? 'Failure') + ': ' +
+                String(entry.message ?? '').replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[local database]').slice(0, 350));
+            }
+          }
+          NODE
+          exit "$result"
