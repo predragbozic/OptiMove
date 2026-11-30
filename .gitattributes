@@ -261,3 +261,6 @@ migrations_v2/202701061000_training_load_v135_import_undo_activation.sql text eo
 docs/runbooks/import-undo-v135/*.sql text eol=lf
 docs/runbooks/import-undo-v135/acceptance.json text eol=lf
 docs/runbooks/import-undo-v135/pause-approve-roll-forward.sql.in text eol=lf
+
+migrations_v2/202701071000_messages_v136_delivery_held.sql text eol=lf
+docs/runbooks/messages-held-closed/*.sql text eol=lf

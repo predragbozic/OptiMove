@@ -27,15 +27,15 @@ test("Messages closed stage retires legacy commands in place and keeps admission
     assert.equal(before.enabled, false);
     assert.equal(before.epoch, "0");
     assert.ok(before.constraint_definition);
-    const sql = await readFile(new URL("../../docs/runbooks/messages-held-closed/install.sql.in", import.meta.url), "utf8");
-    await client.query("begin");
-    try {
-      await client.query(sql);
-      await client.query("commit");
-    } catch (error) {
-      await client.query("rollback");
-      throw error;
-    }
+    const check = async (file) => {
+      const sql = await readFile(new URL("../../docs/runbooks/messages-held-closed/" + file, import.meta.url), "utf8");
+      return (await client.query(sql)).find((result) => result.command === "SELECT").rows[0];
+    };
+    assert.deepEqual(await check("preflight.sql"), { closed_predecessor_ready: true });
+    await db.applyThrough("202701071000");
+    const postcheck = await check("postcheck.sql");
+    assert.equal(Object.keys(postcheck).length, 5);
+    for (const [name, value] of Object.entries(postcheck)) assert.equal(value, true, name);
     assert.deepEqual(await closed(), before);
     assert.equal((await command(previous)).oid, previousSend.oid);
     assert.equal((await command(delivery)).oid, previousDelivery.oid);

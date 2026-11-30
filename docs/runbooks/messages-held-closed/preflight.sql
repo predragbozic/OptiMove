@@ -1,10 +1,6 @@
--- Candidate migration body. Execute only through the migration runner after approval.
+begin read only;
 set local search_path=pg_catalog;
-set local lock_timeout='5s';
-set local statement_timeout='30s';
-
-lock table messages_staff.admission, messages_staff.send_delivery in access exclusive mode nowait;
-
+set local statement_timeout='5s';
 do $before$
 begin
   if not exists (select from public.schema_migrations
@@ -117,62 +113,5 @@ begin
 end
 $send_catalogue$;
 
-do $stage$
-declare
-  source regprocedure := 'messages_staff.send(uuid,text,text,uuid,uuid,uuid,text,uuid)'::regprocedure;
-  definition text := pg_get_functiondef(source);
-begin
-  if cardinality(string_to_array(definition,'FUNCTION messages_staff.send('))<>2 then
-    raise exception 'Messages send declaration changed' using errcode='55000';
-  end if;
-  execute replace(definition,'FUNCTION messages_staff.send(','FUNCTION messages_staff.send_v2(');
-end
-$stage$;
-
-create or replace function messages_staff.send(
-  p_actor uuid, p_session_hash text, p_scope_type text, p_scope_id uuid,
-  p_recipient uuid, p_conversation uuid, p_body text, p_request uuid
-) returns table(conversation_id uuid, message_id uuid, replayed boolean)
-language plpgsql security invoker
-set search_path = pg_catalog
-as $retired$
-begin
-  raise exception 'Messages scope prototype is closed' using errcode='55000';
-end
-$retired$;
-
-create or replace function messages_staff.deliver_next() returns table(
-  message_id uuid, conversation_id uuid, actor_user_id uuid, recipient_user_id uuid, outcome text
-)
-language plpgsql security invoker set search_path=pg_catalog as $held$
-begin
-  return;
-end
-$held$;
-
-create function messages_staff.reject_delivery_while_held() returns trigger
-language plpgsql security invoker set search_path=pg_catalog as $guard$
-begin
-  if tg_op='INSERT' and new.outcome='pending' and new.decided_at is null and new.notification_id is null then
-    return new;
-  end if;
-  raise exception 'Scoped Messages delivery is held' using errcode='55000';
-end
-$guard$;
-create trigger messages_staff_delivery_held before insert or update on messages_staff.send_delivery
-for each row execute function messages_staff.reject_delivery_while_held();
-
-do $acl$
-declare r record;
-begin
-  for r in select p.oid::regprocedure as signature,
-      case when a.grantee=0 then 'PUBLIC' else quote_ident(pg_get_userbyid(a.grantee)) end as recipient
-    from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
-    where p.oid in ('messages_staff.send_v2(uuid,text,text,uuid,uuid,uuid,text,uuid)'::regprocedure,
-                    'messages_staff.reject_delivery_while_held()'::regprocedure)
-      and a.grantee<>p.proowner
-  loop
-    execute format('revoke all on function %s from %s', r.signature, r.recipient);
-  end loop;
-end
-$acl$;
+select true as closed_predecessor_ready;
+commit;
