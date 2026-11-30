@@ -7,10 +7,16 @@ export function scopedMessagesConfigured() {
 export async function scopedMessagesAdmissionOpen(query) {
   if (!scopedMessagesConfigured()) return false;
   try {
-    const { rows: [row] } = await query("select exists(select from messages_staff.admission where singleton and enabled and epoch=1) as open");
+    const { rows: [row] } = await query(`select exists(
+      select from messages_staff.admission a
+      join pg_catalog.pg_proc p on p.oid = pg_catalog.to_regprocedure(
+        'messages_staff.send_v2(uuid,text,text,uuid,uuid,uuid,text,uuid)')
+      where a.singleton and a.enabled and a.epoch=1 and pg_catalog.has_schema_privilege(p.pronamespace, 'USAGE')
+        and pg_catalog.has_function_privilege(p.oid, 'EXECUTE')
+    ) as open`);
     return row?.open === true;
   } catch (error) {
-    if (error.code === "42P01" || error.code === "3F000") return false;
+    if (error.code === "42P01" || error.code === "3F000" || error.code === "42501") return false;
     throw error;
   }
 }
@@ -62,14 +68,14 @@ const nativeAudienceSql = `
   ),'[]') as recipients from workspace w`;
 
 export async function loadScopedMessagesAudience(query, req, conversationId = null) {
-  if (!scopedMessagesConfigured() || !req.user?.id || !req.sessionToken) return null;
+  if (!req.user?.id || !req.sessionToken || !(await scopedMessagesAdmissionOpen(query))) return null;
   const sessionHash = createHash("sha256").update(req.sessionToken).digest("base64url");
   try {
     const { rows: [row] } = await query(nativeAudienceSql, [req.user.id, sessionHash, conversationId]);
     if (!row?.recipients.length) return null;
     return { contextKey: row.scope_type + ":" + row.scope_id, scopeName: row.scope_name, recipients: row.recipients };
   } catch (error) {
-    if (error.code === "42P01" || error.code === "3F000") return null;
+    if (error.code === "42P01" || error.code === "3F000" || error.code === "42501") return null;
     throw error;
   }
 }

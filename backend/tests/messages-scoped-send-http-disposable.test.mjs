@@ -93,7 +93,9 @@ test("scoped Messages sends through real sessions only in the active native scop
     appPool = pool;
     assert.equal((await query("select current_database() as name")).rows[0].name, new URL(db.url).pathname.slice(1));
     const app = express();
-    app.post(route, express.json(), authMiddleware, requireAuth, scopedMessageSendHandler(query));
+    // This test replays the v125 command catalogue before the v136 retirement.
+    const historicalV125Query = (sql, args) => query(sql.replace("messages_staff.send_v2(", "messages_staff.send("), args);
+    app.post(route, express.json(), authMiddleware, requireAuth, scopedMessageSendHandler(historicalV125Query));
     app.use(legacy);
     server = http.createServer(app);
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
