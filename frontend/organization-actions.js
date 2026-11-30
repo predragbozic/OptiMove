@@ -439,21 +439,25 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
   }
   if (type === "organization-manage-account-edit-access") {
     const manage = state.organizationUserManage;
-    const clubId = action.dataset.clubId;
+    const { clubId, teamId = "" } = action.dataset;
+    const editable = teamId ? manage.editableTeams?.some((team) => team.id === teamId && team.clubId === clubId)
+      : manage.editableClubIds?.includes(clubId);
     if (state.organization.section !== "users" || !manage.open || manage.pending || !manage.userId
-        || !manage.editableClubIds?.includes(clubId) || !rolesContext()?.platform
+        || !editable || !rolesContext()?.platform
         || state.roles.assign.command || writeOpen(person)) return true;
     manage.personAccessClubId = clubId;
+    manage.personAccessTeamId = teamId;
     await renderOrganizationPanel({ refresh: false });
     return true;
   }
   if (type === "organization-manage-account-access-back") {
     if (writeOpen(person)) return true;
-    const clubId = state.organizationUserManage.personAccessClubId;
+    const { personAccessClubId: clubId, personAccessTeamId: teamId = "" } = state.organizationUserManage;
     delete state.organizationUserManage.personAccessClubId;
+    delete state.organizationUserManage.personAccessTeamId;
     await renderOrganizationPanel({ refresh: false });
     const shortcuts = document.querySelectorAll(".organization-manage-account-modal [data-action='organization-manage-account-edit-access']");
-    [...shortcuts].find((button) => button.dataset.clubId === clubId)?.focus();
+    [...shortcuts].find((button) => button.dataset.clubId === clubId && (button.dataset.teamId || "") === teamId)?.focus();
     return true;
   }
   if (type === "organization-manage-account-give-role") {
@@ -1133,18 +1137,26 @@ async function loadManageAccountClubAccess(userId, renderOrganizationPanel) {
   const context = rolesContext(data);
   if (!context?.platform || String(state.currentUser?.id) === String(userId)) return;
   const account = data.users?.find((user) => String(user.id) === String(userId));
-  const clubs = new Set((account?.clubRoles || [])
-    .filter((role) => role.role === "club_admin" && role.isActive && (!context.clubId || String(role.clubId) === context.clubId))
-    .map((role) => String(role.clubId)));
-  if (!clubs.size) return;
+  const inContext = (role) => role.isActive && role.clubId && (!context.clubId || String(role.clubId) === context.clubId);
+  const clubRoles = (account?.clubRoles || []).filter((role) => role.role === "club_admin" && inContext(role));
+  const teamRoles = (account?.teamRoles || []).filter((role) => role.role === "team_coach" && inContext(role));
+  const clubs = new Set([...clubRoles, ...teamRoles].map((role) => String(role.clubId)));
   const manage = state.organizationUserManage;
-  const eligible = await Promise.all([...clubs].map(async (clubId) => {
+  const generation = (manage.accessGeneration || 0) + 1;
+  manage.accessGeneration = generation;
+  const access = await Promise.all([...clubs].map(async (clubId) => {
     const view = await readPersonAccess(userId, clubId).catch(() => null);
-    return view?.holdings?.some((holding) => String(holding.scopeId) === clubId && canEditNativeClubHolding(holding)) ? clubId : null;
+    return [clubId, view?.holdings || []];
   }));
-  if (manage !== state.organizationUserManage || !rolesContext()?.platform || rolesContext().clubId !== context.clubId) return;
-  manage.editableClubIds = eligible.filter(Boolean);
-  if (!manage.editableClubIds.length) return;
+  if (manage !== state.organizationUserManage || manage.accessGeneration !== generation
+      || !rolesContext()?.platform || rolesContext().clubId !== context.clubId) return;
+  const holdingsByClub = new Map(access);
+  manage.editableClubIds = clubRoles.map((role) => String(role.clubId)).filter((clubId) =>
+    holdingsByClub.get(clubId)?.some((holding) => String(holding.scopeId) === clubId && canEditNativeClubHolding(holding)));
+  manage.editableTeams = teamRoles.map((role) => ({ id: String(role.teamId), clubId: String(role.clubId) })).filter(({ id, clubId }) =>
+    holdingsByClub.get(clubId)?.some((holding) => holding.scopeType === "team" && String(holding.scopeId) === id
+      && holding.source === "basic" && holding.actions?.change === true));
+  if (!manage.editableClubIds.length && !manage.editableTeams.length) return;
   void renderOrganizationPanel({ refresh: false });
 }
 
@@ -1399,17 +1411,21 @@ function describeJoinApplicationError(error) {
 async function performScopedRoleChange(action, { endpoint, method, confirmMessage, renderOrganizationPanel, refreshOrganizationData }) {
   if (confirmMessage && !window.confirm(confirmMessage)) return;
   action.disabled = true;
-  state.organizationUserManage.pending = true;
-  state.organizationUserManage.error = "";
+  const manage = state.organizationUserManage;
+  manage.pending = true;
+  manage.error = "";
   void renderOrganizationPanel({ refresh: false });
   try {
     await api(endpoint, { method });
-    state.organizationUserManage.pending = false;
     await refreshOrganizationData?.();
+    if (state.organizationUserManage !== manage) return;
+    manage.pending = false;
+    await loadManageAccountClubAccess(manage.userId, renderOrganizationPanel);
     await renderOrganizationPanel({ refresh: false });
   } catch (error) {
-    state.organizationUserManage.pending = false;
-    state.organizationUserManage.error = describeOrganizationAccountError(error);
+    if (state.organizationUserManage !== manage) return;
+    manage.pending = false;
+    manage.error = describeOrganizationAccountError(error);
     void renderOrganizationPanel({ refresh: false });
   }
 }

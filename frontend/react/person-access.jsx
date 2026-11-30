@@ -185,7 +185,7 @@ export function PersonAccess(props) {
   const {
     clubName = "", people = [], userId = "", selfId = "", catalog = null, view = null, loading = false, error = "", noRole = false, editKey = "",
     endKey = "", command = null, notice = "", noticeTone = "ok", drift = null, driftError = "", platform = false, teams = [],
-    driftAsk = null, onPick, onCheck, onDriftAsk, onDriftReason, onDriftCancel, onDriftRemove, onRetry, directClubAccess = false,
+    driftAsk = null, onPick, onCheck, onDriftAsk, onDriftReason, onDriftCancel, onDriftRemove, onRetry, directClubAccess = false, directTeamId = "",
   } = props;
   const titleId = useId();
   const pickId = useId();
@@ -198,7 +198,12 @@ export function PersonAccess(props) {
     return "";
   };
   const teamName = (id) => teams.find((t) => String(t.id) === String(id))?.name || "";
-  const holdings = directClubAccess ? (view?.holdings || []).filter(canEditNativeClubHolding) : (view?.holdings || []);
+  const holdings = (view?.holdings || []).filter((holding) => {
+    if (!directClubAccess) return true;
+    if (!directTeamId) return canEditNativeClubHolding(holding);
+    return holding.scopeType === "team" && String(holding.scopeId) === directTeamId
+      && holding.source === "basic" && holding.actions?.change === true;
+  });
   return (
     <section className="panel person-access" aria-labelledby={titleId} data-person-access>
       {directClubAccess ? (
@@ -206,7 +211,7 @@ export function PersonAccess(props) {
       ) : null}
       <div className="person-access-head">
         <p className="eyebrow">Access</p>
-        <h3 id={titleId}>{`Access in ${clubName || "this club"}`}</h3>
+        <h3 id={titleId}>{`Access in ${directTeamId ? teamName(directTeamId) || "this team" : clubName || "this club"}`}</h3>
         {directClubAccess ? null : <p className="muted">Choose a person to see their roles here and change what one person may do.</p>}
       </div>
       {command?.unconfirmed ? (

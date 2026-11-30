@@ -1555,7 +1555,7 @@ function renderManageAccountRoleSection({ eyebrow, label, active, canManage, use
 // legacy club_manager/team_admin/team_trainer names, which have no defined
 // authorization semantics yet - always renders read-only, matching
 // existing behavior exactly.
-function renderManageAccountScopedRoleRow({ label, sublabel, roleValue, isActive, canManage, removeAction, removeDataAttrs, canEditAccess = false, clubId = "" }) {
+function renderManageAccountScopedRoleRow({ label, sublabel, roleValue, isActive, canManage, removeAction, removeDataAttrs, canEditAccess = false, clubId = "", teamId = "" }) {
   const manageableRole = roleValue === "club_admin" || roleValue === "team_coach";
   return `
     <div class="manage-account-row">
@@ -1564,7 +1564,7 @@ function renderManageAccountScopedRoleRow({ label, sublabel, roleValue, isActive
       <span class="user-status-badge ${isActive ? "is-active" : "is-inactive"}">${isActive ? "Active" : "Inactive"}</span></span>
       ${manageableRole && isActive && (canManage || canEditAccess) ? `
         <span class="manage-account-role-actions">
-          ${canEditAccess ? `<button class="plain-button compact-button" type="button" data-action="organization-manage-account-edit-access" data-club-id="${escapeAttr(clubId)}"${state.organizationUserManage.pending || state.roles.assign.command ? " disabled" : ""}>Edit access</button>` : ""}
+          ${canEditAccess ? `<button class="plain-button compact-button" type="button" data-action="organization-manage-account-edit-access" data-club-id="${escapeAttr(clubId)}"${teamId ? ` data-team-id="${escapeAttr(teamId)}"` : ""}${state.organizationUserManage.pending || state.roles.assign.command ? " disabled" : ""}>Edit access</button>` : ""}
           ${canManage ? `<button class="plain-button compact-button danger-button" type="button" data-action="${removeAction}" ${removeDataAttrs} ${state.organizationUserManage.pending ? "disabled" : ""}>Remove role</button>` : ""}
         </span>
       ` : ""}
@@ -1621,6 +1621,9 @@ function renderManageAccountTeamRolesSection(row, data) {
         isActive: r.isActive,
         canManage: isManageableTeam(r.teamId),
         removeAction: "organization-team-role-remove",
+        clubId: String(r.clubId),
+        teamId: String(r.teamId),
+        canEditAccess: r.role === "team_coach" && state.organizationUserManage.editableTeams?.some((team) => team.id === String(r.teamId) && team.clubId === String(r.clubId)),
         removeDataAttrs: `data-user-id="${escapeAttr(row.id)}" data-team-id="${escapeAttr(r.teamId)}" data-user-name="${escapeAttr(row.name || row.email || "this user")}" data-team-name="${escapeAttr(r.teamName || "this team")}"`,
       })).join("")}</div>` : `<p class="muted">No team roles.</p>`}
       ${manageableTeamIds.length ? `
@@ -1652,7 +1655,8 @@ export function renderManageAccountModal(data) {
   const pending = state.organizationUserManage.pending;
   const error = state.organizationUserManage.error;
   const accessClubId = state.organizationUserManage.personAccessClubId;
-  const accessClubName = row.clubRoles?.find((role) => String(role.clubId) === accessClubId)?.clubName;
+  const accessTeamId = state.organizationUserManage.personAccessTeamId || "";
+  const accessClubName = [...(row.clubRoles || []), ...(row.teamRoles || [])].find((role) => String(role.clubId) === accessClubId)?.clubName;
   return `
     <div class="exercise-tag-overlay" role="presentation">
       <button class="exercise-tag-backdrop" type="button" data-action="organization-manage-account-close" aria-label="Close manage account"></button>
@@ -1660,7 +1664,7 @@ export function renderManageAccountModal(data) {
 ${renderDialogHead({ eyebrow: "Account", title: row.name || row.email || "User", subtitle: row.email || "", badge: loginActive ? "" : `<span class="user-status-badge is-disabled organization-dialog-badge">Login disabled</span>`, closeAction: "organization-manage-account-close" })}
         ${error ? `<p class="builder-error">${escapeHtml(error)}</p>` : ""}
         ${accessClubId ? `
-          <div class="person-access-host" data-person-access-host data-direct-club-access data-user-id="${escapeAttr(row.id)}" data-club-id="${escapeAttr(accessClubId)}" data-club-name="${escapeAttr(accessClubName || "")}"></div>
+          <div class="person-access-host" data-person-access-host data-direct-club-access data-user-id="${escapeAttr(row.id)}" data-club-id="${escapeAttr(accessClubId)}" data-club-name="${escapeAttr(accessClubName || "")}"${accessTeamId ? ` data-team-id="${escapeAttr(accessTeamId)}"` : ""}></div>
         ` : `
         ${state.organizationUserManage.roleAssignmentOpen
           ? renderRolesAssignHtml(data, { userId: row.id })
