@@ -296,6 +296,8 @@ export const emptyBuilderState = (overrides = {}) => ({
   // wipes whatever the coach already typed/picked, since those inputs would
   // otherwise have no value= binding at all.
   createName: "",
+  createCoverImageUrl: "",
+  createNote: "",
   createColor: "#C2F0E6",
   selectedSessionId: "",
   selectedNodeId: "",

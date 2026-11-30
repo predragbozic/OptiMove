@@ -783,6 +783,8 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
     state.builder.entryType = "";
     state.builder.athletePickerOpen = false;
     state.builder.createName = "";
+    state.builder.createCoverImageUrl = "";
+    state.builder.createNote = "";
     state.builder.createColor = "#C2F0E6";
     handlers.renderBuilder();
     return true;
@@ -1912,6 +1914,8 @@ export async function submitBuilderForm(form, handlers) {
     state.builder.weekStart = "";
     state.builder.createName = "";
     state.builder.createColor = "#C2F0E6";
+    state.builder.createCoverImageUrl = "";
+    state.builder.createNote = "";
     state.builder.createTemplateKind = "";
     state.builder.addNodeOpen = false;
     handlers.renderBuilder();
