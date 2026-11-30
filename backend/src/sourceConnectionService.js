@@ -1164,9 +1164,6 @@ async function legacyAttempt({ ctx, sourceSystem, id, action, pair, confirmation
       known.teamId = bindBody.teamId;
       known.sourceTeamId = bindBody.sourceTeamId;
     }
-    if (cutover?.test_only) {
-      throw refusal(409, "try_again", "Only Test connection is available right now.");
-    }
     // 2. The per-user window (condition 4): two attempts of one user on two
     //    connections never count each other out. One user's attempts are
     //    serialized here; the wait is bounded by lock_timeout (and the
@@ -1184,6 +1181,9 @@ async function legacyAttempt({ ctx, sourceSystem, id, action, pair, confirmation
     await client.query(`set local lock_timeout = '${ROW_LOCK_TIMEOUT_MS}ms'`);
     if (durableFence && !(await lockLegacyTransportStanding(client,ctx,pre.owner_club_id,sessionToken))) {
       await client.query("rollback"); released=true; release(); return null;
+    }
+    if (cutover?.test_only) {
+      throw refusal(409, "try_again", "Only Test connection is available right now.");
     }
     if (durableFence && (await pendingLegacyTransport(client,ctx.userId,null,[])).actor) {
       throw new DurableLegacyTransportBusy("actor");

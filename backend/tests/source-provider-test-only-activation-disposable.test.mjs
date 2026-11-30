@@ -88,8 +88,17 @@ test("disposable Sources admission runs only durable Test and preserves its evid
     ]) {
       const blocked = await server.api(cookie, root + (operation === "connect" ? unopened : id) + "/" + operation, { method: "POST", body });
       assert.equal(blocked.status, 409, operation + ": " + blocked.text);
-      assert.equal(blocked.body.error, "try_again", operation + ": " + blocked.text);
+      assert.deepEqual(blocked.body, { error: "try_again", message: "Only Test connection is available right now." }, operation);
     }
+    const foreignClub = await w.club("Foreign fixture club");
+    const foreignTeam = await w.team(foreignClub, "Foreign fixture team");
+    const bindPath = root + id + "/bindings";
+    const bind = teamId => server.api(cookie, bindPath, { method: "POST", body: { teamId, sourceTeamId: "9101" } });
+    const foreign = await bind(foreignTeam);
+    const missing = await bind(randomUUID());
+    assert.equal(foreign.status, 404, foreign.text);
+    assert.equal(missing.status, foreign.status);
+    assert.equal(missing.text, foreign.text);
     assert.equal(sends, 0, "only Test can send a provider request in this admission");
     assert.deepEqual(await w.one("select count(*)::int as n from training_load.source_provider_attempts"), { n: 0 });
     const tested = await call();
