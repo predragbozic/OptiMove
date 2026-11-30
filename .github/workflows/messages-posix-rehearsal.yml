@@ -45,7 +45,7 @@ jobs:
           result=$?
           if [ "$result" -ne 0 ]; then
             echo "::error title=Messages test exit::$result"
-            grep -m 8 -E '(^not ok|^  (error|code|expected|actual):|^# Error)' "$RUNNER_TEMP/messages-rehearsal.tap" | sed -E 's|postgres(ql)?://[^[:space:]]+|[local database]|g' | cut -c 1-350 | while IFS= read -r line; do echo "::error title=Messages rehearsal::$line"; done
+            grep -m 22 -E '(^not ok|^  (error|code|expected|actual):|^# Error|^    [+-]|^      (code|signal):|messages-closed-readiness-disposable\.test\.mjs:[0-9]+)' "$RUNNER_TEMP/messages-rehearsal.tap" | sed -E 's|postgres(ql)?://[^[:space:]]+|[local database]|g' | cut -c 1-350 | while IFS= read -r line; do echo "::error title=Messages rehearsal::$line"; done
           fi
           tail -n 20 "$RUNNER_TEMP/messages-rehearsal.tap"
           exit "$result"
