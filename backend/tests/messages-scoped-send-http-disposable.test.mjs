@@ -11,15 +11,17 @@ import { runScopedMessageDeliveryOnce, startScopedMessageDeliverySchedule } from
 import { scopedMessageSendHandler } from "../src/scopedMessageSend.js";
 import { buildDatabase, fixtures, ROLE_IDS } from "./support/permission-roles-world.mjs";
 import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
+import { previousDashboardServer } from "./support/dashboard-pages-old-server.mjs";
 
 const route = "/api/messages/scoped-send";
+const preMarkerServer = "18d0dbbcdbb589da22c347f7786ce44d42321f40";
 
 test("scoped Messages sends through real sessions only in the active native scope and keeps private reads", async () => {
   const previousUrl = process.env.DATABASE_URL;
   const db = await buildDatabase({ label: "messages_http", upTo: messagesV125Previous });
   const k = new pg.Client({ connectionString: db.url });
   let appPool;
-  let server;
+  let server, archived;
   try {
     await k.connect();
     const workerEnv = { MESSAGES_DELIVERY_WORKER_ENABLED: "true" };
@@ -122,18 +124,21 @@ test("scoped Messages sends through real sessions only in the active native scop
     assert.deepEqual(await runScopedMessageDeliveryOnce({ pool: appPool, env: workerEnv }), { state: "drained", published: 0, suppressed: 0 });
     const oldRoute = await api("/api/messages/" + personal + "/messages", recipientCookie, { body: "Private reply" });
     assert.equal(oldRoute.status, 201, oldRoute.text);
-    await k.query(await readFile(new URL("./support/messages-scoped-send-http.sql", import.meta.url), "utf8"));
-    await k.query(`alter table messages_staff.admission disable trigger messages_staff_admission_keep_closed;
-      alter table messages_staff.admission drop constraint messages_staff_admission_closed;
-      update messages_staff.admission set enabled=true, epoch=1;
-      alter table messages_staff.scope disable trigger messages_staff_scope_keep_closed;`);
-    const { marker } = await f.one(
-      "select pg_get_functiondef('messages_staff.guard_conversation_marker()'::regprocedure) as marker",
-    );
-    const opened = marker.replace("elsif new.source_type='staff_scoped' then",
-      "elsif new.source_type='staff_scoped' and not exists (select from messages_staff.admission where singleton and enabled and epoch=1) then");
-    assert.notEqual(opened, marker);
-    await k.query(opened);
+    const installer = await readFile(new URL("./support/messages-admission-epoch-lab.sql", import.meta.url), "utf8");
+    await k.query("begin");
+    try {
+      await k.query(installer);
+      await k.query("commit");
+    } catch (error) {
+      await k.query("rollback");
+      throw error;
+    }
+    assert.deepEqual(await f.one("select enabled,epoch from messages_staff.admission"), { enabled: false, epoch: "0" });
+    await assert.rejects(k.query("update messages_staff.admission set enabled=true,epoch=1"), { code: "55000" });
+    assert.deepEqual(await send(adminCookie), closed);
+    await k.query("select messages_staff.set_rehearsal_admission(true)");
+    assert.deepEqual(await f.one("select enabled,epoch from messages_staff.admission"), { enabled: true, epoch: "1" });
+    await assert.rejects(k.query("select messages_staff.set_rehearsal_admission(true)"), { code: "55000" });
 
     assert.deepEqual(await send(coachCookie), closed);
     await editVariablesManageTestRole(k, "messages.send", true);
@@ -360,8 +365,64 @@ test("scoped Messages sends through real sessions only in the active native scop
     assert.equal(await consume(), null);
     assert.equal(notices.length, 2, "inactive recipients receive no delayed hints");
     assert.deepEqual(await f.one("select first_committed_send_at from messages_staff.send_state"), firstUse);
+    archived = await previousDashboardServer(db.url, {
+      MESSAGES_SCOPED_SEND_ENABLED: "false", MESSAGES_DELIVERY_WORKER_ENABLED: "false",
+    }, preMarkerServer);
+    assert.equal(archived.commit, preMarkerServer);
+    const archivedPost = (conversation, cookie) => fetch(archived.baseUrl + "/api/messages/" + conversation + "/messages", {
+      method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ body: "Restarted old writer" }),
+    });
+    const scopeBeforeRestart = await f.one("select count(*)::int as count from public.messages where conversation_id=$1", [thread]);
+    const oldScopedWrite = await archivedPost(thread, coachCookie);
+    assert.equal(oldScopedWrite.status, 500, await oldScopedWrite.text());
+    assert.deepEqual(await f.one("select count(*)::int as count from public.messages where conversation_id=$1", [thread]), scopeBeforeRestart);
+    await assert.rejects(k.query("insert into public.messages(conversation_id,sender_user_id,body) values($1,$2,$3)",
+      [thread,coach,"Bare write to scoped history"]), { code: "23514", message: "Scoped message requires its durable receipt" });
+
+    // Restore the fixture's eligibility for a positive control immediately
+    // before pause. No denial below relies on a revoked grant or a pair block.
+    await k.query("update public.users set is_active=true where id=$1", [recipient]);
+    await k.query("update public.athlete_memberships set ends_at=null where athlete_id=$1", [athlete.id]);
+    await k.query("update public.message_participants set blocked_at=null,blocked_by_user_id=null where conversation_id=$1", [personal]);
+    await editVariablesManageTestRole(k, "messages.send", true, ROLE_IDS.team_coach);
+    const oldPersonalWrite = await archivedPost(personal, recipientCookie);
+    assert.equal(oldPersonalWrite.status, 201, await oldPersonalWrite.text());
+    const pendingAtPause = await send(coachCookie, recipient, { conversationId: thread });
+    assert.equal(pendingAtPause.status, 201, pendingAtPause.text);
+    const messageAtPause = pendingAtPause.data.messageId;
+    assert.deepEqual(await f.one("select outcome from messages_staff.send_delivery where message_id=$1",
+      [messageAtPause]), { outcome: "pending" });
+
+    const stateBeforePause = await f.one(`select (select count(*)::int from messages_staff.scope) as scopes,
+      (select count(*)::int from messages_staff.send_receipt) as receipts,
+      (select count(*)::int from messages_staff.send_delivery) as intents`);
+    const stale = new pg.Client({ connectionString: db.url });
+    try {
+      await stale.connect();
+      await stale.query("begin isolation level repeatable read");
+      assert.equal((await stale.query("select enabled from messages_staff.admission")).rows[0].enabled, true);
+      await k.query("select messages_staff.set_rehearsal_admission(false)");
+      await assert.rejects(stale.query("select messages_staff.require_rehearsal_open()"), { code: "40001" });
+      await stale.query("rollback");
+    } finally { await stale.end(); }
+    assert.deepEqual(await f.one("select enabled,epoch from messages_staff.admission"), { enabled: false, epoch: "1" });
+    await assert.rejects(k.query("select messages_staff.set_rehearsal_admission(true)"), { code: "55000" });
+    assert.deepEqual(await send(coachCookie, recipient, { conversationId: thread }), closed);
+    assert.equal(await consume(), null);
+    assert.deepEqual(await f.one("select outcome from messages_staff.send_delivery where message_id=$1",
+      [messageAtPause]), { outcome: "pending" });
+    await assert.rejects(k.query("insert into public.messages(conversation_id,sender_user_id,body) values($1,$2,$3)",
+      [thread,coach,"Bare write after pause"]), { code: "55000" });
+    assert.deepEqual(await f.one(`select (select count(*)::int from messages_staff.scope) as scopes,
+      (select count(*)::int from messages_staff.send_receipt) as receipts,
+      (select count(*)::int from messages_staff.send_delivery) as intents`), stateBeforePause);
+    const stillReadable = await api("/api/messages/" + thread, coachCookie);
+    assert.equal(stillReadable.status, 200, stillReadable.text);
+    assert.equal(stillReadable.data.messages.length, scopeBeforeRestart.count + 1);
+    assert.ok(stillReadable.data.messages.some((message) => message.id === messageAtPause));
 
   } finally {
+    await archived?.stop();
     if (server) {
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
