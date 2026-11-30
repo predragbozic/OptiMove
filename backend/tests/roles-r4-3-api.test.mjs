@@ -732,3 +732,40 @@ test("18. R4-3b: the grants' 404 answers keep their order after the users lock m
   msg(await put(`${w.coach.id}/team-roles/${ghost}/team_coach`), 404, "Team not found.");
   msg(await put(`${ghost}/team-roles/${w.T1}/team_coach`), 404, "User not found.");
 });
+
+
+test("20. seeded Approve is retained by unrelated native Team edits but is never delegated or removed by Club administration",async()=>{
+ const w=await world();
+ assert.ok((await itemsOf(ROLE_IDS.team_coach)).includes('import.approve'));
+ const made=ok(await version(w.adminA,ROLE_IDS.team_coach,w.A,{expectedRevision:null,remove:['athletes.remove']}));
+ const read=()=>tcIn(w.adminA,w.A);
+ let v=await read();assert.ok(v.items?.includes('import.approve')||v.effectiveItems?.includes('import.approve')||v.version?.items?.includes('import.approve'));
+ code(await version(w.adminA,ROLE_IDS.team_coach,w.A,{expectedRevision:1,remove:['import.approve']}),409,'permission_not_held');
+ const c=ok(await custom(w.adminA,w.coach.id,w.A,{roleId:ROLE_IDS.team_coach,scopeType:'team',scopeId:w.T1,expectedRevision:null,remove:['org.view']}));
+ assert.ok(c.custom.items.includes('import.approve'));assert.equal(c.custom.holding.table,'user_team_roles');
+ code(await custom(w.adminA,w.coach.id,w.A,{roleId:ROLE_IDS.team_coach,scopeType:'team',scopeId:w.T1,expectedRevision:c.custom.revision,remove:['import.approve']}),409,'permission_not_held');
+ ok(await custom(w.adminA,w.coach.id,w.A,{roleId:ROLE_IDS.team_coach,scopeType:'team',scopeId:w.T1,expectedRevision:c.custom.revision,add:['org.view']}));
+ ok(await endCustom(w.adminA,w.coach.id,c.custom.id));
+ const noApprove=ok(await custom(w.pa,w.coach.id,w.A,{roleId:ROLE_IDS.team_coach,scopeType:'team',scopeId:w.T1,expectedRevision:null,remove:['import.approve']}));
+ code(await custom(w.adminA,w.coach.id,w.A,{roleId:ROLE_IDS.team_coach,scopeType:'team',scopeId:w.T1,expectedRevision:noApprove.custom.revision,add:['import.approve']}),409,'permission_not_held');
+ code(await endCustom(w.adminA,w.coach.id,noApprove.custom.id),409,'permission_not_held');
+ code(await srv.api(w.adminA.cookie,R,{method:'POST',body:{requestKey:key(),clubId:w.A,name:'Cannot delegate '+hex(),scopeTypes:['team'],items:['org.view','import.approve']}}),409,'permission_not_held');
+ notFound(await custom(w.adminA,w.coach.id,w.A,{roleId:ROLE_IDS.team_coach,scopeType:'team',scopeId:w.TB,expectedRevision:null,remove:['org.view']}));
+});
+
+
+test("21. paused Approve retains canonical Team maintenance without enabling protected changes",async()=>{
+ const {changeApprovalFixturePhase}=await import('./support/imports-approve-v132-gitops-fixture.mjs');
+ const revision=Number((await one('select revision from training_load.imports_approve_phase_v131 where singleton')).revision);
+ const w=await world();
+ await changeApprovalFixturePhase(k,revision,false);
+ try{
+  const v=ok(await version(w.adminA,ROLE_IDS.team_coach,w.A,{expectedRevision:null,remove:['athletes.remove']}));assert.ok(v.role.effectiveItems.includes('import.approve'));
+  const c=ok(await custom(w.adminA,w.coach.id,w.A,{roleId:ROLE_IDS.team_coach,scopeType:'team',scopeId:w.T1,expectedRevision:null,remove:['org.view']}));assert.ok(c.custom.items.includes('import.approve'));
+  ok(await endCustom(w.adminA,w.coach.id,c.custom.id));
+  code(await version(w.adminA,ROLE_IDS.team_coach,w.A,{expectedRevision:1,remove:['import.approve']}),409,'permission_not_available_yet');
+  assert.equal((await one("select public.permission_word_honoured('import.approve') as yes")).yes,true);
+  assert.equal((await one("select active from training_load.import_undo_scope_phase()")).active,true,
+    "pausing Approve leaves Undo active");
+ }finally{await changeApprovalFixturePhase(k,revision+1,true);}
+});

@@ -403,7 +403,7 @@ export function closedModulesForWorkspace(authz, workspace) {
   return held ? [...held.closedModules].sort() : [];
 }
 
-export function permissionsForWorkspace(authz, workspace) {
+export function permissionsForWorkspace(authz, workspace, {importsApproveActive=false}={}) {
   if (authz?.rolePermissions && !Array.isArray(authz.rolePermissions)) {
     return { permissions: [], unavailable: true };
   }
@@ -417,7 +417,7 @@ export function permissionsForWorkspace(authz, workspace) {
   const scope = scopeType === "global"
     ? GLOBAL_SCOPE
     : { type: scopeType, id: scopeType === "private" ? authz.userId : workspace.scopeId };
-  const candidates = platform ? Object.keys(PERMISSIONS) : HONOURED_PERMISSIONS;
+  const candidates = platform ? Object.keys(PERMISSIONS) : importsApproveActive&&workspace?.type==='team'?[...HONOURED_PERMISSIONS,'import.approve']:HONOURED_PERMISSIONS;
   const usable = VIEW_WORKSPACE_USABLE_WORDS[workspace.type];
   const words = candidates.filter((word) => can(authz, word, scope));
   return { permissions: usable ? words.filter((word) => usable.includes(word)) : words, unavailable: false };

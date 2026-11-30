@@ -8,7 +8,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import pg from "pg";
-import { buildDatabase, fixtures, startServer } from "./support/permission-roles-world.mjs";
+import { buildDatabase, fixtures, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
 
 const ORIGINAL_DATABASE_URL = process.env.DATABASE_URL;
 let db, k, F, srv, authz, perms;
@@ -93,9 +93,16 @@ test("1. every seeded view word: the seeded holders pass the module's read gate 
     }
     proven.push(...row.words);
   }
-  // Every VIEW word seeded by v92 has its row. Later write words (including staged Imports words) are outside this View proof.
+  // Approve and Undo are active Team write words. Assert their exact built-in seeds
+  // separately, so the following check remains an exhaustive View proof.
+  const {rows: importWrites} = await k.query(`
+    select role_id,permission_word from public.permission_role_items
+    where role_id=any($1::uuid[]) and permission_word in ('import.approve','import.undo') order by role_id,permission_word
+  `, [[ROLE_IDS.team_coach, ROLE_IDS.club_admin]]);
+  assert.deepEqual(importWrites, ["import.approve", "import.undo"].map(permission_word => ({role_id: ROLE_IDS.team_coach, permission_word})));
+  // Every VIEW word seeded by v92 has its row. Later write words are outside this View proof.
   const seeded = (await k.query(`select permission_word from public.permission_role_items where role_id = '00000000-0000-4000-8000-000000000843'
-      and permission_word not in ('org.view', 'athletes.manage', 'athletes.remove', 'calendar.events.manage', 'load.roster.decide', 'load.schedule.manage', 'load.estimates.manage', 'load.activities.manage', 'dashboards.manage', 'programs.rpe_settings', 'exercises.add', 'exercises.remove', 'programs.edit', 'programs.assign', 'programs.publish', 'tests.schedule.manage', 'variables.rename_archive', 'import.check', 'import.link') order by 1`)).rows.map((r) => r.permission_word);
+      and permission_word not in ('org.view', 'athletes.manage', 'athletes.remove', 'calendar.events.manage', 'load.roster.decide', 'load.schedule.manage', 'load.estimates.manage', 'load.activities.manage', 'dashboards.manage', 'programs.rpe_settings', 'exercises.add', 'exercises.remove', 'programs.edit', 'programs.assign', 'programs.publish', 'tests.schedule.manage', 'variables.rename_archive', 'import.check', 'import.link', 'import.approve', 'import.undo') order by 1`)).rows.map((r) => r.permission_word);
   assert.deepEqual([...proven].sort(), seeded);
   void crypto;
 });

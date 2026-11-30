@@ -17,6 +17,8 @@
 //     versions), then the clubs row FOR SHARE (a club archive waits), the request record last;
 //   * a custom's holding_row_version is never carried through JavaScript: the insert copies it from the row in SQL
 //     (a JavaScript Date loses the microseconds an equality compare needs); reads return it as text.
+import {importsApproveAvailable} from './importsApprovePhase.js';
+import {importsUndoAvailable} from './importsUndoPhase.js';
 import { can, clubScope, ENFORCED_PERMISSIONS, MODULE_PARENTS, PERMISSION_GROUPS, PERMISSIONS, effectiveClosedModules } from "./permissions.js";
 import { lockClubCeiling } from "./clubCeilingLock.js";
 import { customAliveSql, customsStillHolding, rolesInternals } from "./permissionRolesService.js";
@@ -87,16 +89,38 @@ const closedModulesOf = async (client, clubId) => effectiveClosedModules(await s
 // v95's dominance test: the word is held now, or its module is closed for the club and the actor would hold it there.
 const holdsInClub = async (client, userId, word, clubId) => (await client.query(`select public.permission_actor_holds_in_club($1, $2, $3) as ok`, [userId, word, clubId])).rows[0].ok;
 const optionalWords = (value, field) => (value === undefined || value === null ? [] : requireWords(value, field));
+const scopedImportWords = ['import.approve', 'import.undo'];
+const scopedImportAvailable = (client, word) => word === 'import.approve'
+  ? importsApproveAvailable(client) : importsUndoAvailable(client);
+
+// Only the canonical Team coach layer keeps an already-held import right through
+// unrelated changes. The database verifies the holding and its provenance at COMMIT.
+async function retainedImportWords(client, basicKey, scopeTypes, before, after) {
+  if (basicKey !== 'team_coach' || scopeTypes.length !== 1 || scopeTypes[0] !== 'team') return [];
+  const retained = [];
+  for (const word of scopedImportWords) {
+    if (!before.includes(word) || !after.includes(word)) continue;
+    const result = await client.query('select public.permission_word_honoured($1) as honoured', [word]);
+    if (result.rows[0]?.honoured === true) retained.push(word);
+  }
+  return retained;
+}
+function assertUnchangedImportWords(before, after) {
+  const changed = scopedImportWords.filter(word => before.includes(word) !== after.includes(word));
+  if (changed.length) throw refuse('permission_not_held', { words: changed });
+}
 
 // The rules of a change of an item set (a club version or a custom role; contract 3.5), in the order of the refusals.
 // `base`: the set before; returns the set after.
 async function checkedItemChange(client, ctx, { basis, base, add, remove, basicKey, scopeTypes, clubId, closed }) {
   for (const w of add) if (base.includes(w)) throw bad("add names a permission the role already holds here.");
   for (const w of remove) if (!base.includes(w)) throw bad("remove names a permission the role does not hold here.");
-  const ruled = itemRuleRefusal(add, { basicKey, scopeTypes });
+  const approveAvailable=[...add,...remove].includes('import.approve')&&await importsApproveAvailable(client);
+  const undoAvailable = [...add, ...remove].includes('import.undo') && await importsUndoAvailable(client);
+  const ruled = itemRuleRefusal(add, { basicKey, scopeTypes, approveAvailable, undoAvailable });
   if (ruled) throw ruled;
   // O6: a word no route checks yet is never taken away either.
-  const lockedOut = remove.filter((w) => !HONOURED.has(w));
+  const lockedOut = remove.filter((w) => !HONOURED.has(w)&&!(w==='import.approve'&&approveAvailable)&&!(w==='import.undo'&&undoAvailable));
   if (lockedOut.length) throw refuse("permission_not_available_yet", { words: lockedOut });
   const closedAdd = add.filter((w) => closed.includes(PERMISSIONS[w].module));
   if (closedAdd.length) throw refuse("closed_by_club_ceiling", { words: closedAdd });
@@ -105,12 +129,20 @@ async function checkedItemChange(client, ctx, { basis, base, add, remove, basicK
     const lacking = RULE7_REQUIRED.filter((w) => !next.includes(w));
     if (lacking.length) throw refuse("club_admin_requires", { words: lacking });
   }
+  if (basis !== "platform_admin") {
+    for (const word of scopedImportWords) {
+      if ((add.includes(word) || remove.includes(word)) && !(await holdsInClub(client, ctx.userId, word, clubId))) {
+        throw refuse('permission_not_held', { words: [word] });
+      }
+    }
+  }
+  const retainedImports = await retainedImportWords(client,basicKey,scopeTypes,base,next);
   // R2's dominance against the effective sets, by the database's own rule (v95, repeated at COMMIT): a club's admin
   // holds every word of the set after the change - a word of a closed module counts when the admin would hold it the
   // moment the module opens again.
   if (basis !== "platform_admin") {
     const missing = [];
-    for (const w of next) if (!(await holdsInClub(client, ctx.userId, w, clubId))) missing.push(w);
+    for (const w of next) if (!retainedImports.includes(w) && !(await holdsInClub(client, ctx.userId, w, clubId))) missing.push(w);
     if (missing.length) {
       const notHeld = missing.filter((w) => add.includes(w));
       if (notHeld.length) throw refuse("permission_not_held", { words: notHeld });
@@ -372,7 +404,10 @@ export async function answerClubVersion(ctx, roleIdRaw, clubIdRaw, body) {
       // included), by v95's rule.
       if (basis !== "platform_admin") {
         const missing = [];
-        for (const w of v.items) if (!(await holdsInClub(client, ctx.userId, w, clubId))) missing.push(w);
+        const after = choice === 'keep_mine' ? v.items : role.items;
+        const retainedImports = await retainedImportWords(client,role.basic_key,scopeTypesOf(role),v.items,after);
+        assertUnchangedImportWords(v.items, after);
+        for (const w of v.items) if (!retainedImports.includes(w) && !(await holdsInClub(client, ctx.userId, w, clubId))) missing.push(w);
         if (missing.length) throw refuse("role_exceeds_your_permissions", { words: missing });
       }
       return { basis, role, v };
@@ -429,13 +464,20 @@ function stillHeldThrough(holdings, holding, removed, closed, roleNames) {
   return out;
 }
 
-async function userInClubView(client, userId, clubId) {
-  const user = (await client.query(`select id, display_name from public.users where id = $1`, [userId])).rows[0];
+async function userInClubView(client, userId, clubId, ctx) {
+  const user = (await client.query(`select id, display_name, is_active from public.users where id = $1`, [userId])).rows[0];
   if (!user) return null;
   const holdings = (await client.query(`select h.* from public.permission_user_holdings($1) h where h.club_id = $2 order by h.scope_type, h.scope_id, h.role_id`, [userId, clubId])).rows;
   if (!holdings.length) return null;
   const closed = await closedModulesOf(client, clubId);
-  const roleNames = new Map((await client.query(`select id, name from public.permission_roles where id = any($1::uuid[])`, [holdings.map((h) => h.role_id)])).rows.map((r) => [String(r.id), r.name]));
+  const roleRows=(await client.query(`select id,name,basic_key,archived_at,owner_scope,owner_club_id from public.permission_roles where id=any($1::uuid[])`,[holdings.map(h=>h.role_id)])).rows;
+  const roleNames=new Map(roleRows.map(r=>[String(r.id),r.name]));
+  const activeRoles=new Set(roleRows.filter(r=>!r.archived_at&&!['platform_admin','independent_coach'].includes(r.basic_key)&&(r.owner_scope!=='club'||String(r.owner_club_id)===clubId)).map(r=>r.id));
+  const activeTeams=new Set((await client.query(`select id from public.teams where club_id=$1 and coalesce(is_active,true) and id=any($2::uuid[])`,[clubId,holdings.filter(h=>h.scope_type==='team').map(h=>h.scope_id)])).rows.map(r=>r.id));
+  // Advisory edit capability follows the existing custom-change gate; the writer still re-proves every rule under locks.
+  const basis=(await client.query("select public.permission_actor_basis($1,'staff.assign','club',$2) as basis",[ctx.userId,clubId])).rows[0]?.basis;
+  const targetAdmin=holdings.some(h=>h.scope_type==='club'&&!h.assignment_id&&h.role_id===CLUB_ADMIN_ROLE_ID);
+  const editable=Boolean(basis)&&user.is_active&&userId!==String(ctx.userId).toLowerCase()&&(basis==='platform_admin'||!targetAdmin);
   const out = [];
   for (const h of holdings) {
     const roleItems = (await client.query(`select public.permission_role_club_items($1, $2) as w`, [h.role_id, clubId])).rows[0].w;
@@ -443,6 +485,7 @@ async function userInClubView(client, userId, clubId) {
     out.push({
       roleId: h.role_id, roleName: roleNames.get(String(h.role_id)), displayName: custom ? custom.name : roleNames.get(String(h.role_id)),
       scopeType: h.scope_type, scopeId: h.scope_id, source: h.assignment_id ? "assignment" : "basic", assignmentId: h.assignment_id, expiresAt: h.expires_at,
+      actions:{change:editable&&activeRoles.has(h.role_id)&&(h.scope_type==='club'?h.scope_id===clubId:activeTeams.has(h.scope_id))&&holdings.filter(other=>other.role_id===h.role_id&&other.scope_type===h.scope_type&&other.scope_id===h.scope_id).length===1},
       roleItems, effectiveItems: h.words.filter((w) => !closed.includes(PERMISSIONS[w].module)).sort(), custom,
       stillHeldThrough: custom ? stillHeldThrough(holdings, h, custom.removed, closed, roleNames) : [],
     });
@@ -458,7 +501,7 @@ export async function getUserInClub(ctx, userIdRaw, clubIdRaw) {
   const { clubId } = await clubGate(ctx, clubIdRaw, "staff");
   if (!isUuid(userIdRaw)) throw NOT_FOUND();
   const userId = userIdRaw.toLowerCase();
-  const view = await boundedRead((client) => userInClubView(client, userId, clubId));
+  const view = await boundedRead((client) => userInClubView(client, userId, clubId, ctx));
   if (!view) throw NOT_FOUND();
   return view;
 }
@@ -683,7 +726,10 @@ export async function endCustom(ctx, userIdRaw, customIdRaw, body) {
       if (basis !== "platform_admin") {
         const items = (await client.query(`select public.permission_role_club_items($1, $2) as w`, [c.base_role_id, clubId])).rows[0].w;
         const missing = [];
-        for (const w of items) if (!(await holdsInClub(client, ctx.userId, w, clubId))) missing.push(w);
+        const current = (await customView(client,customId)).items;
+        const retainedImports = await retainedImportWords(client,baseKey,[found.scope_type],current,items);
+        assertUnchangedImportWords(current, items);
+        for (const w of items) if (!retainedImports.includes(w) && !(await holdsInClub(client, ctx.userId, w, clubId))) missing.push(w);
         if (missing.length) throw refuse("role_exceeds_your_permissions", { words: missing });
       }
       return { basis, c };
@@ -733,7 +779,7 @@ export async function removeWordFromCustoms(ctx, roleIdRaw, clubIdRaw, body) {
   // Every named custom is of this role in this club, else the identical 404 (another club's custom, a random id).
   const found = (await pool.query(`select id, user_id from public.permission_custom_roles where id = any($1::uuid[]) and club_id = $2 and base_role_id = $3`, [customIds, clubId, roleId])).rows;
   if (found.length !== customIds.length) throw NOT_FOUND();
-  if (!HONOURED.has(word)) throw refuse("permission_not_available_yet", { words: [word] });
+  if (!HONOURED.has(word)&&!(scopedImportWords.includes(word)&&await scopedImportAvailable(pool,word))) throw refuse("permission_not_available_yet", { words: [word] });
   const users = [...new Set(found.map((f) => String(f.user_id)))];
   if (users.includes(String(ctx.userId).toLowerCase())) throw refuse("self_custom");
   const requestHash = requestHashOf("custom_word_removal", { clubId, roleId, word, customIds, reason });
@@ -761,6 +807,7 @@ export async function removeWordFromCustoms(ctx, roleIdRaw, clubIdRaw, body) {
       const basis = await lockedBasis(client, ctx, "staff.assign", clubId);
       await lockClubRow(client, clubId);
       const r = await lockedRole(client, roleId);
+      if(scopedImportWords.includes(word)&&!(await scopedImportAvailable(client,word)))throw refuse('permission_not_available_yet',{words:[word]});
       const changed = rows.filter((c) => !c.live || !c.holds).map((c) => c.id);
       if (changed.length) throw refuse("custom_changed", { customIds: changed });
       // H1, as checkedItemChange: a Club admin custom keeps staff.assign and roles.manage (else v95 refuses with a 500).
@@ -770,7 +817,11 @@ export async function removeWordFromCustoms(ctx, roleIdRaw, clubIdRaw, body) {
         for (const c of rows) if (await holdsClubAdmin(client, c.user_id, clubId)) throw refuse("admin_not_narrowable", { customIds: [c.id] });
         // The database repeats R2's dominance at COMMIT (v95's rule): the acting admin holds every word left in each custom.
         const missing = new Set();
-        for (const c of rows) for (const w of c.items) if (w !== word && !(await holdsInClub(client, ctx.userId, w, clubId))) missing.add(w);
+        if(scopedImportWords.includes(word) && !(await holdsInClub(client,ctx.userId,word,clubId))) throw refuse('permission_not_held',{words:[word]});
+        for (const c of rows) {
+          const retainedImports = await retainedImportWords(client,r.basic_key,scopeTypesOf(r),c.items,c.items.filter(w=>w!==word));
+          for (const w of c.items) if (w !== word && !retainedImports.includes(w) && !(await holdsInClub(client, ctx.userId, w, clubId))) missing.add(w);
+        }
         if (missing.size) throw refuse("role_exceeds_your_permissions", { words: [...missing].sort() });
       }
       return { basis, rows };

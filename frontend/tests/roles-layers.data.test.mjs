@@ -521,3 +521,41 @@ test("21. several words taken: one sentence names them all with no single count"
   await data.removeFromCustoms();
   assert.equal(data.clubRoles.notice, `Taken from them: ${rules.wordsText(["calendar.edit", "org.view"])}.`);
 });
+
+test("Import Undo saves its own operation and rereads the native role", async () => {
+  const holding = {
+    roleId: ADMIN_ROLE, scopeType: "club", scopeId: CLUB, source: "basic",
+    importsClubException: {
+      canManage: true, holdingId: ADMIN_ROLE, holdingVersion: "current-holding",
+      revision: 4, approveAllowed: true, undoAllowed: false, availableOperations: ["approve", "undo"],
+    },
+  };
+  const postCalls = [];
+  installFetchMock(async ({ method, body }) => {
+    if (method === "POST") {
+      postCalls.push(body);
+      if (postCalls.length === 1) {
+        holding.importsClubException = { ...holding.importsClubException, undoAllowed: true, revision: 5 };
+        return { throwNetworkError: true };
+      }
+      return { status: 200, body: {} };
+    }
+    return { status: 200, body: { holdings: [holding] } };
+  });
+  Object.assign(data.person, { clubId: CLUB, userId: USER, view: { holdings: [{ ...holding }] } });
+  const key = data.holdingKey(holding);
+  const policy = holding.importsClubException;
+  await data.savePersonImportApproval(() => {}, { key, policy: { ...policy, revision: 3 }, operation: "undo", reason: "Review" });
+  assert.equal(postCalls.length, 0);
+  await data.savePersonImportApproval(() => {}, { key, policy, operation: "undo", reason: " Review " });
+  assert.equal(postCalls.length, 1);
+  assert.equal(data.person.command.unconfirmed, true);
+  await data.savePersonImportApproval(() => {}, { check: true });
+  assert.equal(postCalls.length, 2);
+  assert.deepEqual(postCalls[1], postCalls[0], "retry preserves the exact operation, reason, revision and key");
+  const { requestKey, ...body } = postCalls[0];
+  assert.ok(requestKey);
+  assert.deepEqual(body, { expectedHoldingVersion: "current-holding", expectedRevision: 4, operation: "undo", allowed: true, reason: "Review" });
+  assert.equal(data.person.view.holdings[0].importsClubException.approveAllowed, true);
+  assert.equal(data.person.view.holdings[0].importsClubException.undoAllowed, true);
+});

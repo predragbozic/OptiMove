@@ -112,6 +112,7 @@ function errorTech(error, admin) {
 // The success sentence (the manager, 2026-11-17): no re-import button; what is true now. When the server offered the session
 // again with its review ready it is already in Imports; otherwise a new search for the session's own day brings it back.
 export function undoDoneSentence(result, day) {
+  if (result?.detailsAvailable === false) return "The imported data is deleted.";
   if (result?.offeredAgain && result?.previewReady) return "The imported data is deleted. The session is back in Imports: correct the athlete links if they were wrong, then import it again there.";
   return `The imported data is deleted. To import it again, find new sessions in Imports${day ? ` with dates that include ${formatDate(day)}` : ""}.`;
 }
@@ -169,12 +170,12 @@ export function renderUndoBodyHtml(u) {
   }
   if (u.step === "done") {
     const r = u.result || {};
-    const summary = removedSummary(r.removedCounts);
+    const summary = r.detailsAvailable === false ? "" : removedSummary(r.removedCounts);
     return sectionHtml(`
       <div class="gpexe-success" role="status">
         <p><strong>${escapeHtml(undoDoneSentence(r, u.day))}</strong></p>
         ${summary ? `<p class="muted">${escapeHtml(`Deleted: ${summary}.`)}</p>` : ""}
-        ${admin && r.replayed ? `<p class="muted">This was the answer saved for the same request.</p>` : ""}
+        ${admin && r.detailsAvailable !== false && r.replayed ? `<p class="muted">This was the answer saved for the same request.</p>` : ""}
       </div>`);
   }
   if (u.step === "unknown") {

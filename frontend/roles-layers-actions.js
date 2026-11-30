@@ -6,7 +6,7 @@
 import {
   answerClubRole, askDriftRemove, cancelDriftAsk, cancelHoldingEdit, clubRoleChanges, clubRoles, clubRolesNeedLoad, closeClubRole, dismissStillHolding, editHolding,
   endPersonCustom, loadClubRoles, loadPerson, loadPersonClub, onPersonStale, openClubRole, person, personChanges, refreshPerson, removeDriftWord,
-  removeFromCustoms, saveClubRole, savePersonCustom, toggleClubRoleWord, togglePersonWord, writeOpen,
+  removeFromCustoms, saveClubRole, savePersonCustom, savePersonImportApproval, toggleClubRoleWord, togglePersonWord, writeOpen,
 } from "./roles-layers-data.js";
 import { handleRolesAction } from "./roles-actions.js";
 import { rolesCanWrite } from "./roles-view.js";
@@ -89,8 +89,10 @@ function personProps(host) {
     .map((u) => ({ id: String(u.id), name: u.name || u.email || "User" }))
     .sort((a, b) => a.name.localeCompare(b.name));
   const base = { clubName: host.dataset.clubName || "", people, selfId: String(state.currentUser?.id || ""), platform: Boolean(data.isPlatformAdmin), teams: (data.teams || []).filter((t) => String(t.club_id) === clubId) };
-  if (!same) return { ...base, loading: true };
+  const directClubAccess = host.hasAttribute("data-direct-club-access");
+  if (!same || (directClubAccess && host.dataset.userId !== person.userId)) return { ...base, directClubAccess, loading: true };
   return {
+    directClubAccess,
     ...base,
     userId: person.userId,
     catalog: person.catalog,
@@ -115,6 +117,7 @@ function personProps(host) {
     onToggle: (word) => { togglePersonWord(word); rerender(); },
     onReason: (text) => { person.reason = text; rerender(); },
     onSave: () => { void savePersonCustom(rerender); },
+    onSaveImportApproval: (key, policy, reason, operation) => { void savePersonImportApproval(rerender, { key, policy, reason, operation }); },
     onAskEnd: (key) => { if (!person.command) { person.endKey = key; person.editKey = ""; person.draft = null; person.endReason = ""; } rerender(); },
     onEndReason: (text) => { person.endReason = text; rerender(); },
     onEnd: () => { void endPersonCustom(rerender); },
@@ -128,6 +131,7 @@ function personProps(host) {
       const kind = person.command?.kind;
       if (kind === "custom") void savePersonCustom(rerender, { check: true });
       else if (kind === "end") void endPersonCustom(rerender, { check: true });
+      else if (kind === "importApproval") void savePersonImportApproval(rerender, { check: true });
       else if (kind === "drift") void removeDriftWord(rerender, { check: true });
     },
   };
@@ -152,6 +156,9 @@ function rerenderPerson() {
   const clubId = hostClub(host);
   if (clubId && person.clubId !== clubId && !writeOpen(person)) void loadPersonClub(clubId, rerenderPerson);
   else if (clubId && person.clubId === clubId && person.stale) void refreshPerson(rerenderPerson);
+  if (clubId === person.clubId && host.dataset.userId && host.dataset.userId !== person.userId && !writeOpen(person)) {
+    void loadPerson(host.dataset.userId, rerenderPerson);
+  }
   void mount("person", host, "PersonAccess", personProps, "person_access");
 }
 

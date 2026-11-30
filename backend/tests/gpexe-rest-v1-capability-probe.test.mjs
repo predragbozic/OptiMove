@@ -1386,7 +1386,10 @@ const AL_EXPECTED_ORDER = [
   "GET /rest/v1/athlete_session/9001/", "GET /rest/v1/athlete_session/9003/", "GET /rest/v1/athlete_session/9004/",
 ];
 const alNoLeak = (report) => {
-  const text = JSON.stringify(report);
+  const { ranAt, ...payload } = report;
+  // The generated timestamp can contain the same digits as a planted metric.
+  assert.equal(new Date(ranAt).toISOString(), ranAt, "run metadata remains a canonical timestamp");
+  const text = JSON.stringify(payload);
   for (const leak of [USER, PASSWORD, ISSUED, MARKERS.athleteName, MARKERS.note, MARKERS.sessionName, "4711", "4712", "8001", "8006", "9004", "70000", "78006", "11001", "13001.25", "14006.25", "7.75"]) assert.ok(!text.includes(leak), `the report never carries ${leak}`);
 };
 

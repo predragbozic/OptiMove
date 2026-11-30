@@ -21,7 +21,10 @@
     "roles-layers-v92-rehearsal-guards.test.mjs": "unit",
     "dashboard-reference-query.test.mjs": "unit",
     "imports-approve-mounted-disposable.test.mjs": "disposable",
-    "imports-approve-v129-runtime-closed.test.mjs": "disposable"
+    "imports-approve-v129-runtime-closed.test.mjs": "disposable",
+    "imports-approve-v131-status-http.test.mjs": "disposable",
+    "imports-undo-v133-http.test.mjs": "disposable",
+    "imports-undo-roles-http.test.mjs": "disposable"
   },
   "kindOverrideNotes": {
     "calendar-m1-access.test.mjs": "reads the Calendar router stacks and pure permission predicates; its lazy pools never connect",
@@ -44,7 +47,10 @@
     "roles-layers-v92-rehearsal-guards.test.mjs": "imports backend/scripts/roles-layers-v92-rehearsal.mjs only for its pure guards (parseArgs, assertOwnName, urlFor); the script connects only when invoked as a command, and the bash wrapper is run with a non-loopback host it refuses before node starts, so no database connection is opened",
     "dashboard-reference-query.test.mjs": "Replaces db.js with a fail-fast module mock before importing the reference query; all authorized query rows are injected in memory. Real database coverage is in dashboard-references-*-disposable tests.",
     "imports-approve-mounted-disposable.test.mjs": "Runs real HTTP workers using the disposable runner's local DATABASE_URL. Each worker creates and drops an isolated PostgreSQL database.",
-    "imports-approve-v129-runtime-closed.test.mjs": "Real HTTP worker owns/drops a private PostgreSQL database, applies actual merged numbered v129, and never activates Imports words."
+    "imports-approve-v129-runtime-closed.test.mjs": "Real HTTP worker owns/drops a private PostgreSQL database, applies actual merged numbered v129, and never activates Imports words.",
+    "imports-approve-v131-status-http.test.mjs": "Real HTTP worker creates/drops a private PostgreSQL database and applies actual numbered closed v131; no word/operator activation.",
+    "imports-undo-v133-http.test.mjs": "Real loopback HTTP worker creates/drops its own private PostgreSQL database, applies actual closed Undo SQL and tests private disposable phase only; no hosted calls.",
+    "imports-undo-roles-http.test.mjs": "Real loopback HTTP worker owns/drops its private PostgreSQL database, tests closed Undo policy/fence/retention and disposable-only operation activation; legacy receipt parity included."
   },
   "fileOptions": {},
   "knownFailures": [

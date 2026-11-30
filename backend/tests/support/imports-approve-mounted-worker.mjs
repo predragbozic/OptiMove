@@ -679,3 +679,28 @@ test('31. exact numbered v129 keeps reviewed runtime on native fallback without 
   const {assertCheckLinkOperator}=await import('./import-check-link-operator-fixture.mjs');
   await assertCheckLinkOperator(admin,post);
 });
+
+test('33. numbered closed v131 keeps native status, Undo and approval unchanged with the dormant JS',async()=>{
+  await db.applyThrough('202701011000');
+  const team=await setupTeam();await setMode(team,'team');
+  const actors=[team.coach,team.cadmin,team.padmin];
+  const status=actor=>api('/teams/'+team.teamId+'/status',{cookie:actor.cookie});
+  const snapshot=async()=>{const out=[];for(const actor of actors){const r=await status(actor);assert.equal(r.status,200,r.text);out.push({viewer:r.body.viewer,switch:r.body.teamImportSwitch});}return out;};
+  const before=await snapshot();await setMode(team,'team',false);const beforeOff=await snapshot();await setMode(team,'team',true);
+  const calls=src.calls.length;
+  await db.applyThrough('202701021000');
+  const name='migrations_v2/202701021000_training_load_v131_import_approve_closed_fence.sql';
+  assert.equal((await admin.query('select checksum from public.schema_migrations where migration_name=$1',[name])).rows[0].checksum,'8fef1bb3d7949ce86011e705e652576f10604ebc1d4fe253853147fc072fa175');
+  assert.deepEqual(await snapshot(),before);await setMode(team,'team',false);assert.deepEqual(await snapshot(),beforeOff);await setMode(team,'team',true);
+  assert.equal(src.calls.length,calls,'closed informational status does not call a provider');
+  const {rows:[phase]}=await admin.query("select management_ready,approve_active,contract_version,not public.permission_word_honoured('import.approve') as word_closed from training_load.imports_club_policy_stage()");
+  assert.deepEqual(phase,{management_ready:false,approve_active:false,contract_version:1,word_closed:true});
+  const read=await fetch(apiBase+'/api/organization/roles/users/'+team.cadmin.id+'/clubs/'+team.clubId,{headers:{cookie:team.padmin.cookie}});const person=await read.json();assert.equal(read.status,200,JSON.stringify(person));
+  assert.ok(person.holdings.every(h=>!h.importsClubException));assert.ok(person.holdings.every(h=>h.actions.change));
+  const catalogResponse=await fetch(apiBase+'/api/organization/roles/catalog?clubId='+team.clubId,{headers:{cookie:team.padmin.cookie}});const catalog=await catalogResponse.json();assert.equal(catalogResponse.status,200,JSON.stringify(catalog));
+  for(const word of ['import.approve','import.undo']){const p=catalog.permissions.find(p=>p.word===word);assert.equal(p.honoured,false);assert.equal(p.storable,false);}
+  await checkNow(team,[cleanBundle({sessionId:8290,hour:6})]);const candidate=(await listFor(team)).find(c=>c.gpexeTeamSessionId==='8290');assert.ok(candidate);
+  const result=await withSwitchOn(()=>api('/teams/'+team.teamId+'/candidates/'+candidate.id+'/approve',{method:'POST',cookie:team.cadmin.cookie,body:{previewHash:candidate.previewHash}}));assert.equal(result.status,200,result.text);
+  assert.equal((await admin.query('select count(*)::int n from training_load.gpexe_import_approvals where candidate_id=$1',[candidate.id])).rows[0].n,1);
+  assert.equal(await readTrackFirstUse(admin),null);assert.equal((await admin.query('select count(*)::int n from training_load.import_approve_scope_witness')).rows[0].n,0);
+});

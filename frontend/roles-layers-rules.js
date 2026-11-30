@@ -17,7 +17,11 @@ export function wordLock(word, { catalog, closedModules = [], basicKey = "", pla
   // O6: a word no part of the app checks yet is never added or taken away; it shows what is stored.
   if (!cat.checked) return "Not available yet";
   if (basicKey === "club_admin" && CLUB_ADMIN_REQUIRED.includes(word)) return "A Club admin always has this";
-  if (!platform && !ticked && !(catalog.held || []).includes(word)) return "You don't have this yourself";
+  const held = (catalog.held || []).includes(word);
+  // Existing Team import rights may be retained even when the club editor cannot delegate them.
+  if (word === "import.approve" && !held) return "You don't have permission to change import approval";
+  if (word === "import.undo" && !held) return "You don't have permission to change import undo";
+  if (!platform && !ticked && !held) return "You don't have this yourself";
   return "";
 }
 
@@ -52,6 +56,8 @@ export function layersRefusalText(info) {
   const words = wordsText(info.words);
   switch (info.code) {
     case "notFound": return "This is no longer available.";
+    case "stale_revision":
+    case "stale_holding":
     case "version_changed":
     case "custom_changed": return "Someone changed this meanwhile. The newest version is shown; check your ticks and save again.";
     case "question_outdated": return "The question has changed. The newest is shown.";
@@ -76,7 +82,7 @@ export function layersRefusalText(info) {
 // Check result: only an answer the server gives after reading its request record (or about the body itself) settles
 // the first request; a 404, a busy server or no answer come before that record.
 const SETTLING = new Set([
-  "version_changed", "custom_changed", "question_outdated", "permission_not_available_yet", "closed_by_club_ceiling",
+  "stale_revision", "stale_holding", "version_changed", "custom_changed", "question_outdated", "permission_not_available_yet", "closed_by_club_ceiling",
   "permission_not_held", "role_exceeds_your_permissions", "club_admin_requires", "club_admin_would_lack",
   "admin_not_narrowable", "self_custom", "custom_exists", "holding_ambiguous", "request_key_reused",
 ]);

@@ -9,6 +9,7 @@
 // island; a newer read always wins over an older answer; every state belongs to one club (and one person) and an
 // answer for a replaced state settles nothing.
 import { api } from "./api.js";
+import { personImportApproval } from "./roles-import-approval.js";
 import { CENTRAL_CALENDAR_WRITE_BOUND_MS, centralCalendarErrorInfo, centralCalendarOutcomeUnknown, newCentralCalendarRequestKey } from "./central-calendar-data.js";
 import { itemChanges, layersCheckSettles, layersRefusalText, wordsText } from "./roles-layers-rules.js";
 import { normalizeCatalog, rolesErrorInfo } from "./roles-data.js";
@@ -367,6 +368,10 @@ export function resetPerson() {
 
 export const holdingKey = (h) => `${h.roleId}|${h.scopeType}|${h.scopeId}`;
 export const holdingOf = (key) => (person.view?.holdings || []).find((h) => holdingKey(h) === key) || null;
+
+export function readPersonAccess(userId, clubId) {
+  return api(`${LAYERS_BASE}/users/${enc(userId)}/clubs/${enc(clubId)}`);
+}
 // What a person's custom starts from or changes: the live custom's items, else the role's items in the club.
 export const holdingBase = (h) => (h?.custom?.live ? h.custom.items : h?.roleItems) || [];
 
@@ -412,7 +417,7 @@ export async function loadPerson(userId, render, { keepNotice = false } = {}) {
   person.loading = true;
   render?.();
   try {
-    const view = await api(`${LAYERS_BASE}/users/${enc(userId)}/clubs/${enc(clubId)}`);
+    const view = await readPersonAccess(userId, clubId);
     if (mine !== personGeneration || person.userId !== userId || person.clubId !== clubId) return;
     person.view = view;
   } catch (error) {
@@ -498,6 +503,45 @@ export async function savePersonCustom(render, { check = false } = {}) {
     },
     onRefused: (info) => {
       person.notice = layersRefusalText(info);
+      person.noticeTone = "error";
+    },
+  });
+  if (!person.command) await rereadPerson(render);
+}
+
+// Change approval on the selected native holding using the server-provided identity and revision.
+export async function savePersonImportApproval(render, { key, policy, reason = "", operation = "approve", check = false } = {}) {
+  if (person.command?.busy) return;
+  let command;
+  if (check) {
+    if (!person.command?.unconfirmed || person.command.kind !== "importApproval") return;
+    command = person.command;
+  } else {
+    if (person.command || person.loading || person.error || person.noRole) return;
+    const holding = holdingOf(key);
+    const current = personImportApproval(holding, operation);
+    const allowedField = operation === "undo" ? "undoAllowed" : "approveAllowed";
+    const trimmedReason = reason.trim();
+    if (!trimmedReason || !current || String(holding.scopeId) !== person.clubId || !policy
+        || current.holdingId !== policy.holdingId || current.holdingVersion !== policy.holdingVersion
+        || current.revision !== policy.revision || current[allowedField] !== policy[allowedField]) return;
+    command = {
+      kind: "importApproval",
+      path: `/users/${enc(person.userId)}/clubs/${enc(person.clubId)}/native-holdings/${enc(current.holdingId)}/import-operations`,
+      body: {
+        requestKey: newCentralCalendarRequestKey(), expectedHoldingVersion: current.holdingVersion,
+        expectedRevision: current.revision, operation, allowed: !current[allowedField], reason: trimmedReason,
+      },
+    };
+  }
+  await runCommand(person, command, render, {
+    check,
+    onSaved: () => {
+      person.notice = command.body.operation === "undo" ? "Import undo access saved." : "Import approval access saved.";
+      person.noticeTone = "ok";
+    },
+    onRefused: (info) => {
+      person.notice = info.status === 404 ? "This is no longer available." : layersRefusalText(info);
       person.noticeTone = "error";
     },
   });

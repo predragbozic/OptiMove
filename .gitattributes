@@ -241,3 +241,26 @@ docs/runbooks/import-approve-v129/*.sql text eol=lf
 backend/scripts/import-approve-v129-rehearsal.* text eol=lf
 # Unnumbered Imports Approve operator proof preserves stored function bodies.
 docs/runbooks/import-approve-scope-draft/*.sql text eol=lf
+
+migrations_v2/202701011000_training_load_v130_imports_club_policy_closed.sql text eol=lf
+docs/runbooks/imports-club-policy-v130/*.sql text eol=lf
+backend/scripts/imports-club-policy-v130-rehearsal.* text eol=lf
+
+migrations_v2/202701021000_training_load_v131_import_approve_closed_fence.sql text eol=lf
+docs/runbooks/import-approve-v131/*.sql text eol=lf
+
+migrations_v2/202701031000_training_load_v132_import_approve_activation.sql text eol=lf
+docs/runbooks/import-approve-v132/*.sql text eol=lf
+migrations_v2/202701041000_training_load_v133_import_undo_closed.sql text eol=lf
+docs/runbooks/import-undo-v133/*.sql text eol=lf
+
+migrations_v2/202701051000_training_load_v134_import_undo_roles_closed.sql text eol=lf
+docs/runbooks/import-undo-v134/*.sql text eol=lf
+
+migrations_v2/202701061000_training_load_v135_import_undo_activation.sql text eol=lf
+docs/runbooks/import-undo-v135/*.sql text eol=lf
+docs/runbooks/import-undo-v135/acceptance.json text eol=lf
+docs/runbooks/import-undo-v135/pause-approve-roll-forward.sql.in text eol=lf
+
+migrations_v2/202701071000_messages_v136_delivery_held.sql text eol=lf
+docs/runbooks/messages-held-closed/*.sql text eol=lf

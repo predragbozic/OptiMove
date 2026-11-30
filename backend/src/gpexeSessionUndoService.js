@@ -1,3 +1,4 @@
+import {assertUndoAuthority,beginUndoScope,finishUndoScope,readWithUndoAuthority} from './importUndoScope.js';
 // U5 (J19-U5, migration v57): the in-app undo of one imported GPEXE session.
 //
 // The removal itself is the database function training_load.undo_imported_session (it derives the acting user's right
@@ -97,7 +98,7 @@ export function mapDatabaseError(error) {
   // The acting user's right was lost (or never held): the identical 404.
   if (error?.code === "42501") {
     // The identical 404 for a lost right; any other 42501 (a marker guard) is an integrity fault an operator must see.
-    if (!/^user .* may not undo an imported session/.test(message)) console.error(`[gpexe] undo: unexpected 42501 (${message.slice(0, 80)})`);
+    if (!/^user .* may not undo an imported session/.test(message) && message !== "Scoped Undo unavailable") console.error(`[gpexe] undo: unexpected 42501 (${message.slice(0, 80)})`);
     return refusal(404, "notFound", "Not found.");
   }
   if (error?.code === "22023") return refusal(400, "invalid_request", "Check the values sent.");
@@ -107,6 +108,9 @@ export function mapDatabaseError(error) {
   return null;
 }
 
+async function checkedUndoRead(scope,read){
+  try{return await readWithUndoAuthority(pool,scope,read);}catch(error){throw mapDatabaseError(error)??error;}
+}
 const undoLockBudgetMs = 5000;
 
 async function runUndoTransaction(fn, options) {
@@ -134,7 +138,7 @@ async function runUndoTransaction(fn, options) {
   }
 }
 
-async function inTransaction(fn, { keep, lockTimeout }) {
+async function inTransaction(fn, { keep, lockTimeout, undoScope, candidateId, authorityScope }) {
   const client = await pool.connect();
   let released = false;
   const onError = () => {};
@@ -144,12 +148,15 @@ async function inTransaction(fn, { keep, lockTimeout }) {
     await client.query("begin isolation level read committed");
     // Bounded before the first lock (the importer's own bounds are 5 s / 10 s / 10 s).
     await client.query("select set_config('lock_timeout', $1, true), set_config('statement_timeout', '20s', true), set_config('idle_in_transaction_session_timeout', '15s', true)", [`${lockTimeoutMs}ms`]);
+    await beginUndoScope(client,undoScope,candidateId);
     const result = await fn(client);
+    await finishUndoScope(client,undoScope,candidateId);
     if (!keep) {
       await client.query("rollback");
       return result;
     }
     if (beforeCommitHook) await beforeCommitHook(client);
+    await assertUndoAuthority(client,undoScope??authorityScope);
     let timer;
     const bound = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("commit_unanswered"), { commitUnanswered: true })), commitBoundMs); });
     try {
@@ -215,8 +222,8 @@ function rosterFromLog(removed) {
 // whom and why, never only ids or codes.
 // v88 added an eighth argument with a default: a call without a manual confirmation keeps v76's seven arguments (the same
 // function on a v88 database, and still callable on a database before v88); only a confirmation sends the eighth.
-function undoCall(middle, manual) {
-  const head = "select * from training_load.undo_imported_session($1, $2, $3, ";
+function undoCall(middle, manual, scoped = false) {
+  const head = 'select * from training_load.' + (scoped ? 'import_undo_scope_command' : 'undo_imported_session') + '($1, $2, $3, ';
   return { seven: `${head}${middle})`, eight: `${head}${middle}, ${manual})` };
 }
 
@@ -234,15 +241,15 @@ function manualFromScope(scope) {
   return { count, list, fingerprint: count > 0 && typeof scope?.fingerprint === "string" && /^[0-9a-f]{64}$/.test(scope.fingerprint) ? scope.fingerprint : null };
 }
 
-async function withManualNames(manual) {
+async function withManualNames(manual, db = pool) {
   const list = manual?.list ?? [];
   if (!list.length) return manual;
   const athleteIds = [...new Set(list.map((i) => i.athleteId).filter(Boolean))];
   const userIds = [...new Set(list.map((i) => i.byUserId).filter(Boolean))];
   try {
     const [athletes, users] = await Promise.all([
-      athleteIds.length ? pool.query(`select id, coalesce(nullif(display_name, ''), full_name) as name from public.athletes where id = any($1::uuid[])`, [athleteIds]) : { rows: [] },
-      userIds.length ? pool.query(`select id, coalesce(nullif(display_name, ''), full_name) as name from public.users where id = any($1::uuid[])`, [userIds]) : { rows: [] },
+      athleteIds.length ? db.query(`select id, coalesce(nullif(display_name, ''), full_name) as name from public.athletes where id = any($1::uuid[])`, [athleteIds]) : { rows: [] },
+      userIds.length ? db.query(`select id, coalesce(nullif(display_name, ''), full_name) as name from public.users where id = any($1::uuid[])`, [userIds]) : { rows: [] },
     ]);
     const an = new Map(athletes.rows.map((r) => [String(r.id), r.name]));
     const un = new Map(users.rows.map((r) => [String(r.id), r.name]));
@@ -253,7 +260,7 @@ async function withManualNames(manual) {
   return manual;
 }
 
-async function withNames(roster) {
+async function withNames(roster, db = pool) {
   const list = roster?.laterWork?.list ?? [];
   if (!list.length) return roster;
   const athleteIds = [...new Set(list.map((i) => i.athleteId).filter((x) => typeof x === "string" && UUID.test(x)))];
@@ -261,9 +268,9 @@ async function withNames(roster) {
   const reasonKeys = [...new Set(list.map((i) => i.reasonCode).filter((x) => typeof x === "string"))];
   try {
     const [athletes, users, reasons] = await Promise.all([
-      athleteIds.length ? pool.query(`select id, coalesce(nullif(display_name, ''), full_name) as name from public.athletes where id = any($1::uuid[])`, [athleteIds]) : { rows: [] },
-      userIds.length ? pool.query(`select id, coalesce(nullif(display_name, ''), full_name) as name from public.users where id = any($1::uuid[])`, [userIds]) : { rows: [] },
-      reasonKeys.length ? pool.query(`select key, label from training.participation_reasons where key = any($1::text[])`, [reasonKeys]) : { rows: [] },
+      athleteIds.length ? db.query(`select id, coalesce(nullif(display_name, ''), full_name) as name from public.athletes where id = any($1::uuid[])`, [athleteIds]) : { rows: [] },
+      userIds.length ? db.query(`select id, coalesce(nullif(display_name, ''), full_name) as name from public.users where id = any($1::uuid[])`, [userIds]) : { rows: [] },
+      reasonKeys.length ? db.query(`select key, label from training.participation_reasons where key = any($1::text[])`, [reasonKeys]) : { rows: [] },
     ]);
     const rl = new Map(reasons.rows.map((r) => [r.key, r.label]));
     const an = new Map(athletes.rows.map((r) => [String(r.id), r.name]));
@@ -300,8 +307,9 @@ function shapeResult(row) {
 // the activity's whole alias set, the import events it reaches (a direct link or its participants' metric links), and the
 // newest approval of this team whose candidate is imported and not undone. Null when there is none - the route answers the
 // identical 404. A read only; the undo itself decides everything again.
-export async function importCandidateOfActivity(teamId, activityId) {
-  const row = (await pool.query(
+export async function importCandidateOfActivity(teamId, activityId, {undoScope} = {}) {
+  return checkedUndoRead(undoScope,async client=>{
+  const row = (await client.query(
     `with act as (
        select aa.activity_id from training.activity_alias_ids(training.resolve_canonical_activity_id($2::uuid)) aa
      ), ev as (
@@ -323,14 +331,15 @@ export async function importCandidateOfActivity(teamId, activityId) {
     [teamId, activityId],
   )).rows[0];
   return row ? String(row.id) : null;
+  });
 }
 
-export async function undoPreview(teamId, candidateId, { userId }) {
+export async function undoPreview(teamId, candidateId, { userId, undoScope }) {
   let preview;
   try {
     preview = await runUndoTransaction(async (client) => {
       if (previewFault) await previewFault(client);
-      const sql = undoCall("gen_random_uuid(), 'preview', null, $4", "$5");
+      const sql = undoCall("gen_random_uuid(), 'preview', null, $4", "$5", Boolean(undoScope));
       let row;
       let scopeWork = null;
       let scopeManual = null;
@@ -369,16 +378,19 @@ export async function undoPreview(teamId, candidateId, { userId }) {
         ...shaped, wouldOfferAgain: Boolean(row.new_candidate_id), needsRosterConfirmation: shaped.rosterWork.laterWork.total > 0,
         needsManualConfirmation: shaped.manualValues.count > 0,
       };
-    }, { keep: false });
+    }, { keep: false, undoScope, candidateId });
   } catch (error) {
     const mapped = mapDatabaseError(error);
-    if (mapped?.details?.rosterWork) await withNames(mapped.details.rosterWork);
-    if (mapped?.details?.manualValues) await withManualNames(mapped.details.manualValues);
+    if(mapped?.details)await checkedUndoRead(undoScope,async client=>{
+      if(mapped.details.rosterWork)await withNames(mapped.details.rosterWork,client);
+      if(mapped.details.manualValues)await withManualNames(mapped.details.manualValues,client);
+    });
     if (mapped) throw mapped;
     throw error;
   }
-  await withNames(preview.rosterWork);
-  await withManualNames(preview.manualValues);
+  await checkedUndoRead(undoScope,async client=>{
+    await withNames(preview.rosterWork,client);await withManualNames(preview.manualValues,client);
+  });
   return preview;
 }
 
@@ -403,15 +415,15 @@ function checkBody({ requestKey, reason, expectedEventId, laterRosterFingerprint
 
 // After the COMMIT: the fresh candidate was written without a preview (the preview needs the team's mapping context). Best
 // effort - a failure leaves the candidate without a preview hash, which cannot be approved, and the next search recomputes it.
-async function refreshOfferedPreview(teamId, candidateId, userId) {
+async function refreshOfferedPreview(teamId, candidateId, userId, undoScope) {
   try {
-    const row = (await pool.query(
+    const row = await checkedUndoRead(undoScope,async db=>(await db.query(
       `select c.id, c.raw_bundle, c.last_seen_check_id, k.source_path, k.source_binding_id
          from training_load.gpexe_import_candidates c
          left join training_load.gpexe_import_checks k on k.id = c.last_seen_check_id and k.owner_team_id = c.owner_team_id
         where c.id = $1 and c.owner_team_id = $2 and c.status = 'pending' and c.preview_hash is null and c.raw_bundle is not null`,
       [candidateId, teamId],
-    )).rows[0];
+    )).rows[0]);
     if (!row) return false;
     const importPath = row.source_path === "source_connection" && row.source_binding_id
       ? { path: "source_connection", bindingId: String(row.source_binding_id) } : null;
@@ -427,12 +439,15 @@ async function refreshOfferedPreview(teamId, candidateId, userId) {
       client.release(lost ? true : undefined);
     }
     const status = built.preview.status === "blocked" ? "blocked" : "pending";
-    const updated = await pool.query(
+    const update = db=>db.query(
       `update training_load.gpexe_import_candidates
           set preview = $3, preview_hash = $4, preview_computed_at = now(), status = $5
         where id = $1 and owner_team_id = $2 and status = 'pending' and preview_hash is null and raw_bundle is not null`,
       [candidateId, teamId, built.preview, built.previewHash, status],
     );
+    const updated = undoScope ? await runUndoTransaction(async client=>{
+      await assertUndoAuthority(client,undoScope);const result=await update(client);await assertUndoAuthority(client,undoScope);return result;
+    },{keep:true,authorityScope:undoScope}) : await update(pool);
     return updated.rowCount === 1;
   } catch (error) {
     console.error(`[gpexe] undo: the preview of the offered candidate was not recomputed (${error?.code ?? error?.name ?? "error"})`);
@@ -440,33 +455,50 @@ async function refreshOfferedPreview(teamId, candidateId, userId) {
   }
 }
 
-export async function undoImport(teamId, candidateId, { userId, requestKey, reason, expectedEventId = null, laterRosterFingerprint = null, manualValuesFingerprint = null }) {
-  checkBody({ requestKey, reason, expectedEventId, laterRosterFingerprint, manualValuesFingerprint });
+export async function undoImport(teamId, candidateId, { userId, requestKey, reason, expectedEventId = null, laterRosterFingerprint = null, manualValuesFingerprint = null, undoScope }) {
+  if(!undoScope)checkBody({ requestKey, reason, expectedEventId, laterRosterFingerprint, manualValuesFingerprint });
   let row;
   try {
-    const sql = undoCall("$4, $5, $6, $7", "$8");
+    const sql = undoCall("$4, $5, $6, $7", "$8", Boolean(undoScope));
     const confirmManual = manualValuesFingerprint !== undefined && manualValuesFingerprint !== null;
-    row = await runUndoTransaction(async (client) => (await client.query(
+    row = await runUndoTransaction(async (client) => {
+      if(undoScope)checkBody({ requestKey, reason, expectedEventId, laterRosterFingerprint, manualValuesFingerprint });
+      return (await client.query(
       confirmManual ? sql.eight : sql.seven,
       [userId, teamId, candidateId, requestKey, reason, expectedEventId, laterRosterFingerprint ?? null, ...(confirmManual ? [manualValuesFingerprint] : [])],
-    )).rows[0], { keep: true });
+    )).rows[0]; }, { keep: true, undoScope, candidateId });
   } catch (error) {
     const mapped = mapDatabaseError(error);
-    if (mapped?.details?.rosterWork) await withNames(mapped.details.rosterWork);
-    if (mapped?.details?.manualValues) await withManualNames(mapped.details.manualValues);
+    if(mapped?.details)await checkedUndoRead(undoScope,async client=>{
+      if(mapped.details.rosterWork)await withNames(mapped.details.rosterWork,client);
+      if(mapped.details.manualValues)await withManualNames(mapped.details.manualValues,client);
+    });
     if (mapped) throw mapped;
     throw error;
   }
+  // The transaction has a confirmed result. Lost scope may suppress its details,
+  // but cannot turn that durable success into a refusal saying nothing happened.
+  try {
   const result = { ...shapeResult(row), replayed: row.replayed === true, offeredAgain: Boolean(row.new_candidate_id), previewReady: false };
-  await withNames(result.rosterWork);
-  await withManualNames(result.manualValues);
+  await checkedUndoRead(undoScope,async client=>{
+    await withNames(result.rosterWork,client);await withManualNames(result.manualValues,client);
+  });
   if (row.new_candidate_id) {
     // Also on a replay: a first call whose recomputation failed gets another try, and the answer says whether the
     // offered candidate has its preview now (without one it cannot be approved; the next search recomputes it).
-    await refreshOfferedPreview(teamId, row.new_candidate_id, userId);
+    await refreshOfferedPreview(teamId, row.new_candidate_id, userId, undoScope);
     try {
-      result.previewReady = (await pool.query(`select preview_hash is not null as ready from training_load.gpexe_import_candidates where id = $1 and owner_team_id = $2`, [row.new_candidate_id, teamId])).rows[0]?.ready === true;
+      result.previewReady = await checkedUndoRead(undoScope,async client=>(await client.query(`select preview_hash is not null as ready from training_load.gpexe_import_candidates where id = $1 and owner_team_id = $2`, [row.new_candidate_id, teamId])).rows[0]?.ready === true);
     } catch { result.previewReady = false; }
   }
+  await checkedUndoRead(undoScope,async()=>{});
   return result;
+  }catch(error){
+    if(undoScope){
+      if(error?.status!==404||error?.code!=='notFound')
+        console.error(`[gpexe] undo: confirmed result details unavailable (${error?.code??error?.name??'error'})`);
+      return {committed:true,detailsAvailable:false};
+    }
+    throw error;
+  }
 }

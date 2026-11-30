@@ -148,17 +148,26 @@ test("31. old-vs-new: for every account of R1's matrix, every one of the 52 word
           const seededVariablesManage = word === variablesManage && ctx.platformRoles.length === 0 && clubAdminHere;
           const seededMappingsManage = word === mappingsManage && ctx.platformRoles.length === 0 && clubAdminHere;
           const seededSourcesConnect = word === sourcesConnect && ctx.platformRoles.length === 0 && clubAdminHere;
+          const scopedImportWrite = word === "import.approve" || word === "import.undo";
+          const seededScopedImportWrite = scopedImportWrite && type === "team" && ctx.platformRoles.length === 0
+            && ctx.teamRoles.some(r => r.role === "team_coach" && r.teamId === scope.id);
+          if (word === "import.approve" && ctx.platformRoles.length === 0 && (type === "club" || type === "team")) {
+            const workspace = { type, scopeId: scope.id };
+            assert.equal(perms.permissionsForWorkspace(ctx, workspace).permissions.includes(word), false);
+            assert.equal(perms.permissionsForWorkspace(ctx, workspace, { importsApproveActive: true }).permissions.includes(word),
+              seededScopedImportWrite, `${name}: activated Approve is exact Team-only in ${scopeName}`);
+          }
           const seededImports = stagedImports.includes(word) && ctx.platformRoles.length === 0 && oracle.canR1(ctx, "org.view", scope);
           if ((word === sourcesConnect || stagedImports.includes(word)) && ctx.platformRoles.length === 0 && (type === "club" || type === "team")) {
             const projection = perms.permissionsForWorkspace(ctx, { type, scopeId: scope.id });
             assert.equal(projection.permissions.includes(word), false, "staged words remain hidden before exposure");
           }
-          const expected = seededImports || seededSourcesConnect || seededMappingsManage || seededVariablesManage || seededVariablesRenameArchive || seededTestsSchedule || seededProgramEdit || seededProgramAssignment || rolesManage || seededView || seededCalendar || seededSchedule || seededRoster || seededEstimates || seededActivities || seededDashboards || seededBuilderRpe || seededExerciseWrite ? true : r1;
+          const expected = seededScopedImportWrite || seededImports || seededSourcesConnect || seededMappingsManage || seededVariablesManage || seededVariablesRenameArchive || seededTestsSchedule || seededProgramEdit || seededProgramAssignment || rolesManage || seededView || seededCalendar || seededSchedule || seededRoster || seededEstimates || seededActivities || seededDashboards || seededBuilderRpe || seededExerciseWrite ? true : r1;
           if ((word === rosterDecide || word === estimatesManage || word === activitiesManage || word === dashboardsManage || word === builderRpe || word === programEdit || word === testsScheduleBridge || word === variablesRenameArchive || word === variablesManage || word === mappingsManage || programAssignmentBridge.includes(word) || exerciseWrites.includes(word)) && ctx.platformRoles.length === 0 && (type === "club" || type === "team")) {
             const projection = perms.permissionsForWorkspace(ctx, { type, scopeId: scope.id });
             assert.equal(projection.permissions.includes(word), expected, `${name}: exposed ${word} on ${scopeName}`);
           }
-          if (expected !== r1 && !seededView && !seededCalendar && !seededSchedule && !seededRoster && !seededEstimates && !seededActivities && !seededDashboards && !seededBuilderRpe && !seededExerciseWrite && !seededProgramEdit && !seededProgramAssignment && !seededTestsSchedule && !seededVariablesRenameArchive && !seededVariablesManage && !seededMappingsManage && !seededSourcesConnect && !seededImports) differences++;
+          if (expected !== r1 && !seededView && !seededCalendar && !seededSchedule && !seededRoster && !seededEstimates && !seededActivities && !seededDashboards && !seededBuilderRpe && !seededExerciseWrite && !seededProgramEdit && !seededProgramAssignment && !seededTestsSchedule && !seededVariablesRenameArchive && !seededVariablesManage && !seededMappingsManage && !seededSourcesConnect && !seededImports && !seededScopedImportWrite) differences++;
           assert.equal(now, expected, `${name}: can(${word}) on ${scopeName}`);
           assert.equal(sql, expected, `${name}: twin(${word}) on ${scopeName}`);
           cells++;

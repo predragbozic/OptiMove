@@ -12,6 +12,7 @@ import {
 } from "../auth.js";
 import { accessScope, publicRole } from "../access.js";
 import { resolveActiveWorkspace, saveWorkspacePreference, validateWorkspaceSelection } from "../workspace.js";
+import {importsApproveAvailable} from '../importsApprovePhase.js';
 import { closedModulesForWorkspace, permissionsForWorkspace } from "../permissions.js";
 import { closeOtherOpenInvitesForAthlete, loadUsableInvite, lockAthleteInviteActions } from "../inviteContext.js";
 import { closeUnusableJoinLinkApplications, loadJoinLinkContextName, loadUsableJoinLink, lockJoinLinkActions } from "../joinLinkContext.js";
@@ -83,7 +84,7 @@ router.get("/me", async (req, res, next) => {
     const teamNameById = new Map(teamsResult.rows.map((t) => [String(t.id), t.name]));
     // Roles R3: the words held in the active workspace, from can() over the
     // authz this request already loaded (no query). Navigation only.
-    const workspacePermissions = permissionsForWorkspace(authz, activeWorkspace);
+    const workspacePermissions = permissionsForWorkspace(authz, activeWorkspace,{importsApproveActive:activeWorkspace?.type==='team'&&await importsApproveAvailable(query)});
 
     res.json({
       user: {

@@ -361,6 +361,7 @@ function renderSectionHead(title, count, actions = "", eyebrow = "") {
 // Roles R4-4, PR B (contract 5.4, 5.5): the host of *Access in this club* in Users, for whoever gives roles in this
 // club's workspace (a club's staff.assign holder, or a platform administrator there). The routes decide again.
 function renderPersonAccessHost(data) {
+  if (state.organizationUserManage.personAccessClubId) return "";
   const ctx = rolesContext(data);
   if (!ctx?.clubId || !(ctx.platform || holdsPermission("staff.assign", true))) return "";
   const club = (data.clubs || []).find((c) => String(c.id) === String(ctx.clubId));
@@ -1554,15 +1555,18 @@ function renderManageAccountRoleSection({ eyebrow, label, active, canManage, use
 // legacy club_manager/team_admin/team_trainer names, which have no defined
 // authorization semantics yet - always renders read-only, matching
 // existing behavior exactly.
-function renderManageAccountScopedRoleRow({ label, sublabel, roleValue, isActive, canManage, removeAction, removeDataAttrs }) {
+function renderManageAccountScopedRoleRow({ label, sublabel, roleValue, isActive, canManage, removeAction, removeDataAttrs, canEditAccess = false, clubId = "" }) {
   const manageableRole = roleValue === "club_admin" || roleValue === "team_coach";
   return `
     <div class="manage-account-row">
       <span class="manage-account-state"><span>${escapeHtml(label)}${sublabel ? ` <small>${escapeHtml(sublabel)}</small>` : ""}</span>
       <span class="muted">${escapeHtml(roleLabelText(roleValue))}</span>
       <span class="user-status-badge ${isActive ? "is-active" : "is-inactive"}">${isActive ? "Active" : "Inactive"}</span></span>
-      ${manageableRole && isActive && canManage ? `
-        <button class="plain-button compact-button danger-button" type="button" data-action="${removeAction}" ${removeDataAttrs} ${state.organizationUserManage.pending ? "disabled" : ""}>Remove role</button>
+      ${manageableRole && isActive && (canManage || canEditAccess) ? `
+        <span class="manage-account-role-actions">
+          ${canEditAccess ? `<button class="plain-button compact-button" type="button" data-action="organization-manage-account-edit-access" data-club-id="${escapeAttr(clubId)}"${state.organizationUserManage.pending || state.roles.assign.command ? " disabled" : ""}>Edit access</button>` : ""}
+          ${canManage ? `<button class="plain-button compact-button danger-button" type="button" data-action="${removeAction}" ${removeDataAttrs} ${state.organizationUserManage.pending ? "disabled" : ""}>Remove role</button>` : ""}
+        </span>
       ` : ""}
     </div>
   `;
@@ -1584,6 +1588,8 @@ function renderManageAccountClubRolesSection(row, data) {
         isActive: r.isActive,
         canManage: isManageableClub(r.clubId),
         removeAction: "organization-club-role-remove",
+        clubId: String(r.clubId),
+        canEditAccess: r.role === "club_admin" && state.organizationUserManage.editableClubIds?.includes(String(r.clubId)),
         removeDataAttrs: `data-user-id="${escapeAttr(row.id)}" data-club-id="${escapeAttr(r.clubId)}" data-user-name="${escapeAttr(row.name || row.email || "this user")}" data-club-name="${escapeAttr(r.clubName || "this club")}"`,
       })).join("")}</div>` : `<p class="muted">No club roles.</p>`}
       ${manageableClubIds.length ? `
@@ -1645,15 +1651,22 @@ export function renderManageAccountModal(data) {
   const coachActive = globalRoles.some((r) => r.role === "independent_coach" && r.isActive);
   const pending = state.organizationUserManage.pending;
   const error = state.organizationUserManage.error;
+  const accessClubId = state.organizationUserManage.personAccessClubId;
+  const accessClubName = row.clubRoles?.find((role) => String(role.clubId) === accessClubId)?.clubName;
   return `
     <div class="exercise-tag-overlay" role="presentation">
       <button class="exercise-tag-backdrop" type="button" data-action="organization-manage-account-close" aria-label="Close manage account"></button>
       <section class="panel exercise-tag-modal organization-manage-account-modal" role="dialog" aria-modal="true" aria-label="Manage account">
 ${renderDialogHead({ eyebrow: "Account", title: row.name || row.email || "User", subtitle: row.email || "", badge: loginActive ? "" : `<span class="user-status-badge is-disabled organization-dialog-badge">Login disabled</span>`, closeAction: "organization-manage-account-close" })}
         ${error ? `<p class="builder-error">${escapeHtml(error)}</p>` : ""}
+        ${accessClubId ? `
+          <div class="person-access-host" data-person-access-host data-direct-club-access data-user-id="${escapeAttr(row.id)}" data-club-id="${escapeAttr(accessClubId)}" data-club-name="${escapeAttr(accessClubName || "")}"></div>
+        ` : `
         ${state.organizationUserManage.roleAssignmentOpen
           ? renderRolesAssignHtml(data, { userId: row.id })
           : canGiveRoleFromAccount(data) ? `<button class="plain-button data-sources-primary organization-account-give-role" type="button" data-action="organization-manage-account-give-role"${pending || state.roles.assign.command ? " disabled" : ""}>Give a role</button>` : ""}
+        ${renderManageAccountClubRolesSection(row, data)}
+        ${renderManageAccountTeamRolesSection(row, data)}
         ${renderManageAccountRoleSection({
           eyebrow: "Platform access",
           label: "Platform administrator",
@@ -1673,8 +1686,6 @@ ${renderDialogHead({ eyebrow: "Account", title: row.name || row.email || "User",
           removeLabel: "Remove private coaching",
           note: "Can only manage athletes linked through an active private coach relationship. No automatic access to clubs or teams.",
         })}
-        ${renderManageAccountClubRolesSection(row, data)}
-        ${renderManageAccountTeamRolesSection(row, data)}
         ${renderManageAccountBlocksSection(row, data)}
         ${renderManageAccountStorageSection(row, data)}
         <section class="manage-account-section">
@@ -1694,6 +1705,7 @@ ${renderDialogHead({ eyebrow: "Account", title: row.name || row.email || "User",
           </div>
           <p class="muted">Roles, athlete profile, memberships, and history are not changed by disabling or enabling this login.</p>
         </section>
+        `}
       </section>
     </div>
   `;

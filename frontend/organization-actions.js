@@ -2,7 +2,10 @@ import { api } from "./api.js";
 import { resetLiveForm } from "./form-keep.js";
 import { CALENDAR_SETTINGS_ICON_HOST } from "./calendar-settings-actions.js";
 import { enterCalendarSettingsSection } from "./calendar-settings-data.js";
-import { enterRolesSection, markRolesUsersStale } from "./roles-data.js";
+import { enterRolesSection, markRolesUsersStale, rolesContext } from "./roles-data.js";
+
+import { person, readPersonAccess, writeOpen } from "./roles-layers-data.js";
+import { canEditNativeClubHolding } from "./roles-import-approval.js";
 import { enterDataSourcesSection } from "./data-sources-data.js";
 import { enterAppHealthSection } from "./app-health-data.js";
 import { closeIconPicker, iconPickerOpenFor } from "./icon-picker.js";
@@ -431,6 +434,26 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
     void renderOrganizationPanel({ refresh: false });
     if (blocks) void loadManageAccountBlocks(userId, renderOrganizationPanel);
     if (storage) void loadManageAccountStorage(userId, () => renderOrganizationPanel({ refresh: false }));
+    void loadManageAccountClubAccess(userId, renderOrganizationPanel);
+    return true;
+  }
+  if (type === "organization-manage-account-edit-access") {
+    const manage = state.organizationUserManage;
+    const clubId = action.dataset.clubId;
+    if (state.organization.section !== "users" || !manage.open || manage.pending || !manage.userId
+        || !manage.editableClubIds?.includes(clubId) || !rolesContext()?.platform
+        || state.roles.assign.command || writeOpen(person)) return true;
+    manage.personAccessClubId = clubId;
+    await renderOrganizationPanel({ refresh: false });
+    return true;
+  }
+  if (type === "organization-manage-account-access-back") {
+    if (writeOpen(person)) return true;
+    const clubId = state.organizationUserManage.personAccessClubId;
+    delete state.organizationUserManage.personAccessClubId;
+    await renderOrganizationPanel({ refresh: false });
+    const shortcuts = document.querySelectorAll(".organization-manage-account-modal [data-action='organization-manage-account-edit-access']");
+    [...shortcuts].find((button) => button.dataset.clubId === clubId)?.focus();
     return true;
   }
   if (type === "organization-manage-account-give-role") {
@@ -1105,6 +1128,26 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
 // Reads which blocks the account of the open Manage account modal is
 // granted; a late answer for another account, or after the modal closed,
 // is dropped. `note` is what the last change said, shown with the fresh list.
+async function loadManageAccountClubAccess(userId, renderOrganizationPanel) {
+  const data = state.organization.data;
+  const context = rolesContext(data);
+  if (!context?.platform || String(state.currentUser?.id) === String(userId)) return;
+  const account = data.users?.find((user) => String(user.id) === String(userId));
+  const clubs = new Set((account?.clubRoles || [])
+    .filter((role) => role.role === "club_admin" && role.isActive && (!context.clubId || String(role.clubId) === context.clubId))
+    .map((role) => String(role.clubId)));
+  if (!clubs.size) return;
+  const manage = state.organizationUserManage;
+  const eligible = await Promise.all([...clubs].map(async (clubId) => {
+    const view = await readPersonAccess(userId, clubId).catch(() => null);
+    return view?.holdings?.some((holding) => String(holding.scopeId) === clubId && canEditNativeClubHolding(holding)) ? clubId : null;
+  }));
+  if (manage !== state.organizationUserManage || !rolesContext()?.platform || rolesContext().clubId !== context.clubId) return;
+  manage.editableClubIds = eligible.filter(Boolean);
+  if (!manage.editableClubIds.length) return;
+  void renderOrganizationPanel({ refresh: false });
+}
+
 async function loadManageAccountBlocks(userId, renderOrganizationPanel, note = "") {
   const manage = state.organizationUserManage;
   const current = () => state.organizationUserManage === manage && manage.open && manage.userId === userId && manage.blocks;
@@ -1227,13 +1270,14 @@ async function handleOrganizationUserSelectionAction(action, { renderOrganizatio
 }
 
 export function closeManageAccountModal(renderOrganizationPanel) {
+  if (state.organizationUserManage.personAccessClubId && writeOpen(person)) return;
   const previous = state.organizationUserManage.roleAssignmentPrevious;
   if (previous) {
     if (state.roles.assign.command) return;
     Object.assign(state.roles.assign, previous);
   }
   state.organizationUserManage = { open: false, userId: "", pending: false, error: "" };
-  void renderOrganizationPanel({ refresh: false });
+  return renderOrganizationPanel({ refresh: false });
 }
 
 // Shared by the invite modal's own close button/backdrop click (via

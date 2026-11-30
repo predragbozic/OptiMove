@@ -271,3 +271,110 @@ test("13. a role given or taken in Users (who-holds-what is read again) reads Ac
   actions.leaveRolesLayers();
   el.remove();
 });
+
+test("Person access shows approval only for the native club holding with server capability", async () => {
+  const el = host();
+  const approval = {
+    canManage: true, holdingId: "holding", holdingVersion: "opaque-version", revision: 0,
+    approveAllowed: true, availableOperations: ["approve"], enforcementActive: false,
+  };
+  const native = {
+    roleId: "r-admin", roleName: "Club admin", scopeType: "club", scopeId: "c1", source: "basic",
+    roleItems: ["org.view"], importsClubException: approval,
+  };
+  const other = { ...native, roleId: "r-own", source: "assignment" };
+  const props = personProps({ platform: true, view: { name: "Ana Test", holdings: [native, other] } });
+  const selector = "[data-person-import-approval]";
+  islands.mountIsland(el, islands.PersonAccess, props);
+  assert.equal(el.querySelectorAll(selector).length, 1);
+  assert.match(el.querySelector(selector).textContent, /Import approval · Allowed/);
+  assert.match(el.querySelector(selector).textContent, /takes effect when approval restrictions are turned on/);
+  assert.doesNotMatch(el.querySelector(selector).textContent, /Undo/);
+  assert.equal(el.querySelector("[data-person-import-undo]"), null);
+  click(el.querySelector(selector).querySelector("button"));
+  await tick();
+  assert.equal(el.querySelector(selector).querySelector(".data-sources-primary").disabled, true, "reason required");
+  click([...el.querySelector(selector).querySelectorAll("button")].find((button) => button.textContent === "Cancel"));
+  await tick();
+  assert.equal(Boolean(el.querySelector(selector).querySelector("textarea")), false);
+  assert.equal(document.activeElement === el.querySelector(selector).querySelector("button"), true, "Cancel restores focus");
+
+  const both = { ...approval, availableOperations: ["approve", "undo"], undoAllowed: false };
+  islands.mountIsland(el, islands.PersonAccess, {
+    ...props, view: { ...props.view, holdings: [{ ...native, importsClubException: both }, { ...other, importsClubException: both }] },
+  });
+  assert.match(el.querySelector(selector).textContent, /Import approval · Allowed/);
+  const undo = el.querySelectorAll("[data-person-import-undo]");
+  assert.equal(undo.length, 1);
+  assert.match(undo[0].textContent, /Import undo · Restricted/);
+  assert.equal(undo[0].querySelector("button").textContent, "Allow import undo");
+
+  islands.mountIsland(el, islands.PersonAccess, { ...props, platform: false });
+  assert.equal(el.querySelectorAll(selector).length, 0);
+  islands.mountIsland(el, islands.PersonAccess, {
+    ...props, view: { ...props.view, holdings: [{ ...native, importsClubException: undefined }] },
+  });
+  assert.equal(el.querySelectorAll(selector).length, 0, "old servers never advertise the control");
+  islands.unmountIsland(el);
+});
+
+test("Profile access opens the exact native role offered by the server with approval staged off", () => {
+  const el = host();
+  const club = {
+    roleId: "r-admin", roleName: "Club admin", scopeType: "club", scopeId: "c1", source: "basic",
+    actions: { change: true }, roleItems: ["org.view"],
+  };
+  const team = { ...club, roleId: "r-coach", roleName: "Team coach", scopeType: "team", scopeId: "t1" };
+  const props = personProps({
+    platform: true, directClubAccess: true, view: { name: "Ana Test", holdings: [club, team] },
+  });
+  islands.mountIsland(el, islands.PersonAccess, props);
+  assert.equal(el.querySelectorAll("[data-person-holding]").length, 1);
+  assert.match(el.textContent, /Change for Ana Test/);
+  assert.equal(Boolean(el.querySelector("[data-person-import-approval]")), false);
+  assert.equal(Boolean(el.querySelector("select")), false, "profile already identifies the person");
+  assert.doesNotMatch(el.textContent, /Team coach/);
+  islands.mountIsland(el, islands.PersonAccess, {
+    ...props, view: { ...props.view, holdings: [{ ...club, actions: { change: false } }] },
+  });
+  assert.equal(el.querySelectorAll("[data-person-holding]").length, 0);
+  assert.match(el.textContent, /Access for this person is no longer available/);
+  islands.unmountIsland(el);
+});
+
+test("retained Team Approve stays checked and read-only without exact catalog authority", () => {
+  const el = host();
+  const approvalWord = { word: "import.approve", module: "imports", scopeTypes: ["team"], checked: true };
+  const catalog = {
+    ...CATALOG,
+    permissions: [...CATALOG.permissions, approvalWord],
+    groups: CATALOG.groups.map((group) => group.key === "imports"
+      ? { ...group, permissions: [...group.permissions, approvalWord.word] } : group),
+  };
+  const role = { ...COACH, effectiveItems: ["org.view", "calendar.edit", approvalWord.word] };
+  const props = clubProps({ openRoleId: role.roleId, view: { systemRoles: [role], closedModules: [] }, catalog });
+  islands.mountIsland(el, islands.ClubRoles, props);
+  const approve = () => el.querySelector('[data-role-word="import.approve"]');
+  assert.equal(approve().checked, true);
+  assert.equal(approve().disabled, true);
+  assert.match(approve().closest("li").textContent, /You don't have permission to change import approval/);
+  assert.equal(el.querySelector('[data-role-word="calendar.edit"]').disabled, false, "a different retained unheld permission can still be removed");
+
+  islands.mountIsland(el, islands.ClubRoles, { ...props, draft: ["org.view"] });
+  assert.equal(approve().checked, false);
+  assert.equal(approve().disabled, true, "Approving cannot be added without the same authority");
+
+  islands.mountIsland(el, islands.ClubRoles, {
+    ...props, platform: true, catalog: { ...catalog, held: [...catalog.held, approvalWord.word] },
+  });
+  assert.equal(approve().checked, true);
+  assert.equal(approve().disabled, false, "Platform may change approval when the server includes it in held");
+
+  islands.mountIsland(el, islands.ClubRoles, {
+    ...props, platform: true,
+    catalog: { ...catalog, held: [...catalog.held, approvalWord.word], permissions: [...CATALOG.permissions, { ...approvalWord, checked: false }] },
+  });
+  assert.equal(approve().disabled, true);
+  assert.match(approve().closest("li").textContent, /Not available yet/);
+  islands.unmountIsland(el);
+});
