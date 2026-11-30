@@ -440,10 +440,11 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
   if (type === "organization-manage-account-edit-access") {
     const manage = state.organizationUserManage;
     const { clubId, teamId = "" } = action.dataset;
+    const context = rolesContext();
     const editable = teamId ? manage.editableTeams?.some((team) => team.id === teamId && team.clubId === clubId)
       : manage.editableClubIds?.includes(clubId);
     if (state.organization.section !== "users" || !manage.open || manage.pending || !manage.userId
-        || !editable || !rolesContext()?.platform
+        || !editable || !context?.platform || (context.clubId && context.clubId !== clubId)
         || state.roles.assign.command || writeOpen(person)) return true;
     manage.personAccessClubId = clubId;
     manage.personAccessTeamId = teamId;
