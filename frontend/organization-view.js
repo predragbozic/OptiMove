@@ -14,13 +14,12 @@ import { renderContentLanguageOptions } from "./account-language.js";
 
 // "1 team", "12 athletes": the count with its noun in the right number.
 const countLabel = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
-import { athleteFilterAttrs, renderAthleteFilter, sortAthletes } from "./athlete-list-tools.js";
+import { athleteFilterAttrs, matchesListFilter, renderAthleteFilter, sortAthletes } from "./athlete-list-tools.js";
 import { isCoachSettings, renderSettingsNavHtml } from "./navigation.js";
 import { coachSettingsSections, holdsPermission, permissionTabAllowed } from "./permission-nav.js";
 import { renderIconGalleryHtml } from "./icon-gallery.js";
 import { renderFilterableSelect } from "./organization-select.js";
 import { renderTaxonomyPanelHtml } from "./taxonomy-view.js";
-import { renderSessionTypesPanelHtml } from "./session-types-view.js";
 import { renderAthletePositionFormHtml } from "./positions-view.js";
 import { viewModuleOpen } from "./view-modules.js";
 import { state } from "./state.js";
@@ -161,12 +160,14 @@ export function renderOrganizationPanelHtml({ currentUser, data, error, role, sc
       ${hero}
       ${error ? `<p class="builder-error">${escapeHtml(error)}</p>` : ""}
       ${renderSettingsNavHtml(data)}
-      ${state.organization.section === "appHealth" ? renderAppHealthPanelHtml() : state.organization.section === "dataSources" ? renderDataSourcesPanelHtml() : state.organization.section === "sourceConnections" ? renderSourceConnectionsPanelHtml() : state.organization.section === "roles" ? renderRolesPanelHtml() : state.organization.section === "calendar" ? renderCalendarSettingsPanelHtml() : state.organization.section === "storage" ? renderStorageAdminPanelHtml(data) : state.organization.section === "presets" ? `${renderTaxonomyPanelHtml(data)}${renderSessionTypesPanelHtml()}` : state.organization.section === "icons" ? renderIconGalleryHtml() : state.organization.section === "joinLinks" ? `
+      <div class="settings-section-content">
+      ${state.organization.section === "appHealth" ? renderAppHealthPanelHtml() : state.organization.section === "dataSources" ? renderDataSourcesPanelHtml() : state.organization.section === "sourceConnections" ? renderSourceConnectionsPanelHtml() : state.organization.section === "roles" ? `${renderRolesPanelHtml()}${renderPersonAccessHost(data)}` : state.organization.section === "calendar" ? renderCalendarSettingsPanelHtml() : state.organization.section === "storage" ? renderStorageAdminPanelHtml(data) : state.organization.section === "presets" ? renderTaxonomyPanelHtml(data) : state.organization.section === "icons" ? renderIconGalleryHtml() : state.organization.section === "joinLinks" ? `
         ${renderJoinLinksSection(data)}
       ` : `
         ${renderOrganizationBrowser(data)}
         ${state.organizationEditor.open ? renderOrganizationEditModal(data) : ""}
       `}
+      </div>
     </section>
   `;
 }
@@ -279,11 +280,14 @@ export function normalizeOrganizationSelection(data) {
 
 // bare: the section's own list, whose heading (title and count) is the section's; the card then has no head of its own.
 function renderOrganizationSelectableList(title, rows, type, selectedId, options = {}) {
+  const filterKey = type === "team" ? `settings-directory-team-${options.clubId || "all"}` : "settings-directory-club";
+  const filterRow = (row) => ({ name: [row.name, row.short_name, row.club_name, row.city, row.country].filter(Boolean).join(" ") });
   return `
-    <section class="panel organization-list-card">
+    <section class="panel organization-list-card organization-directory" data-athlete-filter-scope>
       ${options.bare ? "" : `<div class="organization-list-head"><p class="eyebrow">${escapeHtml(title)}</p><strong>${rows.length}</strong></div>`}
+      ${rows.length ? renderAthleteFilter(filterKey, rows.map(filterRow), { noun: `${type}s`, placeholder: "Search by name" }) : ""}
       <div class="organization-list">
-        ${rows.length ? rows.map((row) => renderOrganizationSelectableRow(row, type, selectedId, options)).join("") : `<p class="muted">No ${escapeHtml(title.toLowerCase())} yet.</p>`}
+        ${rows.length ? rows.map((row) => renderOrganizationSelectableRow(row, type, selectedId, { ...options, filterAttrs: athleteFilterAttrs(filterRow(row), filterKey) })).join("") : `<p class="muted">No ${escapeHtml(type)}s yet.</p>`}
       </div>
     </section>
   `;
@@ -297,13 +301,13 @@ function canArchiveTeam(data, team) {
   return team.club_active !== false && (data?.manageableTeamIds || []).some((id) => String(id) === String(team.id));
 }
 
-function renderOrganizationSelectableRow(row, type, selectedId, { canArchive = null } = {}) {
+function renderOrganizationSelectableRow(row, type, selectedId, { canArchive = null, filterAttrs = "" } = {}) {
   const isSelected = String(row.id) === String(selectedId);
   const isTeam = type === "team";
   // A view workspace (roles R4) only reads: no Edit or Delete that the server would always refuse.
   if (isViewWorkspace()) {
     return `
-    <article class="organization-row ${isSelected ? "is-selected" : ""}">
+    <article class="organization-row ${isSelected ? "is-selected" : ""}" ${filterAttrs}>
       <button class="organization-row-main" type="button" data-action="organization-select-${escapeAttr(type)}" data-${escapeAttr(type)}-id="${escapeAttr(row.id)}">
         ${renderOrganizationRowContent(row, type)}
       </button>
@@ -314,7 +318,7 @@ function renderOrganizationSelectableRow(row, type, selectedId, { canArchive = n
     ? (canArchive?.(row) ? `<button class="plain-button icon-button danger-action" type="button" data-action="organization-delete" data-org-type="team" data-org-id="${escapeAttr(row.id)}" aria-label="Archive team" title="Archive team">${ICON_TRASH}</button>` : "")
     : `<button class="plain-button icon-button danger-action" type="button" data-action="organization-delete" data-org-type="${escapeAttr(type)}" data-org-id="${escapeAttr(row.id)}" aria-label="Delete" title="Delete">${ICON_TRASH}</button>`;
   return `
-    <article class="organization-row ${isSelected ? "is-selected" : ""}">
+    <article class="organization-row ${isSelected ? "is-selected" : ""}" ${filterAttrs}>
       <button class="organization-row-main" type="button" data-action="organization-select-${escapeAttr(type)}" data-${escapeAttr(type)}-id="${escapeAttr(row.id)}">
         ${renderOrganizationRowContent(row, type)}
       </button>
@@ -358,14 +362,26 @@ function renderSectionHead(title, count, actions = "", eyebrow = "") {
 
 // Roles R4-4 (docs/ai/roles-r4-4-screens-contract.md 5.1): the empty host of the Club licence island, for a platform
 // administrator on a chosen club. club-licence-actions.js mounts the island after the paint; the server decides again.
-// Roles R4-4, PR B (contract 5.4, 5.5): the host of *Access in this club* in Users, for whoever gives roles in this
-// club's workspace (a club's staff.assign holder, or a platform administrator there). The routes decide again.
+// Access in this club uses the same club-scoped island and server checks as before.
 function renderPersonAccessHost(data) {
-  if (state.organizationUserManage.personAccessClubId) return "";
   const ctx = rolesContext(data);
-  if (!ctx?.clubId || !(ctx.platform || holdsPermission("staff.assign", true))) return "";
-  const club = (data.clubs || []).find((c) => String(c.id) === String(ctx.clubId));
-  return `<div class="person-access-host" data-person-access-host data-club-id="${escapeAttr(ctx.clubId)}" data-club-name="${escapeAttr(club?.name || "")}"></div>`;
+  if (!ctx || !(ctx.platform || holdsPermission("staff.assign", true))) return "";
+  const clubs = data.clubs || [];
+  const platformPicker = !ctx.clubId && ctx.platform && state.organization.section === "roles";
+  const clubId = ctx.clubId || (platformPicker ? state.organization.personAccessClubId : "");
+  const club = clubs.find((c) => String(c.id) === String(clubId));
+  const picker = platformPicker && clubs.length ? `
+    <section class="panel settings-club-access-picker" aria-label="Club access">
+      <label>Club for individual access
+        <select data-person-access-club-picker>
+          <option value="">Choose a club</option>
+          ${clubs.map((c) => `<option value="${escapeAttr(c.id)}"${String(c.id) === clubId ? " selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}
+        </select>
+      </label>
+      <button class="plain-button" type="button" data-action="organization-role-access-club">Open club access</button>
+    </section>` : "";
+  const host = ctx.clubId || club ? `<div class="person-access-host" data-person-access-host data-club-id="${escapeAttr(clubId)}" data-club-name="${escapeAttr(club?.name || "")}"></div>` : "";
+  return picker + host;
 }
 
 function renderClubLicenceHost(club) {
@@ -398,6 +414,8 @@ export function renderOrganizationBrowser(data) {
   const visibleTeams = state.organization.selectedClubId
     ? teams.filter((team) => String(team.club_id) === String(state.organization.selectedClubId))
     : teams;
+  const teamDirectoryClubId = (selectedTeam ? state.organization.teamDirectoryClubId : undefined) ?? state.organization.selectedClubId;
+  const teamDirectoryRows = teamDirectoryClubId ? teams.filter((team) => String(team.club_id) === String(teamDirectoryClubId)) : teams;
   const visibleAthletes = state.organization.selectedTeamId
     ? activeAthletes.filter((athlete) => hasActiveMembership(athlete, { teamId: state.organization.selectedTeamId }))
     : state.organization.selectedClubId
@@ -412,6 +430,9 @@ export function renderOrganizationBrowser(data) {
   const viewOnly = isViewWorkspace();
   const viewAthletes = viewOnly && viewModuleOpen("athletes");
   const showAll = state.organization.selectedClubId || state.organization.selectedTeamId ? `<button class="text-action" type="button" data-action="organization-clear-selection">Show all</button>` : "";
+  const sectionLink = (target, label, clubOnly = false) => permissionTabAllowed(target)
+    ? `<button class="plain-button" type="button" data-action="organization-section" data-section="${target}"${clubOnly ? ' data-directory-scope="club"' : ""}>${label}</button>`
+    : "";
   const addToggle = renderOrganizationAddToggle(data);
   const addForm = renderOrganizationAddForm(data);
   const head = (title, count, actions = "", eyebrow = "") => `${renderSectionHead(title, count, `${actions}${addToggle}`, eyebrow)}${addForm}`;
@@ -433,34 +454,42 @@ export function renderOrganizationBrowser(data) {
     ].filter(([value]) => permissionTabAllowed(value));
     body = `${head("All accessible organization", `${countLabel(clubs.length, "club")} - ${countLabel(teams.length, "team")} - ${countLabel(activeAthletes.length, "athlete")}`, "", "Organization browser")}
       <nav class="organization-section-summary" aria-label="Organization summary">
-        ${tiles.map(([value, noun, count]) => `<button class="organization-section-summary-tile" type="button" data-action="organization-section" data-section="${value}" aria-label="${escapeAttr(countLabel(count, noun))}"><strong>${count}</strong><span>${escapeHtml(countLabel(count, noun).replace(/^\d+ /, "").replace(/^./, (c) => c.toUpperCase()))}</span></button>`).join("")}
+        ${tiles.map(([value, noun, count]) => `<button class="organization-section-summary-tile" type="button" data-action="organization-section" data-section="${value}" data-directory-scope="all" aria-label="${escapeAttr(countLabel(count, noun))}"><strong>${count}</strong><span>${escapeHtml(countLabel(count, noun).replace(/^\d+ /, "").replace(/^./, (c) => c.toUpperCase()))}</span></button>`).join("")}
       </nav>`;
   } else if (section === "users") {
-    // R4-4 (contract 5.5): Access in this club, with its drift, opens the section.
-    body = `${head("Users", countLabel(activeUserCount, "active user"), organizationUsersControls(data))}
-      ${renderPersonAccessHost(data)}
-      <section class="organization-lists organization-lists-browser">${renderOrganizationUsersSection(data, { bare: true })}</section>
-      ${renderRolesWhoHtml(data)}`;
+    const assignments = renderRolesWhoHtml(data);
+    const showAssignments = Boolean(assignments) && state.organization.usersView === "assignments";
+    const views = assignments ? `<nav class="organization-users-views" aria-label="Users views">
+      <button class="plain-button" type="button" data-action="organization-users-view" data-view="people" aria-pressed="${!showAssignments}">People</button>
+      <button class="plain-button" type="button" data-action="organization-users-view" data-view="assignments" aria-pressed="${showAssignments}">Role assignments</button>
+    </nav>` : "";
+    body = `${head("Users", countLabel(activeUserCount, "active user"), showAssignments ? "" : organizationUsersControls(data))}
+      ${views}
+      <section class="organization-lists organization-lists-browser organization-users-view"${showAssignments ? " hidden" : ""}>${renderOrganizationUsersSection(data, { bare: true })}</section>
+      ${assignments ? `<div class="organization-users-view"${showAssignments ? "" : " hidden"}>
+        ${rolesContext(data) && permissionTabAllowed("roles") ? `<button class="plain-button" type="button" data-action="organization-section" data-section="roles">Manage role permissions in Roles</button>` : ""}
+        ${assignments}
+      </div>` : ""}`;
   } else if (section === "clubs") {
-    body = `${head(selectedTeam?.name || selectedClub?.name || "Clubs", selectedTeam ? `${countLabel(visibleAthletes.length, "athlete")} in team` : selectedClub ? `${countLabel(visibleTeams.length, "team")} - ${countLabel(visibleAthletes.length, "athlete")}` : countLabel(clubs.length, "club"), showAll)}
+    body = `${head(selectedTeam?.name || selectedClub?.name || "Clubs", selectedTeam ? `${countLabel(visibleAthletes.length, "athlete")} in team` : selectedClub ? `${countLabel(visibleTeams.length, "team")} - ${countLabel(visibleAthletes.length, "athlete")}` : countLabel(clubs.length, "club"), `${showAll}${selectedClub ? sectionLink("teams", "View teams", true) : ""}`)}
       <section class="organization-lists organization-lists-browser">
         ${renderOrganizationSelectableList("Clubs", clubs, "club", state.organization.selectedClubId, { bare: true })}
         ${selectedClub && !selectedTeam && isPlatformAdmin ? renderClubLicenceHost(selectedClub) : ""}
-        ${selectedClub ? renderOrganizationSelectableList(`Teams - ${selectedClub.name}`, visibleTeams, "team", state.organization.selectedTeamId, { canArchive: (team) => canArchiveTeam(data, team) }) : ""}
+        ${selectedClub ? renderOrganizationSelectableList(`Teams - ${selectedClub.name}`, visibleTeams, "team", state.organization.selectedTeamId, { clubId: selectedClub.id, canArchive: (team) => canArchiveTeam(data, team) }) : ""}
         ${selectedClub && (!viewOnly || viewAthletes) ? athletesBlock() : ""}
       </section>`;
   } else if (section === "teams") {
     const archived = archivedTeamsOffered(data, isPlatformAdmin) ? `<button class="plain-button compact-button" type="button" data-action="organization-toggle-archived-teams">${state.organization.showArchivedTeams ? "Hide archived" : `Show archived (${data.archivedTeams.length})`}</button>` : "";
-    body = `${head(selectedTeam?.name || (selectedClub ? `Teams - ${selectedClub.name}` : "Teams"), selectedTeam ? `${countLabel(visibleAthletes.length, "athlete")} in team` : countLabel(visibleTeams.length, "team"), `${archived}${showAll}`)}
+    body = `${head(selectedTeam?.name || (selectedClub ? `Teams - ${selectedClub.name}` : "Teams"), selectedTeam ? `${countLabel(visibleAthletes.length, "athlete")} in team` : countLabel(visibleTeams.length, "team"), `${archived}${showAll}${selectedClub ? sectionLink("clubs", "Back to club", true) : ""}${selectedTeam ? sectionLink("athletes", "View athletes") : ""}`)}
       <section class="organization-lists organization-lists-browser">
-        ${renderOrganizationSelectableList(selectedClub ? `Teams - ${selectedClub.name}` : "Teams", visibleTeams, "team", state.organization.selectedTeamId, { canArchive: (team) => canArchiveTeam(data, team), bare: !selectedTeam })}
+        ${renderOrganizationSelectableList(teamDirectoryClubId && selectedClub ? `Teams - ${selectedClub.name}` : "Teams", teamDirectoryRows, "team", state.organization.selectedTeamId, { clubId: teamDirectoryClubId, canArchive: (team) => canArchiveTeam(data, team), bare: !selectedTeam })}
         ${selectedTeam && (!viewOnly || viewAthletes) ? athletesBlock() : ""}
       </section>`;
   } else {
     // Athletes (the coach's only list): the whole list, or the selected club's or team's roster.
     const access = section === "athletes" && visibleAthletes.length && !viewOnly ? `<button class="plain-button compact-button" type="button" data-action="organization-toggle-athlete-access">Access control</button>` : "";
     const archived = section === "athletes" && !selectedClub && !selectedTeam && !viewOnly ? `<button class="plain-button compact-button" type="button" data-action="organization-toggle-archived-athletes">${state.organization.showArchivedAthletes ? "Hide archived" : `Show archived (${myArchivedCoachRelationships.length + archivedProfiles.length})`}</button>` : "";
-    body = `${head(coach ? "Athletes" : selectedTeam ? `Athletes - ${selectedTeam.name}` : selectedClub ? `Athletes - ${selectedClub.name}` : "Athletes", coach ? countLabel(visibleAthletes.length, "athlete") : selectedTeam ? `${countLabel(visibleAthletes.length, "athlete")} in team` : selectedClub ? `${countLabel(visibleTeams.length, "team")} - ${countLabel(visibleAthletes.length, "athlete")}` : countLabel(activeAthletes.length, "athlete"), `${access}${archived}${coach ? "" : showAll}`)}
+    body = `${head(coach ? "Athletes" : selectedTeam ? `Athletes - ${selectedTeam.name}` : selectedClub ? `Athletes - ${selectedClub.name}` : "Athletes", coach ? countLabel(visibleAthletes.length, "athlete") : selectedTeam ? `${countLabel(visibleAthletes.length, "athlete")} in team` : selectedClub ? `${countLabel(visibleTeams.length, "team")} - ${countLabel(visibleAthletes.length, "athlete")}` : countLabel(activeAthletes.length, "athlete"), `${access}${archived}${coach ? "" : `${showAll}${selectedTeam ? sectionLink("teams", "Back to team") : ""}`}`)}
       <section class="organization-lists organization-lists-browser">${athletesBlock()}</section>`;
   }
   return `
@@ -1402,9 +1431,16 @@ export function viewerManagesBlocks(data) {
 
 // The accounts the Users list shows, and of them the ones a block can be
 // granted to - what Select all shown ticks.
-export function visibleOrganizationUsers(data) {
+function listedOrganizationUsers(data) {
   const allUsers = data?.users || [];
   return state.organization.showDisabledUsers ? allUsers : allUsers.filter((row) => row.loginActive !== false);
+}
+
+export const USER_DIRECTORY_FILTER = "settings-directory-users";
+const userDirectorySearchRow = row => ({ name: [row.name, row.email].filter(Boolean).join(" ") });
+
+export function visibleOrganizationUsers(data) {
+  return listedOrganizationUsers(data).filter(row => matchesListFilter(userDirectorySearchRow(row), USER_DIRECTORY_FILTER));
 }
 
 // While selecting, every row keeps the mark's column so the avatars line
@@ -1438,7 +1474,7 @@ function renderOrganizationUserRow(row, selection = null) {
   const loginActive = row.loginActive !== false;
   const check = renderOrganizationUserSelectCheck(row, selection);
   return `
-    <article class="organization-row organization-user-row ${loginActive ? "" : "is-disabled-account"}${check ? ` is-selectable${selection.ids.has(row.id) ? " is-selected" : ""}` : ""}"${check ? ` data-user-row="${escapeAttr(row.id)}"` : ""}>
+    <article class="organization-row organization-user-row ${loginActive ? "" : "is-disabled-account"}${check ? ` is-selectable${selection.ids.has(row.id) ? " is-selected" : ""}` : ""}"${check ? ` data-user-row="${escapeAttr(row.id)}"` : ""} ${athleteFilterAttrs(userDirectorySearchRow(row), USER_DIRECTORY_FILTER)}>
       ${check}
       <span class="organization-avatar" aria-hidden="true">${escapeHtml(programInitials(row.name || row.email || "User"))}</span>
       <span class="organization-user-summary">
@@ -1466,22 +1502,23 @@ function organizationUsersControls(data) {
 
 function renderOrganizationUsersSection(data, { bare = false } = {}) {
   const activeUsers = (data.users || []).filter((row) => row.loginActive !== false);
-  const visibleUsers = visibleOrganizationUsers(data);
+  const listedUsers = listedOrganizationUsers(data);
   // Selecting accounts, to grant them blocks at once: the block administrator only.
   const manages = viewerManagesBlocks(data);
   const selection = manages && state.organizationUserSelection?.active ? state.organizationUserSelection : null;
   return `
-    <section class="panel organization-list-card">
+    <section class="panel organization-list-card organization-directory" data-athlete-filter-scope>
       ${bare ? "" : `<div class="organization-list-head">
         <p class="eyebrow">Users</p>
         <strong>${activeUsers.length}</strong>
         ${organizationUsersControls(data)}
       </div>`}
+      ${listedUsers.length ? renderAthleteFilter(USER_DIRECTORY_FILTER, listedUsers.map(userDirectorySearchRow), { noun: "users", placeholder: "Name or email" }) : ""}
       <div class="organization-list">
-        ${visibleUsers.length ? visibleUsers.map((row) => renderOrganizationUserRow(row, selection)).join("") : `<p class="muted">No users yet.</p>`}
+        ${listedUsers.length ? listedUsers.map((row) => renderOrganizationUserRow(row, selection)).join("") : `<p class="muted">No users yet.</p>`}
       </div>
     </section>
-    ${selection ? renderOrganizationUserSelectionBar(selection, visibleUsers) : ""}
+    ${selection ? renderOrganizationUserSelectionBar(selection, visibleOrganizationUsers(data)) : ""}
   `;
 }
 
@@ -1555,16 +1592,15 @@ function renderManageAccountRoleSection({ eyebrow, label, active, canManage, use
 // legacy club_manager/team_admin/team_trainer names, which have no defined
 // authorization semantics yet - always renders read-only, matching
 // existing behavior exactly.
-function renderManageAccountScopedRoleRow({ label, sublabel, roleValue, isActive, canManage, removeAction, removeDataAttrs, canEditAccess = false, clubId = "" }) {
+function renderManageAccountScopedRoleRow({ label, sublabel, roleValue, isActive, canManage, removeAction, removeDataAttrs }) {
   const manageableRole = roleValue === "club_admin" || roleValue === "team_coach";
   return `
     <div class="manage-account-row">
       <span class="manage-account-state"><span>${escapeHtml(label)}${sublabel ? ` <small>${escapeHtml(sublabel)}</small>` : ""}</span>
       <span class="muted">${escapeHtml(roleLabelText(roleValue))}</span>
       <span class="user-status-badge ${isActive ? "is-active" : "is-inactive"}">${isActive ? "Active" : "Inactive"}</span></span>
-      ${manageableRole && isActive && (canManage || canEditAccess) ? `
+      ${manageableRole && isActive && canManage ? `
         <span class="manage-account-role-actions">
-          ${canEditAccess ? `<button class="plain-button compact-button" type="button" data-action="organization-manage-account-edit-access" data-club-id="${escapeAttr(clubId)}"${state.organizationUserManage.pending || state.roles.assign.command ? " disabled" : ""}>Edit access</button>` : ""}
           ${canManage ? `<button class="plain-button compact-button danger-button" type="button" data-action="${removeAction}" ${removeDataAttrs} ${state.organizationUserManage.pending ? "disabled" : ""}>Remove role</button>` : ""}
         </span>
       ` : ""}
@@ -1588,8 +1624,6 @@ function renderManageAccountClubRolesSection(row, data) {
         isActive: r.isActive,
         canManage: isManageableClub(r.clubId),
         removeAction: "organization-club-role-remove",
-        clubId: String(r.clubId),
-        canEditAccess: r.role === "club_admin" && state.organizationUserManage.editableClubIds?.includes(String(r.clubId)),
         removeDataAttrs: `data-user-id="${escapeAttr(row.id)}" data-club-id="${escapeAttr(r.clubId)}" data-user-name="${escapeAttr(row.name || row.email || "this user")}" data-club-name="${escapeAttr(r.clubName || "this club")}"`,
       })).join("")}</div>` : `<p class="muted">No club roles.</p>`}
       ${manageableClubIds.length ? `
@@ -1651,17 +1685,12 @@ export function renderManageAccountModal(data) {
   const coachActive = globalRoles.some((r) => r.role === "independent_coach" && r.isActive);
   const pending = state.organizationUserManage.pending;
   const error = state.organizationUserManage.error;
-  const accessClubId = state.organizationUserManage.personAccessClubId;
-  const accessClubName = row.clubRoles?.find((role) => String(role.clubId) === accessClubId)?.clubName;
   return `
     <div class="exercise-tag-overlay" role="presentation">
       <button class="exercise-tag-backdrop" type="button" data-action="organization-manage-account-close" aria-label="Close manage account"></button>
       <section class="panel exercise-tag-modal organization-manage-account-modal" role="dialog" aria-modal="true" aria-label="Manage account">
 ${renderDialogHead({ eyebrow: "Account", title: row.name || row.email || "User", subtitle: row.email || "", badge: loginActive ? "" : `<span class="user-status-badge is-disabled organization-dialog-badge">Login disabled</span>`, closeAction: "organization-manage-account-close" })}
         ${error ? `<p class="builder-error">${escapeHtml(error)}</p>` : ""}
-        ${accessClubId ? `
-          <div class="person-access-host" data-person-access-host data-direct-club-access data-user-id="${escapeAttr(row.id)}" data-club-id="${escapeAttr(accessClubId)}" data-club-name="${escapeAttr(accessClubName || "")}"></div>
-        ` : `
         ${state.organizationUserManage.roleAssignmentOpen
           ? renderRolesAssignHtml(data, { userId: row.id })
           : canGiveRoleFromAccount(data) ? `<button class="plain-button data-sources-primary organization-account-give-role" type="button" data-action="organization-manage-account-give-role"${pending || state.roles.assign.command ? " disabled" : ""}>Give a role</button>` : ""}
@@ -1705,7 +1734,6 @@ ${renderDialogHead({ eyebrow: "Account", title: row.name || row.email || "User",
           </div>
           <p class="muted">Roles, athlete profile, memberships, and history are not changed by disabling or enabling this login.</p>
         </section>
-        `}
       </section>
     </div>
   `;
@@ -1913,15 +1941,32 @@ function renderOrganizationRowContent(row, type) {
   `;
 }
 
+export function athleteEditorResults(data, editor = state.organizationEditor) {
+  const current = String(editor.row?.id);
+  const accessible = new Set((data?.athletes || [])
+    .filter(athlete => athlete.has_active_access && athlete.is_active !== false)
+    .map(athlete => String(athlete.id)));
+  return (editor.athleteIds || []).filter(id => id === current || accessible.has(id));
+}
+
 export function renderOrganizationEditModal(data) {
   const { type, row } = state.organizationEditor;
   if (!row) return "";
   const title = `Edit ${type}`;
+  const athleteIds = type === "athlete" ? athleteEditorResults(data) : [];
+  const index = athleteIds.indexOf(String(row.id));
+  const athleteNavigation = type === "athlete" && index >= 0 && athleteIds.length > 1 ? `
+    <nav class="organization-athlete-editor-nav" aria-label="Athlete results">
+      <button class="plain-button" type="button" data-action="organization-edit-athlete-step" data-direction="previous"${index === 0 ? " disabled" : ""}>‹ Previous</button>
+      <span class="muted">${index + 1} of ${athleteIds.length}</span>
+      <button class="plain-button" type="button" data-action="organization-edit-athlete-step" data-direction="next"${index === athleteIds.length - 1 ? " disabled" : ""}>Next ›</button>
+    </nav>` : "";
   return `
     <div class="exercise-tag-overlay">
       <button class="exercise-tag-backdrop" type="button" data-action="organization-edit-close" aria-label="Close editor"></button>
       <section class="panel exercise-tag-modal organization-edit-modal" role="dialog" aria-modal="true" aria-label="${escapeAttr(title)}">
 ${renderDialogHead({ eyebrow: "Organization", title, subtitle: row.name || row.full_name || "", closeAction: "organization-edit-close" })}
+        ${athleteNavigation}
         ${type === "club" ? renderOrganizationClubEditForm(row) : type === "team" ? renderOrganizationTeamEditForm(row, data.clubs || []) : `${renderOrganizationAthleteEditForm(row, data.clubs || [], data.teams || [])}${renderAthletePositionFormHtml(row.id)}${renderAthleteLibraryAccessForm(row)}`}
       </section>
     </div>

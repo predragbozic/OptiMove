@@ -5,7 +5,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { startWorld } from "../lib/world.mjs";
 import { prepareImports } from "../lib/imports-setup.mjs";
-import { launch, openAs, openSettings } from "../lib/browser.mjs";
+import { launch, openAs, openSettings, openSettingsSection } from "../lib/browser.mjs";
 
 let browser;
 before(async () => {
@@ -21,7 +21,7 @@ const CODE = /\b[a-z]+_[a-z_]+\b/;
 
 async function openSourceConnections(page) {
   await openSettings(page);
-  await page.click('.settings-tabs [data-section="sourceConnections"]');
+  await openSettingsSection(page, "sourceConnections");
   await page.waitForSelector(".source-connections-zone", { timeout: 20_000 });
 }
 

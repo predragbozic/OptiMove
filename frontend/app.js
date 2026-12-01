@@ -38,6 +38,7 @@ import { handleAppHealthAction } from "./app-health-actions.js";
 import { handleSessionTypesAction, submitSessionTypesForm } from "./session-types-actions.js";
 import { loadSessionTypesSettings, resetSessionTypesForWorkspaceChange } from "./session-types-data.js";
 import { renderSessionTypesPanelHtml } from "./session-types-view.js";
+import { selectTaxonomyCategory } from "./taxonomy-view.js";
 import { taxonomyReadOnly } from "./taxonomy-view.js";
 import { detached, guardHandler, installAppErrorCapture } from "./app-errors-capture.js";
 import { enterDataSourcesSection, loadDataSources } from "./data-sources-data.js";
@@ -211,6 +212,8 @@ import {
   ensureTemplateScopeIsVisible,
   renderLibraryNav,
   renderMobileNavState,
+  filterSettingsSections,
+  syncSettingsNavigation,
   renderRailState,
   templateScopeMeta,
   visibleTemplateScopes,
@@ -231,6 +234,9 @@ import {
 import {
   normalizeOrganizationSelection,
   renderOrganizationPanelHtml,
+  renderOrganizationUserSelectionBar,
+  USER_DIRECTORY_FILTER,
+  visibleOrganizationUsers,
 } from "./organization-view.js";
 import {
   handleTaxonomyAction,
@@ -1368,6 +1374,10 @@ function handleBuilderSearchKeydown(event) {
 function handleContentInput(event) {
   if (event.target.matches("[data-athlete-filter]")) {
     handleAthleteFilter(event.target);
+    if (event.target.dataset.athleteFilter === USER_DIRECTORY_FILTER) {
+      const bar = els.content.querySelector(".organization-user-selection-bar");
+      if (bar) bar.outerHTML = renderOrganizationUserSelectionBar(state.organizationUserSelection, visibleOrganizationUsers(state.organization.data));
+    }
     return;
   }
   if (event.target.matches("[data-coach-home-search]")) {
@@ -1522,6 +1532,7 @@ function handleContentInput(event) {
   if (handleSourceConnectionsInput(event.target)) return;
   if (handleVariablesInput(event.target, { render: renderActiveTrainingLoadSurface })) return;
   // Data configuration -> Source fields: the confirmation form's values.
+  if (filterSettingsSections(event.target)) return;
   if (handleSourceFieldsInput(event.target)) return;
   // Central calendar (K2a-2): the event form's values.
   if (handleCentralCalendarInput(event.target, { render: renderCentralCalendar })) return;
@@ -1578,6 +1589,7 @@ async function handleContentChange(event) {
     void changeBuilderCover(event.target, renderBuilder);
     return;
   }
+  if (selectTaxonomyCategory(event.target)) return;
   // Exercise media (FE-2): the editor's hidden file input chose a file.
   if (handleExerciseEditorChange(state, exerciseEditorHandlers, event)) return;
   if (await handleTestsContentChange(event)) return;
@@ -2582,6 +2594,7 @@ function notInViewWorkspace(open) {
     // Every notification opener leaves Settings without loadActiveTab: the Club licence island goes with it.
     leaveClubLicence();
     leaveRolesLayers();
+    void syncSettingsNavigation();
     if (!isViewWorkspace()) return open(...args);
     // V-0: once a module opens for a view workspace (its V step), that module's notification links open too.
     if (viewModuleOpen(viewModuleOfOpener(open))) return open(...args);
@@ -2598,6 +2611,7 @@ async function loadActiveTab() {
   if (state.activeTab !== "organization") {
     leaveClubLicence();
     leaveRolesLayers();
+    void syncSettingsNavigation();
   }
   if (state.activeTab === "athlete-settings") return renderAthleteSettings();
   if (state.activeTab === "coach-account") return renderCoachAccount();
@@ -4038,7 +4052,11 @@ function renderRolesUsersSurface() {
     }
   }
   const who = els.content.querySelector("[data-roles-who]");
-  if (who) who.outerHTML = renderRolesWhoHtml(data);
+  if (who) {
+    const html = renderRolesWhoHtml(data);
+    if (html) who.outerHTML = html;
+    else void renderOrganizationPanel({ refresh: false });
+  }
 }
 
 // From Source connections to the approved pair: the existing Data sources
@@ -4132,6 +4150,7 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     }
     // The Settings tab row scrolls sideways when it does not fit: keep the active tab in view.
     revealActiveTab(els.content);
+    void syncSettingsNavigation(els.content);
     // Roles R4-4: the Club licence island of a chosen club (a platform administrator), mounted after the paint, and
     // the role-layer islands (Club roles in Roles, Access in this club in Users).
     void syncClubLicence(els.content);
@@ -4195,6 +4214,7 @@ async function onWorkspaceChanged() {
   // v87: the positions list and the athletes' positions are the workspace's own.
   resetPositions();
   resetRolesForWorkspaceChange();
+  delete state.organization.usersView;
   // Roles R4-4: a club's licence on screen belongs to the old workspace (the switch already asked about an open write).
   resetClubLicence();
   resetTestsScheduleFormForWorkspaceChange();

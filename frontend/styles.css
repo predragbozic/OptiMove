@@ -994,6 +994,76 @@ body:not(.athlete-mode):not(.login-mode) .brand-mark {
   color: #1f6f68;
 }
 
+.settings-section-picker {
+  align-self: start;
+  min-width: 0;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.settings-nav-slot { min-width: 0; align-self: start; }
+
+.settings-section-picker summary {
+  min-height: 44px;
+  padding: 11px 12px;
+  cursor: pointer;
+}
+
+.settings-section-picker > summary strong { margin-inline-start: 6px; }
+.settings-tabs.settings-group-list { display: block; padding: 8px; border: 0; }
+.settings-section-search { display: grid; gap: 5px; padding: 4px; }
+.settings-section-search input { width: 100%; min-width: 0; min-height: 44px; font-size: 16px; }
+.settings-group-list [hidden] { display: none !important; }
+.settings-group > summary { font-weight: 650; }
+.settings-group .settings-tab {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  text-align: start;
+  color: var(--text);
+  font-weight: 600;
+}
+.settings-group .settings-tab:is(:hover, .is-active) {
+  background: #f0f0f0;
+  border-color: transparent;
+  color: var(--text);
+}
+.settings-group .settings-tab.is-active { border-inline-start: 3px solid currentColor; }
+.settings-section-content { display: grid; min-width: 0; gap: 14px; }
+.organization-view .organization-directory .organization-row-main {
+  min-height: 68px;
+  text-align: start;
+}
+.organization-view .organization-directory .organization-row-main:hover {
+  background: #f5f5f5;
+}
+.organization-view .organization-directory .organization-row[hidden] { display: none; }
+.settings-club-access-picker { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding: 14px; }
+.settings-club-access-picker label { display: grid; gap: 5px; min-width: 0; }
+.settings-club-access-picker :is(select, button) { min-height: 44px; }
+.settings-club-access-picker select { max-width: 100%; font-size: 16px; }
+.organization-athlete-editor-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 8px; }
+.organization-athlete-editor-nav button { min-height: 44px; }
+.organization-users-views { display: flex; flex-wrap: wrap; gap: 8px; }
+.organization-users-views button, .organization-users-view > button { min-height: 44px; }
+.organization-users-views button[aria-pressed="true"] { background: #ededed; font-weight: 700; }
+.organization-users-view[hidden] { display: none; }
+.organization-users-view > button { margin-block-end: 10px; }
+.taxonomy-category { display: grid; gap: 12px; min-width: 0; }
+.taxonomy-category[hidden], .taxonomy-panel [data-athlete-filter-row][hidden] { display: none; }
+.taxonomy-category-picker { padding: 12px; }
+.taxonomy-category-picker select { width: 100%; min-height: 44px; font-size: 16px; }
+.taxonomy-category .tag-chip-add-form { padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+
+@media (min-width: 901px) {
+  .organization-view:has(> .settings-nav-slot) {
+    grid-template-columns: 218px minmax(0, 1fr);
+    align-items: start;
+  }
+  .organization-view:has(> .settings-nav-slot) > :not(.settings-nav-slot, .settings-section-content) { grid-column: 1 / -1; }
+  .settings-section-picker[open] > summary { display: none; }
+}
+
 .organization-form {
   display: grid;
   gap: 10px;

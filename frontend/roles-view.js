@@ -216,7 +216,7 @@ function formHtml(d, ctx) {
   let body;
   if (mode === "archive") {
     body = holders
-      ? `<p>${holders} ${holders === 1 ? "person has" : "people have"} this role. Take it from them first: in Users, open "Who holds what", choose this role and revoke it.</p>`
+      ? `<p>${holders} ${holders === 1 ? "person has" : "people have"} this role. Take it from them first: in Users, open Role assignments, choose this role and revoke it.</p>`
       : `<p>Nobody has this role. It will be archived and can no longer be given.</p>${reasonField}`;
   } else if (mode === "copy") {
     body = `<p class="muted">A copy keeps the permissions you may hand on. The rest are listed after the copy is made.</p>
@@ -342,7 +342,7 @@ export function renderRolesWhoHtml(data) {
   const date = (value) => { const t = new Date(value); return Number.isNaN(t.getTime()) ? "" : t.toLocaleDateString("en-GB"); };
   return `
     <section class="panel roles-who" data-roles-who aria-labelledby="roles-who-title">
-      <div class="roles-who-head"><p class="eyebrow">Access</p><h3 id="roles-who-title">Who holds what</h3></div>
+      <div class="roles-who-head"><h3 id="roles-who-title">Role assignments</h3></div>
       <div class="roles-who-filters">
         ${ctx?.clubId ? "" : `<label class="search-field"><span>Club</span><select data-roles-who-field="clubId"><option value="">All clubs</option>${clubs.map((c) => `<option value="${escapeAttr(c.id)}"${String(c.id) === String(clubId) ? " selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}</select></label>`}
         <label class="search-field"><span>Role</span><select data-roles-who-field="roleId"><option value="">All roles</option>${roles.map((r) => `<option value="${escapeAttr(r.id)}"${r.id === who.roleId ? " selected" : ""}>${escapeHtml(r.name)}</option>`).join("")}</select></label>
@@ -371,7 +371,7 @@ function whoRowHtml(row, who, { teamName, clubName, date }) {
       </div>
       ${(canRevoke && !revoking) || (row.source === "basic" && row.state === "active") ? `<div class="roles-row-actions">
         ${canRevoke && !revoking ? `<button class="plain-button compact-button danger-button" type="button" data-action="roles-revoke-open" data-assignment-id="${escapeAttr(row.id)}">Revoke</button>` : ""}
-        ${row.source === "basic" && row.state === "active" ? `<button class="plain-button compact-button" type="button" data-action="organization-manage-account-open" data-user-id="${escapeAttr(row.userId)}">Remove in Manage account</button>` : ""}
+        ${row.source === "basic" && row.state === "active" ? `<button class="plain-button compact-button" type="button" data-action="organization-manage-account-open" data-user-id="${escapeAttr(row.userId)}">Manage account</button>` : ""}
       </div>` : ""}
       ${revoking ? `
         <form class="roles-revoke-form" data-roles-form="revoke" novalidate>

@@ -103,8 +103,9 @@ for (const [label, width] of [["1280 px", WIDTHS.desktop], ["390 px", WIDTHS.pho
       assert.deepEqual(tabs, ["Overview", "Clubs", "Teams", "Tags & Presets"]);
       await page.click('[data-action="organization-section"][data-section="presets"]');
       await page.waitForSelector(".taxonomy-panel.is-read-only");
-      await page.waitForSelector(".session-types-settings .session-types-list");
       assert.match(await page.textContent(".taxonomy-panel"), /Speed block/, "the club's preset");
+      await page.getByLabel("Category", { exact: true }).selectOption("sessions");
+      await page.waitForSelector(".session-types-settings .session-types-list");
       assert.equal(await page.locator('[data-action="taxonomy-toggle-add"], [data-action="taxonomy-remove"]').count(), 0, "no Add, no remove");
       assert.equal(await page.locator(".positions-section").count(), 0, "no positions");
       assert.equal(await page.locator('[data-session-types-form="add"], [data-action="session-types-rename"], [data-action="session-types-archive"]').count(), 0, "no session type write");

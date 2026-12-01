@@ -101,14 +101,14 @@ test("4b. the Overview summary offers no Users tile when staff.assign is not hel
 
 test("5. a club admin's tabs follow the granted words; Calendar Settings requires its own Manage permission", () => {
   as(CLUB_WS, { ...ADMIN, permissions: [...CLUB_ADMIN_WORDS, "roles.manage"] });
-  assert.deepEqual(tabs(panel()), ["overview", "clubs", "teams", "athletes", "users", "joinLinks", "presets", "icons", "calendar", "roles"]);
+  assert.deepEqual(tabs(panel()), ["overview", "clubs", "teams", "athletes", "users", "roles", "joinLinks", "calendar", "presets", "icons"]);
   as(CLUB_WS, { ...ADMIN, permissions: CLUB_ADMIN_WORDS });
   assert.ok(tabs(panel()).includes("roles"), "org.view reads the roles; the server's actions decide any button");
   as(CLUB_WS, { ...ADMIN, permissions: CLUB_ADMIN_WORDS.filter((w) => w !== "staff.assign") });
   assert.ok(!tabs(panel()).includes("users"), "no staff.assign: no Users tab");
   as(CLUB_WS, { ...ADMIN, permissions: ["roles.manage", "athletes.manage", "calendar.events.manage"] });
   const noOrg = panel();
-  assert.deepEqual(tabs(noOrg), ["athletes", "joinLinks", "presets", "icons", "roles"], "missing org.view and calendar.settings.manage hide their own tabs");
+  assert.deepEqual(tabs(noOrg), ["athletes", "roles", "joinLinks", "presets", "icons"], "missing org.view and calendar.settings.manage hide their own tabs");
   assert.doesNotMatch(noOrg, /lock|Locked/i);
   as(CLUB_WS, { ...ADMIN, permissions: ["athletes.manage"] });
   assert.ok(!tabs(panel()).includes("roles"));

@@ -28,7 +28,7 @@ test("Overview is a summary: one heading and a tile per section, no list", () =>
   assert.ok(html.includes('aria-label="1 user"><strong>1</strong><span>User</span>'), "one is singular");
   assert.ok(html.includes('aria-label="2 clubs"><strong>2</strong><span>Clubs</span>'));
   for (const [section, count] of [["users", 1], ["clubs", 2], ["teams", 1], ["athletes", 1]]) {
-    assert.match(html, new RegExp(`data-action="organization-section" data-section="${section}" aria-label="${count} [a-z]+"><strong>${count}</strong><span>[A-Z][a-z]+</span>`));
+    assert.match(html, new RegExp(`data-action="organization-section" data-section="${section}" data-directory-scope="all" aria-label="${count} [a-z]+"><strong>${count}</strong><span>[A-Z][a-z]+</span>`));
   }
   for (const action of ["organization-select-club", "organization-select-team", "organization-edit", "organization-manage-account-open", "organization-athlete-login-open"]) {
     assert.ok(!has(html, action), `Overview draws no list (${action})`);

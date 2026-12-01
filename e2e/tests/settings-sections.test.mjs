@@ -5,14 +5,12 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { startWorld } from "../lib/world.mjs";
-import { launch, openAs, openSettings } from "../lib/browser.mjs";
+import { launch, openAs, openSettings, openSettingsSection } from "../lib/browser.mjs";
 
 let world;
 let browser;
 before(async () => { world = await startWorld(); browser = await launch(); });
 after(async () => { await browser?.close(); await world?.stop(); });
-
-const tab = (page, section) => page.locator(`.settings-tabs [data-section="${section}"]`).first();
 
 async function view(page) {
   return page.evaluate(() => {
@@ -34,7 +32,16 @@ for (const [role, width] of [["platform_admin", 1280], ["club_admin", 390]]) tes
   const { context, page, pageErrors } = await openAs(browser, world, role, width);
   try {
     await openSettings(page);
-    await tab(page, "overview").click();
+    await page.locator("[data-settings-navigation-react]").waitFor({ state: "attached" });
+    const picker = page.locator(".settings-section-picker");
+    if (width < 901) await picker.locator(":scope > summary").press("Enter");
+    const search = page.getByRole("searchbox", { name: "Search settings" });
+    await search.fill("teams");
+    assert.equal(await picker.getByRole("button", { name: "Clubs", exact: true }).isVisible(), false);
+    await picker.getByRole("button", { name: "Teams", exact: true }).press("Enter");
+    const expectedFocus = width < 901 ? picker.locator(":scope > summary") : picker.locator('[aria-current="page"]');
+    assert.equal(await expectedFocus.evaluate(element => element === document.activeElement), true);
+    await openSettingsSection(page, "overview");
     await page.locator(".organization-section-summary-tile").first().waitFor();
     let v = await view(page);
     assert.deepEqual(v.h2, ["All accessible organization"]);
@@ -50,9 +57,9 @@ for (const [role, width] of [["platform_admin", 1280], ["club_admin", 390]]) tes
     };
     for (const [section, e] of Object.entries(expect)) {
       // A tile opens its section.
-      await tab(page, "overview").click();
+      await openSettingsSection(page, "overview");
       await page.locator(`.organization-section-summary-tile[data-section="${section}"]`).click();
-      await page.locator(`.settings-tabs [data-section="${section}"][aria-current="page"]`).waitFor();
+      await page.locator(`.settings-tabs [data-section="${section}"][aria-current="page"]`).waitFor({ state: "attached" });
       await page.locator("main.workspace h2.organization-section-title", { hasText: e.title }).waitFor();
       v = await view(page);
       assert.deepEqual(v.h2, [e.title], section);
@@ -64,13 +71,13 @@ for (const [role, width] of [["platform_admin", 1280], ["club_admin", 390]]) tes
     }
 
     // A club opens its teams and roster in Clubs; a team its roster in Teams; Show all clears.
-    await tab(page, "clubs").click();
+    await openSettingsSection(page, "clubs");
     await page.locator('main.workspace [data-action="organization-select-club"]').filter({ hasText: "Example Club" }).first().click();
     await page.locator("main.workspace .organization-list-head .eyebrow", { hasText: "Teams - Example Club" }).waitFor();
     v = await view(page);
     assert.deepEqual(v.h2, ["Example Club"]);
     for (const a of ["organization-select-team", "organization-invite-athlete", "organization-toggle-archived-club-members", "organization-clear-selection"]) assert.ok(v.actions.includes(a), a);
-    await tab(page, "teams").click();
+    await openSettingsSection(page, "teams");
     await page.locator('main.workspace [data-action="organization-select-team"]').filter({ hasText: "First team" }).first().click();
     await page.locator("main.workspace .organization-list-head .eyebrow", { hasText: "Team roster" }).waitFor();
     v = await view(page);

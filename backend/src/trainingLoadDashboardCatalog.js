@@ -371,6 +371,7 @@ export async function deleteDashboard(req, dataWorkspace, dashboardId, { expecte
 function checkCloneTemplate(req, workspace, template) {
   if (!template || !canViewDashboardRow(req, template, workspace)) throw httpError(404, "Template not found.");
   if (!template.is_template) throw httpError(400, "That dashboard is not a template.");
+  if (template.owner_scope !== "system" && !dataWorkspaceMatches(workspace, template)) throw httpError(404, "Template not found.");
   if (template.status === "archived") throw httpError(409, "That template is archived and cannot be cloned.", "dashboardArchived");
 }
 
@@ -384,9 +385,9 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     let actor = req;
     let workspace = dataWorkspace;
     let checkedDestination;
-    if (sourceScope || ["club", "team"].includes(targetBody.ownerScope)) {
-      const initial = (await runQuery("select * from training_load.dashboards where id = $1", [templateId])).rows[0];
-      checkCloneTemplate(req, dataWorkspace, initial);
+    const initial = (await runQuery("select * from training_load.dashboards where id = $1", [templateId])).rows[0];
+    checkCloneTemplate(req, dataWorkspace, initial);
+    if (initial.owner_scope !== "system" || sourceScope || ["club", "team"].includes(targetBody.ownerScope)) {
       const target = await resolveDashboardCreateContext(req, targetBody, dataWorkspace);
       if (target.error) throw httpError(target.status, target.error);
       const destination = ownerScopeForCreate(target) ?? sourceScope;

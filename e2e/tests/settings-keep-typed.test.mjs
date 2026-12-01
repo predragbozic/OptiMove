@@ -4,7 +4,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { startWorld } from "../lib/world.mjs";
-import { launch, openAs, openSettings } from "../lib/browser.mjs";
+import { launch, openAs, openSettings, openSettingsSection } from "../lib/browser.mjs";
 
 let world;
 let browser;
@@ -15,7 +15,7 @@ for (const width of [390, 1280]) test(`(club_admin, ${width} px) a late organiza
   const { context, page, pageErrors } = await openAs(browser, world, "club_admin", width);
   try {
     await openSettings(page);
-    await page.locator('.settings-tabs [data-section="teams"]').first().click();
+    await openSettingsSection(page, "teams");
     await page.locator('main.workspace [data-action="organization-edit"][data-org-type="team"]').first().waitFor();
     // From here every organization read answers 1.5 s late, so the repaint lands after the typing.
     let delayed = 0;
@@ -48,7 +48,7 @@ for (const width of [390, 1280]) test(`(club_admin, ${width} px) typing through 
   const { context, page, pageErrors } = await openAs(browser, world, "club_admin", width);
   try {
     await openSettings(page);
-    await page.locator('.settings-tabs [data-section="athletes"]').first().click();
+    await openSettingsSection(page, "athletes");
     const edit = page.locator('main.workspace .organization-row [data-action="organization-edit"]').first();
     await edit.waitFor();
     let delayed = 0;

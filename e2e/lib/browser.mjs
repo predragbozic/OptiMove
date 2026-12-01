@@ -85,8 +85,19 @@ export async function api(context, world, path) {
 // Settings from the main navigation; returns the tab labels.
 export async function openSettings(page) {
   await navTo(page, '.sidebar .sidebar-nav-button[data-library-tab="organization"]');
-  await page.waitForSelector(".settings-tabs");
+  await page.waitForSelector(".settings-tabs", { state: "attached" });
   return page.$$eval(".settings-tabs button", (e) => e.map((x) => x.textContent.trim()));
+}
+
+export async function openSettingsSection(page, section) {
+  const tab = page.locator(`.settings-tabs button[data-section="${section}"]`).first();
+  const picker = page.locator(".settings-section-picker");
+  if (await picker.count()) {
+    if (await picker.getAttribute("open") === null) await picker.locator(":scope > summary").click();
+    const group = tab.locator("xpath=ancestor::details[contains(@class,'settings-group')][1]");
+    if (await group.getAttribute("open") === null) await group.locator(":scope > summary").click();
+  }
+  await tab.click();
 }
 
 export async function request(context, world, path, { method = "GET", body } = {}) {
