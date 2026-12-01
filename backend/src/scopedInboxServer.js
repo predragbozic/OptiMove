@@ -1,4 +1,3 @@
-import "dotenv/config";
 import express from "express";
 import "./expressAsyncErrors.js";
 import { readFile } from "node:fs/promises";
@@ -13,6 +12,19 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const app = express();
 app.disable("x-powered-by");
 const router = express.Router();
+let server;
+let stopping = false;
+
+function stop() {
+  if (stopping) return;
+  stopping = true;
+  if (!server) process.exit(0);
+  const deadline = setTimeout(() => process.exit(1), 4500);
+  deadline.unref();
+  server.close(() => void pool.end().finally(() => clearTimeout(deadline)));
+}
+
+for (const signal of ["SIGINT", "SIGTERM", "disconnect"]) process.once(signal, stop);
 
 try {
   const validateGateway = requireInboxGateway(process.env.OPTIMOVE_INBOX_INTERNAL_KEY);
@@ -48,12 +60,11 @@ try {
     res.status(status).json({ error: status === 500 ? "Inbox is temporarily unavailable." : "Invalid request." });
   });
 
-  const server = app.listen(Number(process.env.PORT || 3002), "0.0.0.0", () => {
-    console.log("Scoped Inbox listening on port " + server.address().port);
+  server = app.listen(Number(process.env.PORT || 3002), "127.0.0.1", () => {
+    const { port } = server.address();
+    process.send?.({ type: "scoped-inbox-ready", port });
+    console.log("Scoped Inbox listening on port " + port);
   });
-  for (const signal of ["SIGINT", "SIGTERM"]) {
-    process.once(signal, () => server.close(() => void pool.end()));
-  }
 } catch {
   await pool.end();
   throw new Error("Scoped Inbox startup refused. Check the private key, migration evidence, and runtime privileges.");

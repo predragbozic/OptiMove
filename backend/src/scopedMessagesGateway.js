@@ -2,14 +2,14 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { sessionCookie } from "./auth.js";
 import { loadScopedMessagesAudience, scopedMessagesAdmissionOpen } from "./scopedMessagesAudience.js";
 import { scopedMessageSendHandler } from "./scopedMessageSend.js";
+import { localInbox } from "./scopedInboxLocal.js";
 
 const secretHeader = "x-optimove-inbox-key";
 const privateBase = "/internal/scoped-inbox";
 const unavailable = () => ({ error: "Inbox is temporarily unavailable." });
 
-export function createInboxGateway(query, env = process.env) {
-  const origin = env.OPTIMOVE_INBOX_INTERNAL_ORIGIN;
-  if (!origin) {
+export function createInboxGateway(query, inbox = localInbox) {
+  if (!inbox.configured) {
     const send = scopedMessageSendHandler(query, { requireWorkspaceContext: true });
     return {
       async read(req, { polling = false, conversationId = null } = {}) {
@@ -24,17 +24,13 @@ export function createInboxGateway(query, env = process.env) {
     };
   }
 
-  const base = new URL(origin);
-  const key = env.OPTIMOVE_INBOX_INTERNAL_KEY;
-  if (!["http:", "https:"].includes(base.protocol) || base.username || base.password
-      || base.pathname !== "/" || base.search || base.hash || !validKey(key)) {
-    throw new Error("Invalid private Inbox configuration.");
-  }
-
   async function request(req, path, body) {
+    const endpoint = inbox.endpoint();
+    if (!endpoint) return null;
+    const { origin, key } = endpoint;
     const headers = { [secretHeader]: key, cookie: sessionCookie(req.sessionToken).split(";")[0] };
     if (body !== undefined) headers["content-type"] = "application/json";
-    const response = await fetch(new URL(privateBase + path, base), {
+    const response = await fetch(new URL(privateBase + path, origin), {
       headers, method: body === undefined ? "GET" : "POST",
       body: body === undefined ? undefined : JSON.stringify(body),
       redirect: "error", signal: AbortSignal.timeout(3000),
@@ -47,8 +43,8 @@ export function createInboxGateway(query, env = process.env) {
       const params = new URLSearchParams({ polling: String(polling) });
       if (conversationId) params.set("conversationId", conversationId);
       try {
-        const { status, data } = await request(req, "/availability?" + params);
-        if (status === 200) return data;
+        const response = await request(req, "/availability?" + params);
+        if (response?.status === 200) return response.data;
       } catch {
         // A failed private service must not take the existing Inbox offline.
       }
@@ -56,8 +52,10 @@ export function createInboxGateway(query, env = process.env) {
     },
     async send(req, res) {
       try {
-        const { status, data } = await request(req, "/send", req.body ?? null);
-        if ([200, 201, 400, 401, 403, 404, 409].includes(status)) return res.status(status).json(data);
+        const response = await request(req, "/send", req.body ?? null);
+        if (response && [200, 201, 400, 401, 403, 404, 409].includes(response.status)) {
+          return res.status(response.status).json(response.data);
+        }
       } catch {
         // Never retry a send against the owner-backed database connection.
       }

@@ -8,16 +8,32 @@ import test from "node:test";
 import pg from "pg";
 import { loadScopedMessagesAudience, scopedMessagesAdmissionOpen } from "../src/scopedMessagesAudience.js";
 import { verifyRuntimeSchema } from "../src/verifyRuntimeSchema.js";
+import { sameInboxDatabase } from "../src/scopedInboxLocal.js";
 import { importsApproveAvailable } from "../src/importsApprovePhase.js";
 import { importsUndoAvailable } from "../src/importsUndoPhase.js";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { fixtures, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
 import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
 
+test("Inbox and public connections must target the same effective database with different logins", () => {
+  const owner = "postgres://postgres.project@localhost:5432/postgres?sslmode=require";
+  const runtime = "postgres://inbox.project@localhost/postgres?sslmode=require";
+  assert.equal(sameInboxDatabase(owner, runtime), true);
+  for (const changed of [
+    runtime + "&host=other", runtime + "&port=5433", runtime + "&user=postgres.project",
+    runtime + "&dbname=other", runtime.replace(".project", ".different"), runtime.replace("/postgres?", "/other?"),
+  ]) assert.equal(sameInboxDatabase(owner, changed), false);
+  assert.equal(sameInboxDatabase(owner + "&host=other", runtime), false);
+  assert.equal(sameInboxDatabase(owner, owner), false);
+  assert.equal(sameInboxDatabase(owner.replace(":5432", ""), runtime, "5433"), false);
+  assert.equal(sameInboxDatabase(owner.replace("/postgres?", "/?"), runtime.replace("/postgres?", "/?")), false);
+  assert.equal(sameInboxDatabase(owner.replace("postgres.project@", ""), runtime), false);
+});
+
 async function startInboxProcess(args, env, label) {
   const child = spawn(process.execPath, args, {
     env: { ...process.env, ...env, PORT: "0", NODE_ENV: "test" },
-    stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe", "ipc"], windowsHide: true,
   });
   const exited = once(child, "exit");
   const stop = async () => {
@@ -40,7 +56,7 @@ async function startInboxProcess(args, env, label) {
     });
     const base = "http://127.0.0.1:" + port;
     return {
-      base, stop,
+      base, stop, sendControl: (message) => child.send(message),
       async api(cookie, path, { method = "GET", body } = {}) {
         const response = await fetch(base + path, {
           method, headers: { cookie, ...(body === undefined ? {} : { "content-type": "application/json" }) },
@@ -349,15 +365,25 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     worker = await startInboxProcess(workerArgs,
       { ...env, DATABASE_URL: workerUrl.href }, "Scoped Inbox");
     const gatewayEntry = `const { app } = await import('./backend/src/server.js');
-      const server = app.listen(0, '127.0.0.1', () =>
-        console.log('Gateway listening on port ' + server.address().port));`;
+      const { localInbox } = await import('./backend/src/scopedInboxLocal.js');
+      localInbox.start();
+      process.on('message', (message) => {
+        if (message === 'start') localInbox.start();
+        else if (message === 'stop') localInbox.stop();
+      });
+      const server = app.listen(0, '127.0.0.1', async () => {
+        for (let i=0; !localInbox.endpoint() && i<80; i++) await new Promise(resolve => setTimeout(resolve,100));
+        if (!localInbox.endpoint()) throw new Error('Local Inbox did not start');
+        console.log('Gateway listening on port ' + server.address().port);
+      });`;
     gateway = await startInboxProcess(["--input-type=module", "-e", gatewayEntry],
-      { ...env, DATABASE_URL: db.url, OPTIMOVE_INBOX_INTERNAL_ORIGIN: worker.base, MESSAGES_SCOPED_SEND_ENABLED: "false" }, "Gateway");
+      { DATABASE_URL: db.url, OPTIMOVE_INBOX_DATABASE_URL: workerUrl.href, MESSAGES_SCOPED_SEND_ENABLED: "false" }, "Gateway");
     assert.equal((await fetch(worker.base + "/health")).status, 204);
     const privateSend = worker.base + "/internal/scoped-inbox/send";
     assert.equal((await fetch(privateSend, { method: "POST", headers: { cookie: actorCookie } })).status, 404);
     const anonymous = await fetch(privateSend, { method: "POST", headers: { "x-optimove-inbox-key": key } });
     assert.equal(anonymous.status, 401);
+    await worker.stop();
     const personalThroughGateway = await gateway.api(recipientCookie, personalPath);
     assert.equal(personalThroughGateway.status, 200, personalThroughGateway.text);
     const closedSend = await gateway.api(actorCookie, "/api/messages/scoped-send", { method: "POST", body: {} });
@@ -428,7 +454,11 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     const afterPause = await gateway.api(recipientCookie, "/api/messages/" + conversationId);
     assert.equal(afterPause.status, 200, afterPause.text);
     assert.match(afterPause.text, /v138 note/);
-    await worker.stop();
+    gateway.sendControl("stop");
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if ((await send({ ...body, requestId: randomUUID() })).code === 503) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
     assert.equal((await send({ ...body, requestId: randomUUID() })).code, 503);
     assert.equal((await gateway.api(recipientCookie, personalPath)).status, 200);
     const logout = await gateway.api(actorCookie, "/api/auth/logout", { method: "POST" });
@@ -438,6 +468,24 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     assert.deepEqual((await client.query("select enabled, login_role= session_user and operator_role=current_user as owner from messages_staff.admission_audit order by enabled desc")).rows,
       [{ enabled: true, owner: true }, { enabled: false, owner: true }]);
     assert.deepEqual(await intent(), { outcome: "pending", notification_id: null });
+    const workerPresent = async () => (await f.one(
+      "select exists(select from pg_stat_activity where datname=current_database() and usename=$1) as present",
+      [workerRole],
+    )).present;
+    for (let attempt = 0; attempt < 100 && await workerPresent(); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(await workerPresent(), false, "the stopped child releases its database connections");
+    gateway.sendControl("start");
+    for (let attempt = 0; attempt < 100 && !(await workerPresent()); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(await workerPresent(), true, "there must be a live child before terminating the parent");
+    await gateway.stop();
+    for (let attempt = 0; attempt < 100 && await workerPresent(); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(await workerPresent(), false, "terminating the parent disconnects the Inbox child");
   } finally {
     try {
       await runtime?.end();

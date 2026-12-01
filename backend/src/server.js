@@ -49,6 +49,7 @@ import { startGpexeRetentionSchedule } from "./gpexeImportService.js";
 import { startConfirmationRemovalSchedule } from "./sourceMetricConfirmationRemoval.js";
 import { appErrorsRouter } from "./routes/appErrors.js";
 import { startScopedMessageDeliverySchedule } from "./scopedMessageDeliveryWorker.js";
+import { localInbox } from "./scopedInboxLocal.js";
 import { collectRouteWords, recordServerError, setRouteWords, startAppErrorRetentionSchedule } from "./appErrorTracking.js";
 import { attachAuthorizationContext, authMiddleware, requireAuth, requireCoach } from "./auth.js";
 import { organizationEntryGate } from "./organizationEntry.js";
@@ -369,6 +370,7 @@ if (isMainModule) {
         "Run `npm run build` in frontend/ (wired into the root build step - see package.json) before starting the server in production.",
     );
   }
+  localInbox.start();
   const server = app.listen(port, () => {
     console.log(`Optimove backend listening on http://localhost:${port}`);
   });
@@ -381,7 +383,10 @@ if (isMainModule) {
   startConfirmationRemovalSchedule();
   startAppErrorRetentionSchedule();
   const messageDelivery = startScopedMessageDeliverySchedule({ pool });
-  server.once("close", () => { void messageDelivery.stop(); });
+  server.once("close", () => {
+    localInbox.stop();
+    void messageDelivery.stop();
+  });
   if (messageDelivery.started && process.platform !== "win32") {
     // An open SSE response can delay server.close(). Stop delivery immediately, then
     // restore the normal host termination after the bounded transaction finishes.
