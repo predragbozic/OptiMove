@@ -14,16 +14,62 @@ import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { fixtures, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
 import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
 
+async function startInboxProcess(args, env, label) {
+  const child = spawn(process.execPath, args, {
+    env: { ...process.env, ...env, PORT: "0", NODE_ENV: "test" },
+    stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+  });
+  const exited = once(child, "exit");
+  const stop = async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+  };
+  try {
+    const port = await new Promise((resolve, reject) => {
+      let output = "";
+      let errors = "";
+      const timeout = setTimeout(() => reject(new Error(label + " timed out: " + errors)), 12000);
+      child.on("error", (error) => { clearTimeout(timeout); reject(error); });
+      child.on("exit", () => { clearTimeout(timeout); reject(new Error(label + " exited: " + errors)); });
+      child.stderr.on("data", (chunk) => { errors += chunk; });
+      child.stdout.on("data", (chunk) => {
+        output += chunk;
+        const match = output.match(new RegExp(label + " listening on port (\\d+)"));
+        if (match) { clearTimeout(timeout); resolve(Number(match[1])); }
+      });
+    });
+    const base = "http://127.0.0.1:" + port;
+    return {
+      base, stop,
+      async api(cookie, path, { method = "GET", body } = {}) {
+        const response = await fetch(base + path, {
+          method, headers: { cookie, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        const text = await response.text();
+        return { status: response.status, text, body: JSON.parse(text) };
+      },
+    };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
 test("Messages v138 installs closed, then a separate runtime role can send but cannot operate or deliver", async () => {
   const db = await createPagesDatabase({ through: "202701081000", label: "messages_v138" });
   const { client } = db;
   const role = "messages_runtime_" + randomUUID().replaceAll("-", "");
+  const workerRole = role + "_svc";
   const checks = new URL("../../docs/runbooks/messages-v138/", import.meta.url);
   const oldFlag = process.env.MESSAGES_SCOPED_SEND_ENABLED;
   const oldUrl = process.env.DATABASE_URL;
   let runtime;
   let server;
+  let worker;
+  let gateway;
   let roleCreated = false;
+  let workerRoleCreated = false;
   const policyTables = ["messages_staff.admission", "messages_staff.scope", "public.permissions",
     "public.club_permission_ceiling", "public.permission_roles", "public.user_role_assignments",
     "public.permission_custom_roles", "public.permission_custom_role_items", "public.permission_club_role_versions",
@@ -272,17 +318,62 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     await client.query(`grant execute on function ${command} to ${role}`);
     assert.deepEqual(await roleCheck(server.pool), { ...isolated, inbox_acl_ready: true });
     assert.equal(await scopedMessagesAdmissionOpen(query), false);
+    const key = createHash("sha256").update(randomUUID()).digest("base64url");
+    const env = { OPTIMOVE_INBOX_INTERNAL_KEY: key };
+    await client.query(`create role ${workerRole} login`);
+    workerRoleCreated = true;
+    const grants = await readFile(new URL("isolated-inbox-grants.sql.in", checks), "utf8");
+    await client.query(grants.replaceAll("__inbox_runtime_role__", workerRole));
+    assert.deepEqual(await f.one(`select
+      has_column_privilege($1,'public.users','password_hash','SELECT') as passwords,
+      has_table_privilege($1,'public.athletes','SELECT') as full_athletes,
+      has_table_privilege($1,'public.messages','SELECT,INSERT,UPDATE,DELETE') as raw_messages,
+      has_schema_privilege($1,'training_load','USAGE') as training_load`, [workerRole]),
+      { passwords: false, full_athletes: false, raw_messages: false, training_load: false });
+    const acl = await readFile(new URL("isolated-inbox-closed-acl.sql.in", checks), "utf8");
+    const checkWorkerAcl = async () => (await client.query(acl.replaceAll("__inbox_runtime_role__", workerRole)))
+      .find((result) => result.command === "SELECT").rows[0];
+    assert.deepEqual(await checkWorkerAcl(), { scoped_grants_exact: false, admission_closed: true });
+    await client.query(`revoke usage on schema messages_staff from ${role};
+      revoke select on messages_staff.admission, messages_staff.scope from ${role};
+      revoke execute on function ${command} from ${role}`);
+    assert.deepEqual(await checkWorkerAcl(), { scoped_grants_exact: true, admission_closed: true });
+    await client.query(`grant usage on schema messages_staff to ${role};
+      grant select on messages_staff.admission, messages_staff.scope to ${role};
+      grant execute on function ${command} to ${role}`);
+    const workerUrl = new URL(db.url);
+    workerUrl.username = workerRole;
+    const workerArgs = [fileURLToPath(new URL("../src/scopedInboxServer.js", import.meta.url))];
+    await assert.rejects(startInboxProcess(workerArgs, { ...env, DATABASE_URL: db.url }, "Scoped Inbox"),
+      /Scoped Inbox startup refused/);
+    worker = await startInboxProcess(workerArgs,
+      { ...env, DATABASE_URL: workerUrl.href }, "Scoped Inbox");
+    const gatewayEntry = `const { app } = await import('./backend/src/server.js');
+      const server = app.listen(0, '127.0.0.1', () =>
+        console.log('Gateway listening on port ' + server.address().port));`;
+    gateway = await startInboxProcess(["--input-type=module", "-e", gatewayEntry],
+      { ...env, DATABASE_URL: db.url, OPTIMOVE_INBOX_INTERNAL_ORIGIN: worker.base, MESSAGES_SCOPED_SEND_ENABLED: "false" }, "Gateway");
+    assert.equal((await fetch(worker.base + "/health")).status, 204);
+    const privateSend = worker.base + "/internal/scoped-inbox/send";
+    assert.equal((await fetch(privateSend, { method: "POST", headers: { cookie: actorCookie } })).status, 404);
+    const anonymous = await fetch(privateSend, { method: "POST", headers: { "x-optimove-inbox-key": key } });
+    assert.equal(anonymous.status, 401);
+    const personalThroughGateway = await gateway.api(recipientCookie, personalPath);
+    assert.equal(personalThroughGateway.status, 200, personalThroughGateway.text);
+    const closedSend = await gateway.api(actorCookie, "/api/messages/scoped-send", { method: "POST", body: {} });
+    assert.equal(closedSend.status, 404, closedSend.text);
     await client.query("select messages_staff.set_admission(true)");
     assert.equal(await scopedMessagesAdmissionOpen(query), true);
+    assert.equal(await scopedMessagesAdmissionOpen(client.query.bind(client)), false, "owner route refuses live admission");
     const body = { recipientUserId: recipient, workspaceContext: "team:" + team, body: "v138 note", requestId: randomUUID() };
     const send = async (input) => {
-      const response = await server.api(actorCookie, "/api/messages/scoped-send",
+      const response = await gateway.api(actorCookie, "/api/messages/scoped-send",
         { method: "POST", body: input });
       return { code: response.status, value: response.body };
     };
     const req = { user: { id: actor }, sessionToken };
     assert.equal(await loadScopedMessagesAudience(query, req), null);
-    const deniedPicker = await server.api(actorCookie, "/api/messages");
+    const deniedPicker = await gateway.api(actorCookie, "/api/messages");
     assert.equal(deniedPicker.status, 200, deniedPicker.text);
     assert.equal(deniedPicker.body.staffSend, undefined);
     assert.equal((await send(body)).code, 404);
@@ -292,27 +383,29 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     assert.ok(audience, "The dedicated role must load the scoped recipient picker");
     assert.equal(audience.contextKey, body.workspaceContext);
     assert.deepEqual(audience.recipients.map(({ userId }) => userId), [recipient]);
-    const picker = await server.api(actorCookie, "/api/messages");
+    const picker = await gateway.api(actorCookie, "/api/messages");
     assert.equal(picker.status, 200, picker.text);
     assert.deepEqual(picker.body.staffSend, audience);
+    const outsiderSend = await gateway.api(outsiderCookie, "/api/messages/scoped-send", { method: "POST", body });
+    assert.equal(outsiderSend.status, 404, outsiderSend.text);
     const sent = await send(body);
     assert.equal(sent.code, 201);
     assert.deepEqual(await send(body), { code: 200, value: sent.value });
     const { messageId, conversationId } = sent.value;
     assert.deepEqual(await loadScopedMessagesAudience(query, req, conversationId), audience);
-    const actorThread = await server.api(actorCookie, "/api/messages/" + conversationId);
+    const actorThread = await gateway.api(actorCookie, "/api/messages/" + conversationId);
     assert.equal(actorThread.status, 200, actorThread.text);
     assert.deepEqual(actorThread.body.staffSend, audience);
-    const inbox = await server.api(recipientCookie, "/api/messages/" + conversationId);
+    const inbox = await gateway.api(recipientCookie, "/api/messages/" + conversationId);
     assert.equal(inbox.status, 200);
     assert.match(inbox.text, /v138 note/);
-    const recipientList = await server.api(recipientCookie, "/api/messages");
+    const recipientList = await gateway.api(recipientCookie, "/api/messages");
     assert.equal(recipientList.status, 200, recipientList.text);
     assert.ok(recipientList.body.conversations.some(({ id }) => id === conversationId));
-    const outsiderList = await server.api(outsiderCookie, "/api/messages");
+    const outsiderList = await gateway.api(outsiderCookie, "/api/messages");
     assert.equal(outsiderList.status, 200, outsiderList.text);
     assert.ok(!outsiderList.body.conversations.some(({ id }) => id === conversationId));
-    assert.equal((await server.api(outsiderCookie, "/api/messages/" + conversationId)).status, 404);
+    assert.equal((await gateway.api(outsiderCookie, "/api/messages/" + conversationId)).status, 404);
     await assert.rejects(query("insert into public.messages(conversation_id,sender_user_id,body) values($1,$2,'v138 legacy probe')",
       [conversationId,actor]), { code: "23514" });
     const intent = () => f.one("select outcome, notification_id from messages_staff.send_delivery where message_id=$1", [messageId]);
@@ -329,15 +422,18 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     assert.equal(await scopedMessagesAdmissionOpen(query), false);
     assert.equal((await send({ ...body, requestId: randomUUID() })).code, 404);
     assert.equal(await loadScopedMessagesAudience(query, req, conversationId), null);
-    const pausedActor = await server.api(actorCookie, "/api/messages/" + conversationId);
+    const pausedActor = await gateway.api(actorCookie, "/api/messages/" + conversationId);
     assert.equal(pausedActor.status, 200, pausedActor.text);
     assert.equal(pausedActor.body.staffSend, undefined);
-    const afterPause = await server.api(recipientCookie, "/api/messages/" + conversationId);
+    const afterPause = await gateway.api(recipientCookie, "/api/messages/" + conversationId);
     assert.equal(afterPause.status, 200, afterPause.text);
     assert.match(afterPause.text, /v138 note/);
-    const logout = await server.api(actorCookie, "/api/auth/logout", { method: "POST" });
+    await worker.stop();
+    assert.equal((await send({ ...body, requestId: randomUUID() })).code, 503);
+    assert.equal((await gateway.api(recipientCookie, personalPath)).status, 200);
+    const logout = await gateway.api(actorCookie, "/api/auth/logout", { method: "POST" });
     assert.equal(logout.status, 200, logout.text);
-    assert.equal((await server.api(actorCookie, "/api/messages")).status, 401);
+    assert.equal((await gateway.api(actorCookie, "/api/messages")).status, 401);
     await assert.rejects(client.query("select messages_staff.set_admission(true)"), { code: "55000" });
     assert.deepEqual((await client.query("select enabled, login_role= session_user and operator_role=current_user as owner from messages_staff.admission_audit order by enabled desc")).rows,
       [{ enabled: true, owner: true }, { enabled: false, owner: true }]);
@@ -345,6 +441,9 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
   } finally {
     try {
       await runtime?.end();
+      await gateway?.stop();
+      await worker?.stop();
+      if (workerRoleCreated) await client.query(`drop owned by ${workerRole}; drop role ${workerRole}`);
       await server?.stop();
       if (roleCreated) {
         for (const table of policyTables) await client.query(`drop policy if exists v138_runtime_read on ${table}`);

@@ -2,20 +2,12 @@ import { Router } from "express";
 import { query } from "../db.js";
 import { ensureDirectCoachConversation, sendConversationMessage, userCanAccessConversation } from "../messages.js";
 
-import { loadScopedMessagesAudience, scopedMessagesAdmissionOpen } from "../scopedMessagesAudience.js";
-import { scopedMessageSendHandler } from "../scopedMessageSend.js";
+import { createInboxGateway } from "../scopedMessagesGateway.js";
 
 const router = Router();
-const scopedSend = scopedMessageSendHandler(query, { requireWorkspaceContext: true });
+const scopedInbox = createInboxGateway(query);
 
-router.post("/scoped-send", async (req, res, next) => {
-  try {
-    if (!(await scopedMessagesAdmissionOpen(query))) return res.status(404).json({ error: "Conversation not found." });
-    return scopedSend(req, res, next);
-  } catch (error) {
-    return next(error);
-  }
-});
+router.post("/scoped-send", scopedInbox.send);
 
 // hotfix/mobile-messages-test-regression: participant photo sourcing.
 // Audited every candidate column before picking these two: athletes.
@@ -65,7 +57,7 @@ router.post("/direct", async (req, res, next) => {
 router.get("/", async (req, res, next) => {
   try {
     const polling = req.query.refresh === "inbox";
-    const inboxPolling = await scopedMessagesAdmissionOpen(query);
+    const { inboxPolling, staffSend } = await scopedInbox.read(req, { polling });
     if (polling && !inboxPolling) return res.json({ inboxPolling: false });
     const rows = await query(
       `select c.id, c.conversation_type, c.title, c.last_message_at, c.updated_at,
@@ -119,7 +111,6 @@ router.get("/", async (req, res, next) => {
       [req.user.id],
     );
     const unreadCount = rows.rows.reduce((sum, row) => sum + Number(row.unread_count || 0), 0);
-    const staffSend = polling || !inboxPolling ? null : await loadScopedMessagesAudience(query, req);
     res.json({ conversations: rows.rows, unreadCount, ...(inboxPolling ? { inboxPolling } : {}), ...(staffSend ? { staffSend } : {}) });
   } catch (error) {
     next(error);
@@ -181,7 +172,7 @@ router.get("/:conversationId", async (req, res, next) => {
       [req.params.conversationId, req.user.id],
     );
     const scoped = access.source_type === "staff_scoped";
-    const staffSend = scoped ? await loadScopedMessagesAudience(query, req, req.params.conversationId) : null;
+    const staffSend = scoped ? (await scopedInbox.read(req, { conversationId: req.params.conversationId })).staffSend : null;
     res.json({
       conversation: scoped ? { ...conversation.rows[0], scoped: true } : conversation.rows[0],
       messages: messages.rows,

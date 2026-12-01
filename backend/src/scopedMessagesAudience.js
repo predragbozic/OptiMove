@@ -11,8 +11,11 @@ export async function scopedMessagesAdmissionOpen(query) {
       select from messages_staff.admission a
       join pg_catalog.pg_proc p on p.oid = pg_catalog.to_regprocedure(
         'messages_staff.send_v2(uuid,text,text,uuid,uuid,uuid,text,uuid)')
+      join pg_catalog.pg_namespace n on n.oid=p.pronamespace
       where a.singleton and a.enabled and a.epoch=1 and pg_catalog.has_schema_privilege(p.pronamespace, 'USAGE')
         and pg_catalog.has_function_privilege(p.oid, 'EXECUTE')
+        and (pg_catalog.to_regclass('messages_staff.admission_audit') is null
+          or (current_user=session_user and not pg_catalog.pg_has_role(session_user,n.nspowner,'MEMBER')))
     ) as open`);
     return row?.open === true;
   } catch (error) {
