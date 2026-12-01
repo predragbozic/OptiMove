@@ -78,6 +78,7 @@ import {
   moveBuilderItemTo,
   clearBuilderSessionTime,
   submitBuilderForm as submitBuilderFormAction,
+  changeBuilderCover,
   submitBuilderPlanForK3,
 } from "./builder-actions.js";
 import { clearK3Memory, k3CheckResult, k3Context, k3KeepEditing, k3SaveAndLink, k3ToggleSession, k3TryLinking, setK3BuilderRender } from "./central-calendar-k3-actions.js";
@@ -1563,6 +1564,10 @@ function handleContentInput(event) {
 }
 
 async function handleContentChange(event) {
+  if (event.target.matches("[data-builder-cover-file]")) {
+    void changeBuilderCover(event.target, renderBuilder);
+    return;
+  }
   // Exercise media (FE-2): the editor's hidden file input chose a file.
   if (handleExerciseEditorChange(state, exerciseEditorHandlers, event)) return;
   if (await handleTestsContentChange(event)) return;

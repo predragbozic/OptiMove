@@ -23,6 +23,7 @@ import templatesRouter from "./routes/templates.js";
 import exercisesRouter, { exercisesCoachGate, exercisesViewGate } from "./routes/exercises.js";
 import { canViewProgramsAt } from "./access.js";
 import exerciseCollectionsRouter from "./routes/exerciseCollections.js";
+import { readProgramCover } from "./routes/programCovers.js";
 import builderRouter from "./routes/builder.js";
 import organizationRouter from "./routes/organization.js";
 import permissionRolesRouter from "./routes/permissionRoles.js";
@@ -154,6 +155,7 @@ app.use("/api/templates", requireAuth, templatesRouter);
 app.use("/api/exercises", requireAuth, exercisesViewGate, (req, res, next) => (req.moduleView ? next() : requireCoach(req, res, next)),
   exercisesCoachGate, exercisesRouter);
 app.use("/api/exercise-collections", requireAuth, viewEntryGate("exercises", []), requireCoach, exercisesCoachGate, exerciseCollectionsRouter);
+app.get("/api/program-covers/:planId", requireAuth, readProgramCover);
 app.use("/api/builder", requireAuth, viewEntryGate("programs", []), requireCoach, coachModuleGate("programs", { allowed: canViewProgramsAt }), builderRouter);
 // The Roles API (roles R2) before the organization router, behind requireAuth
 // only: its service answers the identical 404 for every caller it does not

@@ -1,5 +1,7 @@
 import { bindExerciseMedia, decorateMediaRows, snapshotExerciseMedia, mediaSelections } from '../exerciseMedia.js';
-import { Router } from "express";
+import { createProgramCoverStore, MAX_PROGRAM_COVER_BYTES, normalizeProgramCover } from "../programCoverStorage.js";
+import { programCoverPath } from "./programCovers.js";
+import { Router, raw } from "express";
 import { randomUUID } from "crypto";
 import { pool, query } from "../db.js";
 import { createBuilderTiming } from "../builderTiming.js";
@@ -26,6 +28,7 @@ async function resolveBuilderRpeWorkspace(client, req) {
 }
 
 const router = Router();
+const programCoverStore = createProgramCoverStore();
 let activeBatchGuards = 0;
 
 function withBatchReuseGuard(handler) {
@@ -263,7 +266,7 @@ router.get("/drafts", async (req, res, next) => {
       updatedAt: row.updated_at,
       athleteNames: (row.athlete_names || []).filter(Boolean),
     }));
-    res.json({ drafts });
+    res.json({ drafts, programCoverUploadAvailable: Boolean(programCoverStore) });
   } catch (error) { next(error); }
 });
 
@@ -407,14 +410,39 @@ router.get("/plans/:planId", async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+
+router.post("/plans/:planId/cover", raw({ type: ["image/jpeg", "image/png", "image/webp"], limit: MAX_PROGRAM_COVER_BYTES }), async (req, res, next) => {
+  try {
+    const plan = await requirePlan(req, req.params.planId, res);
+    if (!plan) return;
+    if (plan.plan_type !== "program") return res.status(404).json({ error: "notFound" });
+    const store = programCoverStore;
+    if (!store) return res.status(503).json({ error: "coverStorageUnavailable" });
+    const image = await normalizeProgramCover(req.body);
+    if (!image) return res.status(422).json({ error: "invalidCoverImage" });
+    const key = "builder-covers/" + randomUUID() + ".webp";
+    const url = programCoverPath(plan.id);
+    await withProgramPlanEdit(req, plan.id, async (client) => {
+      try { await store.put(key, image); }
+      catch { throw Object.assign(new Error("coverStorageUnavailable"), { status: 503 }); }
+      await client.query(
+        "update plans.plans set builder_cover_key = $2, cover_image_url = $3, updated_at = now() where id = $1",
+        [plan.id, key, url],
+      );
+    });
+    return res.json({ coverImageUrl: url });
+  } catch (error) { return next(error); }
+});
+
 router.patch("/plans/:planId", withBatchReuseGuard(async (req, res, next) => {
   try {
     const plan = await requirePlan(req, req.params.planId, res);
     if (!plan) return;
     await withProgramPlanEdit(req, plan.id, async (client, current) => {
       const name = text(req.body?.name) || (current.plan_type === "weekly" ? `Weekly plan ${current.week_start}` : current.name);
-      const coverImageUrl = req.body?.coverImageUrl === undefined ? current.cover_image_url : nullableText(req.body.coverImageUrl);
-      await client.query("update plans.plans set name = $2, cover_image_url = $3, updated_at = now() where id = $1", [plan.id, name, coverImageUrl]);
+      const coverChanged = req.body?.coverImageUrl !== undefined && req.body.coverImageUrl !== current.cover_image_url;
+      const coverImageUrl = coverChanged ? nullableText(req.body.coverImageUrl) : current.cover_image_url;
+      await client.query("update plans.plans set name = $2, cover_image_url = $3, builder_cover_key = case when $4 then null else builder_cover_key end, updated_at = now() where id = $1", [plan.id, name, coverImageUrl, coverChanged]);
     });
     return await respondWithDraft(req, res, req.user, plan);
   } catch (error) { next(error); }
@@ -3072,6 +3100,7 @@ async function buildDraft(plan, req) {
       iconUrl: plan.icon_url || "",
       color: plan.color || "",
       coverImageUrl: plan.cover_image_url || "",
+      programCoverUploadAvailable: Boolean(programCoverStore),
       visibility: plan.visibility || "private",
       isTemplate: plan.is_template,
       athleteId: plan.athlete_source_external_id || plan.athlete_id || "",
@@ -3987,6 +4016,13 @@ async function applyEditDraft(req, draftPlan, timing) {
 // queries just for the day/session skeleton, before a single node or item
 // was ever touched). Content is also batched across all sessions.
 export async function copyProgramTree(client, sourcePlanId, targetPlanId) {
+  await client.query(
+    `update plans.plans target
+     set builder_cover_key = case when source.cover_image_url = $4 then source.builder_cover_key end,
+         cover_image_url = case when source.cover_image_url = $4 then $3 else source.cover_image_url end
+     from plans.plans source where source.id = $1 and target.id = $2`,
+    [sourcePlanId, targetPlanId, programCoverPath(targetPlanId), programCoverPath(sourcePlanId)],
+  );
   const days = await client.query("select * from plans.plan_days where plan_id = $1 order by block_order nulls last, block_index", [sourcePlanId]);
   if (!days.rowCount) return new Map();
 

@@ -31585,3 +31585,8 @@ body.athlete-questions-prompt-open {
   min-height: 44px;
   font-size: 1rem;
 }
+
+.builder-cover-field { display: grid; gap: 0.5rem; min-width: 0; }
+.builder-cover-field .search-field { min-width: 0; }
+.builder-cover-field input { width: 100%; }
+.builder-cover-preview { width: min(100%, 18rem); max-height: 10rem; object-fit: contain; object-position: left; border-radius: 0.5rem; }
