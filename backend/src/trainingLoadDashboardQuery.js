@@ -1016,7 +1016,7 @@ export async function queryDashboard(dataWorkspaceArgs, widgetsWithSeries, { dat
         coveragePolicy: series.coverage_policy, sourcePolicy: series.source_policy, sourceConnectionId: series.source_connection_id,
         includeActivityDescriptions,
         tableDimensions: widget.widget_type === "table" && widget.display_config?.tableDimensions?.length ? widget.display_config.tableDimensions : null,
-        tableContext: widget.widget_type === "table" && (Array.isArray(widget.display_config?.tableColumns) || Boolean(widget.display_config?.tableSummaries) || Boolean(widget.display_config?.tableCriteria)),
+        tableContext: widget.widget_type === "table" && (Array.isArray(widget.display_config?.tableColumns) || Boolean(widget.display_config?.tableSummaries) || Boolean(widget.display_config?.tableCriteria) || Boolean(widget.display_config?.tablePresentation)),
         groupBy: widget.group_by, analyticalAggregation: series.analytical_aggregation, comparisonPeriod: series.comparison_period,
         athleteIds, activityId, componentId, shellConstrained: cohort !== null,
         allowClubDistance:!widget.presentation_config?.referenceConfig,

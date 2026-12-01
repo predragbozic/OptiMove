@@ -335,6 +335,7 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
     && !(['preview','enabled'].includes(mode) && canUseSimplePlatformPilot(target.req,target.workspace));
    const chartShapeEdit=operation==='content'&&Object.hasOwn(body,'chartShape')&&
     ['club','team'].includes(target.workspace.dataWorkspaceType)&&await galleryAvailable(q);
+   if((chartShapeEdit||convertingGalleryToTable)&&!dataWorkspaceMatches(target.workspace,target.dashboard))throw pageError();
    if(!validateWidgetBody(operation,body,{req:target.req,workspace:target.workspace,mode,galleryToTable:convertingGalleryToTable,chartShapeEdit}))throw pageError('invalidRequest',400);
    await q('select id from training_load.dashboard_pages where dashboard_id=$1 order by id for update',[dashboardId]);
    await requirePage(q,dashboardId,pageId);

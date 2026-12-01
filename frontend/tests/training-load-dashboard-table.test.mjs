@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { renderConfiguredDashboardTable, renderDashboardPivotTable } from "../training-load-dashboard-table.js";
+import { removeEditorSeries } from "../training-load-analysis-data.js";
+import { orderedTableEditorColumns, renderConfiguredDashboardTable, renderDashboardPivotTable } from "../training-load-dashboard-table.js";
 import { renderTrainingLoadAnalysisHtml } from "../training-load-analysis-view.js";
 import { emptyTrainingLoadState, state } from "../state.js";
 
@@ -133,4 +134,10 @@ test("historical target details are scoped to table Info", () => {
   assert.match(html, /<td class="tl-fixed-criteria-cell" data-tone="neutral">42<\/td>/);
   const quiet = renderConfiguredDashboardTable(data, athletes, [], describe, { presentation: { info: false } });
   assert.doesNotMatch(quiet, /History|Not enough valid sessions/);
+});
+
+test("removing a metric preserves the order of surviving table columns", () => {
+  const draft = { series: [{ key: "first" }, { key: "second" }], tableColumns: [{ key: "date", position: 1 }], removedIds: [] };
+  removeEditorSeries(draft, "first");
+  assert.deepEqual(orderedTableEditorColumns(draft.series, draft.tableColumns), [{ key: "date" }, { item: { key: "second" } }]);
 });

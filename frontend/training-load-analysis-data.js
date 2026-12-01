@@ -1,5 +1,5 @@
 import {galleryDraftSettings,galleryEditorProblem,gallerySettingsChanged,galleryEditorPresentation} from './training-load-gallery-editor.js';
-import { normalizeTableDescriptions } from './training-load-dashboard-table.js';
+import { orderedTableEditorColumns } from './training-load-dashboard-table.js';
 import {loadDashboardPages,pageApiPath} from './training-load-pages-data.js';
 import { loadTrainingLoadOrgPickerData } from "./training-load-data.js";
 import { api } from "./api.js";
@@ -1135,8 +1135,12 @@ export function addEditorSeries(draft, { chooseMetric = false } = {}) {
 export function removeEditorSeries(draft, key) {
   const index = draft.series.findIndex((entry) => entry.key === key);
   if (index < 0) return "";
+  if (draft.tableColumns) {
+    const columns = orderedTableEditorColumns(draft.series, draft.tableColumns);
+    draft.tableColumns = columns.filter((column) => column.item?.key !== key)
+      .flatMap((column, position) => column.key ? [{ key: column.key, position }] : []);
+  }
   const [entry] = draft.series.splice(index, 1);
-  if (draft.tableColumns) draft.tableColumns = normalizeTableDescriptions(draft.tableColumns, draft.series.length);
   if (entry.id && !draft.removedIds.includes(entry.id)) draft.removedIds.push(entry.id);
   return (draft.series[index] || draft.series[index - 1])?.key || "";
 }

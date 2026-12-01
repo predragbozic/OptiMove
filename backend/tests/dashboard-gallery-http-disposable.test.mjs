@@ -42,6 +42,23 @@ test('the platform pilot and club Pages expose chart shapes through their respec
  const club=world.accounts.find(a=>a.role==='club_admin');const own=(await api('/api/training-load/dashboards',{name:'Coach ordinary'},'POST',club)).body.dashboard;
  const detail=await api(`/api/training-load/dashboards/${own.id}`,null,'GET',club);
  assert.equal(detail.body.chartShapes,true);assert.equal(detail.body.simplePreview,undefined);
+ const page=(await q.query("select id,revision from training_load.dashboard_pages where dashboard_id=$1",[own.id])).rows[0];
+ const url="/api/training-load/dashboards/"+own.id+"/pages/"+page.id+"/widgets";
+ const created=await api(url,{expectedPageRevision:page.revision,widgetType:"line_chart",title:"Scoped shape",widgetOrder:1,x:0,y:0,width:6,height:5,mobileOrder:1,groupBy:"day"},"POST",club);
+ assert.equal(created.status,200,created.text);
+ const widgetId=created.body.widgetId;
+ const snapshot=async()=>(await q.query("select title,revision,presentation_config from training_load.dashboard_widgets where id=$1",[widgetId])).rows[0];
+ const before=await snapshot();
+ await q.query("update public.user_workspace_preferences set workspace_type='team',scope_id=$2 where user_id=$1",[club.id,world.ids.teamA]);
+ try {
+  const denied=await api(url+"/"+widgetId,{expectedWidgetRevision:before.revision,title:"Wrong workspace",chartShape:null},"PATCH",club);
+  assert.deepEqual([denied.status,denied.body],[404,{error:"notFound"}]);
+  assert.deepEqual(await snapshot(),before);
+ } finally {
+  await q.query("update public.user_workspace_preferences set workspace_type='club',scope_id=$2 where user_id=$1",[club.id,world.ids.clubA]);
+ }
+ const permitted=await api(url+"/"+widgetId,{expectedWidgetRevision:before.revision,title:"Correct workspace",chartShape:null},"PATCH",club);
+ assert.equal(permitted.status,200,permitted.text);
 });
 for(const kind of ['combined','scatter','stacked'])test(kind+': real measured inputs produce paired or declared-component chart data',async()=>{
  definitions??=await seedGalleryMeasurements(q,{actorId:actor.id,clubId:world.ids.clubA,athleteIds:world.ids.athleteIds});

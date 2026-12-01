@@ -2083,7 +2083,9 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     }else moveEditorSeries(draft,action.dataset.seriesKey,direction);
     renderTrainingLoad();
     const row = [...document.querySelectorAll(".tl-editor-variable-row")].find(element =>
-      element.querySelector(".tl-analysis-series-row")?.dataset.seriesKey === action.dataset.seriesKey);
+      action.dataset.column
+        ? element.dataset.tableMetricColumn === "description:" + action.dataset.column
+        : element.querySelector(".tl-analysis-series-row")?.dataset.seriesKey === action.dataset.seriesKey);
     (row?.querySelector(`[data-action="${type}"]:not(:disabled)`) ?? row?.querySelector(".tl-analysis-series-row"))?.focus({ preventScroll: true });
     return true;
   }
