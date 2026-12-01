@@ -27408,6 +27408,29 @@ body:not(.athlete-mode):not(.login-mode) .organization-edit-modal .organization-
   min-height: 44px;
 }
 
+.exercise-tag-modal.manage-user-account { width: min(44rem, calc(100vw - 2rem)); }
+
+.manage-user-header { position: sticky; top: 0; z-index: 2; background: var(--surface); }
+body:not(.athlete-mode):not(.login-mode) .manage-user-header .organization-dialog-head { position: static; }
+.manage-user-account .organization-dialog-head h3 { overflow-wrap: anywhere; }
+.manage-user-account .organization-dialog-head .muted { overflow-wrap: anywhere; }
+.manage-user-login-label { display: inline-block; margin-top: .35rem; font-size: .875rem; font-weight: 650; }
+.manage-user-navigation { display: flex; flex-wrap: wrap; gap: .5rem; padding-block: .25rem .5rem; }
+.manage-user-navigation .plain-button { min-height: 44px; text-align: left; }
+.manage-user-group { display: grid; gap: .625rem; min-width: 0; padding: .875rem 0; border-top: 1px solid var(--line); }
+.manage-user-group h4,
+.manage-user-group > p { margin: 0; }
+.manage-user-group h4 { font-size: 1rem; }
+.manage-user-group h4:focus-visible { outline-offset: .2rem; }
+.manage-user-group .manage-account-section { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.manage-user-group .organization-account-give-role { justify-self: start; }
+
+@media (max-width: 480px) {
+  .exercise-tag-modal.manage-user-account { width: calc(100vw - 1rem); }
+  .manage-user-navigation .plain-button { flex: 1 1 auto; }
+  .manage-user-group .manage-account-row { align-items: flex-start; }
+}
+
 body:not(.athlete-mode):not(.login-mode) .organization-manage-account-modal .manage-account-section {
   padding: var(--om-space-3) var(--om-space-4);
   border: 1px solid var(--om-border-subtle, var(--line));

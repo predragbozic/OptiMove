@@ -4168,6 +4168,12 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     openTaxonomyDialog(els.content, renderOrganizationPanel);
     restoreChangedFields(els.content, keptFields);
     syncCalendarDefaults(els.content, previousCalendarDefaults);
+    const accountNavigation = els.content.querySelector("[data-manage-account-navigation]");
+    if (accountNavigation) {
+      void import("./react-build/islands.js").then(({ mountIsland, ManageAccountNavigation }) => {
+        if (accountNavigation.isConnected) mountIsland(accountNavigation, ManageAccountNavigation, {}, { name: "manage-account-navigation" });
+      });
+    }
     if (dialogScroll?.top) {
       const again = [...els.content.querySelectorAll('[role="dialog"][aria-modal="true"]')].find((dialog) => dialog.getAttribute("aria-label") === dialogScroll.label);
       if (again) again.scrollTop = dialogScroll.top;

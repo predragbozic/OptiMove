@@ -121,7 +121,9 @@ test("Manage account: rows read name and state, then the action; the login switc
   state.organizationUserManage = { open: true, userId: "u2", pending: false, error: "" };
   const html = renderManageAccountModal(data);
   const sections = [...html.matchAll(/<section class="manage-account-section[^"]*"[^>]*>\s*<p class="eyebrow">([^<]+)<\/p>/g)].map((m) => m[1]);
-  assert.deepEqual(sections.slice(0, 5), ["Club roles", "Team roles", "Individual access", "Platform access", "Private coaching"]);
+  assert.deepEqual(sections.slice(0, 5), ["Individual access", "Club roles", "Team roles", "Platform access", "Private coaching"]);
+  assert.deepEqual([...html.matchAll(/<h4 id="manage-user-[^"]+" tabindex="-1">([^<]+)/g)].map(match => match[1]),
+    ["Roles and access", "Profile and resources", "Login settings"]);
   assert.match(html, /data-action="organization-account-customize-access" data-club-id="c1"/);
   assert.equal(sections.at(-1), "Account status", sections.join(", "));
   assert.match(html, /manage-account-section manage-account-danger">\s*<p class="eyebrow">Account status<\/p>[\s\S]*?<span class="manage-account-state"><strong>Login<\/strong><span class="user-status-badge is-active">Active login<\/span><\/span>[\s\S]*?>Disable login<\/button>/);
@@ -151,7 +153,7 @@ test("review fixes: a save's error is said inside the footer; a disabled login s
   state.organizationUserManage = { open: true, userId: "u2", pending: false, error: "" };
   const off = renderManageAccountModal({ ...data, users: [{ ...user, loginActive: false }] });
   const headHtml = off.slice(off.indexOf("organization-dialog-head"), off.indexOf("organization-dialog-close"));
-  assert.match(headHtml, /<span class="user-status-badge is-disabled organization-dialog-badge">Login disabled<\/span>/);
+  assert.match(headHtml, /<span class="manage-user-login-label">Login disabled<\/span>/);
   assert.ok(!renderManageAccountModal(data).includes("organization-dialog-badge"), "no badge while the login is active");
   const nameless = renderManageAccountModal({ ...data, users: [{ ...user, name: "" }] });
   const namelessHead = nameless.slice(nameless.indexOf("organization-dialog-head"), nameless.indexOf("organization-dialog-close"));
