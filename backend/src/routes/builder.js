@@ -427,6 +427,11 @@ router.post("/plans/:planId/cover", raw({ type: ["image/jpeg", "image/png", "ima
     await query("insert into plans.builder_cover_objects (object_key) values ($1)", [key]);
     await withProgramPlanEdit(req, plan.id, async (client, current) => {
       if (!isEditableDraftPlan(current)) throw refuseProgramEdit(409, "Open an edit draft to change its cover.");
+      const reservation = await client.query(
+        "select object_key from plans.builder_cover_objects where object_key = $1 and delete_after > clock_timestamp() for update",
+        [key],
+      );
+      if (!reservation.rowCount) throw Object.assign(new Error("coverUploadExpired"), { status: 409 });
       try { await store.put(key, image); }
       catch { throw Object.assign(new Error("coverStorageUnavailable"), { status: 503 }); }
       await client.query(
