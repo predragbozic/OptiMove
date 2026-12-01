@@ -26,10 +26,14 @@ before(async () => {
   await client.connect();
   try {
     const one = async (sql, params = []) => (await client.query(sql, params)).rows[0];
-    const viewer = await one(
-      `insert into public.users (email, first_name, last_name, full_name, display_name, password_hash) values ($1,'Scout','Example','Scout Example','Scout Example',$2) returning id`,
-      ["scout.v7@example.invalid", hashPassword(`Demo-${crypto.randomBytes(9).toString("base64url")}`)]);
-    world.accounts.push({ role: "role_holder", id: viewer.id, email: "scout.v7@example.invalid", label: "Scout Example", sessionToken: await createSession(viewer.id, client) });
+    await client.query("select calendar.seed_club_event_types($1)", [world.ids.clubA]);
+    for (const scope of ["club", "team", "switching"]) {
+      const email = `scout.v7.${scope}@example.invalid`;
+      const viewer = await one(
+        `insert into public.users (email, first_name, last_name, full_name, display_name, password_hash) values ($1,'Scout','Example','Scout Example','Scout Example',$2) returning id`,
+        [email, hashPassword(`Demo-${crypto.randomBytes(9).toString("base64url")}`)]);
+      world.accounts.push({ role: `${scope}_role_holder`, id: viewer.id, email, label: "Scout Example", sessionToken: await createSession(viewer.id, client) });
+    }
     const admin = world.accounts.find((a) => a.role === "club_admin") || world.accounts.find((a) => a.role === "platform_admin");
     const athlete = await one(`select a.id from public.athletes a join public.athlete_memberships m on m.athlete_id = a.id
       where m.club_id = $1 and m.membership_type = 'club' and m.status = 'active' and a.athlete_id = '1' limit 1`, [world.ids.clubA]);
@@ -51,12 +55,34 @@ before(async () => {
   const pa = await browser.newContext();
   await pa.addCookies([{ name: "optimove_session", value: world.accounts.find((a) => a.role === "platform_admin").sessionToken, url: world.baseUrl }]);
   try {
-    const role = await request(pa, world, R, { method: "POST", body: { requestKey: crypto.randomUUID(), clubId: world.ids.clubA, scopeTypes: ["club"],
-      items: ["org.view", "athletes.view", "programs.view", "exercises.use"], name: "Club program scout" } });
-    assert.equal(role.status, 200, role.text);
-    const viewer = world.accounts.find((a) => a.role === "role_holder");
-    const grant = await request(pa, world, `${R}/assignments`, { method: "POST", body: { requestKey: crypto.randomUUID(), reason: "Season", userId: viewer.id, roleId: JSON.parse(role.text).role.id, scopeType: "club", scopeId: world.ids.clubA } });
-    assert.equal(grant.status, 200, grant.text);
+    for (const [scopeType, scopeId] of [["club", world.ids.clubA], ["team", world.ids.teamA]]) {
+      const role = await request(pa, world, R, { method: "POST", body: { requestKey: crypto.randomUUID(), clubId: world.ids.clubA, scopeTypes: [scopeType],
+        items: ["org.view", "athletes.view", "calendar.view", "programs.view", "exercises.use"], name: `${scopeType} program scout` } });
+      assert.equal(role.status, 200, role.text);
+      const viewer = world.accounts.find((a) => a.role === `${scopeType}_role_holder`);
+      const grant = await request(pa, world, `${R}/assignments`, { method: "POST", body: { requestKey: crypto.randomUUID(), reason: "Season", userId: viewer.id, roleId: JSON.parse(role.text).role.id, scopeType, scopeId } });
+      assert.equal(grant.status, 200, grant.text);
+      const switchingViewer = world.accounts.find((a) => a.role === "switching_role_holder");
+      const secondGrant = await request(pa, world, `${R}/assignments`, { method: "POST", body: {
+        requestKey: crypto.randomUUID(), reason: "Workspace switch fixture", userId: switchingViewer.id,
+        roleId: JSON.parse(role.text).role.id, scopeType, scopeId,
+      } });
+      assert.equal(secondGrant.status, 200, secondGrant.text);
+    }
+    const club = await browser.newContext();
+    try {
+      await club.addCookies([{ name: "optimove_session", value: world.accounts.find((a) => a.role === "club_admin").sessionToken, url: world.baseUrl }]);
+      const types = JSON.parse((await request(club, world, "/api/calendar/events/types")).text).types;
+      const type = types.find((entry) => entry.kind === "training");
+      assert.ok(type);
+      const date = new Date();
+      const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+      const created = await request(club, world, "/api/calendar/events", { method: "POST", body: {
+        requestKey: crypto.randomUUID(), eventTypeId: type.id, title: "Home training", day,
+        startTime: "16:00", endTime: "17:00", timezone: "UTC", targets: [{ kind: "athlete", id: ids.athlete }],
+      } });
+      assert.equal(created.status, 201, created.text);
+    } finally { await club.close(); }
   } finally {
     await pa.close();
   }
@@ -77,15 +103,37 @@ const WRITES = [
 ].join(", ");
 const visibleWrites = (page) => page.locator(WRITES).evaluateAll((els) => els.filter((e) => e.offsetParent !== null).map((e) => e.dataset.action));
 
-for (const [label, width] of [["1280 px", WIDTHS.desktop], ["390 px", WIDTHS.phone], ["360 px", 360]]) {
-  test(`1. (${label}) the Program Library, an athlete's programs and the Exercise Library, read only; never the Builder`, async () => {
-    const { context, page, pageErrors } = await openAs(browser, world, "role_holder", width);
+for (const [scope, width] of [["club", WIDTHS.desktop], ["club", WIDTHS.phone], ["club", 360], ["team", WIDTHS.desktop], ["team", WIDTHS.phone]]) {
+  test(`(${scope} view, ${width} px) Home, the Program Library, an athlete's programs and the Exercise Library remain read only`, async () => {
+    const { context, page, pageErrors } = await openAs(browser, world, `${scope}_role_holder`, width);
     try {
       const me = JSON.parse((await request(context, world, "/api/auth/me")).text).user;
-      assert.equal(me.activeWorkspace.type, "club_view");
-      assert.deepEqual([...me.permissions].sort(), ["athletes.view", "exercises.use", "org.view", "programs.view"]);
+      assert.equal(me.activeWorkspace.type, `${scope}_view`);
+      assert.deepEqual([...me.permissions].sort(), ["athletes.view", "calendar.view", "exercises.use", "org.view", "programs.view"]);
       await page.waitForSelector(".coach-home-view");
       assert.equal(await page.locator('[data-library-tab="builder"]').first().isVisible(), false, "no Builder in the menu");
+
+      // Show the scoped training day, searchable plans and public programs directly on the viewer Home.
+      const home = page.locator(".coach-home-view");
+      await home.locator(`[data-coach-home-section="day"] [data-athlete-uuid="${ids.athlete}"]`).waitFor({ timeout: 8000 }).catch(async (error) => {
+        throw new Error(`${error.message}\nHome: ${await home.innerText()}\nPage errors: ${pageErrors.join(", ")}`);
+      });
+      assert.equal(await home.locator('[data-action="view-home-open-settings"][data-section="athletes"]').count(), 1);
+      await home.locator('[data-action="coach-home-picker-open"][data-mode="plan"]').click();
+      const picker = page.locator("dialog.coach-home-picker[open]");
+      await picker.getByRole("searchbox").fill((await home.locator(`[data-coach-home-section="day"] [data-athlete-uuid="${ids.athlete}"] strong`).textContent()).trim());
+      assert.deepEqual(await visibleWrites(page), [], "Home stays read only");
+      assert.equal(await noSideScroll(page), true, "no horizontal scroll (Home)");
+      const weekly = page.waitForResponse((response) => response.url().includes("/program-data?program=__weekly__"), { timeout: 15000 });
+      await picker.locator(`[data-athlete-uuid="${ids.athlete}"]`).click();
+      assert.equal((await weekly).status(), 200, "the viewer can open the athlete's weekly plan");
+      await page.locator('.tab[data-tab="weekly"].is-active').waitFor();
+      assert.deepEqual(await visibleWrites(page), [], "the weekly plan remains read only");
+      await page.goBack();
+      await home.waitFor();
+      await home.locator(`[data-action="coach-home-open-program"][data-template-id="${ids.template}"]`).click();
+      await page.locator(".program-template-preview-modal").getByText("It cannot be changed or assigned from this workspace.").waitFor();
+      await page.locator('[data-action="template-close"]').last().click();
 
       // The Program Library: the public template only, its preview read only.
       await navTo(page, '.sidebar-nav-button[data-library-tab="templates"]');
@@ -126,6 +174,48 @@ for (const [label, width] of [["1280 px", WIDTHS.desktop], ["390 px", WIDTHS.pho
   });
 }
 
+for (const endpoint of ["program", "reviews"]) {
+  test(`a delayed Home program ${endpoint} response cannot open a preview in another workspace`, { timeout: 40_000 }, async () => {
+    const { context, page, pageErrors } = await openAs(browser, world, "switching_role_holder", WIDTHS.desktop);
+    const homeTile = page.locator(`[data-action="coach-home-open-program"][data-template-id="${ids.template}"]`);
+    const modal = page.locator(".program-template-preview-modal");
+    const path = endpoint === "program" ? `/api/plans/${ids.template}/program` : `/api/templates/${ids.template}/reviews`;
+    const requested = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    try {
+      const me = JSON.parse((await request(context, world, "/api/auth/me")).text).user;
+      const next = me.activeWorkspace.type === "club_view" ? "team_view" : "club_view";
+      const workspace = page.locator('[data-action="workspace-toggle"]');
+      await page.route(`**${path}`, async (route) => {
+        const original = await route.fetch();
+        requested.resolve(original.status());
+        await release.promise;
+        await route.fulfill({ response: original });
+      }, { times: 1 });
+      await homeTile.click();
+      assert.equal(await requested.promise, 200, `the old workspace was authorized to fetch ${endpoint}`);
+      await workspace.click();
+      await page.getByRole("option").and(page.locator(`[data-workspace-type="${next}"]`)).click();
+      await workspace.filter({ hasText: next === "team_view" ? "Team" : "Club" }).waitFor();
+      const publicTemplate = page.locator('[data-action="template-open"]', { hasText: "Vseven Public Template" }).first();
+      await publicTemplate.waitFor();
+      assert.equal(await modal.count(), 0, "the switch clears the old preview immediately");
+      const received = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+      release.resolve();
+      assert.equal((await received).status(), 200);
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await modal.count(), 0, `the released ${endpoint} reply did not reopen the old preview`);
+      await publicTemplate.click();
+      await modal.getByText("It cannot be changed or assigned from this workspace.").waitFor();
+      await page.locator('[data-action="template-close"]').last().click();
+      assert.equal(await modal.count(), 0);
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      release.resolve();
+      await context.close();
+    }
+  });
+}
 test("a native team coach sees separate Add and Archive actions after a Roles change", async () => {
   const { context, page, pageErrors } = await openAs(browser, world, "team_coach", WIDTHS.phone);
   const admin = await browser.newContext();
