@@ -38,7 +38,7 @@ import { handleAppHealthAction } from "./app-health-actions.js";
 import { handleSessionTypesAction, submitSessionTypesForm } from "./session-types-actions.js";
 import { loadSessionTypesSettings, resetSessionTypesForWorkspaceChange } from "./session-types-data.js";
 import { renderSessionTypesPanelHtml } from "./session-types-view.js";
-import { selectTaxonomyCategory } from "./taxonomy-view.js";
+import { PASTEL_COLORS, selectTaxonomyCategory } from "./taxonomy-view.js";
 import { taxonomyReadOnly } from "./taxonomy-view.js";
 import { detached, guardHandler, installAppErrorCapture } from "./app-errors-capture.js";
 import { enterDataSourcesSection, loadDataSources } from "./data-sources-data.js";
@@ -189,6 +189,7 @@ import { startAppUpdateWatch } from "./app-update.js";
 import { CALENDAR_SETTINGS_ICON_HOST, calendarSettingsMayBeLeft, handleCalendarSettingsAction, handleCalendarSettingsBeforeUnload, handleCalendarSettingsInput, submitCalendarSettingsForm } from "./calendar-settings-actions.js";
 import { calendarSettingsNeedLoad, enterCalendarSettingsSection, loadCalendarSettings, resetCalendarSettingsForWorkspaceChange } from "./calendar-settings-data.js";
 import { renderCalendarSettingsPanelHtml } from "./calendar-settings-view.js";
+import { syncCalendarDefaults } from "./calendar-defaults.js";
 import { handleRolesAction, handleRolesBeforeUnload, handleRolesInput, rolesMayBeLeft, submitRolesForm } from "./roles-actions.js";
 import { leaveClubLicence, syncClubLicence } from "./club-licence-actions.js";
 import { leaveRolesLayers, syncRolesLayers } from "./roles-layers-actions.js";
@@ -239,8 +240,10 @@ import {
   visibleOrganizationUsers,
 } from "./organization-view.js";
 import {
+  closeTaxonomyDialog,
   handleTaxonomyAction,
   loadTaxonomyData,
+  openTaxonomyDialog,
   submitTaxonomyForm,
 } from "./taxonomy-actions.js";
 import { loadPositions, resetPositions } from "./positions-data.js";
@@ -748,6 +751,10 @@ function bindEvents() {
   setAthleteQuestionsPromptHandlers(athleteQuestionHandlers);
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
+    if (closeTaxonomyDialog(els.content, renderOrganizationPanel) !== null) {
+      event.preventDefault();
+      return;
+    }
     if (!els.mediaModal?.hidden) { closeMedia(); return; }
     // Same chain as handleAppBack(): the viewer, then handleMessagesBack().
     if (handleMessagesBack()) return;
@@ -1594,6 +1601,11 @@ async function handleContentChange(event) {
     return;
   }
   if (selectTaxonomyCategory(event.target)) return;
+  if (event.target.matches("[data-taxonomy-dialog] input[name='color']")) {
+    const color = event.target.value;
+    state.taxonomy.draftColor = color.toLowerCase() === PASTEL_COLORS[0].toLowerCase() ? "" : color;
+    return;
+  }
   // Exercise media (FE-2): the editor's hidden file input chose a file.
   if (handleExerciseEditorChange(state, exerciseEditorHandlers, event)) return;
   if (await handleTestsContentChange(event)) return;
@@ -2403,6 +2415,8 @@ function restoreAppPlace(place) {
 }
 
 function handleAppBack() {
+  const taxonomy = closeTaxonomyDialog(els.content, renderOrganizationPanel);
+  if (taxonomy !== null) return taxonomy || BACK_STAYED;
   if (!els.mediaModal?.hidden) {
     closeMedia();
     return true;
@@ -4023,7 +4037,9 @@ function renderCalendarSettingsSurface() {
     void renderOrganizationPanel({ refresh: false });
     return;
   }
+  const previous = panel.querySelector("[data-calendar-defaults]");
   panel.outerHTML = renderCalendarSettingsPanelHtml();
+  syncCalendarDefaults(els.content, previous);
 }
 
 // Settings -> Roles (R3) repaints only its own panel; before it is on screen it is the Settings repaint.
@@ -4141,6 +4157,7 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     const dialogScroll = openDialog ? { label: openDialog.getAttribute("aria-label"), top: openDialog.scrollTop } : null;
     // F1: what the person typed in an open form survives the repaint (form-keep.js); only for this one repaint.
     const keptFields = captureChangedFields(els.content);
+    const previousCalendarDefaults = els.content.querySelector("[data-calendar-defaults]");
     els.content.innerHTML = renderOrganizationPanelHtml({
       currentUser: state.currentUser,
       data,
@@ -4148,7 +4165,9 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
       role,
       scope,
     });
+    openTaxonomyDialog(els.content, renderOrganizationPanel);
     restoreChangedFields(els.content, keptFields);
+    syncCalendarDefaults(els.content, previousCalendarDefaults);
     if (dialogScroll?.top) {
       const again = [...els.content.querySelectorAll('[role="dialog"][aria-modal="true"]')].find((dialog) => dialog.getAttribute("aria-label") === dialogScroll.label);
       if (again) again.scrollTop = dialogScroll.top;

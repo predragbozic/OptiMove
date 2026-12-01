@@ -66,12 +66,12 @@ test("a selected club opens its teams and roster in Clubs; a selected team its r
   assert.ok(!has(html, "organization-select-club"));
 });
 
-test("review fixes: Users' own controls sit in the section heading; Clubs with a team is headed by the team; Athletes keeps its name", () => {
+test("Users' own controls sit with directory search; Clubs with a team is headed by the team; Athletes keeps its name", () => {
   reset("users", { showDisabledUsers: false });
   const users = { ...data, users: [...data.users, { id: "u2", name: "Gone Demo", email: "gone@example.invalid", loginActive: false, roles: [] }] };
   let html = renderOrganizationBrowser(users);
-  const head = html.slice(html.indexOf('class="organization-browser-head"'), html.indexOf('class="organization-lists'));
-  assert.match(head, /data-action="organization-toggle-disabled-users">Show disabled \(1\)</, "Show disabled is in the heading");
+  const tools = html.slice(html.indexOf('class="settings-user-directory-tools"'), html.indexOf('class="organization-list"'));
+  assert.match(tools, /data-action="organization-toggle-disabled-users">Show disabled \(1\)</, "Show disabled is beside directory search");
   assert.ok(!html.includes('class="organization-list-head"'), "the Users list has no head of its own");
   reset("clubs", { selectedClubId: "c1", selectedTeamId: "t1" });
   html = renderOrganizationBrowser(data);

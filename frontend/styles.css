@@ -1053,7 +1053,34 @@ body:not(.athlete-mode):not(.login-mode) .brand-mark {
 .taxonomy-category[hidden], .taxonomy-panel [data-athlete-filter-row][hidden] { display: none; }
 .taxonomy-category-picker { padding: 12px; }
 .taxonomy-category-picker select { width: 100%; min-height: 44px; font-size: 16px; }
-.taxonomy-category .tag-chip-add-form { padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.settings-taxonomy-dialog {
+  width: min(34rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  color: inherit;
+}
+.settings-taxonomy-dialog::backdrop { background: rgb(0 0 0 / 40%); }
+.settings-taxonomy-dialog > header,
+.settings-taxonomy-dialog > footer,
+.taxonomy-category .settings-taxonomy-dialog .tag-chip-add-form { padding: 1rem 1.25rem; }
+.settings-taxonomy-dialog > header { border-bottom: 1px solid var(--line); }
+.settings-taxonomy-dialog h3 { margin: 0; }
+.settings-taxonomy-dialog > footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: .5rem;
+  border-top: 1px solid var(--line);
+}
+.settings-taxonomy-dialog .tag-chip-add-row { display: grid; grid-template-columns: minmax(0, 1fr); }
+.settings-taxonomy-dialog .search-field { width: 100%; }
+.settings-taxonomy-dialog > footer button,
+.settings-user-directory-actions button { min-height: 44px; }
+.settings-user-directory-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.settings-user-directory-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.settings-user-directory-actions:empty { display: none; }
 
 @media (min-width: 901px) {
   .organization-view:has(> .settings-nav-slot) {
