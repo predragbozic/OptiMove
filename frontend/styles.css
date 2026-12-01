@@ -10495,7 +10495,20 @@ body:not(.athlete-mode):not(.login-mode) .athlete-hero-compact .athlete-hero-fal
 .taxonomy-panel {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
+  container-type: inline-size;
+}
+
+.taxonomy-category-picker { max-inline-size: 22rem; }
+.taxonomy-category .taxonomy-intro { padding: 12px 14px; }
+.taxonomy-category .taxonomy-intro :is(h3, p:last-child) { margin-block: 4px 0; }
+
+@container (min-width: 38rem) {
+  .taxonomy-category:is([data-taxonomy-category="builder"], [data-taxonomy-category="exercises"]) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+  .taxonomy-category > :not(.tag-chip-section) { grid-column: 1 / -1; }
 }
 
 .taxonomy-intro p.eyebrow {
@@ -10505,7 +10518,9 @@ body:not(.athlete-mode):not(.login-mode) .athlete-hero-compact .athlete-hero-fal
 .tag-chip-section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  min-width: 0;
+  gap: 8px;
+  padding: 10px 12px;
 }
 
 .tag-chip-head {
@@ -10531,6 +10546,8 @@ body:not(.athlete-mode):not(.login-mode) .athlete-hero-compact .athlete-hero-fal
   font-size: 13px;
   line-height: 1.2;
   color: #1f2933;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
 }
 
 .tag-chip-remove {
