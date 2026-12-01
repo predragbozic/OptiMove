@@ -780,6 +780,7 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
     return true;
   }
   if (type === "builder-entry-back") {
+    state.builder.createCoverFile = null;
     state.builder.entryType = "";
     state.builder.athletePickerOpen = false;
     state.builder.createName = "";
@@ -1862,6 +1863,15 @@ export async function handleBuilderItemAction(action, handlers) {
     await moveBuilderItemTo(action.dataset.itemId, currentIndex + (action.dataset.direction === "up" ? -1 : 1), handlers);
     return true;
   }
+  if (type === "builder-remove-cover") {
+    const planId = state.builder.draft?.plan.id;
+    if (!planId) return true;
+    setBuilderDraft(await queuedBuilderApi("/api/builder/plans/" + encodeURIComponent(planId), {
+      method: "PATCH", body: JSON.stringify({ coverImageUrl: null }),
+    }));
+    handlers.renderBuilder();
+    return true;
+  }
   if (type === "builder-delete-item") {
     // Never between the swaps of a move (moveBuilderItemTo).
     if (state.builder.itemMovePending) return true;
@@ -1888,9 +1898,48 @@ export async function handleBuilderItemAction(action, handlers) {
   return false;
 }
 
+
+async function uploadBuilderCover(planId, file) {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024 || !file.size) {
+    throw new Error("Choose a JPG, PNG or WebP image up to 5 MB.");
+  }
+  return queuedBuilderApi("/api/builder/plans/" + encodeURIComponent(planId) + "/cover", {
+    method: "POST", body: file, headers: { "Content-Type": file.type },
+  });
+}
+
+export async function changeBuilderCover(input, renderBuilder) {
+  const file = input.files?.[0];
+  if (!file) return;
+  const status = input.closest(".builder-cover-field").querySelector("[data-builder-cover-status]");
+  if (input.form.dataset.builderForm === "create") {
+    state.builder.createCoverFile = file;
+    status.textContent = file.name;
+    return;
+  }
+  const plan = state.builder.draft?.plan;
+  if (!plan) return;
+  input.disabled = true;
+  status.textContent = "Uploading…";
+  try {
+    const { coverImageUrl } = await uploadBuilderCover(plan.id, file);
+    if (state.builder.draft?.plan.id === plan.id) {
+      state.builder.draft.plan.coverImageUrl = coverImageUrl;
+      state.builder.draft.plan.coverImageRevision = Date.now();
+      renderBuilder();
+    }
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    input.disabled = false;
+    input.value = "";
+  }
+}
+
 export async function submitBuilderForm(form, handlers) {
   const mode = form.dataset.builderForm;
   const data = Object.fromEntries(new FormData(form));
+  if (mode === "update-plan" && !data.coverImageUrl && state.builder.draft?.plan.coverImageUrl?.startsWith("/api/program-covers/")) delete data.coverImageUrl;
   const draft = state.builder.draft;
   if (mode === "create") {
     const athleteIds = state.builder.createAthleteIds?.length
@@ -1903,7 +1952,16 @@ export async function submitBuilderForm(form, handlers) {
     // whenever this account next has no draft open) must never be missing
     // it just because it happened to be cached before this create.
     invalidateBuilderDraftsCache();
+    const coverFile = state.builder.createCoverFile;
+    state.builder.createCoverFile = null;
     setBuilderDraft(created, { preserveBatch: false });
+    let coverError = false;
+    if (coverFile && data.planType === "program") {
+      try {
+        const result = await uploadBuilderCover(created.plan.id, coverFile);
+        if (state.builder.draft?.plan.id === created.plan.id) state.builder.draft.plan.coverImageUrl = result.coverImageUrl;
+      } catch { coverError = true; }
+    }
     state.builder.selectedSessionId = "";
     state.builder.selectedNodeId = "";
     state.builder.athletePickerOpen = false;
@@ -1920,6 +1978,10 @@ export async function submitBuilderForm(form, handlers) {
     state.builder.addNodeOpen = false;
     handlers.renderBuilder();
     await handlers.loadBuilderExercises();
+    if (coverError) {
+      const status = document.querySelector(".builder-plan-name-inline [data-builder-cover-status]");
+      if (status) status.textContent = "Draft created. Cover upload failed. Choose the file again.";
+    }
     return;
   }
   if (!draft) return;

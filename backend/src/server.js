@@ -23,7 +23,9 @@ import templatesRouter from "./routes/templates.js";
 import exercisesRouter, { exercisesCoachGate, exercisesViewGate } from "./routes/exercises.js";
 import { canViewProgramsAt } from "./access.js";
 import exerciseCollectionsRouter from "./routes/exerciseCollections.js";
-import builderRouter from "./routes/builder.js";
+import { readProgramCover } from "./routes/programCovers.js";
+import { startProgramCoverCleanup } from "./programCoverCleanup.js";
+import builderRouter, { canReadBuilderDraftCover } from "./routes/builder.js";
 import organizationRouter from "./routes/organization.js";
 import permissionRolesRouter from "./routes/permissionRoles.js";
 import coachesRouter from "./routes/coaches.js";
@@ -168,6 +170,7 @@ app.use("/api/templates", requireAuth, templatesRouter);
 app.use("/api/exercises", requireAuth, exercisesViewGate, (req, res, next) => (req.moduleView ? next() : requireCoach(req, res, next)),
   exercisesCoachGate, exercisesRouter);
 app.use("/api/exercise-collections", requireAuth, viewEntryGate("exercises", []), requireCoach, exercisesCoachGate, exerciseCollectionsRouter);
+app.get("/api/program-covers/:planId", requireAuth, (req, res, next) => readProgramCover(req, res, next, canReadBuilderDraftCover));
 app.use("/api/builder", requireAuth, viewEntryGate("programs", []), requireCoach, coachModuleGate("programs", { allowed: canViewProgramsAt }), builderRouter);
 // The Roles API (roles R2) before the organization router, behind requireAuth
 // only: its service answers the identical 404 for every caller it does not
@@ -382,6 +385,7 @@ if (isMainModule) {
   // Removes the two athletes' values of a board confirmation past their 90 days (J18, C118).
   startConfirmationRemovalSchedule();
   startAppErrorRetentionSchedule();
+  server.once("close", startProgramCoverCleanup());
   const messageDelivery = startScopedMessageDeliverySchedule({ pool });
   server.once("close", () => {
     localInbox.stop();

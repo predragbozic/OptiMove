@@ -404,7 +404,7 @@ export async function submitTemplateMetadataForm(form, { loadTemplates }) {
         libraryScope: formData.get("libraryScope"),
         programStatus: formData.get("programStatus"),
         libraryCategory: formData.get("libraryCategory"),
-        coverImageUrl: formData.get("coverImageUrl"),
+        coverImageUrl: formData.get("coverImageUrl") || (form.dataset.uploadedCover && !formData.has("removeUploadedCover") ? undefined : null),
         description: formData.get("description"),
         isFree: formData.get("isFree") === "true",
         priceCents: Math.round(Number(formData.get("price") || 0) * 100),

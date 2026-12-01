@@ -164,6 +164,7 @@ export async function loadBuilderDrafts({ forceRefresh = false } = {}) {
     showLoading: () => { state.builder.draftsLoading = true; },
     applyData: (data) => {
       state.builder.drafts = data.drafts || [];
+      state.builder.programCoverUploadAvailable = data.programCoverUploadAvailable === true;
       state.builder.draftsLoading = false;
       renderBuilder();
     },

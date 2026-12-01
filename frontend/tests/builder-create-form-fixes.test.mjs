@@ -66,13 +66,11 @@ test("an already-open draft's header form (update-plan) now includes an editable
   const start = builderViewSource.indexOf('data-builder-form="update-plan"');
   assert.ok(start >= 0, "the update-plan form must exist");
   const body = builderViewSource.slice(start - 200, start + 600);
-  assert.match(body, /name="coverImageUrl"/);
-  assert.match(body, /value="\$\{escapeAttr\(draft\.plan\.coverImageUrl \|\| ""\)\}"/);
-  assert.match(body, /isWeekly \? "" : `<input name="coverImageUrl"/, "must be hidden for weekly plans, same as the create-form's own field");
+  assert.match(body, /isWeekly \? "" : .*renderProgramCoverField\(draft\.plan\.coverImageUrl/);
 });
 
 test("submitBuilderForm's create branch resets createName/createColor after a successful create, so the next new-plan form starts blank", () => {
-  const body = sliceFunction(readSource("../builder-actions.js"), "submitBuilderForm", 1300);
+  const body = sliceFunction(readSource("../builder-actions.js"), "submitBuilderForm", 2600);
   assert.match(body, /state\.builder\.createName = "";/);
   assert.match(body, /state\.builder\.createColor = "#C2F0E6";/);
 });
