@@ -8,7 +8,7 @@ import { state } from "./state.js";
 import { localDateIsoInTimeZone } from "./utils.js";
 import { buildContextKey, invalidateCacheEntry, invalidateCacheNamespace, loadCachedView } from "./view-cache.js";
 
-const DASHBOARD_LIST_NAMESPACE = "training-load-analysis-dashboards";
+const DASHBOARD_LIST_NAMESPACE = "training-load-analysis-workspace-dashboards";
 const DASHBOARD_DETAIL_NAMESPACE = "training-load-analysis-dashboard";
 const DASHBOARD_QUERY_NAMESPACE = "training-load-analysis-query";
 const METRIC_DEFINITIONS_NAMESPACE = "training-load-analysis-metrics";
@@ -214,7 +214,23 @@ function applyDashboardDetail(detail, { fromCache }) {
     resetAnalysisDashboardQuery();
     analysis.editMode = false;
   }
+  const outsideWorkspace = detail.inActiveWorkspace === false;
+  analysis.outsideWorkspace = outsideWorkspace;
   analysis.dashboard = detail.dashboard;
+  if (outsideWorkspace) {
+    const space = { platform: "Platform", club: "Club", team: "Team", private_coach: "Private coach", athlete: "Athlete" }[detail.dashboard?.data_workspace_type];
+    analysis.detailError = space
+      ? `This dashboard belongs to a different workspace (${space}). Switch workspace to view its data.`
+      : "Switch to this dashboard’s workspace to view its data.";
+    analysis.pagesAvailable = false;
+    analysis.widgets = [];
+    analysis.detailLoading = false;
+    return;
+  }
+  if (!fromCache && !detail.dashboard?.is_template && detail.dashboard?.status === "active"
+    && analysis.dashboards.some(row => row.id === detail.dashboard.id)) {
+    try { globalThis.localStorage?.setItem("dashboard:last:" + listContextKey(), detail.dashboard.id); } catch {}
+  }
   analysis.dashboardCanManage = !fromCache && detail.canManage === true;
   analysis.simplePreview = detail.simplePreview === true;
   analysis.chartShapes = detail.chartShapes === true;
@@ -246,8 +262,11 @@ export async function loadTrainingLoadAnalysis(onPainted) {
 // dashboard picked from the list".
 async function selectFallbackDashboard(onPainted, { force = false } = {}) {
   const analysis = state.trainingLoad.analysis;
-  if (!analysis.selectedDashboardId && analysis.activeDashboardId) {
-    analysis.selectedDashboardId = analysis.activeDashboardId;
+  if (!analysis.selectedDashboardId) {
+    let last = "";
+    try { last = globalThis.localStorage?.getItem("dashboard:last:" + listContextKey()) || ""; } catch {}
+    const remembered = analysis.dashboards.find(row => row.id === last && !row.is_template && row.status === "active");
+    analysis.selectedDashboardId = remembered?.id || analysis.activeDashboardId || "";
   }
   if (analysis.selectedDashboardId) {
     await loadDashboardDetail(analysis.selectedDashboardId, onPainted, { force });
@@ -267,7 +286,7 @@ export async function loadDashboards(onPainted) {
     // Dashboards UX H1: the picker groups archived dashboards under their
     // own heading (read-only once opened, exactly as before), so the list
     // now asks for them too - an existing query flag, not an API change.
-    fetcher: () => api("/api/training-load/dashboards?includeTemplates=true&includeArchived=true"),
+    fetcher: () => api("/api/training-load/dashboards?includeTemplates=true&includeArchived=true&activeWorkspaceOnly=true"),
     showLoading: () => { analysis.listLoading = true; analysis.listError = ""; onPainted?.(); },
     applyData: (data, cache) => {
       if (generation !== dashboardsGeneration) return;
@@ -308,7 +327,7 @@ export async function loadDashboardDetail(dashboardId, onPainted) {
     contextKey,
     forceRefresh: true,
     fetcher: () => api(`/api/training-load/dashboards/${encodeURIComponent(dashboardId)}`),
-    showLoading: () => { analysis.detailLoading = true; analysis.detailError = ""; onPainted?.(); },
+    showLoading: () => { analysis.detailLoading = true; analysis.detailError = ""; analysis.outsideWorkspace = false; onPainted?.(); },
     applyData: (data, cache) => {
       if (generation !== detailGeneration || state.trainingLoad.analysis.selectedDashboardId !== dashboardId) return;
       applyDashboardDetail(data, cache);
@@ -337,7 +356,7 @@ export async function loadDashboardDetail(dashboardId, onPainted) {
 
 export async function queryAnalysisDashboard(onPainted, { force = false } = {}) {
   const a = state.trainingLoad.analysis;
-  if (!a.selectedDashboardId || !a.dashboard || a.dashboard.status === "archived" || a.dashboard.is_template) return;
+  if (!a.selectedDashboardId || !a.dashboard || a.detailError || a.dashboard.status === "archived" || a.dashboard.is_template) return;
   ensureAnalysisPeriod();
   if(a.chartDay && !analysisChartDay())setAnalysisChartDay(null);
   const generation = ++queryGeneration;

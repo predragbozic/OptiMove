@@ -1682,8 +1682,8 @@ test("§9.6 clone reads a locked template snapshot, copies default_filter, and r
   });
   assert.equal(addSeriesRes.status, 201);
 
-  // Attempt clone into Club B — connectionId is not visible there.
-  await setActiveWorkspace(coachId, "club", clubBId);
+  // Keep the source workspace active and request Club B as the explicit destination.
+  // The connection is not visible in Club B.
   const beforeDash = (await query(`select count(*)::int as n from training_load.dashboards`)).rows[0].n;
   const beforeWidgets = (await query(`select count(*)::int as n from training_load.dashboard_widgets`)).rows[0].n;
   const beforeSeries = (await query(`select count(*)::int as n from training_load.dashboard_widget_series`)).rows[0].n;
@@ -1745,11 +1745,8 @@ test("§9.8 a template series bound directly to a real metric (auto-snapshotted 
   assert.equal(detailResolved.body.widgets[0].series[0].resolution_status, "resolved");
   assert.equal(detailResolved.body.widgets[0].series[0].metric_definition_id, sourceMetricId);
 
-  // UNRESOLVED: clone into the OTHER club (same coach, no matching key
-  // there) — must switch the active workspace first, since clone
-  // visibility of a club-owned template requires the caller's CURRENT
-  // active workspace to actually match its own club.
-  await setActiveWorkspace(coachId, "club", otherClubId);
+  // UNRESOLVED: keep the source workspace active and choose the other
+  // club as the explicit destination, where no matching key exists.
   const clonedUnresolved = await api(`/api/training-load/dashboards/${template.id}/clone`, { method: "POST", cookie, body: { ownerScope: "club", ownerClubId: otherClubId } });
   assert.equal(clonedUnresolved.status, 201);
   const detailUnresolved = await api(`/api/training-load/dashboards/${clonedUnresolved.body.dashboard.id}`, { cookie });

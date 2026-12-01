@@ -107,7 +107,7 @@ async function fetchVisibleDashboard(req, dataWorkspace, dashboardId) {
 // List / detail
 // ------------------------------------------------------------
 
-export async function listDashboards(req, dataWorkspace, { includeTemplates = true, includeArchived = false } = {}) {
+export async function listDashboards(req, dataWorkspace, { includeTemplates = true, includeArchived = false, activeWorkspaceOnly = false } = {}) {
   const params = [];
   const visSql = dashboardVisibilitySql(req, dataWorkspace, "d", params);
   const statusSql = includeArchived ? "true" : `d.status = 'active'`;
@@ -120,7 +120,10 @@ export async function listDashboards(req, dataWorkspace, { includeTemplates = tr
      order by d.updated_at desc`,
     params,
   );
-  return { dashboards: r.rows, canCreateDashboard: dashboardManageOffered(req, dataWorkspace) };
+  const dashboards = activeWorkspaceOnly
+    ? r.rows.filter(row => (row.is_template && row.owner_scope === 'system' && row.status === 'active') || dataWorkspaceMatches(dataWorkspace, row))
+    : r.rows;
+  return { dashboards, canCreateDashboard: dashboardManageOffered(req, dataWorkspace) };
 }
 
 export async function getDashboardDetail(req, dataWorkspace, dashboardId) {
@@ -149,6 +152,7 @@ export async function getDashboardDetail(req, dataWorkspace, dashboardId) {
   }
   return {
     dashboard,
+    inActiveWorkspace: dashboard.is_template || dataWorkspaceMatches(dataWorkspace, dashboard),
     canManage: canManageDashboardRow(req, dashboard) && dashboardManageOffered(req, dataWorkspace, dashboard),
     widgets: widgets.rows.map((w) => ({ ...w, series: seriesByWidget.get(w.id) || [] })),
   };
@@ -367,6 +371,7 @@ export async function deleteDashboard(req, dataWorkspace, dashboardId, { expecte
 function checkCloneTemplate(req, workspace, template) {
   if (!template || !canViewDashboardRow(req, template, workspace)) throw httpError(404, "Template not found.");
   if (!template.is_template) throw httpError(400, "That dashboard is not a template.");
+  if (template.owner_scope !== "system" && !dataWorkspaceMatches(workspace, template)) throw httpError(404, "Template not found.");
   if (template.status === "archived") throw httpError(409, "That template is archived and cannot be cloned.", "dashboardArchived");
 }
 
@@ -380,9 +385,9 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     let actor = req;
     let workspace = dataWorkspace;
     let checkedDestination;
-    if (sourceScope || ["club", "team"].includes(targetBody.ownerScope)) {
-      const initial = (await runQuery("select * from training_load.dashboards where id = $1", [templateId])).rows[0];
-      checkCloneTemplate(req, dataWorkspace, initial);
+    const initial = (await runQuery("select * from training_load.dashboards where id = $1", [templateId])).rows[0];
+    checkCloneTemplate(req, dataWorkspace, initial);
+    if (initial.owner_scope !== "system" || sourceScope || ["club", "team"].includes(targetBody.ownerScope)) {
       const target = await resolveDashboardCreateContext(req, targetBody, dataWorkspace);
       if (target.error) throw httpError(target.status, target.error);
       const destination = ownerScopeForCreate(target) ?? sourceScope;

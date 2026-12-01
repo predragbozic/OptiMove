@@ -275,7 +275,7 @@ if (needsModuleMocksRelaunch()) {
         statements.push({ sql, parameters });
         if (["begin", "commit", "rollback"].includes(sql)) return { rows: [] };
         if (sql.includes("to_regclass('training_load.dashboard_pages')")) return { rows: [{ installed: false }] };
-        if (sql.includes("from training_load.dashboards")) return { rows: [{ ...dashboard, is_template: true }] };
+        if (sql.includes("from training_load.dashboards")) return { rows: [{ ...dashboard, owner_scope: "system", is_template: true }] };
         if (sql.startsWith("insert into training_load.dashboards")) return { rows: [{ ...dashboard, id: "cloned-dashboard" }] };
         if (sql.startsWith("select * from training_load.dashboard_widgets")) return { rows: sourceWidgets };
         if (sql.startsWith("insert into training_load.dashboard_widgets")) return { rows: [{ id: `cloned-${parameters[3]}` }] };
@@ -358,7 +358,7 @@ if (needsModuleMocksRelaunch()) {
     connectHandler = () => ({
       async query(sql) {
         if (sql === "begin" || sql === "rollback") return { rows: [] };
-        if (sql.includes("from training_load.dashboards") && sql.includes("for share")) return { rows: source ? [source] : [] };
+        if (sql.includes("from training_load.dashboards")) return { rows: source ? [source] : [] };
         throw new Error("The rejected clone must never write: " + sql);
       },
       release() {},

@@ -290,6 +290,16 @@ test('table display configuration writes and resets require the dashboard worksp
  await q.query("insert into public.user_team_roles(user_id,team_id,role,is_active) values($1,$2,'team_coach',true)",[club.id,world.ids.teamA]);
  await changeWorkspace('team',world.ids.teamA);
  try {
+  const list = '/api/training-load/dashboards';
+  const legacyList = await api(list,null,'GET',club);
+  const scopedList = await api(list+'?activeWorkspaceOnly=true',null,'GET',club);
+  assert.equal(legacyList.status,200,legacyList.text);
+  assert.equal(scopedList.status,200,scopedList.text);
+  assert.ok(legacyList.body.dashboards.some(row=>row.id===dash.id));
+  assert.ok(!scopedList.body.dashboards.some(row=>row.id===dash.id));
+  const otherSpace = await api(list+'/'+dash.id,null,'GET',club);
+  assert.equal(otherSpace.status,200,otherSpace.text);
+  assert.equal(otherSpace.body.inActiveWorkspace,false);
   for (const [url, version] of [[pages, {expectedPageRevision:pageRevision}], [legacy, {expectedDashboardRevision:dashRevision}]]) {
    const deniedCreate = await api(url,{...create,...version,widgetOrder:2,y:5,mobileOrder:2},'POST',club);
    assert.equal(deniedCreate.status,404,deniedCreate.text);
@@ -328,4 +338,68 @@ test('platform legacy table settings can be written and cleared with the dashboa
  const reset = await api(url+'/'+widget.body.widgetId,{expectedWidgetRevision:stored.revision,displayConfig:{schemaVersion:2}},'PATCH');
  assert.equal(reset.status,200,reset.text);
  assert.deepEqual((await snapshot()).display_config,{schemaVersion:2});
+});
+
+test('system templates are offered and cloned into the active club workspace', async () => {
+ const template = await api('/api/training-load/dashboards', {
+  name: 'System workload template', ownerScope: 'system', isTemplate: true,
+ });
+ assert.equal(template.status,201,template.text);
+ const club = world.accounts.find(account => account.role === 'club_admin');
+ const list = '/api/training-load/dashboards';
+ const scoped = await api(list+'?activeWorkspaceOnly=true',null,'GET',club);
+ assert.equal(scoped.status,200,scoped.text);
+ assert.ok(scoped.body.dashboards.some(row=>row.id===template.body.dashboard.id && row.is_template));
+ const copied = await api(list+'/'+template.body.dashboard.id+'/clone',{ownerScope:'user',isTemplate:false},'POST',club);
+ assert.equal(copied.status,201,copied.text);
+ assert.equal(copied.body.dashboard.data_workspace_type,'club');
+ assert.equal(copied.body.dashboard.data_workspace_scope_id,world.ids.clubA);
+ assert.equal(copied.body.dashboard.is_template,false);
+});
+
+test('workspace templates remain available to authorized personal, club and team creators',async()=>{
+ const base='/api/training-load/dashboards';
+ const club=world.accounts.find(a=>a.role==='club_admin');
+ const team=world.accounts.find(a=>a.role==='team_coach');
+ for(const [ownerScope,scope,account,other] of [
+  ['user',{},club,team],['club',{ownerClubId:world.ids.clubA},club,team],['team',{ownerTeamId:world.ids.teamA},team,club],
+ ]){
+  const made=await api(base,{name:'Workspace template '+ownerScope,ownerScope,...scope,isTemplate:true},'POST',account);
+  assert.equal(made.status,201,made.text);
+  const id=made.body.dashboard.id;
+  const visible=await api(base+'?activeWorkspaceOnly=true',null,'GET',account);
+  assert.ok(visible.body.dashboards.some(row=>row.id===id),visible.text);
+  const out=await api(base+'?activeWorkspaceOnly=true',null,'GET',other);
+  assert.ok(!out.body.dashboards.some(row=>row.id===id),out.text);
+  const copy=await api(base+'/'+id+'/clone',{ownerScope:'user',isTemplate:false},'POST',account);
+  assert.equal(copy.status,201,copy.text);
+  assert.equal(copy.body.dashboard.data_workspace_type,ownerScope==='team'?'team':'club');
+ }
+});
+
+test('the same manager can clone a workspace template only from its own workspace',async()=>{
+ const base='/api/training-load/dashboards';
+ const club=world.accounts.find(a=>a.role==='club_admin');
+ const made=await api(base,{name:'Dual scope template',ownerScope:'user',isTemplate:true},'POST',club);
+ assert.equal(made.status,201,made.text);
+ const id=made.body.dashboard.id;
+ // This account can manage dashboards in both workspaces.
+ await q.query("insert into public.user_team_roles(user_id,team_id,role,is_active) values($1,$2,'team_coach',true) on conflict do nothing",[club.id,world.ids.teamA]);
+ const switchTo=(type,scope)=>q.query('update public.user_workspace_preferences set workspace_type=$2,scope_id=$3 where user_id=$1',[club.id,type,scope]);
+ const copies=async()=>Number((await q.query('select count(*) as n from training_load.dashboards where cloned_from_dashboard_id=$1',[id])).rows[0].n);
+ const body={ownerScope:'user',isTemplate:false};
+ await switchTo('team',world.ids.teamA);
+ try {
+  const listed=await api(base+'?activeWorkspaceOnly=true',null,'GET',club);
+  assert.equal(listed.status,200,listed.text);
+  assert.equal(listed.body.canCreateDashboard,true);
+  assert.ok(!listed.body.dashboards.some(row=>row.id===id));
+  const refused=await api(base+'/'+id+'/clone',body,'POST',club);
+  assert.deepEqual([refused.status,refused.body.error],[404,'notFound']);
+  assert.equal(await copies(),0);
+ } finally { await switchTo('club',world.ids.clubA); }
+ const accepted=await api(base+'/'+id+'/clone',body,'POST',club);
+ assert.equal(accepted.status,201,accepted.text);
+ assert.equal(accepted.body.dashboard.data_workspace_scope_id,world.ids.clubA);
+ assert.equal(await copies(),1);
 });
