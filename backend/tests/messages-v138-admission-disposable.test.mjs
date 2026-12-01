@@ -103,6 +103,8 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
         public.permission_club_module_closed(uuid,text), public.permission_module_parent(text),
         public.permission_user_holdings(uuid), public.permission_role_club_items(uuid,uuid),
         public.permission_club_closed_modules(uuid) to ${role};
+      grant insert (user_id,token_hash,expires_at) on public.auth_sessions to ${role};
+      grant delete on public.auth_sessions to ${role};
       grant insert on public.messages to ${role}`);
     for (const table of policyTables) {
       await client.query(`create policy v138_runtime_read on ${table} for select to ${role} using (true)`);
@@ -112,9 +114,19 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     server = await startServer(runtimeUrl.href);
     assert.deepEqual((await server.pool.query("select current_user, session_user")).rows[0],
       { current_user: role, session_user: role });
-    const { createSession } = await import("../src/auth.js");
-    const sessionToken = await createSession(actor, client);
-    const actorCookie = "optimove_session=" + sessionToken;
+    const { createSession, hashPassword } = await import("../src/auth.js");
+    const password = randomUUID();
+    const { email } = await f.one("update public.users set password_hash=$1 where id=$2 returning email",
+      [hashPassword(password), actor]);
+    const signIn = await fetch(server.base + "/api/auth/login", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    assert.equal(signIn.status, 200);
+    const actorCookie = signIn.headers.get("set-cookie")?.split(";")[0];
+    assert.match(actorCookie ?? "", /^optimove_session=[a-zA-Z0-9_-]+$/);
+    const sessionToken = actorCookie.split("=")[1];
+    await signIn.json();
     const cookieFor = async (user) => "optimove_session=" + await createSession(user, client);
     const recipientCookie = await cookieFor(recipient);
     const outsiderCookie = await cookieFor(outsider);
@@ -214,6 +226,9 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     const afterPause = await server.api(recipientCookie, "/api/messages/" + conversationId);
     assert.equal(afterPause.status, 200, afterPause.text);
     assert.match(afterPause.text, /v138 note/);
+    const logout = await server.api(actorCookie, "/api/auth/logout", { method: "POST" });
+    assert.equal(logout.status, 200, logout.text);
+    assert.equal((await server.api(actorCookie, "/api/messages")).status, 401);
     await assert.rejects(client.query("select messages_staff.set_admission(true)"), { code: "55000" });
     assert.deepEqual((await client.query("select enabled, login_role= session_user and operator_role=current_user as owner from messages_staff.admission_audit order by enabled desc")).rows,
       [{ enabled: true, owner: true }, { enabled: false, owner: true }]);
