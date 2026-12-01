@@ -232,6 +232,56 @@ function emitPlanAssignedRealtime(userIds) {
   for (const userId of userIds) emitRealtimeEvent(userId, "notifications_changed", { type: "plan_assigned" });
 }
 
+async function detectPublishedPlanAddition(client, source, draft) {
+  if (source.status !== "active" || !source.athlete_uuid) return null;
+  if (source.plan_type === "weekly") {
+    const { rows: [change] } = await client.query(`
+      select exists (
+        select ps.logical_session_id from plans.plan_sessions ps
+        join plans.plan_days pd on pd.id = ps.plan_day_id where pd.plan_id = $2
+        except
+        select ps.logical_session_id from plans.plan_sessions ps
+        join plans.plan_days pd on pd.id = ps.plan_day_id where pd.plan_id = $1
+      ) as added`, [source.id, draft.id]);
+    return change.added ? "weekly_plan_training_added" : null;
+  }
+  if (draft.builder_edit_tracks_days) {
+    const { rows: [change] } = await client.query(`
+      select bool_or(date is null and day_order is null) as block_added,
+             bool_or(date is not null or day_order is not null) as day_added
+      from plans.plan_days
+      where plan_id = $1 and builder_edit_source_day_id is null`, [draft.id]);
+    if (change.block_added) return "assigned_program_block_added";
+    return change.day_added ? "assigned_program_day_added" : null;
+  }
+  // A draft opened before this migration has no record of the days copied into it.
+  const { rows: [change] } = await client.query(`
+    select count(*) filter (where plan_id = $2 and date is null and day_order is null)
+           > count(*) filter (where plan_id = $1 and date is null and day_order is null) as block_added,
+           count(*) filter (where plan_id = $2 and (date is not null or day_order is not null))
+           > count(*) filter (where plan_id = $1 and (date is not null or day_order is not null)) as day_added
+    from plans.plan_days where plan_id in ($1, $2)`, [source.id, draft.id]);
+  if (change.block_added) return "assigned_program_block_added";
+  return change.day_added ? "assigned_program_day_added" : null;
+}
+
+async function notifyPublishedPlanAddition(client, planId, type, actorUserId, operationId) {
+  const titles = {
+    weekly_plan_training_added: "Training added to your weekly plan",
+    assigned_program_day_added: "New day in your program",
+    assigned_program_block_added: "New block in your program",
+  };
+  const { rows: [notice] } = await client.query(`
+    insert into public.app_notifications (recipient_user_id, actor_user_id, type, title, body, entity_type, entity_id, metadata, dedupe_key)
+    select a.user_id, $2, $3, $4, p.name, 'plan', p.id,
+      jsonb_build_object('planId', p.id, 'planType', p.plan_type, 'weekStart', p.week_start), $5
+    from plans.plans p join public.athletes a on a.id = p.athlete_id
+    where p.id = $1 and p.status = 'active' and coalesce(p.is_active, true) and a.user_id is not null
+    on conflict (dedupe_key) where dedupe_key is not null do nothing
+    returning recipient_user_id`, [planId, actorUserId, type, titles[type], `builder:v1:${type}:${planId}:${operationId}`]);
+  return notice?.recipient_user_id;
+}
+
 router.get("/drafts", async (req, res, next) => {
   try {
     const result = await query(
@@ -1436,6 +1486,7 @@ router.post("/plans/:planId/assign-weekly", withBatchReuseGuard(async (req, res,
     const replaced = [];
     const skipped = [];
     const notify = [];
+    const addedTrainingRecipients = [];
     const writtenDayIds = [];
     const newPlanIds = [];
     const batchByWeek = new Map();
@@ -1497,7 +1548,14 @@ router.post("/plans/:planId/assign-weekly", withBatchReuseGuard(async (req, res,
         [entry.planId],
       )).rows[0];
       replaced.push({ athleteId: entry.athleteId, weekStart: entry.weekStart, planId: entry.planId, kept: entry.kept.length });
-      if (row.status === "active") notify.push(row);
+      if (row.status === "active") {
+        if (copies.size > sessions.filter((session) => !keptIds.has(String(session.id))).length) {
+          const recipient = await notifyPublishedPlanAddition(client, row.id, "weekly_plan_training_added", req.user.id, assignmentRequestId);
+          if (recipient) addedTrainingRecipients.push(recipient);
+        } else {
+          notify.push(row);
+        }
+      }
     }
     await assertExerciseReuseAllowed(client, req.user.id, { planIds: newPlanIds, dayIds: writtenDayIds, guard: req.exerciseReuseGuard });
     const notifiedUserIds = await notifyPlanAssignments(client, notify, req.user.id);
@@ -1512,7 +1570,7 @@ router.post("/plans/:planId/assign-weekly", withBatchReuseGuard(async (req, res,
     await client.query("commit");
     client.release();
     client = null;
-    emitPlanAssignedRealtime(notifiedUserIds);
+    emitPlanAssignedRealtime(new Set([...notifiedUserIds, ...addedTrainingRecipients]));
     return res.status(201).json(result);
   } catch (error) {
     if (client) { try { await client.query("rollback"); } catch {} client.release(); }
@@ -1767,7 +1825,7 @@ router.post("/plans/:planId/edit", withBatchReuseGuard(async (req, res, next) =>
       const draftId = created.rows[0].id;
       const copies = plan.plan_type === "weekly"
         ? await copyWeeklyPlanTree(client, plan.id, draftId, plan.week_start, { preserveLogicalId: true, targetIsNew: true })
-        : await copyProgramTree(client, plan.id, draftId);
+        : await copyProgramTree(client, plan.id, draftId, { trackEditDays: true });
       // An older source without an owner snapshot keeps that gap explicit.
       if (plan.plan_type === "weekly" || recordRpeOpening) await copyPlanOwnershipSnapshot(client, plan.id, draftId);
       if (recordRpeOpening) await recordBuilderRpeOpening(client, { planId: draftId, sourcePlanId: plan.id, copies });
@@ -3832,7 +3890,7 @@ async function applyEditDraft(req, draftPlan, timing) {
     const writer = await lockProgramEditActor(client, req);
     const freshDraftResult = await client.query(
       `select id, plan_type, week_start, name, note, icon_url, color, visibility, is_template,
-              is_edit_draft, edit_source_plan_id, track_training_load_default, request_rpe_default, created_at
+              is_edit_draft, edit_source_plan_id, track_training_load_default, request_rpe_default, created_at, builder_edit_tracks_days
        from plans.plans where id = $1 for update`,
       [draftPlan.id],
     );
@@ -3953,6 +4011,8 @@ async function applyEditDraft(req, draftPlan, timing) {
         markUse: () => recordBuilderRpeUse(client),
       });
     }
+    const additionType = await detectPublishedPlanAddition(client, source, freshDraft);
+    const notifiedUserIds = [];
     const retained = await client.query(`select item.exercise_id, count(*)::integer as uses
       from plans.plan_items item join plans.plan_sessions session on session.id = item.plan_session_id
       join plans.plan_days day on day.id = session.plan_day_id
@@ -4001,8 +4061,16 @@ async function applyEditDraft(req, draftPlan, timing) {
             assertReuse: (c, planId, retainedItems) => assertExerciseReuseAllowed(c, req.user.id, { planIds: [planId], retainedItems }),
           });
           if (hasProvenance) await recordBuilderRpeCopyIfTracked(client, { planId: member.planId, sourcePlanId: freshDraft.id, copies, verified: true });
+          if (member.ops.add.length) {
+            const recipient = await notifyPublishedPlanAddition(client, member.planId, "weekly_plan_training_added", req.user.id, freshDraft.id);
+            if (recipient) notifiedUserIds.push(recipient);
+          }
         }
       });
+    }
+    if (additionType) {
+      const recipient = await notifyPublishedPlanAddition(client, source.id, additionType, req.user.id, freshDraft.id);
+      if (recipient) notifiedUserIds.push(recipient);
     }
     await timing.measure("apply_delete", () => deleteBuilderPlanContent(client, freshDraft.id));
     await client.query("delete from plans.plans where id = $1", [freshDraft.id]);
@@ -4012,6 +4080,7 @@ async function applyEditDraft(req, draftPlan, timing) {
     committed = true;
     client.release();
     client = null;
+    emitPlanAssignedRealtime(new Set(notifiedUserIds));
     // After the COMMIT nothing may turn the answer into a failure: a read that
     // fails or finds nothing answers with what is already known.
     let updated = null;
@@ -4041,7 +4110,7 @@ async function applyEditDraft(req, draftPlan, timing) {
 // "open for editing"/"save" path used to mean dozens of sequential awaited
 // queries just for the day/session skeleton, before a single node or item
 // was ever touched). Content is also batched across all sessions.
-export async function copyProgramTree(client, sourcePlanId, targetPlanId) {
+export async function copyProgramTree(client, sourcePlanId, targetPlanId, { trackEditDays = false } = {}) {
   await client.query(
     `update plans.plans target
      set builder_cover_key = case when source.cover_image_url = $4 then source.builder_cover_key end,
@@ -4050,6 +4119,7 @@ export async function copyProgramTree(client, sourcePlanId, targetPlanId) {
     [sourcePlanId, targetPlanId, programCoverPath(targetPlanId), programCoverPath(sourcePlanId)],
   );
   const days = await client.query("select * from plans.plan_days where plan_id = $1 order by block_order nulls last, block_index", [sourcePlanId]);
+  if (trackEditDays) await client.query("update plans.plans set builder_edit_tracks_days = true where id = $1", [targetPlanId]);
   if (!days.rowCount) return new Map();
 
   const dayValues = [];
@@ -4059,12 +4129,12 @@ export async function copyProgramTree(client, sourcePlanId, targetPlanId) {
   for (const day of days.rows) {
     const targetId = randomUUID();
     sourceDayIdToTargetDayId.set(day.id, targetId);
-    const row = [targetId, targetPlanId, day.date, day.day_note, day.day_order, day.block_index, day.block_name, day.block_type, day.block_order];
+    const row = [targetId, targetPlanId, day.date, day.day_note, day.day_order, day.block_index, day.block_name, day.block_type, day.block_order, trackEditDays ? day.id : null];
     dayValues.push(`(${row.map(() => `$${++dayColumn}`).join(", ")})`);
     dayParams.push(...row);
   }
   await client.query(
-    `insert into plans.plan_days (id, plan_id, date, day_note, day_order, block_index, block_name, block_type, block_order)
+    `insert into plans.plan_days (id, plan_id, date, day_note, day_order, block_index, block_name, block_type, block_order, builder_edit_source_day_id)
      values ${dayValues.join(", ")}`,
     dayParams,
   );

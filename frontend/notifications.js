@@ -5,6 +5,86 @@ import { fitPanelToViewport } from "./panel-fit.js";
 import { state } from "./state.js";
 import { escapeAttr, escapeHtml } from "./utils.js";
 
+const pushRoute = "/api/notifications/program-push";
+let pushKey;
+let pushSubscription;
+let pushEnabled = false;
+let pushBusy = false;
+let pushStatus = "";
+
+export async function closeProgramPushAlerts() {
+  const registration = await navigator.serviceWorker?.getRegistration("/");
+  const alerts = await registration?.getNotifications();
+  for (const alert of alerts || []) {
+    if (alert.tag.startsWith("optimove-notice:")) alert.close();
+  }
+}
+
+async function loadProgramPushControl() {
+  if (!window.isSecureContext || !("PushManager" in window) || !("Notification" in window)
+      || !navigator.serviceWorker) return;
+  const [config, registration] = await Promise.all([api(pushRoute), navigator.serviceWorker.getRegistration("/")]);
+  pushKey = config.publicKey;
+  pushSubscription = await registration?.pushManager.getSubscription();
+  pushEnabled = Boolean(config.enabled && pushSubscription);
+  renderNotifications();
+}
+
+async function toggleProgramPush() {
+  if (pushBusy) return;
+  pushBusy = true;
+  pushStatus = "";
+  try {
+    const enabled = !pushEnabled;
+    if (enabled) {
+      if (!pushKey || (await Notification.requestPermission()) !== "granted") {
+        pushStatus = "Allow notifications in your device settings to continue.";
+        return;
+      }
+      await navigator.serviceWorker.register("/push-worker.js");
+      const registration = await navigator.serviceWorker.ready;
+      const staleSubscription = await registration.pushManager.getSubscription();
+      if (staleSubscription) await staleSubscription.unsubscribe();
+      const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey });
+      try {
+        await api(pushRoute, { method: "PUT", body: JSON.stringify({ ...subscription.toJSON(), enabled }) });
+      } catch (error) {
+        if (error.status !== 409) await subscription.unsubscribe();
+        throw error;
+      }
+      pushSubscription = subscription;
+    } else {
+      await api(pushRoute, { method: "PUT", body: JSON.stringify({ endpoint: pushSubscription.endpoint, enabled }) });
+      await pushSubscription.unsubscribe();
+      pushSubscription = null;
+    }
+    pushEnabled = enabled;
+    pushStatus = enabled ? "Program alerts enabled on this device." : "Program alerts disabled on this device.";
+  } catch {
+    pushStatus = "Could not change program alerts on this device.";
+  } finally {
+    pushBusy = false;
+    renderNotifications();
+  }
+}
+
+export async function openProgramPushNotice(id) {
+  try {
+    const { notification } = await api(`${pushRoute}/${encodeURIComponent(id)}`);
+    await loadNotifications({ silent: true });
+    const url = new URL(window.location.href);
+    url.searchParams.delete("notification");
+    window.history.replaceState(window.history.state, "", url);
+    state.notifications.rows = [notification, ...state.notifications.rows.filter((row) => row.id !== id)];
+    state.notifications.open = true;
+    renderNotifications();
+    els.notificationPanel.querySelector(`[data-notification-id="${id}"]`)?.click();
+  } catch {
+    state.notifications.open = true;
+    renderNotifications();
+  }
+}
+
 export async function loadNotifications({ silent = false } = {}) {
   if (!state.currentUser) return;
   state.notifications.loading = !silent;
@@ -56,11 +136,18 @@ const NAVIGATING_NOTIFICATION_ACTIONS = new Set([
 
 export async function handleNotificationAction(action, handlers = {}) {
   const type = action?.dataset?.action || "";
+  if (type === "program-push-toggle") {
+    await toggleProgramPush();
+    return true;
+  }
   if (NAVIGATING_NOTIFICATION_ACTIONS.has(type) && handlers.confirmLeave && !handlers.confirmLeave()) return true;
   if (type === "notifications-toggle") {
     state.notifications.open = !state.notifications.open;
     if (state.notifications.open && state.messages) state.messages.open = false;
-    if (state.notifications.open) await loadNotifications({ silent: true });
+    if (state.notifications.open) {
+      void loadProgramPushControl().catch(() => {});
+      await loadNotifications({ silent: true });
+    }
     else renderNotifications();
     return true;
   }
@@ -238,6 +325,8 @@ function renderNotificationPanelHtml() {
       <strong>Notifications</strong>
       <button class="plain-button compact-button" data-action="notifications-read-all" type="button" ${state.notifications.unreadCount ? "" : "disabled"}>Mark all read</button>
     </div>
+    ${pushKey || pushEnabled ? `<button class="plain-button compact-button" data-action="program-push-toggle" type="button" ${pushBusy ? "disabled" : ""}>${pushEnabled ? "Disable" : "Enable"} program alerts on this device</button>` : ""}
+    ${pushStatus ? `<p class="empty-note" role="status">${escapeHtml(pushStatus)}</p>` : ""}
     <div class="notification-list">${content}</div>
   `;
 }
@@ -265,8 +354,8 @@ function renderNotificationRow(row) {
   const isTrainingLoadFinalDigestNotification = row.type === "training_load_external_final_digest" && row.entity_type === "training_load_external_occurrence";
   // Builder plan-assignment notifications (backend/src/routes/builder.js's
   // notifyPlanAssignments) - athlete side, one of the two plan_type kinds.
-  const isWeeklyPlanAssigned = row.type === "weekly_plan_assigned" && row.entity_type === "plan" && row.entity_id;
-  const isSpecificProgramAssigned = row.type === "specific_program_assigned" && row.entity_type === "plan" && row.entity_id;
+  const isWeeklyPlanAssigned = ["weekly_plan_assigned", "weekly_plan_training_added"].includes(row.type) && row.entity_type === "plan" && row.entity_id;
+  const isSpecificProgramAssigned = ["specific_program_assigned", "assigned_program_day_added", "assigned_program_block_added"].includes(row.type) && row.entity_type === "plan" && row.entity_id;
   // K2b-2a-3: a calendar question asked of her (or moved), backend/src/calendarQuestions.js notifyQuestion.
   const calendarQuestionId = (row.type === "calendar_question_asked" || row.type === "calendar_question_moved") && row.entity_type === "calendar_event"
     ? String(row.metadata?.questionId || "")
