@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import pg from "pg";
 import { loadScopedMessagesAudience, scopedMessagesAdmissionOpen } from "../src/scopedMessagesAudience.js";
+import { verifyRuntimeSchema } from "../src/verifyRuntimeSchema.js";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { fixtures, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
 import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
@@ -90,6 +94,7 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
 
     // Only the disposable fixture grants access to this distinct login.
     await client.query(`grant usage on schema messages_staff to ${role};
+      grant select on public.schema_migrations to ${role};
       grant select on messages_staff.admission, messages_staff.scope, public.user_workspace_preferences,
         public.users, public.auth_sessions, public.clubs, public.teams, public.user_club_roles,
         public.user_team_roles, public.athletes, public.athlete_memberships, public.permissions,
@@ -111,9 +116,66 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     }
     const runtimeUrl = new URL(db.url);
     runtimeUrl.username = role;
+    await assert.rejects(verifyRuntimeSchema(client.query.bind(client)), /separate database login/);
+    const migration = "migrations_v2/202701091000_messages_v138_admission_prepared.sql";
+    const { checksum } = await f.one("select checksum from public.schema_migrations where migration_name=$1", [migration]);
+    const boot = (url) => spawn(process.execPath, [
+      fileURLToPath(new URL("../src/server.js", import.meta.url)), "--verify-runtime-schema",
+    ], { env: { ...process.env, DATABASE_URL: url, NODE_ENV: "test", PORT: "0" }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+
+    await client.query("update public.schema_migrations set checksum=repeat('0',64) where migration_name=$1", [migration]);
+    try {
+      const refused = boot(runtimeUrl.href);
+      const refusedExit = once(refused, "exit");
+      let failureOutput = "";
+      refused.stderr.on("data", (chunk) => { failureOutput += chunk; });
+      refused.stdout.on("data", (chunk) => { failureOutput += chunk; });
+      const stopRefused = setTimeout(() => refused.kill(), 20000);
+      try {
+        assert.deepEqual(await refusedExit, [1, null], failureOutput);
+        assert.match(failureOutput, /Required runtime migration differs from the build/);
+      } finally {
+        clearTimeout(stopRefused);
+      }
+    } finally {
+      await client.query("update public.schema_migrations set checksum=$1 where migration_name=$2", [checksum,migration]);
+    }
+
+    const guardedServer = boot(runtimeUrl.href);
+    const guardedExit = once(guardedServer, "exit");
+    try {
+      const running = await new Promise((resolve, reject) => {
+        let output = "";
+        const timeout = setTimeout(() => reject(new Error("Restricted runtime did not start")), 20000);
+        guardedExit.then(([code]) => { clearTimeout(timeout); reject(new Error("Restricted runtime stopped: " + code)); });
+        guardedServer.stdout.on("data", (chunk) => {
+          output += chunk;
+          if (output.includes("Optimove backend listening")) {
+            clearTimeout(timeout);
+            resolve(true);
+          }
+        });
+      });
+      assert.equal(running, true);
+    } finally {
+      guardedServer.kill();
+      await guardedExit;
+    }
     server = await startServer(runtimeUrl.href);
     assert.deepEqual((await server.pool.query("select current_user, session_user")).rows[0],
       { current_user: role, session_user: role });
+    for (const capability of [
+      "update (checksum) on public.schema_migrations",
+      "execute on function messages_staff.set_admission(boolean)",
+    ]) {
+      await client.query(`grant ${capability} to ${role}`);
+      try {
+        await assert.rejects(verifyRuntimeSchema(server.pool.query.bind(server.pool)), /separate database login/);
+      } finally {
+        await client.query(`revoke ${capability} from ${role}`);
+      }
+    }
+    await verifyRuntimeSchema(server.pool.query.bind(server.pool));
     const { createSession, hashPassword } = await import("../src/auth.js");
     const password = randomUUID();
     const { email } = await f.one("update public.users set password_hash=$1 where id=$2 returning email",

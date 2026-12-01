@@ -68,6 +68,19 @@ import { createDriveCopyService } from './driveCopies.js';
 import { createR2UploadStore } from './r2UploadStore.js';
 import { createMediaStorageRouter } from './routes/mediaStorage.js';
 
+const isMainModule = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMainModule && process.argv.includes("--verify-runtime-schema")) {
+  try {
+    const { verifyRuntimeSchema } = await import("./verifyRuntimeSchema.js");
+    await verifyRuntimeSchema(pool.query.bind(pool));
+  } catch (error) {
+    await pool.end();
+    const reason = /^(Required runtime migration |The runtime )/.test(error.message)
+      ? error.message : "Database migration evidence could not be read.";
+    throw new Error(reason);
+  }
+}
+
 const app = express();
 const port = Number(process.env.PORT || 3001);
 const isProduction = process.env.NODE_ENV === "production";
@@ -340,7 +353,6 @@ setRouteWords(routeWords);
 // Without them every failed request would be stored as "/:x/:x": closed, and useless - say so once.
 if (routeWords.size === 0) console.warn("[app-errors] no route words were collected; the request of a browser report is stored without its words");
 
-const isMainModule = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMainModule) {
   // Refuses to start at all in production if the configured email provider
   // is missing what it needs (see backend/src/email.js) - a no-op outside
