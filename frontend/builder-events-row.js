@@ -45,7 +45,7 @@ function rowState() {
 // events, and not while K3's band plans one event (2.3: its own chips).
 export function builderEventsOffered(draft = state.builder.draft) {
   const plan = draft?.plan;
-  return Boolean(plan && plan.planType === "weekly" && !plan.isTemplate && plan.weekStart && BUILDER_EVENTS_WORKSPACES.has(workspaceType()) && !state.builder.k3);
+  return Boolean(plan && plan.planType === "weekly" && !plan.isTemplate && plan.athleteId && plan.weekStart && BUILDER_EVENTS_WORKSPACES.has(workspaceType()) && !state.builder.k3);
 }
 
 // A never-saved plan has no live session: every write asks to save first.

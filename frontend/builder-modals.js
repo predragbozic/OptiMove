@@ -20,11 +20,11 @@ export function renderBuilderAthletePicker(state) {
           <div>
             <p class="eyebrow">Draft assignment</p>
             <h3>${isWeekly ? "Choose athletes" : "Choose athletes or template"}</h3>
-            <p class="muted">${isWeekly ? "A separate weekly plan will be created for each selected athlete." : "Select one or more athletes, or keep this as a reusable template."}</p>
+            <p class="muted">${isWeekly ? "Choose athletes, or continue without one to start a private draft. Changes for selected athletes are made in separate plans." : "Select one or more athletes, or keep this as a reusable template."}</p>
           </div>
           <div class="builder-athlete-picker-head-actions">
             <button class="plain-button icon-button builder-athlete-picker-cancel" type="button" data-action="builder-close-athlete-picker" aria-label="Cancel" title="Cancel">${ICON_X}</button>
-            <button class="plain-button icon-button builder-athlete-picker-continue" type="button" data-action="builder-confirm-athlete-picker" aria-label="Continue" title="Continue" ${isWeekly && !selectedCount ? "disabled" : ""}>${ICON_CHECK}</button>
+            <button class="plain-button icon-button builder-athlete-picker-continue" type="button" data-action="builder-confirm-athlete-picker" aria-label="Continue" title="Continue">${ICON_CHECK}</button>
           </div>
         </div>
         ${isWeekly ? "" : `<button class="builder-athlete-option ${selectedCount ? "" : "is-selected"}" type="button" data-action="builder-select-athlete" data-athlete-id="">
@@ -50,7 +50,7 @@ export function renderBuilderAthletePicker(state) {
           }).join("")}
         </div>
         <div class="builder-copy-plan-footer">
-          <span class="muted">${selectedCount ? `${selectedCount} athlete${selectedCount === 1 ? "" : "s"} selected` : isWeekly ? "Choose at least one athlete" : "Reusable template"}</span>
+          <span class="muted">${selectedCount ? `${selectedCount} athlete${selectedCount === 1 ? "" : "s"} selected` : isWeekly ? "No athlete selected" : "Reusable template"}</span>
         </div>
       </section>
     </div>

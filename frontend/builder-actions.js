@@ -2,7 +2,7 @@ import { api } from "./api.js";
 import { builderRpeReviewContext, closeBuilderRpeReview, currentBuilderRpeReview, matchesBuilderRpeReview, offerBuilderRpeReview } from "./builder-rpe-review.js";
 import { matchingAthletes } from "./athlete-list-tools.js";
 import { acknowledgeBuilderItemEdit, clearBuilderItemEdits, noteBuilderItemTextSent, pendingBuilderItemEdit, preserveBuilderItemEdits, withoutUntouchedText } from "./builder-item-edits.js";
-import { invalidateBuilderDraftsCache, loadBuilderNodePresets } from "./builder-data.js";
+import { invalidateBuilderDraftsCache, loadBuilderDrafts, loadBuilderNodePresets } from "./builder-data.js";
 import { findBuilderNode, findBuilderSession } from "./builder-helpers.js";
 import { invalidateCoachHomeCache } from "./coach-home-data.js";
 import { invalidateAthleteHomeCache } from "./athlete-home-data.js";
@@ -207,6 +207,12 @@ async function exitBuilderToPlanContext(plan, handlers) {
   state.builder = emptyBuilderState();
   state.navStack = [];
   if (plan?.athleteId) state.selectedAthleteId = String(plan.athleteId);
+  if (plan?.planType === "weekly" && !plan.athleteId) {
+    state.activeTab = "builder";
+    handlers.renderBuilder();
+    await loadBuilderDrafts({ forceRefresh: true });
+    return;
+  }
   if (plan?.planType === "weekly") {
     if (plan.weekStart) {
       state.viewedWeekStart = String(plan.weekStart).slice(0, 10);
@@ -328,17 +334,15 @@ export async function handleBuilderPlanAction(action, handlers) {
   if (type === "builder-duplicate-plan") {
     const intent = action.dataset.intent === "assign" ? "assign" : "copy";
     state.builder.copyPlanId = action.dataset.planId || "";
-    // "Assign to athlete" is only ever triggered from the open Builder, for
-    // the plan currently being edited - use its own name directly rather
-    // than the more-menu's DOM-scraping fallback below, which has no
-    // ".section-heading h3" ancestor to find from inside the Builder.
-    state.builder.copyPlanName = intent === "assign"
-      ? (state.builder.draft?.plan.name || "Template")
+    // Toolbar actions can use the open plan title. Row actions use their own heading.
+    const sourceWeek = action.dataset.weekStart;
+    state.builder.copyPlanName = intent === "assign" || sourceWeek
+      ? (state.builder.draft?.plan.name || "Program")
       : (action.closest(".section-heading")?.querySelector("h3")?.textContent || "Program");
     state.builder.copyAthleteId = "";
     state.builder.copyAthleteIds = [];
     state.builder.copyPlanType = action.dataset.planType === "weekly" ? "weekly" : "program";
-    state.builder.copyWeekStart = state.builder.copyPlanType === "weekly" ? weekMondayIso(localDateIso()) : "";
+    state.builder.copyWeekStart = state.builder.copyPlanType === "weekly" ? sourceWeek || weekMondayIso(localDateIso()) : "";
     state.builder.copyIntent = intent;
     state.builder.copyIsEditDraft = action.dataset.isEditDraft === "true";
     await handlers.renderCopyPlanSource();
@@ -1947,6 +1951,9 @@ export async function submitBuilderForm(form, handlers) {
       : (data.athleteId ? [data.athleteId] : []);
     data.athleteIds = athleteIds;
     data.athleteId = athleteIds[0] || "";
+    if (data.planType === "weekly" && !athleteIds.length && state.builder.entryType === "weekly" && !state.builder.k3) {
+      data.unassignedWeeklyDraft = true;
+    }
     const created = await api("/api/builder/plans", { method: "POST", body: JSON.stringify(data) });
     // A brand new draft now exists - the cached drafts list (shown again
     // whenever this account next has no draft open) must never be missing

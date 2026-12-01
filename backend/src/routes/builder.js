@@ -659,7 +659,7 @@ router.post("/plans", withBatchReuseGuard(async (req, res, next) => {
     const planType = text(req.body?.planType) === "weekly" ? "weekly" : "program";
     const weekStart = planType === "weekly" ? normalizedWeekStart(req.body?.weekStart) : null;
     if (planType === "program" && !requestedName) return res.status(400).json({ error: "Program name is required." });
-    if (planType === "weekly" && !athleteExternalIds.length) return res.status(400).json({ error: "Choose at least one athlete for a weekly plan." });
+    if (planType === "weekly" && !athleteExternalIds.length && req.body?.unassignedWeeklyDraft !== true) return res.status(400).json({ error: "Choose at least one athlete for a weekly plan." });
     if (planType === "weekly" && !weekStart) return res.status(400).json({ error: "Choose a valid date for the weekly plan." });
     // A weekly program template (docs/ai/weekly-program-template-plan.md):
     // a reusable program template made of whole template weeks.
@@ -712,7 +712,7 @@ router.post("/plans", withBatchReuseGuard(async (req, res, next) => {
 
     if (planType === "weekly") {
       const conflicts = [];
-      for (const target of targets) {
+      for (const target of athletes) {
         const conflict = await ensureWeeklySlot(client, req.user.id, target, weekStart,
           plan => assertProgramEditTargets(client, writer, [plan]));
         if (conflict) conflicts.push(conflict);
@@ -764,6 +764,9 @@ router.post("/plans/:planId/submit", withBatchReuseGuard(async (req, res, next) 
   try {
     const plan = await timing.measure("access", () => requirePlan(req, req.params.planId, res));
     if (!plan) return;
+    if (plan.plan_type === "weekly" && !plan.athlete_uuid) {
+      return res.status(409).json({ error: "Copy this draft to an athlete before publishing.", code: "weekly_draft_requires_athlete" });
+    }
     // Re-editing an already-active plan: applyEditDraft() sets the
     // ORIGINAL plan back to 'active' (it never left that status from the
     // athlete's point of view), never a draft->active transition - this

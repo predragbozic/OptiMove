@@ -64,7 +64,7 @@ const BUILDER_ENTRY_TILES = [
 ];
 
 const BUILDER_ENTRY_DESCRIPTIONS = {
-  weekly: "Plan seven days for an athlete or group.",
+  weekly: "Plan seven days, with or without an athlete.",
   program: "Build a program with training blocks and sessions.",
   template: "Create reusable blocks or a multi-week plan.",
 };
@@ -749,11 +749,11 @@ function renderBuilderInner() {
     const weekStart = state.builder.weekStart || weekMondayIso(localDateIso());
     const heading = isWeekly ? "Create weekly plan" : (isTemplate ? "Create template" : "Create program");
     const subtitle = isWeekly
-      ? "Choose an athlete and the week to plan."
+      ? "Choose the week. You can select an athlete now or start a private draft."
       : (isTemplate ? "Build a reusable template." : "Build a program for an athlete.");
     const athleteTitle = selectedCount > 1
       ? `${selectedCount} athletes selected`
-      : assignedAthlete?.athlete || (isWeekly ? "Choose athlete" : "Choose athlete or template");
+      : assignedAthlete?.athlete || (isWeekly ? "No athlete selected" : "Choose athlete or template");
     const athleteSubtitle = selectedCount > 1
       ? "Fine-tune each copy after creating it."
       : assignedAthlete ? `ID ${assignedAthlete.athlete_id}` : "";
@@ -781,9 +781,9 @@ function renderBuilderInner() {
               ${isWeekly ? "" : `${renderProgramCoverField(state.builder.createCoverImageUrl || "", state.builder.createCoverFile?.name)}`}
             </aside>
             <div class="builder-create-footer">
-            <p class="builder-private-note">${isWeekly ? "Weekly plans are always assigned to the selected athlete." : "Private to your coach account until sharing and publishing are configured."}</p>
+            <p class="builder-private-note">${isWeekly ? "A draft without an athlete stays private. You can copy it to an athlete later." : "Private to your coach account until sharing and publishing are configured."}</p>
             <p class="builder-error" aria-live="polite"></p>
-            <button class="plain-button builder-create-button" type="submit">${isWeekly ? "Create weekly plan" : "Create draft"}</button>
+            <button class="plain-button builder-create-button" type="submit">${isWeekly && selectedCount ? "Create weekly plan" : "Create draft"}</button>
             </div>
           </form>
         </section>
@@ -797,6 +797,7 @@ function renderBuilderInner() {
   const selectedSession = findBuilderSession(draft, state.builder.selectedSessionId);
   const selectedNode = findBuilderNode(draft, state.builder.selectedNodeId);
   const isWeekly = draft.plan.planType === "weekly";
+  const unassignedWeekly = isWeekly && !draft.plan.athleteId;
   const isEditDraft = Boolean(draft.plan.isEditDraft);
   // A weekly program template (docs/ai/weekly-program-template-plan.md): one
   // template week on screen at a time, chosen in the week strip.
@@ -830,14 +831,15 @@ function renderBuilderInner() {
       ${k3 ? renderK3BandHtml(k3) : ""}
       ${k3 ? renderK3OutcomeHtml(k3) : ""}
       <header class="builder-program-bar">
-        <div><p class="eyebrow">${isEditDraft ? "Editing original" : isWeekly ? "Weekly plan" : isWeeklyTemplate ? `Weekly program · ${Number(draft.plan.weekCount) || 1} week${Number(draft.plan.weekCount) === 1 ? "" : "s"}` : (draft.plan.isTemplate ? "Reusable template" : "Athlete program")}</p><form class="builder-plan-name-inline" data-builder-form="update-plan" data-builder-autosave><input name="name" class="builder-plan-title-input" value="${escapeAttr(draft.plan.name || "")}" placeholder="${isWeekly ? "e.g. Match week" : "Program name"}" aria-label="${isWeekly ? "Weekly plan name" : "Program name"}">${isWeekly ? "" : `${renderProgramCoverField(draft.plan.coverImageUrl || "", "", draft.plan.programCoverUploadAvailable, draft.plan.coverImageRevision)}`}</form><p class="muted">${escapeHtml(isEditDraft ? "Changes are saved only when applied." : draft.plan.athleteName || "Private coach template")}</p></div>
+        <div><p class="eyebrow">${isEditDraft ? "Editing original" : isWeekly ? "Weekly plan" : isWeeklyTemplate ? `Weekly program · ${Number(draft.plan.weekCount) || 1} week${Number(draft.plan.weekCount) === 1 ? "" : "s"}` : (draft.plan.isTemplate ? "Reusable template" : "Athlete program")}</p><form class="builder-plan-name-inline" data-builder-form="update-plan" data-builder-autosave><input name="name" class="builder-plan-title-input" value="${escapeAttr(draft.plan.name || "")}" placeholder="${isWeekly ? "e.g. Match week" : "Program name"}" aria-label="${isWeekly ? "Weekly plan name" : "Program name"}">${isWeekly ? "" : `${renderProgramCoverField(draft.plan.coverImageUrl || "", "", draft.plan.programCoverUploadAvailable, draft.plan.coverImageRevision)}`}</form><p class="muted">${escapeHtml(isEditDraft ? "Changes are saved only when applied." : draft.plan.athleteName || (unassignedWeekly ? "Private draft · No athlete selected" : "Private coach template"))}</p></div>
         <div class="builder-program-actions">
           <span class="item-badge builder-status-chip${isEditDraft || (draft.plan.status || "draft") === "draft" ? " is-draft" : ""}">${isEditDraft ? "edit draft" : escapeHtml(draft.plan.status || "draft")}</span>
           <button class="plain-button icon-button builder-exit-button" type="button" data-action="builder-cancel" aria-label="Exit" aria-description="Exit and keep this draft for later.">${ICON_DOOR_EXIT}</button>
           ${isWeeklyTemplate ? `<button class="plain-button builder-assign-button" type="button" data-action="builder-tw-assign-open">${ICON_CHECK}<span>Assign to athletes</span></button>` : ""}
           ${isWeekly && draft.plan.athleteId ? `<button class="plain-button builder-assign-button" type="button" data-action="builder-tw-save-open">Save weeks as template</button>` : ""}
           ${draft.plan.isTemplate && !isWeekly && !isWeeklyTemplate ? `<button class="plain-button builder-assign-button" type="button" data-action="builder-duplicate-plan" data-plan-id="${escapeAttr(draft.plan.id)}" data-plan-type="program" data-intent="assign" data-is-edit-draft="${isEditDraft ? "true" : "false"}">${ICON_CHECK}<span>Assign to athlete</span></button>` : ""}
-          ${draft.plan.status === "draft" && !k3 ? `<button class="plain-button icon-button builder-finish-button" type="button" data-action="builder-submit-plan" aria-label="${saveLabel}" aria-description="${isEditDraft ? "Apply changes to the original plan." : "Save and finish — marks this plan as active."}">${ICON_CHECK}</button>` : `<span class="builder-finished-label">Saved</span>`}
+          ${unassignedWeekly ? `<button class="plain-button builder-assign-button" type="button" data-action="builder-duplicate-plan" data-plan-id="${escapeAttr(draft.plan.id)}" data-plan-type="weekly" data-week-start="${escapeAttr(draft.plan.weekStart)}">Copy to athlete</button>` : ""}
+          ${draft.plan.status === "draft" && !k3 && !unassignedWeekly ? `<button class="plain-button icon-button builder-finish-button" type="button" data-action="builder-submit-plan" aria-label="${saveLabel}" aria-description="${isEditDraft ? "Apply changes to the original plan." : "Save and finish — marks this plan as active."}">${ICON_CHECK}</button>` : unassignedWeekly ? "" : `<span class="builder-finished-label">Saved</span>`}
           ${draft.plan.status === "draft" ? `<button class="plain-button icon-button danger-action" type="button" data-action="builder-discard-current-draft" aria-label="Discard changes" aria-description="Discard all changes in this draft.">${ICON_X}</button>` : ""}
           <span class="builder-discard-status" data-builder-discard-status role="status" aria-live="polite" hidden></span>
         </div>
