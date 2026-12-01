@@ -160,6 +160,6 @@ export function requireCoach(req, res, next) {
   res.status(403).json({ error: "Forbidden" });
 }
 
-function hashSessionToken(token) {
+export function hashSessionToken(token) {
   return crypto.createHash("sha256").update(String(token)).digest("base64url");
 }

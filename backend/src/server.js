@@ -30,6 +30,7 @@ import organizationRouter from "./routes/organization.js";
 import permissionRolesRouter from "./routes/permissionRoles.js";
 import coachesRouter from "./routes/coaches.js";
 import notificationsRouter from "./routes/notifications.js";
+import { startProgramPush } from "./programPush.js";
 import messagesRouter from "./routes/messages.js";
 import taxonomyRouter, { taxonomyViewGate } from "./routes/taxonomy.js";
 import testsRouter from "./routes/tests.js";
@@ -387,6 +388,7 @@ if (isMainModule) {
   startAppErrorRetentionSchedule();
   server.once("close", startProgramCoverCleanup());
   const messageDelivery = startScopedMessageDeliverySchedule({ pool });
+  server.once("close", startProgramPush(pool));
   server.once("close", () => {
     localInbox.stop();
     void messageDelivery.stop();
