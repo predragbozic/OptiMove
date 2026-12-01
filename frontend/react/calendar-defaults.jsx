@@ -40,6 +40,7 @@ export function CalendarDefaults({ platform, load, save, onSaved }) {
   }
 
   const effective = data?.types.find(type => type.id === data.effectiveId);
+  const unavailable = data?.selectedId && !data.types.some(type => type.id === data.selectedId);
   return <section className="manage-account-section" aria-labelledby="calendar-default-type-title">
     <h4 id="calendar-default-type-title">Default event type</h4>
     <p className="muted">{platform ? "Preselected for new events in workspaces that use the platform default." : "Choose the type preselected when someone creates a club or team event."}</p>
@@ -52,6 +53,7 @@ export function CalendarDefaults({ platform, load, save, onSaved }) {
         <span>Event type</span>
         <select value={selection} onChange={event => { setSelection(event.target.value); setNotice(""); }} disabled={pending}>
           <option value="">{platform ? "First available type" : "Use platform default"}</option>
+          {unavailable && <option value={data.selectedId} disabled>Saved type is archived</option>}
           {data.types.map(type => <option key={type.id} value={type.id}>{type.label}</option>)}
         </select>
       </label>

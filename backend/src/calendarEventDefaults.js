@@ -6,8 +6,13 @@ export async function effectiveDefaultEventType(clubId, types) {
   if (!types.length) return null;
   const installed = (await pool.query("select to_regclass('calendar.platform_event_defaults') is not null as ready")).rows[0].ready;
   if (!installed) return null;
+  return effectiveType(await readPreferences(clubId), types);
+}
+
+async function readPreferences(clubId) {
   const { rows: [preferences] } = await pool.query(
     `select c.event_type_id as club_type,
+            case when $1::uuid is null then p.event_type_id else c.event_type_id end as selected_type,
             case when $1::uuid is null then p.event_type_id else inherited.id end as inherited_type
        from (values (true)) as config(singleton)
        left join calendar.platform_event_defaults p using (singleton)
@@ -16,16 +21,19 @@ export async function effectiveDefaultEventType(clubId, types) {
        left join calendar.event_types inherited on inherited.owner_scope = 'club'
             and inherited.owner_club_id = $1 and inherited.seed_key = source.seed_key`, [clubId],
   );
+  return preferences;
+}
+
+function effectiveType(preferences, types) {
   const available = new Set(types.map(type => String(type.id)));
   return [preferences.club_type, preferences.inherited_type].find(id => available.has(String(id))) ?? null;
 }
 
 export async function readEventDefaults(clubId) {
+  const preferences = await readPreferences(clubId);
   const { rows } = await pool.query(
-    `select t.id, t.label, t.id = coalesce(c.event_type_id, p.event_type_id) as selected
+    `select t.id, t.label
        from calendar.event_types t
-       left join calendar.platform_event_defaults p on $1::uuid is null and p.singleton
-       left join calendar.club_event_defaults c on c.club_id = $1
       where t.archived_at is null and
             (($1::uuid is null and t.owner_scope = 'system' and t.seed_key is not null)
              or (t.owner_scope = 'club' and t.owner_club_id = $1))
@@ -33,8 +41,8 @@ export async function readEventDefaults(clubId) {
   );
   return {
     types: rows.map(({ id, label }) => ({ id, label })),
-    selectedId: rows.find(row => row.selected)?.id ?? null,
-    effectiveId: await effectiveDefaultEventType(clubId, rows),
+    selectedId: preferences.selected_type,
+    effectiveId: effectiveType(preferences, rows),
   };
 }
 
