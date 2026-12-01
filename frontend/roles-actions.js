@@ -449,7 +449,7 @@ function givenText(data, scope, role, userId) {
 async function submitAssign(formEl, { renderUsers, refreshOrganization }) {
   const d = rs();
   const a = d.assign;
-  if (a.command) return;
+  if (a.command || (formEl.closest?.("[data-roles-assign-user-id]") && state.organizationUserManage.pending)) return;
   const data = state.organization.data;
   // What is on screen is the truth: read every field of the form that the draft may not have heard of yet.
   for (const name of ["userId", "displayTitle", "expiresAt", "reason"]) {

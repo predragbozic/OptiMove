@@ -278,33 +278,40 @@ export function assignableRoles(roles, scopeType) {
     && (r.actions?.assign || BASIC_ASSIGNABLE[r.basicKey] === scopeType));
 }
 
-export function renderRolesAssignHtml(data, { userId = "" } = {}) {
+export function renderRolesAssignHtml(data, { userId = "", scoped = true } = {}) {
   const d = rs();
   const a = d.assign;
   const users = data.users || [];
   if (!users.length) return "";
-  const scopes = scopeOptionsOf(data);
+  const account = userId && users.find(user => String(user.id) === String(userId));
+  const globalRoles = account && data.isPlatformAdmin ? [
+    { value: "global:platform_admin", label: "Platform", role: "platform_admin", name: "Platform administrator" },
+    { value: "global:independent_coach", label: "Private coaching", role: "independent_coach", name: "Independent coach" },
+  ].filter(option => !account.globalRoles?.some(role => role.role === option.role && role.isActive)) : [];
+  const scopes = [...(scoped ? scopeOptionsOf(data) : []), ...globalRoles];
   const scope = scopes.find((s) => s.value === a.draft.scope) || null;
   const list = scope ? a.byClub[scope.clubId] : null;
-  const roles = scope && list?.roles ? assignableRoles(list.roles, scope.type) : [];
+  const roles = scope?.role ? [{ id: scope.role, name: scope.name, isBasic: true }]
+    : scope && list?.roles ? assignableRoles(list.roles, scope.type) : [];
   const role = roles.find((r) => r.id === a.draft.roleId) || null;
   const basic = Boolean(role?.isBasic);
   const userOptions = users.map((u) => ({ value: u.id, label: `${u.name || u.email}${u.email ? ` - ${u.email}` : ""}` }));
   const cmd = a.command;
+  const accountPending = Boolean(userId && state.organizationUserManage.pending);
   return `
     <div data-roles-assign${userId ? ` data-roles-assign-user-id="${escapeAttr(userId)}"` : ""}>
       <form class="panel organization-form roles-assign-form" data-roles-form="assign" novalidate>
-        <div><p class="eyebrow">Access</p><h3>Give a role</h3></div>
+        <div><p class="eyebrow">Access</p><h3>${userId ? "Assign a role" : "Give a role"}</h3></div>
         ${userId ? `<input type="hidden" name="userId" value="${escapeAttr(userId)}">`
           : renderFilterableSelect({ name: "userId", label: "User", options: userOptions, value: a.draft.userId, required: true, placeholder: "Type user name or email" })}
         <label class="search-field"><span>Where</span>
-          <select name="scope" data-roles-assign-field="scope" required>
-            <option value="">Choose a club or a team</option>
+          <select name="scope" data-roles-assign-field="scope" required${accountPending ? " disabled" : ""}>
+            <option value="">${userId ? "Choose where the role applies" : "Choose a club or a team"}</option>
             ${scopes.map((s) => `<option value="${escapeAttr(s.value)}"${s.value === a.draft.scope ? " selected" : ""}>${escapeHtml(s.label)}</option>`).join("")}
           </select>
         </label>
         <label class="search-field"><span>Role</span>
-          <select name="roleId" data-roles-assign-field="roleId" required${scope && roles.length ? "" : " disabled"}>
+          <select name="roleId" data-roles-assign-field="roleId" required${scope && roles.length && !accountPending ? "" : " disabled"}>
             <option value="">${!scope ? "Choose where first" : list?.loading ? "Loading roles…" : roles.length ? "Choose a role" : "No role can be given here"}</option>
             ${roles.map((r) => `<option value="${escapeAttr(r.id)}"${r.id === a.draft.roleId ? " selected" : ""}>${escapeHtml(r.name)}${r.isBasic ? " (basic role)" : ""}</option>`).join("")}
           </select>
@@ -319,7 +326,8 @@ export function renderRolesAssignHtml(data, { userId = "" } = {}) {
         ${a.notice ? `<p class="muted" role="status" tabindex="-1" data-roles-assign-notice>${escapeHtml(a.notice)}</p>` : ""}
         ${cmd?.unconfirmed ? `<div class="data-sources-error" role="alert"><p><strong>Result not confirmed.</strong> ${escapeHtml(cmd.checkNote || "The answer was lost, so it is not known whether the role was given.")}</p><button class="plain-button data-sources-primary" type="button" data-action="roles-assign-check"${cmd.busy ? " disabled" : ""}>Check result</button></div>` : ""}
         <div class="organization-form-footer">
-          <button class="plain-button data-sources-primary" type="submit"${!role || cmd ? " disabled" : ""}>${cmd?.busy ? "Saving…" : role?.basicKey === "club_admin" ? "Give Club admin" : "Give role"}</button>
+          ${scope?.role ? `<button class="plain-button data-sources-primary" type="button" data-action="organization-global-role-toggle" data-user-id="${escapeAttr(userId)}" data-role="${escapeAttr(scope.role)}" data-next-active="true"${!role || cmd || state.organizationUserManage.pending ? " disabled" : ""}>Assign role</button>`
+            : `<button class="plain-button data-sources-primary" type="submit"${!role || cmd || accountPending ? " disabled" : ""}>${cmd?.busy ? "Saving…" : role?.basicKey === "club_admin" ? "Give Club admin" : "Give role"}</button>`}
         </div>
       </form>
     </div>`;
