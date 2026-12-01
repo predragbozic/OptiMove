@@ -326,7 +326,7 @@ router.get("/", async (req, res, next) => {
     if (!dataWorkspace) return;
     const includeTemplates = req.query.includeTemplates !== "false";
     const includeArchived = req.query.includeArchived === "true";
-    res.json(await listDashboards(req, dataWorkspace, { includeTemplates, includeArchived }));
+    res.json(await listDashboards(req, dataWorkspace, { includeTemplates, includeArchived, activeWorkspaceOnly: req.query.activeWorkspaceOnly === "true" }));
   } catch (error) {
     respondToServiceError(res, next, error);
   }

@@ -107,7 +107,7 @@ async function fetchVisibleDashboard(req, dataWorkspace, dashboardId) {
 // List / detail
 // ------------------------------------------------------------
 
-export async function listDashboards(req, dataWorkspace, { includeTemplates = true, includeArchived = false } = {}) {
+export async function listDashboards(req, dataWorkspace, { includeTemplates = true, includeArchived = false, activeWorkspaceOnly = false } = {}) {
   const params = [];
   const visSql = dashboardVisibilitySql(req, dataWorkspace, "d", params);
   const statusSql = includeArchived ? "true" : `d.status = 'active'`;
@@ -120,7 +120,10 @@ export async function listDashboards(req, dataWorkspace, { includeTemplates = tr
      order by d.updated_at desc`,
     params,
   );
-  return { dashboards: r.rows, canCreateDashboard: dashboardManageOffered(req, dataWorkspace) };
+  const dashboards = activeWorkspaceOnly
+    ? r.rows.filter(row => (row.is_template && row.owner_scope === 'system' && row.status === 'active') || dataWorkspaceMatches(dataWorkspace, row))
+    : r.rows;
+  return { dashboards, canCreateDashboard: dashboardManageOffered(req, dataWorkspace) };
 }
 
 export async function getDashboardDetail(req, dataWorkspace, dashboardId) {
@@ -149,6 +152,7 @@ export async function getDashboardDetail(req, dataWorkspace, dashboardId) {
   }
   return {
     dashboard,
+    inActiveWorkspace: dashboard.is_template || dataWorkspaceMatches(dataWorkspace, dashboard),
     canManage: canManageDashboardRow(req, dashboard) && dashboardManageOffered(req, dataWorkspace, dashboard),
     widgets: widgets.rows.map((w) => ({ ...w, series: seriesByWidget.get(w.id) || [] })),
   };

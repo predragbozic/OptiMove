@@ -1352,12 +1352,28 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     renderTrainingLoad();
     return true;
   }
+  if (type === "training-load-analysis-open-workspaces") {
+    const switcher = document.getElementById("workspaceToggle");
+    if (switcher?.dataset.action === "workspace-toggle") {
+      switcher.focus();
+      if (switcher.getAttribute("aria-expanded") !== "true") switcher.click();
+    }
+    return true;
+  }
   if (type === "training-load-analysis-clone-template") {
     const templateId = action.dataset.templateId || action.value;
     if (!templateId) return true;
     closeAnalysisPopovers();
     if (!releaseAnalysisLayoutDraft()) { renderTrainingLoad(); return true; }
-    await cloneAnalysisDashboard(templateId, renderTrainingLoad);
+    const analysis = state.trainingLoad.analysis;
+    const form = analysis.dashboardForm;
+    if (analysis.saving || form?.submitting) return true;
+    if (form) { form.submitting = true; form.error = ""; }
+    const copy = await cloneAnalysisDashboard(templateId, renderTrainingLoad);
+    if (form && analysis.dashboardForm === form) {
+      if (copy) analysis.dashboardForm = null;
+      else { form.submitting = false; form.error = analysis.mutationError; }
+    }
     renderTrainingLoad();
     return true;
   }

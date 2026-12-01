@@ -200,7 +200,7 @@ function renderDashboardPickerHtml() {
   const a = state.trainingLoad.analysis;
   const current = (a.dashboards || []).find((d) => d.id === a.selectedDashboardId) || a.dashboard;
   const open = a.picker.open;
-  const groups = dashboardPickerGroups(a.dashboards, a.picker.search);
+  const groups = dashboardPickerGroups(a.dashboards.filter(d => !d.is_template), a.picker.search);
   return `
     <div class="tl-popover-anchor tl-dash-picker-anchor">
       <button type="button" class="plain-button tl-dash-picker-trigger ${open ? "is-open" : ""}" data-action="training-load-analysis-open-picker" aria-haspopup="dialog" aria-expanded="${open ? "true" : "false"}" aria-label="Choose dashboard">
@@ -604,7 +604,7 @@ function renderWidgetHtml(widget, position) {
 function renderGridHtml() {
   const a = state.trainingLoad.analysis;
   if (a.detailLoading && !a.dashboard) return `<p class="muted training-load-empty tl-analysis-loading" aria-live="polite">Loading dashboard...</p>`;
-  if (a.detailError) return `<p class="builder-error" role="alert">${escapeHtml(a.detailError)}</p>`;
+  if (a.detailError) return `<p class="builder-error" role="alert">${escapeHtml(a.detailError)}</p>${a.outsideWorkspace ? `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-open-workspaces">Switch workspace</button>` : ""}`;
   if (!a.dashboard) return renderEmptyHtml();
   const widgets = [...(a.widgets || [])].sort((l, r) => Number(layoutFor(l).mobileOrder || 0) - Number(layoutFor(r).mobileOrder || 0));
   return `
@@ -651,6 +651,7 @@ function renderDashboardFormHtml() {
   const form = state.trainingLoad.analysis.dashboardForm;
   if (!form) return "";
   const isRename = form.mode === "rename";
+  const templates = isRename ? [] : state.trainingLoad.analysis.dashboards.filter(d => d.owner_scope === "system" && d.is_template && d.status === "active");
   return `
     <div class="builder-athlete-overlay">
       <button class="builder-athlete-backdrop" type="button" data-action="training-load-analysis-dashboard-form-cancel" aria-label="Close"></button>
@@ -663,6 +664,10 @@ function renderDashboardFormHtml() {
           <label>Name<input type="text" name="name" data-action="training-load-analysis-dashboard-form-name" value="${escapeAttr(form.name)}" maxlength="200" required autocomplete="off" ${form.submitting ? "disabled" : ""}></label>
           ${isRename ? "" : `<label>Description <span class="muted">(optional)</span><input type="text" name="description" data-action="training-load-analysis-dashboard-form-description" value="${escapeAttr(form.description)}" maxlength="2000" autocomplete="off" ${form.submitting ? "disabled" : ""}></label>`}
         </div>
+        ${templates.length ? `<details><summary>System templates</summary>
+          <p class="muted">Create a dashboard that uses data from this workspace.</p>
+          ${templates.map(template => `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-clone-template" data-template-id="${escapeAttr(template.id)}" ${form.submitting ? "disabled" : ""}>${escapeHtml(template.name)}</button>`).join("")}
+        </details>` : ""}
         ${form.error ? `<p class="builder-error" role="alert">${escapeHtml(form.error)}</p>` : ""}
         <div class="tl-analysis-modal-actions tl-dash-form-actions">
           <button type="button" class="plain-button compact-button" data-action="training-load-analysis-dashboard-form-cancel" ${form.submitting ? "disabled" : ""}>Cancel</button>
