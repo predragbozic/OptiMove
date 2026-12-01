@@ -354,6 +354,7 @@ let exerciseHeaderReveal = null;
 let coachHomeRows = [];
 let coachHomePicker = { mode: "", query: "" };
 let workspaceRosterGeneration = 0;
+let libraryNavigationGeneration = 0;
 // True until a roster has been read for the current workspace (the first load, a workspace
 // switch in flight, a failed read): the athlete list then stays blank and never says
 // "No athletes here" about a roster it has not seen.
@@ -472,6 +473,7 @@ function applyDefaultInitialTab() {
 // Load draft).
 function openLibraryTab({ libraryTab, templateScope, programLibrarySection, organizationSection } = {}) {
   if (!confirmLeaveTrainingLoad(libraryTab)) return Promise.resolve(false);
+  libraryNavigationGeneration += 1;
   if (state.activeTab !== libraryTab) pushAppHistory();
   state.activeTab = libraryTab;
   if (templateScope) {
@@ -3627,7 +3629,20 @@ async function handleContentClick(event) {
   if (type === "coach-home-open-program") {
     const template = state.coachHome.programs.items.find((entry) => String(entry.plan_id) === action.dataset.templateId);
     if (!template || (isViewWorkspace() && (!viewModuleOpen("programs") || !visibleTemplateScopes().includes(template.homeScope)))) return;
-    if (!(await openLibraryTab({ libraryTab: "templates", templateScope: template.homeScope || "my_programs" })) || state.activeTab !== "templates") return;
+    const contextKey = buildContextKey(currentUserWorkspaceContextParts());
+    const workspaceGeneration = workspaceRosterGeneration;
+    const templateScope = template.homeScope || "my_programs";
+    const navigation = openLibraryTab({ libraryTab: "templates", templateScope });
+    const navigationGeneration = libraryNavigationGeneration;
+    if (!(await navigation)
+      || workspaceGeneration !== workspaceRosterGeneration
+      || contextKey !== buildContextKey(currentUserWorkspaceContextParts())
+      || navigationGeneration !== libraryNavigationGeneration
+      || state.workspaceSwitcher.pending
+      || state.activeTab !== "templates"
+      || state.programLibrarySection !== "programs"
+      || state.templateScope !== templateScope
+      || (isViewWorkspace() && !viewModuleOpen("programs"))) return;
     await openTemplatePreviewFromCoachProgram(template, () => renderTemplateLibrary(state.lastTemplates));
     return;
   }
@@ -4159,6 +4174,8 @@ async function onWorkspaceChanged() {
   state.organizationUserSelection = { active: false, ids: new Map(), note: "" };
   clearAthleteFilters();
   const generation = ++workspaceRosterGeneration;
+  state.selectedTemplateId = null;
+  state.templatePreview = emptyTemplatePreview();
   const contextKey = buildContextKey(currentUserWorkspaceContextParts());
   coachHomeRows = [];
   coachHomePicker = { mode: "", query: "" };

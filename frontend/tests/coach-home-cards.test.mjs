@@ -556,7 +556,7 @@ test("app.js: a library title opens the library the menu's way, an exercise or a
   const openExercise = block('if (type === "coach-home-open-exercise")');
   assert.match(openExercise, /openLibraryTab\(\{ libraryTab: "exercises" \}\)/);
   assert.match(openExercise, /pushAppHistory\(\);\s*await renderExerciseDetail\(/);
-  assert.match(block('if (type === "coach-home-open-program")'), /openTemplatePreviewFromCoachProgram\(template,/);
+  assert.match(block('if (type === "coach-home-open-program")', 1400), /openTemplatePreviewFromCoachProgram\(template,/);
   assert.match(block('if (type === "coach-home-open-athlete")', 2600), /action\.dataset\.mode === "day"\) await openWeeklyPlanOnDate\(\/\^\\d\{4\}-\\d\{2\}-\\d\{2\}\$\/\.test\(action\.dataset\.date/);
   assert.match(block("async function onWorkspaceChanged() {", 700), /resetCoachHomeForWorkspaceChange\(\);/);
   assert.match(block("els.libraryTabs.forEach((button) => {", 200), /openLibraryTab\(button\.dataset\)/);
