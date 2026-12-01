@@ -380,7 +380,9 @@ function renderPersonAccessHost(data) {
       </label>
       <button class="plain-button" type="button" data-action="organization-role-access-club">Open club access</button>
     </section>` : "";
-  const host = ctx.clubId || club ? `<div class="person-access-host" data-person-access-host data-club-id="${escapeAttr(clubId)}" data-club-name="${escapeAttr(club?.name || "")}"></div>` : "";
+  const target = state.organization.personAccessTarget;
+  const userId = target && target.clubId === clubId ? target.userId : "";
+  const host = ctx.clubId || club ? `<div class="person-access-host" data-person-access-host data-club-id="${escapeAttr(clubId)}" data-club-name="${escapeAttr(club?.name || "")}"${userId ? ` data-user-id="${escapeAttr(userId)}"` : ""}></div>` : "";
   return picker + host;
 }
 
@@ -1673,6 +1675,26 @@ export function canGiveRoleFromAccount(data) {
   return Boolean(organizationAddFormConfig.users(data) && rolesUsersAvailable(data));
 }
 
+export function accountAccessClubs(row, data) {
+  const ctx = rolesContext(data);
+  if (!row || row.loginActive === false || String(row.id) === String(state.currentUser?.id)
+      || !ctx || !permissionTabAllowed("roles") || !(ctx.platform || holdsPermission("staff.assign", true))) return [];
+  if (ctx.clubId) return [{ id: ctx.clubId, name: (data.clubs || []).find(club => String(club.id) === ctx.clubId)?.name || "This club" }];
+  const memberships = new Set((row.clubRoles || []).filter(role => role.isActive).map(role => String(role.clubId)));
+  const clubForTeam = teamId => (data.teams || []).find(team => String(team.id) === String(teamId))?.club_id;
+  for (const role of row.teamRoles || []) {
+    if (!role.isActive) continue;
+    const clubId = role.clubId || clubForTeam(role.teamId);
+    if (clubId) memberships.add(String(clubId));
+  }
+  for (const assignment of state.roles.who.rows) {
+    if (assignment.state !== "active" || String(assignment.userId) !== String(row.id)) continue;
+    const clubId = assignment.scopeType === "club" ? assignment.scopeId : clubForTeam(assignment.scopeId);
+    if (clubId) memberships.add(String(clubId));
+  }
+  return (data.clubs || []).filter(club => memberships.has(String(club.id)));
+}
+
 export function renderManageAccountModal(data) {
   const row = (data.users || []).find((user) => String(user.id) === String(state.organizationUserManage.userId));
   if (!row) return "";
@@ -1685,6 +1707,7 @@ export function renderManageAccountModal(data) {
   const coachActive = globalRoles.some((r) => r.role === "independent_coach" && r.isActive);
   const pending = state.organizationUserManage.pending;
   const error = state.organizationUserManage.error;
+  const accessClubs = accountAccessClubs(row, data);
   return `
     <div class="exercise-tag-overlay" role="presentation">
       <button class="exercise-tag-backdrop" type="button" data-action="organization-manage-account-close" aria-label="Close manage account"></button>
@@ -1696,6 +1719,13 @@ ${renderDialogHead({ eyebrow: "Account", title: row.name || row.email || "User",
           : canGiveRoleFromAccount(data) ? `<button class="plain-button data-sources-primary organization-account-give-role" type="button" data-action="organization-manage-account-give-role"${pending || state.roles.assign.command ? " disabled" : ""}>Give a role</button>` : ""}
         ${renderManageAccountClubRolesSection(row, data)}
         ${renderManageAccountTeamRolesSection(row, data)}
+        ${accessClubs.length ? `<section class="manage-account-section" aria-label="Individual access">
+          <p class="eyebrow">Individual access</p>
+          <p class="muted">Review the permissions this person gets from their roles, and any individual changes, in Roles.</p>
+          ${accessClubs.map(club => `<div class="manage-account-row"><span>${escapeHtml(club.name)}</span>
+            <button class="plain-button" type="button" data-action="organization-account-customize-access" data-club-id="${escapeAttr(club.id)}"${pending || state.roles.assign.command ? " disabled" : ""}>Customize access</button>
+          </div>`).join("")}
+        </section>` : ""}
         ${renderManageAccountRoleSection({
           eyebrow: "Platform access",
           label: "Platform administrator",

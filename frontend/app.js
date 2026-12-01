@@ -4219,6 +4219,7 @@ async function onWorkspaceChanged() {
   // v87: the positions list and the athletes' positions are the workspace's own.
   resetPositions();
   resetRolesForWorkspaceChange();
+  delete state.organization.personAccessTarget;
   delete state.organization.usersView;
   // Roles R4-4: a club's licence on screen belongs to the old workspace (the switch already asked about an open write).
   resetClubLicence();
