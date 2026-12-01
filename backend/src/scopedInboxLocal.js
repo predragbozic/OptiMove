@@ -30,17 +30,15 @@ export function createLocalInbox(env = process.env) {
   let endpoint;
   let retry;
   let running = false;
-  let restartAfterStop = false;
 
   function start() {
-    if (!configured || running) return;
+    if (!configured || running || child) return;
     if (!sameInboxDatabase(env.DATABASE_URL, connection, env.PGPORT || "5432")) {
       console.warn("[scoped-inbox] restricted login must target the same application database");
       return;
     }
     running = true;
-    if (child) restartAfterStop = true;
-    else launch();
+    launch();
   }
 
   function launch() {
@@ -73,8 +71,7 @@ export function createLocalInbox(env = process.env) {
       endpoint = undefined;
       child = undefined;
       if (running) {
-        retry = setTimeout(launch, restartAfterStop ? 0 : 30000);
-        restartAfterStop = false;
+        retry = setTimeout(launch, 30000);
         retry.unref();
       }
     });
@@ -82,7 +79,6 @@ export function createLocalInbox(env = process.env) {
 
   function stop() {
     running = false;
-    restartAfterStop = false;
     endpoint = undefined;
     clearTimeout(retry);
     if (!child) return;

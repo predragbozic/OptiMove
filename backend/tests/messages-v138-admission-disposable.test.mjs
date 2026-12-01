@@ -84,6 +84,7 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
   let server;
   let worker;
   let gateway;
+  let restartGateway;
   let roleCreated = false;
   let workerRoleCreated = false;
   const policyTables = ["messages_staff.admission", "messages_staff.scope", "public.permissions",
@@ -367,17 +368,15 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     const gatewayEntry = `const { app } = await import('./backend/src/server.js');
       const { localInbox } = await import('./backend/src/scopedInboxLocal.js');
       localInbox.start();
-      process.on('message', (message) => {
-        if (message === 'start') localInbox.start();
-        else if (message === 'stop') localInbox.stop();
-      });
+      process.on('message', () => localInbox.stop());
       const server = app.listen(0, '127.0.0.1', async () => {
         for (let i=0; !localInbox.endpoint() && i<80; i++) await new Promise(resolve => setTimeout(resolve,100));
         if (!localInbox.endpoint()) throw new Error('Local Inbox did not start');
         console.log('Gateway listening on port ' + server.address().port);
       });`;
-    gateway = await startInboxProcess(["--input-type=module", "-e", gatewayEntry],
+    const startGateway = () => startInboxProcess(["--input-type=module", "-e", gatewayEntry],
       { DATABASE_URL: db.url, OPTIMOVE_INBOX_DATABASE_URL: workerUrl.href, MESSAGES_SCOPED_SEND_ENABLED: "false" }, "Gateway");
+    gateway = await startGateway();
     assert.equal((await fetch(worker.base + "/health")).status, 204);
     const privateSend = worker.base + "/internal/scoped-inbox/send";
     assert.equal((await fetch(privateSend, { method: "POST", headers: { cookie: actorCookie } })).status, 404);
@@ -476,12 +475,9 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.equal(await workerPresent(), false, "the stopped child releases its database connections");
-    gateway.sendControl("start");
-    for (let attempt = 0; attempt < 100 && !(await workerPresent()); attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
+    restartGateway = await startGateway();
     assert.equal(await workerPresent(), true, "there must be a live child before terminating the parent");
-    await gateway.stop();
+    await restartGateway.stop();
     for (let attempt = 0; attempt < 100 && await workerPresent(); attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -489,6 +485,7 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
   } finally {
     try {
       await runtime?.end();
+      await restartGateway?.stop();
       await gateway?.stop();
       await worker?.stop();
       if (workerRoleCreated) await client.query(`drop owned by ${workerRole}; drop role ${workerRole}`);
