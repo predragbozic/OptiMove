@@ -1,4 +1,4 @@
-import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import sharp from "sharp";
 
 export const MAX_PROGRAM_COVER_BYTES = 5 * 1024 * 1024;
@@ -45,6 +45,9 @@ export function createProgramCoverStore(env = process.env) {
       await send(new PutObjectCommand({
         ...address(key), Body: bytes, ContentType: "image/webp", IfNoneMatch: "*",
       }));
+    },
+    async removeUncommitted(key) {
+      await send(new DeleteObjectCommand(address(key)));
     },
     async get(key) {
       try {

@@ -277,7 +277,7 @@ function renderTemplateMetadataForm(template, templateOptions, programTagEditor,
   // nothing, which the submit already reads as false), and the cover link
   // with a picture of what it shows.
   return `
-    <form class="program-metadata-form" data-template-metadata-form data-plan-id="${escapeAttr(template.plan_id)}" data-plan-name="${escapeAttr(template.plan_name || "")}">
+    <form class="program-metadata-form" data-template-metadata-form data-plan-id="${escapeAttr(template.plan_id)}" data-plan-name="${escapeAttr(template.plan_name || "")}" data-uploaded-cover="${escapeAttr(template.cover_image_url?.startsWith("/api/program-covers/") ? template.cover_image_url : "")}">
       <fieldset class="program-metadata-section">
         <legend>Library</legend>
         <div class="program-metadata-grid">
@@ -302,8 +302,9 @@ function renderTemplateMetadataForm(template, templateOptions, programTagEditor,
         <div class="program-metadata-cover">
           <div class="program-metadata-cover-preview" data-program-cover-preview>${renderProgramCoverPreviewHtml(template.cover_image_url, template.plan_name)}</div>
           <div class="program-metadata-cover-field">
-            <label class="search-field"><span>Cover image link</span><input name="coverImageUrl" type="url" value="${escapeAttr(template.cover_image_url || "")}" placeholder="Google Drive or direct image link"></label>
-            <p class="muted program-metadata-note">A Google Drive file must be shared as "Anyone with the link". Leave empty to show the program's initials.</p>
+            <label class="search-field"><span>Cover image link</span><input name="coverImageUrl" type="url" value="${escapeAttr(template.cover_image_url?.startsWith("/api/program-covers/") ? "" : template.cover_image_url || "")}" placeholder="Google Drive or direct image link"></label>
+            ${template.cover_image_url?.startsWith("/api/program-covers/") ? `<label class="search-field"><span>Remove uploaded cover</span><input type="checkbox" name="removeUploadedCover"></label>` : ""}
+            <p class="muted program-metadata-note">A Google Drive file must be shared as "Anyone with the link". An uploaded cover stays in place until you replace or remove it.</p>
           </div>
         </div>
         <label class="search-field program-metadata-description"><span>Description</span><textarea name="description" rows="4" placeholder="What is this program about?">${escapeHtml(template.description || "")}</textarea></label>
@@ -461,7 +462,7 @@ export function libraryScopeSummary(scope, status = "active") {
   return `Sharing: ${sharingLabelForLibraryScope(normalizedScope)} · Owner: ${ownerLabelForLibraryScope(normalizedScope)}`;
 }
 
-const SYNCED_FIELDS = new Set(["libraryScope", "programStatus", "isFree", "accessModel", "accessDurationDays", "coverImageUrl"]);
+const SYNCED_FIELDS = new Set(["libraryScope", "programStatus", "isFree", "accessModel", "accessDurationDays", "coverImageUrl", "removeUploadedCover"]);
 
 // Live parts of the Library settings form that need no re-render (which would
 // drop what the coach typed): the shelf sentence, the price only for Paid,
@@ -489,9 +490,9 @@ export function syncTemplateMetadataForm(form, changed) {
     const note = form.querySelector("[data-program-access-length-note]");
     if (note) note.hidden = accessLengthNoteHidden(valueOf("accessModel"), valueOf("accessDurationDays"));
   }
-  if (changed.name === "coverImageUrl") {
+  if (changed.name === "coverImageUrl" || changed.name === "removeUploadedCover") {
     const preview = form.querySelector("[data-program-cover-preview]");
-    if (preview) preview.innerHTML = renderProgramCoverPreviewHtml(changed.value, form.dataset.planName || "");
+    if (preview) preview.innerHTML = renderProgramCoverPreviewHtml(form.elements.coverImageUrl.value || (form.elements.removeUploadedCover?.checked ? "" : form.dataset.uploadedCover), form.dataset.planName || "");
   }
   return true;
 }

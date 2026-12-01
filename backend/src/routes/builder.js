@@ -422,15 +422,29 @@ router.post("/plans/:planId/cover", raw({ type: ["image/jpeg", "image/png", "ima
     if (!image) return res.status(422).json({ error: "invalidCoverImage" });
     const key = "builder-covers/" + randomUUID() + ".webp";
     const url = programCoverPath(plan.id);
-    await withProgramPlanEdit(req, plan.id, async (client, current) => {
-      if (!isEditableDraftPlan(current)) throw refuseProgramEdit(409, "Open an edit draft to change its cover.");
-      try { await store.put(key, image); }
-      catch { throw Object.assign(new Error("coverStorageUnavailable"), { status: 503 }); }
-      await client.query(
-        "update plans.plans set builder_cover_key = $2, cover_image_url = $3, updated_at = now() where id = $1",
-        [plan.id, key, url],
-      );
-    });
+    let putAttempted = false;
+    let commitAttempted = false;
+    try {
+      await withProgramPlanEdit(req, plan.id, async (client, current) => {
+        if (!isEditableDraftPlan(current)) throw refuseProgramEdit(409, "Open an edit draft to change its cover.");
+        putAttempted = true;
+        try { await store.put(key, image); }
+        catch { throw Object.assign(new Error("coverStorageUnavailable"), { status: 503 }); }
+        await client.query(
+          "update plans.plans set builder_cover_key = $2, cover_image_url = $3, updated_at = now() where id = $1",
+          [plan.id, key, url],
+        );
+      }, { beforeCommit: () => { commitAttempted = true; } });
+    } catch (error) {
+      // A lost COMMIT response is ambiguous. Retain the object in that case.
+      // Any transaction that never attempted COMMIT cannot publish this new key.
+      if (putAttempted && !commitAttempted) {
+        await store.removeUncommitted(key).catch(() => console.warn("Builder cover cleanup failed", key));
+      } else if (commitAttempted) {
+        console.warn("Builder cover commit outcome unknown; object retained", key);
+      }
+      throw error;
+    }
     return res.json({ coverImageUrl: url });
   } catch (error) { return next(error); }
 });
@@ -1864,7 +1878,7 @@ async function assertProgramEditPlanAccess(client, writer, plans) {
   }
 }
 
-async function withProgramPlanEdit(req, planId, write) {
+async function withProgramPlanEdit(req, planId, write, { beforeCommit } = {}) {
   const client = await pool.connect();
   try {
     await client.query("begin");
@@ -1872,6 +1886,7 @@ async function withProgramPlanEdit(req, planId, write) {
     const current = await lockProgramEditTarget(client, writer, planId);
     const result = await write(client, current, writer.actor);
     await recordProgramEditUse(client, result !== false && writer.checked);
+    beforeCommit?.();
     await client.query("commit");
     return result;
   } catch (error) {
