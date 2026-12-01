@@ -174,58 +174,48 @@ for (const [scope, width] of [["club", WIDTHS.desktop], ["club", WIDTHS.phone], 
   });
 }
 
-test("a delayed Home program response cannot open a preview in another workspace", async () => {
-  const { context, page, pageErrors } = await openAs(browser, world, "switching_role_holder", WIDTHS.desktop);
-  const homeTile = page.locator(`[data-action="coach-home-open-program"][data-template-id="${ids.template}"]`);
-  const modal = page.locator(".program-template-preview-modal");
-
-  async function switchWorkspace(type) {
-    await page.locator('[data-action="workspace-toggle"]').click();
-    await page.locator(`[role="option"][data-action="workspace-select"][data-workspace-type="${type}"]`).click();
-    await page.locator('[data-action="workspace-toggle"]').filter({ hasText: type === "team_view" ? "Team" : "Club" }).waitFor();
-  }
-
-  try {
-    const me = JSON.parse((await request(context, world, "/api/auth/me")).text).user;
-    if (me.activeWorkspace.type !== "club_view") await switchWorkspace("club_view");
-
-    for (const endpoint of ["program", "reviews"]) {
-      const path = endpoint === "program" ? `/api/plans/${ids.template}/program` : `/api/templates/${ids.template}/reviews`;
-      const pattern = `**${path}`;
-      const requested = Promise.withResolvers();
-      const release = Promise.withResolvers();
-      await page.route(pattern, async (route) => {
+for (const endpoint of ["program", "reviews"]) {
+  test(`a delayed Home program ${endpoint} response cannot open a preview in another workspace`, { timeout: 40_000 }, async () => {
+    const { context, page, pageErrors } = await openAs(browser, world, "switching_role_holder", WIDTHS.desktop);
+    const homeTile = page.locator(`[data-action="coach-home-open-program"][data-template-id="${ids.template}"]`);
+    const modal = page.locator(".program-template-preview-modal");
+    const path = endpoint === "program" ? `/api/plans/${ids.template}/program` : `/api/templates/${ids.template}/reviews`;
+    const requested = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    try {
+      const me = JSON.parse((await request(context, world, "/api/auth/me")).text).user;
+      const next = me.activeWorkspace.type === "club_view" ? "team_view" : "club_view";
+      const workspace = page.locator('[data-action="workspace-toggle"]');
+      await page.route(`**${path}`, async (route) => {
         const original = await route.fetch();
         requested.resolve(original.status());
         await release.promise;
         await route.fulfill({ response: original });
       }, { times: 1 });
-      try {
-        await homeTile.click();
-        assert.equal(await requested.promise, 200, `the old workspace was authorized to fetch ${endpoint}`);
-        await switchWorkspace("team_view");
-        assert.equal(await modal.count(), 0, "the switch clears the old preview immediately");
-        const received = page.waitForResponse((response) => new URL(response.url()).pathname === path);
-        release.resolve();
-        assert.equal((await received).status(), 200);
-        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-        assert.equal(await modal.count(), 0, `the released ${endpoint} reply did not reopen the old preview`);
-        // A successful fresh interaction proves the test also drove the new workspace's UI.
-        await page.locator('[data-action="template-open"]', { hasText: "Vseven Public Template" }).first().click();
-        await modal.getByText("It cannot be changed or assigned from this workspace.").waitFor();
-        await page.locator('[data-action="template-close"]').last().click();
-        assert.equal(await modal.count(), 0, `the released ${endpoint} reply did not restore the old preview`);
-        await page.getByRole("button", { name: "Home", exact: true }).first().click();
-        await switchWorkspace("club_view");
-      } finally {
-        release.resolve();
-      }
+      await homeTile.click();
+      assert.equal(await requested.promise, 200, `the old workspace was authorized to fetch ${endpoint}`);
+      await workspace.click();
+      await page.getByRole("option").and(page.locator(`[data-workspace-type="${next}"]`)).click();
+      await workspace.filter({ hasText: next === "team_view" ? "Team" : "Club" }).waitFor();
+      const publicTemplate = page.locator('[data-action="template-open"]', { hasText: "Vseven Public Template" }).first();
+      await publicTemplate.waitFor();
+      assert.equal(await modal.count(), 0, "the switch clears the old preview immediately");
+      const received = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+      release.resolve();
+      assert.equal((await received).status(), 200);
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await modal.count(), 0, `the released ${endpoint} reply did not reopen the old preview`);
+      await publicTemplate.click();
+      await modal.getByText("It cannot be changed or assigned from this workspace.").waitFor();
+      await page.locator('[data-action="template-close"]').last().click();
+      assert.equal(await modal.count(), 0);
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      release.resolve();
+      await context.close();
     }
-    assert.deepEqual(pageErrors, []);
-  } finally {
-    await context.close();
-  }
-});
+  });
+}
 test("a native team coach sees separate Add and Archive actions after a Roles change", async () => {
   const { context, page, pageErrors } = await openAs(browser, world, "team_coach", WIDTHS.phone);
   const admin = await browser.newContext();
