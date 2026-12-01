@@ -20,19 +20,20 @@ import { normalizeShellFilter } from '../dashboardShellFilter.js';
 import { Router } from "express";
 import { viewEntryGate } from "../moduleView.js";
 import { canUseSimplePlatformPilot } from "../dashboardSimple/platformPilot.js";
-import { resolveActiveDataWorkspace, canManageDashboardRow, dashboardWidgetsForViewer, dashboardNamedAthletesAllowed, dataWorkspaceMatches, redactDashboardAthleteFilters } from "../trainingLoadDashboardAccess.js";
+import { resolveActiveDataWorkspace, canManageDashboardRow, dashboardWidgetsForViewer, dashboardNamedAthletesAllowed, dashboardActivityDescriptionsAllowed, dataWorkspaceMatches, redactDashboardAthleteFilters } from "../trainingLoadDashboardAccess.js";
 import {
   listDashboards, getDashboardDetail, createDashboard, updateDashboardMetadata, archiveDashboard, deleteDashboard, cloneDashboard,
   getActiveDashboard, setActiveDashboard, clearActiveDashboard, httpError, validFilterShape,
   withLegacyDashboardWrite,
 } from "../trainingLoadDashboardCatalog.js";
 import {
-  replaceLayout, updateWidgetLayout, createWidget, updateWidgetContent, deleteWidget,
+  replaceLayout, updateWidgetLayout, createWidget, updateWidgetContent, deleteWidget, hasDashboardTableDisplayConfig,
   addSeries, updateSeries, deleteSeries, reorderSeries, resolveSeriesBinding,
 } from "../trainingLoadDashboardWidgets.js";
 import { queryDashboardForViewer } from "../trainingLoadDashboardQuery.js";
 import { query } from "../db.js";
 import { validateContract } from "../dashboardSimple/schema.js";
+import { DASHBOARD_ANALYTICAL_AGGREGATIONS } from "../dashboardRatios.js";
 
 const router = Router();
 
@@ -67,7 +68,7 @@ const WIDGET_STATE_VALUES = new Set(["active", "collapsed"]);
 const AXIS_VALUES = new Set(["primary", "secondary"]);
 const SOURCE_POLICY_VALUES = new Set(["all_with_conflicts", "source_connection", "manual", "api_import", "csv_import", "derived", "not_applicable", "estimate"]);
 const DATA_SCOPE_LEVEL_VALUES = new Set(["day", "session", "component"]);
-const ANALYTICAL_AGGREGATION_VALUES = new Set(["sum", "avg", "max", "last", "none", "ratio"]);
+const ANALYTICAL_AGGREGATION_VALUES = new Set(DASHBOARD_ANALYTICAL_AGGREGATIONS);
 const AGGREGATION_ROLE_POLICY_VALUES = new Set(["standalone_only", "standalone_and_source_rollup", "all_including_derived"]);
 const COVERAGE_POLICY_VALUES = new Set(["complete_only", "complete_and_partial", "any"]);
 const COMPARISON_PERIOD_VALUES = new Set(["previous_period", "previous_year"]);
@@ -123,7 +124,31 @@ function validNullableLabelString(value, maxLength) {
 function validDisplayConfig(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   if (!Object.prototype.hasOwnProperty.call(value, "schemaVersion")) return false;
-  return Number.isSafeInteger(value.schemaVersion) && value.schemaVersion >= 1;
+  const columns = value.tableColumns;
+  const dimensions = value.tableDimensions;
+  const summaries = value.tableSummaries;
+  const criteria = value.tableCriteria;
+  const appearance = value.tablePresentation;
+  return Number.isSafeInteger(value.schemaVersion) && value.schemaVersion >= 1
+    && (appearance == null || typeof appearance === 'object' && !Array.isArray(appearance)
+      && Object.entries(appearance).every(([key,enabled])=>['names','icons','units','domains','categories','info'].includes(key)&&typeof enabled==='boolean'))
+    && (criteria == null || typeof criteria === 'object' && !Array.isArray(criteria) && Object.keys(criteria).length <= 12
+      && Object.entries(criteria).every(([metric,binding])=>validUuid(metric)&&binding&&typeof binding==='object'
+        && Object.keys(binding).every(key=>['tableId','versionId','targetName'].includes(key))&&validUuid(binding.tableId)&&validUuid(binding.versionId)
+        && (binding.targetName===undefined||typeof binding.targetName==='string'&&/^[a-z][a-z0-9_]{0,29}$/.test(binding.targetName))))
+    && (dimensions == null || Array.isArray(dimensions) && dimensions.length > 0 && dimensions.length <= 6
+      && new Set(dimensions).size === dimensions.length && dimensions.every(key => ["athlete","date","week","activity","type","team"].includes(key)))
+    && (summaries == null || typeof summaries === "object" && !Array.isArray(summaries)
+      && Object.keys(summaries).every(key => ["athlete","table"].includes(key) && Array.isArray(summaries[key])
+        && summaries[key].length <= 4 && new Set(summaries[key]).size === summaries[key].length
+        && summaries[key].every(method => ["sum","avg","min","max"].includes(method))))
+    && (columns === undefined
+    || Array.isArray(columns) && columns.length <= 6
+      && new Set(columns.map(column => column?.key)).size === columns.length
+      && new Set(columns.map(column => column?.position)).size === columns.length
+      && columns.every(column => column && typeof column === "object" && !Array.isArray(column)
+        && Object.keys(column).length === 2 && ["athlete", "date", "week", "activity", "type", "team"].includes(column.key)
+        && Number.isInteger(column.position) && column.position >= 0 && column.position <= 18));
 }
 function validPresentationMode(value, operation) {
   if (!validateContract("presentationMode", value).valid) return false;
@@ -245,11 +270,22 @@ async function requireManageableDashboard(req, res, dataWorkspace, dashboardId) 
   return row;
 }
 
-async function writeDashboardContent(req, res, dataWorkspace, dashboardRow, operation, status = 200) {
+async function writeDashboardContent(req, res, dataWorkspace, dashboardRow, operation, status = 200, options) {
   const result = await withLegacyDashboardWrite(req, dataWorkspace, dashboardRow, (runQuery, current) =>
-    current.status === "archived" ? null : operation(runQuery, current));
+    current.status === "archived" ? null : operation(runQuery, current), options);
   if (result === null) return res.status(409).json({ error: "dashboardArchived" });
   return res.status(status).json(result);
+}
+
+async function requireTableDisplayWorkspace(runQuery, workspace, dashboard, config, widgetId) {
+  if (config === undefined || dataWorkspaceMatches(workspace, dashboard)) return;
+  if (hasDashboardTableDisplayConfig(config)) throw httpError(404, "Dashboard not found.", "notFound");
+  if (!widgetId) return;
+  const result = await runQuery(
+    "select display_config from training_load.dashboard_widgets where id=$1 and dashboard_id=$2 for update",
+    [widgetId, dashboard.id],
+  );
+  if (hasDashboardTableDisplayConfig(result.rows[0]?.display_config)) throw httpError(404, "Dashboard not found.", "notFound");
 }
 
 async function widgetTypeIsActive(widgetType) {
@@ -345,6 +381,7 @@ router.get("/:dashboardId", async (req, res, next) => {
     if (req.app?.locals?.dashboardPagesEnabled && await pageDatabaseEnabled(query)) detail.pagesAvailable = true;
     const simplePreview = ['preview', 'enabled'].includes(req.app?.locals?.dashboardSimpleMode)
       && canUseSimplePlatformPilot(req, dataWorkspace);
+    if (detail.pagesAvailable && ["club","team"].includes(dataWorkspace.dataWorkspaceType)) detail.chartShapes = await galleryAvailable(query);
     if (simplePreview && detail.dashboard.data_workspace_type === "club") {
       return res.json({ ...detail, simpleWorkspaceRequired: true });
     }
@@ -547,8 +584,10 @@ router.post("/:dashboardId/widgets", async (req, res, next) => {
     if (!dataWorkspace) return;
     const dashboardRow = await requireManageableDashboard(req, res, dataWorkspace, req.params.dashboardId);
     if (!dashboardRow) return;
-    await writeDashboardContent(req, res, dataWorkspace, dashboardRow, runQuery =>
-      createWidget(req.params.dashboardId, { ...b, title: b.title.trim() }, runQuery), 201);
+    await writeDashboardContent(req, res, dataWorkspace, dashboardRow, async (runQuery, current) => {
+      await requireTableDisplayWorkspace(runQuery, dataWorkspace, current, b.displayConfig);
+      return createWidget(req.params.dashboardId, { ...b, title: b.title.trim() }, runQuery);
+    }, 201, { lockDashboard: b.displayConfig !== undefined });
   } catch (error) {
     respondToServiceError(res, next, error);
   }
@@ -588,8 +627,10 @@ router.patch("/:dashboardId/widgets/:widgetId", async (req, res, next) => {
     if (!dataWorkspace) return;
     const dashboardRow = await requireManageableDashboard(req, res, dataWorkspace, req.params.dashboardId);
     if (!dashboardRow) return;
-    await writeDashboardContent(req, res, dataWorkspace, dashboardRow, runQuery =>
-      updateWidgetContent(req.params.dashboardId, req.params.widgetId, b.title !== undefined ? { ...b, title: b.title.trim() } : b, runQuery));
+    await writeDashboardContent(req, res, dataWorkspace, dashboardRow, async (runQuery, current) => {
+      await requireTableDisplayWorkspace(runQuery, dataWorkspace, current, b.displayConfig, req.params.widgetId);
+      return updateWidgetContent(req.params.dashboardId, req.params.widgetId, b.title !== undefined ? { ...b, title: b.title.trim() } : b, runQuery);
+    }, 200, { lockDashboard: b.displayConfig !== undefined });
   } catch (error) {
     respondToServiceError(res, next, error);
   }
@@ -876,7 +917,7 @@ router.post("/:dashboardId/query", async (req, res, next) => {
       const ctx=await resolveReferenceContext(req);targetWidgets=referencePreviewWidgets(targetWidgets,b.referencePreview,ctx?.owner.clubId);await assertReferenceSource(query,b.referencePreview.referenceConfig,ctx.owner.clubId,ctx.workspace,widgets.find(w=>w.id===b.referencePreview.widgetId)?.presentation_config?.referenceConfig);
     }
     targetWidgets = dashboardWidgetsForViewer(req, targetWidgets);
-    const result = await queryDashboardForViewer(dataWorkspaceQueryArgs(dataWorkspace), targetWidgets, { dateFrom: b.dateFrom, dateTo: b.dateTo }, { defaultFilter: dashboard.default_filter, requestFilter, shellFilter }, { namedAthletes: dashboardNamedAthletesAllowed(req, dataWorkspace) });
+    const result = await queryDashboardForViewer(dataWorkspaceQueryArgs(dataWorkspace), targetWidgets, { dateFrom: b.dateFrom, dateTo: b.dateTo }, { defaultFilter: dashboard.default_filter, requestFilter, shellFilter, includeActivityDescriptions: dashboardActivityDescriptionsAllowed(req, dataWorkspace) }, { namedAthletes: dashboardNamedAthletesAllowed(req, dataWorkspace) });
     const galleryWidgets=await hydrateGalleryWidgets(query,targetWidgets);
     const presentationByWidgetId = new Map(targetWidgets.map((widget) => [widget.id, widget.presentation_config]));
     const referenceEnabled=process.env.DASHBOARD_REFERENCES_ENABLED==='true';

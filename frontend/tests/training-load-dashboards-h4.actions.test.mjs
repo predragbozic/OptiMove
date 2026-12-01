@@ -307,7 +307,7 @@ function selectTag(html, action) {
 }
 
 test("H4: a catalog metric's source, values included and total coverage show readable labels; the stored values stay the same and a choice stores the raw value", async () => {
-  const a = await withUnsavedWidgetChange(widget({ series: [row({ built_in_series_key: null, metric_definition_id: metricId, source_policy: "manual", aggregation_role_policy: "standalone_only", coverage_policy: "any", analytical_aggregation: "sum" })] }));
+  const a = await withUnsavedWidgetChange(widget({ widget_type: "line", series: [row({ built_in_series_key: null, metric_definition_id: metricId, source_policy: "manual", aggregation_role_policy: "standalone_only", coverage_policy: "any", analytical_aggregation: "sum" })] }));
   const html = renderTrainingLoadAnalysisHtml();
   assert.deepEqual(optionsOf(html, "series-source"), [
     ["all_with_conflicts", "All sources", false],
@@ -328,9 +328,9 @@ test("H4: a catalog metric's source, values included and total coverage show rea
     ["complete_and_partial", "Complete and partial totals", false],
     ["any", "All totals, also unknown coverage", true],
   ]);
-  assert.deepEqual(optionsOf(html, "series-aggregation").map((o) => o[1]), ["Total", "Average", "Maximum", "Latest value", "Raw values"]);
+  assert.deepEqual(optionsOf(html, "series-aggregation").map((o) => o[1]), ["Total", "Average", "Minimum", "Maximum", "Latest value", "Raw values"]);
   assert.deepEqual(optionsOf(html, "series-axis").map((o) => o[1]), ["Primary", "Secondary"]);
-  assert.match(html, /<small>Primary axis<\/small>/);
+  assert.equal(optionsOf(html, "series-axis").find((option) => option[2])?.[0], "primary");
   for (const action of ["series-source", "series-role", "series-coverage"]) assert.doesNotMatch(selectTag(html, action), /disabled/, `${action} is editable for a catalog metric`);
   assert.match(html, /Direct value: recorded as it is, not a total\./);
   assert.match(html, /shows a conflict instead of adding them up/);

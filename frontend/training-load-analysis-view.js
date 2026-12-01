@@ -1,6 +1,7 @@
-import {metricPanelCanPreview,metricPanelPreviewBody} from './training-load-analysis-data.js';
+import {namedReferenceRules} from './fixed-reference-zones.js';
+import {analysisEditorCanPreview,analysisEditorPreviewBody,metricPanelCanPreview,metricPanelPreviewBody} from './training-load-analysis-data.js';
 import {referenceChartModel,referenceReason} from './dashboard-reference-model.js';
-import {chartPickerIllustration,renderGalleryPicker} from './training-load-gallery-picker.js';
+import {chartPickerIllustration} from './training-load-gallery-picker.js';
 import {dashboardDisclosureOpen} from './training-load-dashboard-disclosures.js';
 import {GALLERY_CHOICES} from './training-load-gallery-editor.js';
 import {renderDashboardPages} from './training-load-pages-view.js';
@@ -9,7 +10,7 @@ import { analysisChartDay, analysisChartInteractionGeneration, BUILT_IN_FIXED_SC
 import { renderSimpleEditorHtml } from './training-load-simple-view.js';
 import { state } from "./state.js";
 import { viewModuleOpen } from "./view-modules.js";
-import { formatDashboardValue as formatValue, renderDashboardMetricTable } from "./training-load-dashboard-table.js";
+import { formatDashboardValue as formatValue, renderDashboardMetricTable, renderDashboardPivotTable, renderConfiguredDashboardTable, defaultTableDescriptions, tableDescriptionChoices, tableDescriptionLabel, tableSummaryLabels, tablePresentationDefaults, tablePresentationLabels, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
 import { buildDashboardWidgetDisplayModel } from "./training-load-analysis-display-model.js";
 import { dashboardGroupLabels } from "./training-load-analysis-group-labels.js";
 import { renderDashboardChartPlots } from "./training-load-analysis-echarts-options.js";
@@ -25,12 +26,12 @@ const WIDGET_TYPES = [
   { key: "bar_chart", label: "Bar", hint: "Compare buckets" },
 ];
 const GROUP_BY = ["day", "week", "session", "component", "athlete", "cohort"];
-const AGGREGATIONS = ["sum", "avg", "max", "last", "none", "ratio"];
+const AGGREGATIONS = ["sum", "avg", "min", "max", "last", "none", "ratio"];
 const SCOPE_LEVELS = ["day", "session", "component"];
 // Dashboards UX H1: coach-facing labels for the guided panel's basic
 // settings (H4: the advanced editor uses them too).
 const GROUP_BY_LABELS = { day: "Per day", week: "Per week", session: "Per session", component: "Per component", athlete: "Per athlete", cohort: "Whole group" };
-const AGGREGATION_LABELS = { ratio: "Ratio", sum: "Total", avg: "Average", max: "Maximum", last: "Latest value", none: "Raw values" };
+const AGGREGATION_LABELS = { ratio: "Ratio", sum: "Total", avg: "Average", min: "Minimum", max: "Maximum", last: "Latest value", none: "Raw values" };
 const SCOPE_LABELS = { day: "Day", session: "Session", component: "Component" };
 const SOURCE_POLICIES = ["all_with_conflicts", "source_connection", "manual", "api_import", "csv_import", "derived", "estimate", "not_applicable"];
 const COVERAGE_POLICIES = ["complete_only", "complete_and_partial", "any"];
@@ -408,8 +409,8 @@ function renderWidgetMenuHtml(widget) {
         ${popoverBackdropHtml()}
         <div class="tl-popover tl-menu tl-popover-align-end" role="menu" tabindex="-1" aria-label="${escapeAttr(`Actions for ${widget.title}`)}">
           ${blocked ? `<p class="tl-menu-note" role="note">${pageBusy() ? (a.pagePending ? "Check the pending page update before editing widgets." : "Wait until this page finishes updating.") : "Save or cancel the layout changes first."}</p>` : ""}
-          ${menuItemHtml({ action: "training-load-analysis-edit-widget", label: "Settings", dataset, disabled: blocked || a.saving })}
-          ${menuItemHtml({ action: "training-load-analysis-open-advanced", label: "Advanced settings", dataset, disabled: blocked || a.saving })}
+          ${menuItemHtml({ action: widget.widget_type === "table" ? "training-load-analysis-open-advanced" : "training-load-analysis-edit-widget", label: "Settings", dataset, disabled: blocked || a.saving })}
+          ${widget.widget_type === "table" ? "" : menuItemHtml({ action: "training-load-analysis-open-advanced", label: "Advanced settings", dataset, disabled: blocked || a.saving })}
           ${a.referencesAvailable && ["line_chart","bar_chart"].includes(widget.widget_type) ? menuItemHtml({ action: "training-load-reference-open", label: "References and Radar", dataset, disabled: blocked || a.saving }) : ""}
           ${a.pagesAvailable ? menuItemHtml({ action: "training-load-pages-open-copy", label: "Copy to page", dataset, disabled: blocked || a.saving }) : ""}
           ${a.editMode ? "" : menuItemHtml({ action: "training-load-analysis-toggle-edit", label: "Edit layout", disabled: pageBusy() })}
@@ -527,7 +528,7 @@ function renderChartHtml(model) {
   `;
 }
 
-function renderWidgetBodyHtml(widget, results, previewPeriod = null) {
+function renderWidgetBodyHtml(widget, results, previewPeriod = null, historyRule = "") {
   if(widget.presentation_config?.schemaVersion===1&&widget.presentation_config.referenceConfig) return `<div data-reference-island="chart" data-widget-id="${escapeAttr(widget.id)}"></div>`;
   const analysis = state.trainingLoad.analysis;
   const querySkipped = analysis.queryResult === null && (analysis.dashboard?.is_template || analysis.dashboard?.status === "archived");
@@ -547,10 +548,23 @@ function renderWidgetBodyHtml(widget, results, previewPeriod = null) {
   if (model.series.length === 1 && model.series[0].calculation?.kind === 'ratio' && model.series[0].coverage?.includedOccasions === 0 && !model.series[0].current.length) return ratioNotes + calculatedNoteHtml(widget);
   if (widget.widget_type === "kpi") return renderKpiHtml(model) + calculatedNoteHtml(widget) + ratioNotes;
   if (widget.widget_type === "table") {
-    if (model.series.length === 1 && model.series[0].status === "ready" && ["day", "athlete"].includes(model.groupBy)) {
+    const { tableDimensions: dimensions, tableSummaries: summaries, tableCriteria: criteria, tableColumns, tablePresentation } = widget.display_config ?? {};
+    const descriptions = Array.isArray(tableColumns) ? tableColumns : dimensions || summaries || criteria || tablePresentation ? defaultTableDescriptions(model.groupBy, dimensions) : null;
+    if (!descriptions && model.series.length === 1 && model.series[0].status === "ready" && ["day", "athlete"].includes(model.groupBy)) {
       return renderDashboardMetricTable(model, state.trainingLoad.orgPickerData?.athletes ?? [], seriesLabel(model.series[0].definition)) + calculatedNoteHtml(widget) + ratioNotes;
     }
-    return renderTableHtml(model) + calculatedNoteHtml(widget) + ratioNotes;
+    const describe = series => {
+      const label = seriesLabel(series);
+      const metric = definitions.find(def => def.id === series.metric_definition_id);
+      const builtin = BUILT_IN_SERIES.find(def => def.key === series.built_in_series_key);
+      const letter = builtin?.icon ?? (metric?.shortLabel || metric?.label || label || "?").slice(0, 1);
+      const fallback = `<span class="tl-metric-icon-fallback" aria-hidden="true">${escapeHtml(uuidPattern.test(label) ? "?" : letter)}</span> `;
+      const icon = renderMetricIconHtml(metric?.iconUrl, { className: "tl-metric-icon", fallback });
+      return { label, icon, unit: metric?.unit ?? builtin?.unit, domain: metric?.domainLabel, category: metric?.categoryLabel };
+    };
+    const athletes = state.trainingLoad.orgPickerData?.athletes ?? [];
+    const pivot = descriptions ? renderConfiguredDashboardTable(model, athletes, descriptions, describe, { dimensions, summaries, presentation: tablePresentation, historyRule }) : renderDashboardPivotTable(model, athletes, describe);
+    return (pivot ?? renderTableHtml(model)) + calculatedNoteHtml(widget) + ratioNotes;
   }
   return renderChartHtml(model) + calculatedNoteHtml(widget) + ratioNotes;
 }
@@ -842,10 +856,10 @@ function editorMetricLabel(metric, displayLabel = "") {
   return metric?.hints?.[0]?.key || "Choose a metric";
 }
 
-function renderMetricPickerHtml(entry) {
+function renderMetricPickerHtml(entry, disabled = "", tablePicker = null) {
   const picker = state.trainingLoad.analysis.metricPicker;
   const search = picker.search.trim().toLowerCase();
-  const definitions = pickable(picker.definitions, { chosen: [entry.metric?.kind === "metric" ? entry.metric.id : null] }).filter((d) => !search || `${d.label} ${d.key} ${d.unit || ""} ${d.domainLabel || ""}`.toLowerCase().includes(search));
+  const definitions = pickable(picker.definitions, { chosen: [entry?.metric?.kind === "metric" ? entry.metric.id : null] }).filter((d) => !search || `${d.label} ${d.key} ${d.unit || ""} ${d.domainLabel || ""}`.toLowerCase().includes(search));
   const groups = new Map();
   for (const d of definitions) {
     const key = d.domainLabel || d.categoryLabel || "Other";
@@ -854,25 +868,47 @@ function renderMetricPickerHtml(entry) {
   }
   const isBuiltIn = (key) => entry.metric?.kind === "builtin" && entry.metric.key === key;
   const isMetric = (id) => entry.metric?.kind === "metric" && entry.metric.id === id;
+  const builtIns = BUILT_IN_SERIES.filter(b => !search || `${b.label} ${b.unit || ""}`.toLowerCase().includes(search));
+  if (tablePicker) {
+    const row = (metric, kind) => {
+      const label = kind === "builtin" ? metric.label : pickerName(metric, picker.definitions);
+      const icon = renderMetricIconHtml(metric.iconUrl, { fallback: `<span class="tl-metric-icon-fallback" aria-hidden="true">${escapeHtml(metric.icon || (metric.shortLabel || label)[0])}</span>` });
+      return `<button type="button" class="tl-table-metric-catalog-row" draggable="${!disabled && !tablePicker.replace}" data-table-metric-kind="${kind}" data-table-metric-token="${escapeAttr(kind === "builtin" ? metric.key : metric.id)}" data-action="training-load-analysis-table-add-metric" aria-label="${tablePicker.replace ? "Choose replacement" : "Add metric"}: ${escapeAttr(label)}" ${disabled}>${icon}<span>${escapeHtml(label)}</span><small>${escapeHtml(metric.unit || "")}</small><span aria-hidden="true" class="tl-table-add-icon">${tablePicker.replace ? "↔" : "+"}</span></button>`;
+    };
+    return `<div id="tl-table-metric-catalog" class="tl-analysis-metric-picker tl-table-metric-catalog ${tablePicker.open ? "is-mobile-open" : ""}">
+      <div class="tl-analysis-series-head"><h4>${tablePicker.replace ? "Replace selected metric" : "Available metrics"}</h4>${tablePicker.open ? `<button type="button" class="plain-button compact-button ${tablePicker.replace ? "" : "tl-table-close-catalog"}" data-action="training-load-analysis-table-toggle-catalog">Done</button>` : ""}</div>
+      <label class="search-field"><span>Search metrics</span><input type="search" data-action="training-load-analysis-metric-search" data-tl-analysis-search="advanced" value="${escapeAttr(picker.search)}" placeholder="Metric name or unit"></label>
+      <div class="tl-editor-catalog-results">
+        ${builtIns.map(metric => row(metric, "builtin")).join("")}
+        ${[...groups.values()].flat().map(metric => row(metric, "metric")).join("")}
+        ${picker.error ? `<p role="alert">${escapeHtml(picker.error)}</p>` : ""}
+        ${picker.loading ? `<p role="status">Loading metrics…</p>` : ""}
+        ${!builtIns.length && !definitions.length && !picker.loading && !picker.error ? `<p role="status">No metrics match your search.</p>` : ""}
+      </div>
+    </div>`;
+  }
   return `
     <div class="tl-analysis-metric-picker">
-      <p class="eyebrow">Metric</p>
-      <label class="search-field"><span>Search metrics</span><input type="search" data-action="training-load-analysis-metric-search" value="${escapeAttr(picker.search)}" placeholder="Metric name or unit"></label>
-      <div class="tl-analysis-builtins">
+      <h4>${entry.metric ? "Change selected variable" : "Choose a variable"}</h4>
+      <label class="search-field"><span>Search metrics</span><input type="search" data-action="training-load-analysis-metric-search" data-tl-analysis-search="advanced" value="${escapeAttr(picker.search)}" placeholder="Metric name or unit" ${disabled}></label>
+      <div class="tl-editor-catalog-results">
+      ${builtIns.length ? `<div class="tl-analysis-builtins">
         <p class="eyebrow">Built-in series</p>
-        ${BUILT_IN_SERIES.map((b) => `<button type="button" class="plain-button compact-button ${isBuiltIn(b.key) ? "is-active" : ""}" aria-pressed="${isBuiltIn(b.key) ? "true" : "false"}" data-action="training-load-analysis-series-bind-builtin" data-series-key="${escapeAttr(entry.key)}" data-built-in-key="${escapeAttr(b.key)}"><span class="tl-metric-icon-fallback">${escapeHtml(b.icon)}</span>${escapeHtml(b.label)}${b.unit ? ` · ${escapeHtml(b.unit)}` : ""}</button>`).join("")}
-      </div>
+        ${builtIns.map((b) => `<button type="button" class="plain-button compact-button ${isBuiltIn(b.key) ? "is-active" : ""}" aria-pressed="${isBuiltIn(b.key) ? "true" : "false"}" data-action="training-load-analysis-series-bind-builtin" data-series-key="${escapeAttr(entry.key)}" data-built-in-key="${escapeAttr(b.key)}" ${disabled}><span class="tl-metric-icon-fallback">${escapeHtml(b.icon)}</span>${escapeHtml(b.label)}${b.unit ? ` · ${escapeHtml(b.unit)}` : ""}</button>`).join("")}
+      </div>` : ""}
       ${picker.loading ? `<p class="muted tl-analysis-loading" aria-live="polite">Loading metrics...</p>` : ""}
       ${picker.error ? `<p class="builder-error" role="alert">${escapeHtml(picker.error)}</p>` : ""}
       ${[...groups.entries()].map(([group, rows]) => `
         <div class="tl-analysis-metric-group">
           <p class="eyebrow">${escapeHtml(group)}</p>
-          ${rows.map((d) => `<button type="button" class="tl-analysis-metric-option ${isMetric(d.id) ? "is-active" : ""}" aria-pressed="${isMetric(d.id) ? "true" : "false"}" data-action="training-load-analysis-series-bind-metric" data-series-key="${escapeAttr(entry.key)}" data-metric-id="${escapeAttr(d.id)}">
+          ${rows.map((d) => `<button type="button" class="tl-analysis-metric-option ${isMetric(d.id) ? "is-active" : ""}" aria-pressed="${isMetric(d.id) ? "true" : "false"}" data-action="training-load-analysis-series-bind-metric" data-series-key="${escapeAttr(entry.key)}" data-metric-id="${escapeAttr(d.id)}" ${disabled}>
             ${renderMetricIconHtml(d.iconUrl, { fallback: `<span class="tl-metric-icon-fallback">${escapeHtml((d.shortLabel || d.label || "?").slice(0, 1))}</span>` })}
             <span><strong>${escapeHtml(pickerName(d, picker.definitions))}</strong><small>${escapeHtml([d.unit, d.valueType, d.domainLabel, d.categoryLabel, (d.scopeCapabilities || []).join("/")].filter(Boolean).join(" · "))}</small></span>
           </button>`).join("")}
         </div>
       `).join("")}
+      ${!builtIns.length && !groups.size && !picker.loading && !picker.error ? '<p class="muted" role="status">No variables match your search.</p>' : ""}
+      </div>
     </div>
   `;
 }
@@ -886,6 +922,13 @@ function renderEditorHtml() {
   if (!editor.open) return "";
   const widget = selectedWidget();
   if (!widget) return "";
+  if (editor.tableCriteriaEditing) return `<div class="builder-athlete-overlay">
+    <button class="builder-athlete-backdrop" type="button" data-action="training-load-analysis-table-criteria-back" aria-label="Back to widget settings"></button>
+    <section class="panel tl-analysis-modal tl-analysis-editor" role="dialog" aria-modal="true" aria-label="Reference table editor">
+      <button type="button" class="plain-button" data-action="training-load-analysis-table-criteria-back">← Back to widget settings</button>
+      <div data-reference-island="workspace" data-reference-embedded></div>
+    </section>
+  </div>`;
   const draft = editor.draft || analysisEditorDraftFromWidget(widget);
   const entries = draft.series;
   const entry = entries.find((item) => item.key === editor.seriesKey) || entries[0] || null;
@@ -896,8 +939,25 @@ function renderEditorHtml() {
   const saving = Boolean(editor.saving);
   const off = saving ? "disabled" : "";
   const override = draft.localFilterOverride || {};
-  const entryIndex = entry ? entries.indexOf(entry) : -1;
   const key = entry ? `data-series-key="${escapeAttr(entry.key)}"` : "";
+  const table = draft.widgetType === "table";
+  const descriptions = draft.tableColumns ?? defaultTableDescriptions(draft.groupBy, draft.tableDimensions);
+  const orderedColumns = table ? orderedTableEditorColumns(entries, descriptions) : entries.map(item=>({item}));
+  const previewBody = analysisEditorPreviewBody(editor);
+  const preview = previewBody && editor.preview?.body === previewBody ? editor.preview : null;
+  const hasPagePreview = a.pagesAvailable && a.selectedPageId;
+  const referenceWidget = Boolean(widget.presentation_config?.referenceConfig);
+  const activeDisplay = widget.presentation_config?.referenceConfig?.mode === "radar" ? "radar"
+    : draft.galleryKind && draft.galleryKind !== "standard" ? draft.galleryKind : draft.widgetType;
+  const typeIcon = chartPickerIllustration(activeDisplay);
+  const displayChoices = [
+    ...WIDGET_TYPES.map(type=>[type.key,type.label]),
+    ...(a.chartShapes?GALLERY_CHOICES.filter(([key])=>key!=="standard"):[]),
+    ...(a.referencesAvailable||activeDisplay==="radar"?[["radar","Radar"]]:[]),
+  ];
+  const definitionFor = item => item.metric?.kind === "builtin"
+    ? BUILT_IN_SERIES.find(metric => metric.key === item.metric.key)
+    : a.metricPicker.definitions?.find(metric => metric.id === item.metric?.id);
   const isBuiltIn = entry?.metric?.kind === "builtin";
   // H4: the query engine reads built-in series without these three filters.
   const policyOff = saving || isBuiltIn ? "disabled" : "";
@@ -905,64 +965,108 @@ function renderEditorHtml() {
     ? ["not_applicable"]
     : SOURCE_POLICIES.filter((v) => v !== "not_applicable" && (v !== "source_connection" || entry?.fields.sourcePolicy === "source_connection"));
   const status = (item) => {
-    if (!item.id || !rowsById.has(item.id)) return "New - not saved yet";
+    if (!item.metric) return "Choose a variable";
     const row = rowsById.get(item.id);
-    if (row.resolution_status === "unresolved") return "Choose a metric";
-    if (row.resolution_status === "ambiguous") return "Ambiguous metric";
-    return `${AXIS_LABELS[item.fields.axis || "primary"]} axis`;
+    if (row?.resolution_status === "ambiguous" && item.metric.kind === "hints") return "Ambiguous variable";
+    return [definitionFor(item)?.unit, AGGREGATION_LABELS[item.fields.analyticalAggregation]].filter(Boolean).join(" · ");
   };
   return `
     <div class="builder-athlete-overlay">
       <button class="builder-athlete-backdrop" type="button" data-action="training-load-analysis-close-editor" aria-label="Close" ${off}></button>
-      <section class="panel tl-analysis-modal tl-analysis-editor" role="dialog" aria-modal="true" aria-label="Widget settings">
+      <section class="panel tl-analysis-modal tl-analysis-editor${table ? " tl-analysis-table-settings" : ""}" role="dialog" aria-modal="true" aria-label="Widget settings">
         <div class="tl-overlay-head">
           <div><strong>Widget settings</strong><p class="muted">Nothing is saved until you choose Save changes.</p></div>
           <button type="button" class="plain-button icon-button" data-action="training-load-analysis-close-editor" aria-label="Close" ${off}>&times;</button>
         </div>
         <div class="tl-analysis-editor-grid">
           <label>Title<input type="text" data-action="training-load-analysis-widget-title" data-tl-editor-field="title" data-widget-id="${escapeAttr(widget.id)}" value="${escapeAttr(draft.title)}" maxlength="200" ${off}></label>
-          <label>Type<select data-action="training-load-analysis-widget-type" data-widget-id="${escapeAttr(widget.id)}" ${off}>${WIDGET_TYPES.map((t) => optionHtml(t.key, t.label, draft.widgetType)).join("")}</select></label>
-          <label>Show per<select data-action="training-load-analysis-widget-group" data-widget-id="${escapeAttr(widget.id)}" ${off}>${GROUP_BY.map((g) => optionHtml(g, GROUP_BY_LABELS[g] || g, draft.groupBy)).join("")}</select></label>
-          <div class="tl-analysis-control">
-            <span>Activity override</span>
-            ${override.activityId
-              ? `<button type="button" class="plain-button compact-button" value="" data-action="training-load-analysis-widget-activity-filter" data-widget-id="${escapeAttr(widget.id)}" ${off}>Clear activity override</button>`
-              : `<span class="muted">Uses dashboard/runtime filter</span>`}
+          <div class="tl-display-setting"><span>Display type</span>
+            <details class="tl-display-picker">
+              <summary class="tl-editor-type-label">${typeIcon}${escapeHtml(displayChoices.find(([key])=>key===activeDisplay)?.[1]??"Display type")}</summary>
+              <div class="tl-display-options" role="group" aria-label="Display types">
+                ${displayChoices.map(([key,label])=>`<button type="button" class="plain-button" aria-pressed="${key===activeDisplay}" data-action="training-load-analysis-widget-type" data-widget-id="${escapeAttr(widget.id)}" value="${key}" ${off}>${chartPickerIllustration(key)}<span>${escapeHtml(label)}</span></button>`).join("")}
+              </div>
+            </details>
           </div>
-          <div class="tl-analysis-control">
-            <span>Component override</span>
-            ${override.componentId
-              ? `<button type="button" class="plain-button compact-button" value="" data-action="training-load-analysis-widget-component-filter" data-widget-id="${escapeAttr(widget.id)}" ${off}>Clear component override</button>`
-              : `<span class="muted">Uses dashboard/runtime filter</span>`}
-          </div>
+          <label>${table ? "Table rows" : "Show per"}<select data-action="training-load-analysis-widget-group" data-widget-id="${escapeAttr(widget.id)}" ${off}>${GROUP_BY.map((g) => optionHtml(g, (table ? { day: "Athlete and date", week: "Athlete and week", session: "Athlete and session", component: "Athlete and segment", athlete: "Athlete", cohort: "Whole group" }[g] : GROUP_BY_LABELS[g]) || g, draft.tableDimensions ? "custom" : draft.groupBy)).join("")}${table ? optionHtml("custom", "Custom", draft.tableDimensions ? "custom" : draft.groupBy) : ""}</select></label>
+          ${override.activityId ? `<div class="tl-analysis-control">
+            <span>Activity filter for this widget</span>
+            <button type="button" class="plain-button compact-button" value="" data-action="training-load-analysis-widget-activity-filter" data-widget-id="${escapeAttr(widget.id)}" ${off}>Clear activity filter</button>
+          </div>` : ""}
+          ${override.componentId ? `<div class="tl-analysis-control">
+            <span>Activity segment filter for this widget</span>
+            <button type="button" class="plain-button compact-button" value="" data-action="training-load-analysis-widget-component-filter" data-widget-id="${escapeAttr(widget.id)}" ${off}>Clear segment filter</button>
+          </div>` : ""}
         </div>
-        ${a.chartShapes&&['line_chart','bar_chart'].includes(draft.widgetType)?`<fieldset class="tl-gallery-editor"><legend>Chart gallery</legend>
-          ${renderGalleryPicker(draft.galleryKind??'standard',GALLERY_CHOICES,'training-load-analysis-gallery-kind',saving)}
+        ${table && draft.tableDimensions ? `<details class="tl-table-group-disclosure" data-table-group-disclosure ${editor.tableGroupOpen ? "open" : ""}>
+          <summary><strong>Group rows by</strong><span>${escapeHtml(draft.tableDimensions.map(tableDescriptionLabel).join(" → "))}</span></summary>
+          <fieldset class="tl-table-description-options" data-table-dimension-list aria-label="Grouping fields">
+          ${[...draft.tableDimensions, ...["athlete","date","week","activity","type","team"].filter(key => !draft.tableDimensions.includes(key))].map(key => {
+            const index = draft.tableDimensions.indexOf(key);
+            return `<div class="tl-table-description-row" ${index >= 0 ? `data-table-dimension-row="${key}"` : ""}>
+              ${index >= 0 && !saving ? `<span class="tl-table-dimension-grip" data-table-dimension-grip="${key}" aria-hidden="true">⠿</span>` : ""}
+              <label class="tl-table-description-choice"><input type="checkbox" data-action="training-load-analysis-table-dimension" data-column="${key}" ${index >= 0 ? "checked" : ""} ${saving || (index >= 0 && draft.tableDimensions.length === 1) ? "disabled" : ""}> <span>${tableDescriptionLabel(key)}</span></label>
+              ${index < 0 ? "" : `<button type="button" class="plain-button icon-button" data-action="training-load-analysis-table-dimension-move" data-column="${key}" data-direction="-1" aria-label="Group earlier: ${tableDescriptionLabel(key)}" ${saving || index === 0 ? "disabled" : ""}>&uarr;</button>
+                <button type="button" class="plain-button icon-button" data-action="training-load-analysis-table-dimension-move" data-column="${key}" data-direction="1" aria-label="Group later: ${tableDescriptionLabel(key)}" ${saving || index === draft.tableDimensions.length - 1 ? "disabled" : ""}>&darr;</button>`}
+            </div>`;
+          }).join("")}
+        </fieldset></details>` : ""}
+        ${a.chartShapes&&['line_chart','bar_chart'].includes(draft.widgetType)&&draft.galleryKind&&draft.galleryKind!=="standard"?`<fieldset class="tl-gallery-editor"><legend>Chart settings</legend>
           ${draft.galleryKind&&draft.galleryKind!=='standard'?`<p>Choose the measurements used by this chart. Scatter uses the first as X and the second as Y.</p>${entries.map((e,i)=>`<label><input type="checkbox" data-action="training-load-analysis-gallery-series" data-series-key="${escapeAttr(e.key)}" ${!draft.galleryKeys||draft.galleryKeys.includes(e.key)?'checked':''} ${off}>${escapeHtml(e.metric?.label??'Measurement '+(i+1))}</label>${draft.galleryKind==='combined'?`<label>Mark<select data-action="training-load-analysis-gallery-mark" data-series-key="${escapeAttr(e.key)}" ${off}>${[['bar','Bar'],['line','Line']].map(([v,l])=>optionHtml(v,l,draft.galleryMarks?.[e.key]??(i===entries.length-1?'line':'bar'))).join('')}</select></label>`:''}`).join('')}`:''}
           ${draft.galleryKind==='stacked'?`<label><input type="checkbox" data-action="training-load-analysis-gallery-additive" ${draft.galleryAdditive?'checked':''} ${off}>These measurements are separate additive components of one total.</label>`:''}
           ${['heatmap','boxplot'].includes(draft.galleryKind)?'<p>Use Each measurement to keep separate athlete values. Conflicting or repeated athlete/date values are left out.</p>':''}
         </fieldset>`:''}
+        <div class="tl-editor-variable-workspace">
         <div class="tl-analysis-series-editor">
           <div class="tl-analysis-series-head">
-            <strong>Series <span class="muted">${entries.length} of ${cap}</span></strong>
-            <button type="button" class="plain-button compact-button" data-action="training-load-analysis-add-series" data-widget-id="${escapeAttr(widget.id)}" ${saving || entries.length >= cap ? "disabled" : ""}>Add series</button>
+            <h4>${table ? "Table columns" : "Variables"}${table ? "" : ` <small class="muted">${entries.length} / ${cap}</small>`}</h4>
+            ${table ? `<button type="button" class="plain-button compact-button tl-table-open-catalog" data-action="training-load-analysis-table-toggle-catalog" aria-controls="tl-table-metric-catalog" aria-expanded="${Boolean(editor.tableMetricPickerOpen)}" ${saving || entries.length >= cap ? "disabled" : ""}>+ Add metric</button>` : `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-add-series" data-choose-metric="true" data-widget-id="${escapeAttr(widget.id)}" ${saving || entries.length >= cap ? "disabled" : ""}>+ Add variable</button>`}
           </div>
-          <div class="tl-analysis-series-list">
-            ${entries.map((item) => `
-              <button type="button" class="tl-analysis-series-row ${entry?.key === item.key ? "is-active" : ""}" aria-pressed="${entry?.key === item.key ? "true" : "false"}" data-action="training-load-analysis-select-series" data-series-key="${escapeAttr(item.key)}">
-                <span>${escapeHtml(editorMetricLabel(item.metric, item.fields.displayLabel || ""))}</span>
-                <small>${escapeHtml(status(item))}</small>
-              </button>
-            `).join("") || `<p class="muted">No series yet.</p>`}
+          ${table ? `<div class="tl-table-add-descriptions">
+            ${tableDescriptionChoices(draft.groupBy,draft.tableDimensions).filter(key=>!descriptions.some(item=>item.key===key)).map(key=>
+              `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-table-description" data-column="${key}" data-add="true" ${off}>+ ${tableDescriptionLabel(key)}</button>`).join("")}
+          </div>` : ""}
+          <div class="tl-analysis-series-list" ${table ? "data-table-metric-list" : ""}>
+            ${orderedColumns.map(({key: description,item}, index) => {
+              if(description){
+                const label=tableDescriptionLabel(description);
+                return `<div class="tl-editor-variable-row tl-editor-description-row" data-table-metric-column="description:${description}">
+                  <span class="tl-table-metric-grip" draggable="${!saving}" data-table-metric-move="description:${description}" aria-hidden="true">⠿</span>
+                  <span class="tl-analysis-series-row"><strong>${label}</strong></span>
+                  <button type="button" class="plain-button icon-button" data-action="training-load-analysis-series-up" data-column="${description}" aria-label="Move up: ${label}" ${saving||index===0?'disabled':''}>&uarr;</button>
+                  <button type="button" class="plain-button icon-button" data-action="training-load-analysis-series-down" data-column="${description}" aria-label="Move down: ${label}" ${saving||index===orderedColumns.length-1?'disabled':''}>&darr;</button>
+                  <button type="button" class="plain-button icon-button tl-editor-remove-variable" data-action="training-load-analysis-table-description" data-column="${description}" aria-label="Remove column: ${label}" ${off}>&times;</button>
+                </div>`;
+              }
+              const label = editorMetricLabel(item.metric, item.fields.displayLabel || "");
+              const metric = definitionFor(item);
+              const itemKey = `data-series-key="${escapeAttr(item.key)}"`;
+              return `<div class="tl-editor-variable-row" ${table ? `data-table-metric-column="${escapeAttr(item.key)}"` : ""}>
+                ${table ? `<span class="tl-table-metric-grip" draggable="${!saving}" data-table-metric-move="${escapeAttr(item.key)}" aria-hidden="true">⠿</span>` : ""}
+                <button type="button" class="tl-analysis-series-row ${entry?.key === item.key ? "is-active" : ""}" aria-pressed="${entry?.key === item.key}" data-action="training-load-analysis-select-series" ${itemKey} ${off}>
+                  ${renderMetricIconHtml(metric?.iconUrl, { fallback: `<span class="tl-metric-icon-fallback" aria-hidden="true">${escapeHtml(metric?.icon || label[0] || "?")}</span>` })}
+                  <span><strong>${escapeHtml(label)}</strong><small>${escapeHtml(status(item))}</small></span>
+                </button>
+                <button type="button" class="plain-button icon-button" data-action="training-load-analysis-series-up" ${itemKey} aria-label="Move up: ${escapeAttr(label)}" ${saving || index === 0 ? "disabled" : ""}>&uarr;</button>
+                <button type="button" class="plain-button icon-button" data-action="training-load-analysis-series-down" ${itemKey} aria-label="Move down: ${escapeAttr(label)}" ${saving || index === orderedColumns.length - 1 ? "disabled" : ""}>&darr;</button>
+                <button type="button" class="plain-button icon-button tl-editor-remove-variable" data-action="training-load-analysis-delete-series" ${itemKey} aria-label="Remove variable: ${escapeAttr(label)}" title="Remove variable" ${off}>&times;</button>
+              </div>`;
+            }).join("") || `<p class="muted">Add a variable to show data.</p>`}
+            ${table ? '<div class="tl-table-metric-end" data-table-metric-end></div>' : ""}
           </div>
-          ${entry ? `
+          ${entry?.metric ? `
+            ${table ? `<button type="button" class="plain-button compact-button tl-table-replace-metric" data-action="training-load-analysis-table-toggle-catalog" data-replace-metric="true" ${off}>Replace metric</button>` : ""}
             <div class="tl-analysis-editor-grid">
-              <label>Label<input type="text" data-action="training-load-analysis-series-label" data-tl-editor-field="label" ${key} value="${escapeAttr(entry.fields.displayLabel || "")}" maxlength="200" placeholder="${escapeAttr(editorMetricLabel(entry.metric))}" ${off}></label>
-              <label>Axis<select data-action="training-load-analysis-series-axis" ${key} ${off}>${["primary", "secondary"].map((v) => optionHtml(v, AXIS_LABELS[v], entry.fields.axis || "primary")).join("")}</select></label>
-              <label>Color<input type="color" data-action="training-load-analysis-series-color" ${key} value="${escapeAttr(entry.fields.color || "#0f766e")}" ${off}></label>
-              ${saving ? `<label>Scope<select disabled>${optionHtml(entry.fields.dataScopeLevel, SCOPE_LABELS[entry.fields.dataScopeLevel] || entry.fields.dataScopeLevel, entry.fields.dataScopeLevel)}</select></label>` : renderScopeSelectHtml({ action: "training-load-analysis-series-scope", attrs: key, value: entry.fields.dataScopeLevel, metric: entry.metric, label: "Scope" })}
-              <label>Aggregation<select data-action="training-load-analysis-series-aggregation" ${key} ${off}>${((state.trainingLoad.analysis.metricPicker.definitions ?? []).find(d => d.id === entry.metric?.id)?.allowedAggregations ?? AGGREGATIONS.filter(v => v !== "ratio")).map((v) => optionHtml(v, AGGREGATION_LABELS[v], entry.fields.analyticalAggregation)).join("")}</select></label>
+              <label>${table ? "Column name" : "Label"}<input type="text" data-action="training-load-analysis-series-label" data-tl-editor-field="label" ${key} value="${escapeAttr(entry.fields.displayLabel || "")}" maxlength="200" placeholder="${escapeAttr(editorMetricLabel(entry.metric))}" ${off}></label>
+              ${table ? "" : `<label>Axis<select data-action="training-load-analysis-series-axis" ${key} ${off}>${["primary", "secondary"].map((v) => optionHtml(v, AXIS_LABELS[v], entry.fields.axis || "primary")).join("")}</select></label>
+              <label>Color<input type="color" data-action="training-load-analysis-series-color" ${key} value="${escapeAttr(entry.fields.color || "#0f766e")}" ${off}></label>`}
+              ${saving ? `<label>Data level<select disabled>${optionHtml(entry.fields.dataScopeLevel, SCOPE_LABELS[entry.fields.dataScopeLevel] || entry.fields.dataScopeLevel, entry.fields.dataScopeLevel)}</select></label>` : renderScopeSelectHtml({ action: "training-load-analysis-series-scope", attrs: key, value: entry.fields.dataScopeLevel, metric: entry.metric, label: "Data level" })}
+              <label>Calculate<select data-action="training-load-analysis-series-aggregation" ${key} ${off}>${((state.trainingLoad.analysis.metricPicker.definitions ?? []).find(d => d.id === entry.metric?.id)?.allowedAggregations ?? AGGREGATIONS.filter(v => v !== "ratio")).map((v) => optionHtml(v, AGGREGATION_LABELS[v], entry.fields.analyticalAggregation)).join("")}</select></label>
               ${analysisWidgetSupportsComparison(draft.widgetType) ? `<label>Comparison<select data-action="training-load-analysis-series-comparison" ${key} ${off}>${COMPARISONS.map((v) => optionHtml(v, COMPARISON_LABELS[v], entry.fields.comparisonPeriod || "")).join("")}</select></label>` : ""}
+            </div>
+            <details class="tl-editor-data-options" data-editor-data-options>
+              <summary>Source and coverage</summary>
+              <div class="tl-analysis-editor-grid">
               <label class="tl-editor-wide">Source<select data-action="training-load-analysis-series-source" ${key} ${policyOff}>${sourceChoices.map((v) => optionHtml(v, SOURCE_LABELS[v], entry.fields.sourcePolicy)).join("")}</select></label>
               <label class="tl-editor-wide">Values included<select data-action="training-load-analysis-series-role" ${key} ${policyOff}>${ROLE_POLICIES.map((v) => optionHtml(v, ROLE_POLICY_LABELS[v], entry.fields.aggregationRolePolicy)).join("")}</select></label>
               <label class="tl-editor-wide">Total coverage<select data-action="training-load-analysis-series-coverage" ${key} ${policyOff}>${COVERAGE_POLICIES.map((v) => optionHtml(v, COVERAGE_LABELS[v], entry.fields.coveragePolicy)).join("")}</select></label>
@@ -970,22 +1074,75 @@ function renderEditorHtml() {
                 ? "Source, values included and total coverage don't apply to built-in metrics."
                 : "Direct value: recorded as it is, not a total. Source total: a total reported by the device or system itself. Calculated total: a total computed afterwards from other values. Partial total: some parts are missing, for example after a device dropout. Direct values are kept by every total coverage choice. If two values remain for the same athlete and session, component or day, the widget shows a conflict instead of adding them up. An estimate, a value a coach estimated for an athlete with no recording, is left out of every source except Estimates only."}</p>
             </div>
-            <div class="tl-analysis-series-actions">
-              <button type="button" class="plain-button compact-button" data-action="training-load-analysis-series-up" ${key} ${saving || entryIndex <= 0 ? "disabled" : ""}>Move up</button>
-              <button type="button" class="plain-button compact-button" data-action="training-load-analysis-series-down" ${key} ${saving || entryIndex >= entries.length - 1 ? "disabled" : ""}>Move down</button>
-              <button type="button" class="plain-button compact-button danger" data-action="training-load-analysis-delete-series" ${key} ${off}>Remove series</button>
-            </div>
-            ${renderMetricPickerHtml(entry)}
+            </details>
           ` : ""}
         </div>
+        ${table ? renderMetricPickerHtml(null, saving || (!editor.tableMetricReplace && entries.length >= cap) ? "disabled" : "", { open: editor.tableMetricPickerOpen, replace: editor.tableMetricReplace }) : entry ? renderMetricPickerHtml(entry, off) : ""}
+        </div>
+        ${table ? `<fieldset class="tl-table-description-options tl-table-summary-settings">
+          <legend>Table summary</legend>
+          ${[["athlete", "Below each athlete"], ["table", "At the bottom of the table"]].map(([scope, label]) => {
+            if (scope === "athlete" && (draft.tableDimensions ? !draft.tableDimensions.includes("athlete") : draft.groupBy === "cohort")) return "";
+            return `<div role="group" aria-label="${label}"><strong>${label}</strong><div class="tl-table-summary-options">
+              ${Object.entries(tableSummaryLabels).map(([method, name]) => `<label class="tl-table-description-choice"><input type="checkbox" data-action="training-load-analysis-table-summary" data-scope="${scope}" data-method="${method}" ${draft.tableSummaries?.[scope]?.includes(method) ? "checked" : ""} ${off}> <span>${name}</span></label>`).join("")}
+            </div></div>`;
+          }).join("")}
+        </fieldset>` : ""}
+        ${table ? `<details class="tl-table-group-disclosure" ${editor.tableAppearanceOpen?"open":""}>
+          <summary><strong>Table appearance</strong></summary>
+          <div class="tl-table-appearance-options">
+          ${Object.entries(tablePresentationLabels).map(([key,label])=>`<label class="tl-table-description-choice">
+            <input type="checkbox" data-action="training-load-analysis-table-appearance" data-option="${key}" ${(draft.tablePresentation?.[key]??tablePresentationDefaults[key])?"checked":""} ${off}> ${label}</label>`).join("")}
+          </div>
+        </details>` : ""}
+        ${table ? `<details class="tl-table-group-disclosure" data-table-criteria-disclosure ${editor.tableCriteriaOpen?"open":""}>
+          <summary><strong>Criteria</strong><span>${Object.keys(draft.tableCriteria??{}).length} linked</span></summary>
+          ${state.trainingLoad.references?.loading ? '<p role="status">Loading reference tables…</p>' : ""}
+          ${[...new Map(entries.filter(item=>item.metric?.kind==="metric").map(item=>[item.metric.id,item])).values()].map(item=>{
+            const id=item.metric.id;
+            const binding=draft.tableCriteria?.[id];
+            const tables=(state.trainingLoad.references?.tables??[]).filter(t=>t.published_version_id&&!t.archived);
+            const hasPinned=tables.some(t=>t.id===binding?.tableId&&t.published_version_id===binding?.versionId);
+            const policy=editor.tableCriteriaVersions?.[binding?.versionId]?.fixedThresholds?.[id];
+            const names=[...new Set(policy?.targets?.map(target=>target.name)??[])];
+            const historyShortcut=hasPinned&&/^total distance$/i.test(editorMetricLabel(item.metric))&&names.length>0&&
+              (state.trainingLoad.references?.options?.sessionTypes?.length>0||
+               namedReferenceRules(policy,binding?.targetName).some(rule=>rule.history));
+            const direct=historyShortcut?` data-metric-id="${escapeAttr(id)}" data-history-shortcut="true"`:"";
+            return `<div class="tl-table-criteria-control"><label>${escapeHtml(editorMetricLabel(item.metric))}<select aria-label="Reference table for ${escapeAttr(editorMetricLabel(item.metric))}" data-action="training-load-analysis-table-criteria" data-metric-id="${escapeAttr(id)}" ${off}>
+              ${optionHtml("", "No reference table", binding ? "bound" : "")}
+              ${binding&&!hasPinned?optionHtml("pinned", "Pinned reference version", "pinned"):""}
+              ${tables.map(t=>optionHtml(t.id,t.name,hasPinned?binding?.tableId:null)).join("")}
+            </select></label>${names.length?`<label>Reference name<select aria-label="Reference name for ${escapeAttr(editorMetricLabel(item.metric))}" data-action="training-load-analysis-table-criteria-name" data-metric-id="${escapeAttr(id)}" ${off}>${names.map(name=>optionHtml(name,name==='rtp'?'RTP':name.charAt(0).toUpperCase()+name.slice(1),binding?.targetName??'normal')).join('')}</select></label>`:""}${binding&&tables.some(t=>t.id===binding.tableId)?`<button type="button" class="plain-button compact-button" data-action="training-load-analysis-table-criteria-edit" data-table-id="${escapeAttr(binding.tableId)}"${direct} ${off}>Open target table</button>`:""}</div>`;
+          }).join("") || '<p>Add a metric to link a reference table.</p>'}
+        </details>` : ""}
+        ${hasPagePreview ? `<section class="tl-metric-panel-preview tl-advanced-preview" aria-label="Widget preview" tabindex="-1" aria-busy="${Boolean(editor.previewLoading)}">
+          <div class="tl-analysis-series-head">
+            <h4>Preview</h4>
+            ${referenceWidget ? "" : `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-editor-preview" ${analysisEditorCanPreview(editor) ? "" : "disabled"}>Load preview</button>`}
+          </div>
+          ${referenceWidget ? '<p class="muted">Preview reference comparisons in References and Radar.</p>' : ""}
+          ${editor.previewLoading ? '<p role="status">Loading preview…</p>' : ""}
+          ${editor.previewError ? `<p role="alert">${escapeHtml(editor.previewError)}</p>` : ""}
+          ${preview ? renderWidgetBodyHtml(preview.widget,preview.result,preview.resolvedPeriod,Object.entries(preview.widget.display_config?.tableCriteria??{}).map(([id,binding])=>{
+            const policy=editor.tableCriteriaVersions?.[binding.versionId]?.fixedThresholds?.[id];
+            const history=namedReferenceRules(policy,binding.targetName)[0]?.history;
+            if(!history)return "";
+            const key=history.activityTypes[0];
+            const type=state.trainingLoad.references?.options?.sessionTypes?.find(item=>item.key===key)?.label??"Sačuvani tip sesije";
+            const window=history.window.kind==="days"?`Poslednjih ${history.window.value} dana`:`Poslednjih ${history.window.value} validnih sesija u 365 dana`;
+            const minimum=history.minimum.kind==="percent"?`${history.minimum.value}% trajanja sesije`:`${history.minimum.value} min`;
+            const cycle=history.matchCycle?` · M−${history.matchCycle.daysBefore??3} · ${history.matchCycle.length===null?"sve dužine":`mikrociklus ${history.matchCycle.length} dana`}`:"";
+            return `<p class="tl-history-rule"><strong>Cilj iz istorije sportiste</strong><br>${escapeHtml(`${type}${cycle} · ${window} · minutaža ≥ ${minimum} · najmanje ${history.minimumSessions} validnih sesija`)}</p>`;
+          }).join("")) : ""}
+        </section>` : ""}
         <div class="tl-analysis-modal-actions tl-editor-footer">
           ${editor.error ? `<p class="builder-error" role="alert">${escapeHtml(editor.error)}</p>` : problem ? `<p class="builder-error" role="alert">${escapeHtml(problem)}</p>` : ""}
           ${editor.serverChanged ? `<p class="muted tl-editor-server-note">Some changes are already saved - closing keeps them.</p>` : ""}
           <div class="tl-editor-footer-row">
-            <button type="button" class="plain-button compact-button danger" data-action="training-load-analysis-delete-widget" data-widget-id="${escapeAttr(widget.id)}" ${off}>Delete widget</button>
             <span class="tl-editor-status ${dirty ? "is-dirty" : ""}" aria-live="polite">${saving ? "Saving..." : dirty ? "Unsaved changes" : "No changes"}</span>
             <button type="button" class="plain-button compact-button" data-action="training-load-analysis-close-editor" ${off}>${editor.serverChanged ? "Close" : "Cancel"}</button>
-            <button type="button" class="plain-button compact-button tl-analysis-primary" data-action="training-load-analysis-editor-save" ${off}>${saving ? "Saving..." : "Save changes"}</button>
+            <button type="button" class="plain-button compact-button tl-analysis-primary" data-action="training-load-analysis-editor-save" ${saving || problem ? "disabled" : ""}>${saving ? "Saving..." : "Save changes"}</button>
           </div>
         </div>
       </section>

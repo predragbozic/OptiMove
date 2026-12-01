@@ -1397,6 +1397,22 @@ test("H2 widget menu actions outside layout mode: Settings opens the guided pane
   assert.equal(writes().length, 0);
 });
 
+test("table Settings opens the column editor directly", async () => {
+  resetState();
+  loadedDashboard();
+  const a = state.trainingLoad.analysis;
+  a.widgets = [widget({ widget_type: "table", group_by: "athlete" })];
+  installFetchMock(responder({ widgets: a.widgets }));
+  a.menu = `widget:${widgetId}`;
+
+  const items = menuItems(renderTrainingLoadAnalysisHtml());
+  assert.deepEqual(items[0], ["training-load-analysis-open-advanced", "Settings"]);
+  assert.ok(!items.some(([, label]) => label === "Advanced settings"));
+  await handleTrainingLoadAction(fakeAction({ action: items[0][0], widgetId }), { renderTrainingLoad });
+  assert.match(renderTrainingLoadAnalysisHtml(), /Table columns/);
+  assert.equal(writes().length, 0);
+});
+
 test("H2 Delete widget asks for a confirmation that names the widget; declining sends nothing, confirming DELETEs it with its revision", async () => {
   resetState();
   loadedDashboard();

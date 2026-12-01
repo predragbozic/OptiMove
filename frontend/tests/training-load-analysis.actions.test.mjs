@@ -1192,6 +1192,7 @@ test("Analysis metric picker filters catalog metadata and supports built-in bind
   assert.match(html, /Testing/);
   assert.match(html, /Jumping/);
   assert.doesNotMatch(html, /Sprint speed/);
+  await handleTrainingLoadAction(fakeAction({ action: "training-load-analysis-metric-search" }, "srpe"), { renderTrainingLoad });
   const key = state.trainingLoad.analysis.editor.draft.series[0].key;
   await handleTrainingLoadAction(fakeAction({ action: "training-load-analysis-series-bind-builtin", seriesKey: key, builtInKey: "srpe" }), { renderTrainingLoad });
   // Dashboards UX H3: binding is staged - shown as chosen, sent only on Save.
@@ -1315,12 +1316,17 @@ test("no raw Activity ID / Component ID text inputs in the widget settings edito
   let html = renderTrainingLoadAnalysisHtml();
   assert.doesNotMatch(html, /<input[^>]*data-action="training-load-analysis-widget-activity-filter"/, "no free-text activity id entry in the widget editor");
   assert.doesNotMatch(html, /<input[^>]*data-action="training-load-analysis-widget-component-filter"/, "no free-text component id entry in the widget editor");
-  assert.match(html, /Uses dashboard\/runtime filter/, "no override set yet - shown as plain text, not an empty text field");
+  assert.doesNotMatch(html, /Uses dashboard\/runtime filter|filter for this widget|widget-(activity|component)-filter/);
 
   state.trainingLoad.analysis.widgets = [widget({ local_filter_override: { activityId } })];
   html = renderTrainingLoadAnalysisHtml();
   assert.doesNotMatch(html, new RegExp(activityId), "the override's raw id must never be printed as visible text either");
-  assert.match(html, /data-action="training-load-analysis-widget-activity-filter"[^>]*>Clear activity override</, "an active override only offers a Clear control, never a text field to edit it");
+  assert.match(html, /data-action="training-load-analysis-widget-activity-filter"[^>]*>Clear activity filter</);
+  assert.doesNotMatch(html, /widget-component-filter/);
+  state.trainingLoad.analysis.widgets = [widget({ local_filter_override: { activityId, componentId } })];
+  html = renderTrainingLoadAnalysisHtml();
+  assert.doesNotMatch(html, new RegExp(componentId));
+  assert.match(html, /data-action="training-load-analysis-widget-component-filter"[^>]*>Clear segment filter</);
 });
 
 test("once an activity is chosen, the toolbar shows its real name and date - never the UUID - and a Component select of its own components", () => {

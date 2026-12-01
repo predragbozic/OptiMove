@@ -26,10 +26,24 @@ for(const width of [390,1280])test(width+'px: React target table publishes and b
  await openTrainingLoad(page);await page.getByRole('tab',{name:'Data configuration',exact:true}).click();await page.getByRole('button',{name:'Reference tables →',exact:true}).click();
  await page.getByRole('button',{name:'Add reference table',exact:true}).click();await page.getByLabel('Table name',{exact:true}).fill('Game targets '+width);await page.getByRole('button',{name:'Create table',exact:true}).click();
  const workspace=page.locator('.tl-reference-workspace');await workspace.getByRole('heading',{name:'Game targets '+width,exact:true}).waitFor();
- for(const definition of definitions){await workspace.getByLabel('Variable',{exact:true}).selectOption({label:definition.name});await workspace.getByRole('button',{name:'Add variable',exact:true}).click();}
- await workspace.getByLabel('Position',{exact:true}).selectOption({label:position.name});await workspace.getByRole('button',{name:'Add position',exact:true}).click();
- for(const [i,cell]of (await workspace.locator('tbody td').all()).entries()){await cell.getByLabel('Minimum',{exact:true}).fill('0');await cell.getByLabel('Maximum',{exact:true}).fill(String((i+1)*200));await cell.getByLabel('Target',{exact:true}).fill(String((i+1)*100));}
- await workspace.getByRole('button',{name:'Save draft',exact:true}).click();await workspace.getByRole('button',{name:'Publish version',exact:true}).click();await workspace.getByText('✓ Published',{exact:false}).waitFor();await page.screenshot({path:process.env.TEMP+'/optimove-p3-tables-final-'+width+'.png',fullPage:true});
+ assert.equal(await workspace.getByText('Legacy chart values',{exact:true}).count(),0);
+ const apiRoot=world.baseUrl+'/api/training-load/reference-tables';
+ const {tables}=await (await context.request.get(apiRoot)).json();
+ const table=tables.find(item=>item.name==='Game targets '+width);
+ const valueKinds=['Minimum','Maximum','Target'].map((name,order)=>({key:name.toLowerCase(),name,order}));
+ const response=await context.request.patch(apiRoot+'/'+table.id+'/draft',{data:{requestId:crypto.randomUUID(),expectedRevision:table.revision,draft:{
+  columns:definitions.map((definition,order)=>({definitionId:definition.id,unit:'m',aggregation:'sum',dataLevel:'session',order})),
+  rows:[{positionId:position.id,order:0}],valueKinds,
+  cells:definitions.flatMap((definition,index)=>valueKinds.map(kind=>({definitionId:definition.id,positionId:position.id,valueKey:kind.key,value:kind.key==='minimum'?0:(index+1)*(kind.key==='maximum'?200:100)}))),
+ }}});
+ assert.equal(response.status(),200,await response.text());
+ const updated=await response.json();
+ const published=await context.request.post(apiRoot+'/'+table.id+'/publish',{data:{requestId:crypto.randomUUID(),expectedRevision:updated.revision}});
+ assert.equal(published.status(),200,await published.text());
+ await page.reload();
+ await openTrainingLoad(page);await page.getByRole('tab',{name:'Data configuration',exact:true}).click();await page.getByRole('button',{name:'Reference tables →',exact:true}).click();
+ await workspace.getByRole('button',{name:'Game targets '+width,exact:true}).click();
+ await workspace.getByText('✓ Published',{exact:false}).waitFor();await page.screenshot({path:process.env.TEMP+'/optimove-p3-tables-final-'+width+'.png',fullPage:true});
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
  await page.getByRole('tab',{name:'Data & Analysis',exact:true}).click();const tab=page.getByRole('tab',{name:'Dashboards',exact:true});if(await tab.isVisible())await tab.click();await page.locator('.tl-dash-picker-trigger').click();await page.locator('[data-dashboard-id="'+dashboards.get(width)+'"]').first().click();
  await page.getByRole('button',{name:'Widget actions: Position comparison',exact:true}).click();await page.getByText('References and Radar',{exact:true}).click();const dialog=page.getByRole('dialog',{name:'References and Radar'});await dialog.waitFor();await dialog.getByLabel('Display',{exact:true}).selectOption('radar');await dialog.getByLabel('Published table',{exact:true}).selectOption({label:'Game targets '+width});await dialog.getByText('Pinned to version 1.',{exact:false}).waitFor();assert.equal(await dialog.getByRole('button',{name:'Save references',exact:true}).isEnabled(),false);await dialog.getByRole('button',{name:'Preview comparison',exact:true}).click();await dialog.locator('.tl-reference-preview optimove-dashboard-chart svg').waitFor();await dialog.getByRole('button',{name:'Save references',exact:true}).click();await dialog.waitFor({state:'hidden'});

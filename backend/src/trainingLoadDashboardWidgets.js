@@ -213,6 +213,11 @@ export async function updateWidgetLayout(dashboardId, widgetId, { expectedWidget
 // Widgets.
 // ------------------------------------------------------------
 
+export function hasDashboardTableDisplayConfig(config) {
+  return config != null && ["tableColumns", "tableDimensions", "tableSummaries", "tableCriteria", "tablePresentation"]
+    .some((field) => Object.hasOwn(config, field));
+}
+
 export async function createWidget(dashboardId, { expectedDashboardRevision, widgetType, title, widgetOrder, x, y, width, height, mobileOrder, groupBy, displayConfig, localFilterOverride, presentation }, runQuery = query) {
   try {
     const createParameters = [dashboardId, expectedDashboardRevision, widgetType, title, widgetOrder, x, y, width, height, mobileOrder, groupBy ?? "day", displayConfig ? JSON.stringify(displayConfig) : null, localFilterOverride ? JSON.stringify(localFilterOverride) : null];

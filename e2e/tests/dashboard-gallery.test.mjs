@@ -1,7 +1,7 @@
 import {before,after,test} from 'node:test';import assert from 'node:assert/strict';import {randomBytes} from 'node:crypto';import {mkdir,writeFile} from 'node:fs/promises';import path from 'node:path';import pg from 'pg';
 import {launch,openAs,openTrainingLoad} from '../lib/browser.mjs';import {startWorld} from '../lib/world.mjs';
 import {seedGalleryMeasurements,seedGalleryDashboard} from '../../backend/tests/support/dashboard-gallery-seed.mjs';
-let world,browser,gallery;const byRole=new Map();
+let world,browser,gallery;const byRole=new Map(),advancedByRole=new Map();
 const action=(page,name)=>page.locator(`[data-action="training-load-${name}"]`);
 async function openDashboard(page,id){await openTrainingLoad(page);await page.getByRole('tab',{name:'Data & Analysis'}).click();const tab=page.getByRole('tab',{name:'Dashboards'});if(await tab.isVisible())await tab.click();await page.locator('.tl-dash-picker-trigger').click();await page.locator('[data-dashboard-id="'+id+'"]').first().click();await page.locator('optimove-dashboard-chart svg').first().waitFor();}
 // Follow the same visible controls as a coach: Dashboard actions -> PDF.
@@ -21,10 +21,12 @@ before(async()=>{
   const definitions=await seedGalleryMeasurements(q,{actorId:actor.id,clubId:world.ids.clubA,athleteIds:world.ids.athleteIds});
   await seedGalleryMeasurements(q,{actorId:actor.id,clubId:world.ids.clubA,teamId:world.ids.teamA,athleteIds:world.ids.athleteIds,dates:['2026-11-02','2026-11-03'],existingDefinitions:definitions});
   gallery=await seedGalleryDashboard(q,{actorId:actor.id,definitions});
+  advancedByRole.set('platform_admin',await seedGalleryDashboard(q,{actorId:actor.id,definitions,title:'Advanced desktop'}));
   await q.query("update training_load.dashboard_pages set period_config=jsonb_set(period_config,'{dateFrom}','\"2026-11-04\"') where id=$1",[gallery.home.id]);
   await q.query("insert into training_load.dashboard_pages(dashboard_id,name,position) values($1,'Other page',1)",[gallery.dashboard.id]);
   for(const [role,type,scope]of [['club_admin','club',world.ids.clubA],['team_coach','team',world.ids.teamA]]){
    const owner=world.accounts.find(a=>a.role===role);byRole.set(role,await seedGalleryDashboard(q,{actorId:actor.id,ownerId:owner.id,workspaceType:type,scopeId:scope,definitions,title:'Gallery '+role}));
+   if(role==='club_admin')advancedByRole.set(role,await seedGalleryDashboard(q,{actorId:actor.id,ownerId:owner.id,workspaceType:type,scopeId:scope,definitions,title:'Advanced mobile'}));
   }
  }finally{await q.end()}
  browser=await launch();
@@ -63,17 +65,142 @@ test('1280px: seven real charts, distinct names, controls, local zoom and rememb
  }finally{await context.close()}
 });
 for(const width of [360,375,390])test(width+'px: visual gallery editor saves a multi-series shape without clipping',async()=>{
- const {context,page,pageErrors}=await openAs(browser,world,'platform_admin',width);try{
-  await openDashboard(page,gallery.dashboard.id);await page.getByRole('button',{name:'Widget actions: combined',exact:true}).click();await action(page,'analysis-edit-widget').click();
-  await action(page,'simple-advanced').click();const dialog=page.getByRole('dialog',{name:'Widget settings'});await dialog.waitFor();assert.equal(await dialog.locator('.tl-gallery-pick').count(),8);
-  await dialog.locator(`[data-action="training-load-analysis-gallery-kind"][value="${width===360?'scatter':'combined'}"]`).check();
+ const role=width===390?'club_admin':'platform_admin'; const fixture=role==='club_admin'?byRole.get(role):gallery;
+ const {context,page,pageErrors}=await openAs(browser,world,role,width);try{
+  await openDashboard(page,fixture.dashboard.id);await page.getByRole('button',{name:'Widget actions: combined',exact:true}).click();if(role==='club_admin')await page.getByRole('menuitem',{name:'Advanced settings',exact:true}).click();else {await action(page,'analysis-edit-widget').click();await action(page,'simple-advanced').click();}const dialog=page.getByRole('dialog',{name:'Widget settings'});await dialog.waitFor();assert.equal(await dialog.locator('.tl-display-options button svg').count(),11);
+  const settingsBelow=dialog.locator('.tl-editor-variable-workspace');
+  const before=(await settingsBelow.boundingBox()).y;
+  await dialog.locator('.tl-display-picker summary').click();
+  assert.equal((await settingsBelow.boundingBox()).y,before,'the picker does not move widget settings');
+  assert.equal(await dialog.locator('.tl-display-options').evaluate(node=>getComputedStyle(node).position),'absolute');
+  await dialog.getByRole('button',{name:width===375?'Bar + line':'Scatter',exact:true}).click();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
   assert.equal(await dialog.locator('select,input:not([type=checkbox]):not([type=radio])').evaluateAll(nodes=>nodes.every(n=>parseFloat(getComputedStyle(n).fontSize)>=16)),true);
   if(process.env.DASHBOARD_GALLERY_EVIDENCE){await mkdir(process.env.DASHBOARD_GALLERY_EVIDENCE,{recursive:true});await page.screenshot({path:path.join(process.env.DASHBOARD_GALLERY_EVIDENCE,`gallery-editor-${width}.png`),fullPage:false});}
   await dialog.getByRole('button',{name:'Save changes',exact:true}).click();await dialog.waitFor({state:'hidden'});
-  const selected=page.locator(`[data-analysis-widget-id="${gallery.widgets[2]}"] optimove-dashboard-chart`);await selected.locator('svg').waitFor();assert.equal(await selected.evaluate(el=>JSON.parse(el.getAttribute('data-chart')).option.series[0].type),width===360?'scatter':'bar');assert.deepEqual(pageErrors,[]);
+  const selected=page.locator(`[data-analysis-widget-id="${fixture.widgets[2]}"] optimove-dashboard-chart`);await selected.locator('svg').waitFor();assert.equal(await selected.evaluate(el=>JSON.parse(el.getAttribute('data-chart')).option.series[0].type),width===375?'bar':'scatter');assert.deepEqual(pageErrors,[]);
  }finally{await context.close()}
 });
+for (const width of [390, 1280]) test(`${width}px: Advanced table adds, reorders and previews measured variables`, async () => {
+ const role = width === 390 ? 'club_admin' : 'platform_admin';
+ const fixture = advancedByRole.get(role);
+ const {context, page, pageErrors} = await openAs(browser, world, role, width);
+ try {
+  await openDashboard(page, fixture.dashboard.id);
+  const widget = page.locator(`[data-analysis-widget-id="${fixture.widgets[0]}"]`);
+  await widget.getByRole('button',{name:'Widget actions: area',exact:true}).click();
+  await widget.getByRole('menuitem',{name:'Advanced settings',exact:true}).click();
+  const editor = page.getByRole('dialog',{name:'Widget settings'});
+  await page.locator('.tl-display-picker summary').click(); await page.getByRole('button',{name:'Table',exact:true}).click();
+  await action(page,'analysis-widget-group').selectOption('athlete');
+  await action(page,'analysis-series-aggregation').selectOption('min');
+  const search = editor.getByRole('searchbox',{name:'Search metrics'});
+  if (width === 390) {
+   assert.equal(await search.isVisible(),false);
+   await editor.getByRole('button',{name:'+ Add metric',exact:true}).click();
+  } else {
+   await editor.getByRole('button',{name:'Add metric: RPE',exact:true}).click();
+   await editor.getByRole('button',{name:'Remove variable: RPE',exact:true}).click();
+  }
+  await search.fill('Distance part B');
+  const addDistance = editor.getByRole('button',{name:'Add metric: Distance part B',exact:true});
+  if(process.env.DASHBOARD_GALLERY_EVIDENCE) {
+   await mkdir(process.env.DASHBOARD_GALLERY_EVIDENCE,{recursive:true});
+   await editor.screenshot({path:path.join(process.env.DASHBOARD_GALLERY_EVIDENCE,`table-metric-picker-${width}.png`)});
+  }
+  if (width === 390) {
+   await addDistance.click();
+   assert.equal(await search.isVisible(),false);
+   await editor.getByRole('button',{name:'Move up: Distance part B',exact:true}).click();
+  } else {
+   await addDistance.dragTo(editor.locator('[data-table-metric-column]:not([data-table-metric-column^="description:"])').first(),{targetPosition:{x:18,y:4}});
+  }
+  assert.match(await editor.locator('[data-table-metric-column]:not([data-table-metric-column^="description:"])').first().innerText(),/Distance part B/);
+  await action(page,'analysis-series-aggregation').selectOption('max');
+  const [response] = await Promise.all([
+   page.waitForResponse(r=>r.url().endsWith('/query') && r.request().postDataJSON()?.advancedPreview),
+   editor.getByRole('button',{name:'Load preview',exact:true}).click(),
+  ]);
+  assert.equal(response.status(),200,await response.text());
+  const preview = editor.getByRole('region',{name:'Widget preview',exact:true});
+  const headers = preview.getByRole('columnheader');
+  await headers.last().waitFor();
+  let visibleHeaders = await headers.allTextContents();
+  assert.match(visibleHeaders[1],/Distance part B/);
+  assert.match(visibleHeaders[2],/Distance part A/);
+  assert.ok(await preview.getByRole('row').count() > 1);
+  assert.equal(await widget.locator('optimove-dashboard-chart').count(),1);
+  await action(page,'analysis-widget-group').selectOption('session');
+  await editor.getByRole('button',{name:'+ Activity type',exact:true}).click();
+  const rows = editor.locator('[data-table-metric-column]');
+  assert.equal(await editor.getByRole('combobox',{name:'Position: Activity type',exact:true}).count(),0);
+  for (let index=(await rows.count())-1;index>2;index--) {
+   await editor.getByRole('button',{name:'Move up: Activity type',exact:true}).click();
+  }
+  const sessionResponse = page.waitForResponse(r=>r.url().endsWith('/query') && r.request().postDataJSON()?.advancedPreview?.groupBy==='session');
+  await editor.getByRole('button',{name:'Load preview',exact:true}).click();
+  const sessionResult = await sessionResponse;
+  assert.equal(sessionResult.status(),200,await sessionResult.text());
+  await preview.getByRole('cell',{name:'Full training',exact:true}).first().waitFor();
+  visibleHeaders = await headers.allTextContents();
+  assert.match(visibleHeaders[2],/Activity type/,JSON.stringify({visibleHeaders, config:sessionResult.request().postDataJSON().advancedPreview.displayConfig}));
+  assert.ok(visibleHeaders.some(label=>/Distance part A/.test(label)));
+  assert.equal(await preview.getByRole('cell',{name:'Full training',exact:true}).first().evaluate(el=>getComputedStyle(el).whiteSpace),'nowrap');
+  await action(page,'analysis-widget-group').selectOption('custom');
+  const dimensions = editor.getByRole('group',{name:'Grouping fields'});
+  assert.equal(await dimensions.isVisible(),false);
+  await editor.locator('[data-table-group-disclosure] summary').click();
+  await dimensions.getByRole('checkbox',{name:'Date',exact:true}).check();
+  await dimensions.getByRole('checkbox',{name:'Activity type',exact:true}).check();
+  assert.equal(await editor.getByRole('group',{name:'Descriptive columns'}).count(),0);
+  const grip = dimensions.locator('[data-table-dimension-grip="type"]');
+  await grip.scrollIntoViewIfNeeded();
+  const from = await grip.boundingBox();
+  const to = await dimensions.locator('[data-table-dimension-row="date"]').boundingBox();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + from.width / 2, to.y + to.height / 2, {steps:5});
+  await page.mouse.up();
+  assert.deepEqual(await dimensions.locator('[data-table-dimension-row]').evaluateAll(rows=>rows.map(row=>row.dataset.tableDimensionRow)),['athlete','week','type','date']);
+  await editor.getByRole('group',{name:'Below each athlete'}).getByRole('checkbox',{name:'Total',exact:true}).check();
+  const wholeTable = editor.getByRole('group',{name:'At the bottom of the table'});
+  for (const name of ['Average','Minimum','Maximum']) await wholeTable.getByRole('checkbox',{name,exact:true}).check();
+  const customResponse = page.waitForResponse(r=>r.url().endsWith('/query') && r.request().postDataJSON()?.advancedPreview?.displayConfig?.tableDimensions);
+  await editor.getByRole('button',{name:'Load preview',exact:true}).click();
+  assert.equal((await customResponse).status(),200);
+  await preview.getByRole('rowheader',{name:'Ana Example · Total',exact:true}).waitFor();
+  const summaryText = await preview.locator('tfoot tr').allTextContents();
+  assert.equal(summaryText.length,3);
+  assert.match(summaryText[0],/Whole table · Average/);
+  assert.match(summaryText[1],/Whole table · Minimum/);
+  assert.match(summaryText[2],/Whole table · Maximum/);
+  visibleHeaders = await headers.allTextContents();
+  assert.match(visibleHeaders[2],/Activity type/);
+  assert.equal(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+  const rejectedWrites = [];
+  page.on('response', response => {
+   if (response.status() >= 400 && ['PATCH','POST','PUT','DELETE'].includes(response.request().method())) {
+    rejectedWrites.push(response.json().catch(()=>null).then(body=>[response.request().method(),response.status(),body?.error]));
+   }
+  });
+  if(process.env.DASHBOARD_GALLERY_EVIDENCE) {
+   await mkdir(process.env.DASHBOARD_GALLERY_EVIDENCE,{recursive:true});
+   await editor.screenshot({path:path.join(process.env.DASHBOARD_GALLERY_EVIDENCE,`advanced-table-${width}.png`)});
+  }
+  await editor.getByRole('button',{name:'Save changes',exact:true}).click();
+  await page.waitForFunction(()=>!document.querySelector('.tl-analysis-editor') || document.querySelector('.tl-editor-footer [role="alert"]'));
+  assert.equal(await editor.count(),0,JSON.stringify({errors: await editor.getByRole('alert').allTextContents(), responses:await Promise.all(rejectedWrites)}));
+  await widget.getByRole('table').waitFor();
+  assert.deepEqual(await widget.getByRole('columnheader').allTextContents(),visibleHeaders);
+  assert.deepEqual(await widget.locator('tfoot tr').allTextContents(),summaryText);
+  await widget.getByRole('button',{name:'Widget actions: area',exact:true}).click();
+  await widget.getByRole('menuitem',{name:'Settings',exact:true}).click();
+  assert.equal(await editor.getByRole('group',{name:'Grouping fields'}).isVisible(),false);
+  assert.match(await editor.locator('[data-table-group-disclosure] summary').innerText(),/Athlete → Week → Activity type → Date/);
+  assert.deepEqual(pageErrors,[]);
+ } finally { await context.close(); }
+});
+
 for(const width of [390,1280])test(width+'px: PDF copies seven graphs in visible order and only expanded tables, with no controls or identifiers',async()=>{
  const {context,page,pageErrors}=await openAs(browser,world,'platform_admin',width);try{
   await context.addInitScript(()=>{window.print=()=>{}});await openDashboard(page,gallery.dashboard.id);await page.waitForFunction(()=>document.querySelectorAll('.tl-analysis-grid optimove-dashboard-chart svg').length===7);
@@ -122,7 +249,7 @@ for (const width of [1280,390]) test(`${width}px: Edit metric shows every illust
 test('an existing gallery can become a table without a hidden gallery setting blocking save',async()=>{
  const {context,page,pageErrors}=await openAs(browser,world,'platform_admin',1280);try{
   await openDashboard(page,gallery.dashboard.id);await page.getByRole('button',{name:'Widget actions: combined',exact:true}).click();await action(page,'analysis-edit-widget').click();await action(page,'simple-advanced').click();
-  const dialog=page.getByRole('dialog',{name:'Widget settings'});await dialog.waitFor();await action(page,'analysis-widget-type').selectOption('table');await dialog.getByRole('button',{name:'Save changes',exact:true}).click();await dialog.waitFor({state:'hidden'});
+  const dialog=page.getByRole('dialog',{name:'Widget settings'});await dialog.waitFor();await page.locator('.tl-display-picker summary').click(); await page.getByRole('button',{name:'Table',exact:true}).click();await dialog.getByRole('button',{name:'Save changes',exact:true}).click();await dialog.waitFor({state:'hidden'});
   await page.locator('[data-analysis-widget-id="'+gallery.widgets[2]+'"] table').waitFor();assert.deepEqual(pageErrors,[]);
  }finally{await context.close()}
 });

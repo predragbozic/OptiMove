@@ -2,6 +2,8 @@ import { runDashboardBatchQuery, fetchAuthorizedActivityIds, mergeFilters } from
 import { resolveShellCohort, intersectShellAthletes } from '../dashboardShellFilter.js';
 import { radarReferenceAxis, teamAverageReference, referenceBand } from './calculations.js';
 import { validReferenceConfig } from './contract.js';
+import { resolveFixedTarget, validFixedReferencePolicy } from './fixedThresholds.js';
+import { namedReferenceRules } from '../../../frontend/fixed-reference-zones.js';
 const unavailable = reason => ({status:'unavailable',reason});
 const valueOk = row => typeof row?.value==='number'&&Number.isFinite(row.value)&&!row.conflict&&!row.unitConflict&&!row.semanticConflict&&!row.typeConflict;
 const safeName = value => typeof value==='string'&&value.trim()&&!/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i.test(value)?value:'Athlete name unavailable';
@@ -43,12 +45,19 @@ export async function attachReferenceResults({query,widgets,results,workspace,pe
     const people=ids.length?(await query(`select a.id,coalesce(nullif(a.display_name,''),a.full_name) name,public.athlete_position_in_force(a.id,$2) position_id from public.athletes a where a.id=any($1::uuid[])`,[ids,referenceClubId])).rows:[];
     const cells=(await query('select position_id,value_key,value::float8 value from training_load.dashboard_reference_cells where version_id=$1 and definition_id=$2',[config.versionId,series.metric_definition_id])).rows;
     const kinds=(await query('select key,name from training_load.dashboard_reference_value_kinds where version_id=$1',[config.versionId])).rows;
+    const named=[...axis.valueKeys,axis.anchorKey,axis.band?.lowerKey,axis.band?.upperKey].some(key=>key?.startsWith('fixed__'));
+    const policy=named?(await query("select to_jsonb(v)->'fixed_thresholds'->($2::text) policy from training_load.dashboard_reference_versions v where id=$1",[config.versionId,series.metric_definition_id])).rows[0]?.policy:null;
+    const namedProfiles=named&&ids.length?(await query(`select a.id,lower(a.gender) sex,extract(year from a.birth_date)::integer as "birthYear",
+      p.id as "positionId",p.sport_id as "sportId" from public.athletes a left join public.sport_positions p on p.id=public.athlete_position_in_force(a.id,$2)
+      where a.id=any($1::uuid[])`,[ids,referenceClubId])).rows:[];
     const points=rows.map(row=>{
      const person=people.find(p=>p.id===row.athleteId);
      const point={personKey:'athlete_'+personIds.indexOf(row.athleteId),label:safeName(person?.name),actual:valueOk(row)?row.value:null};
-     if(!row.athleteId||!person?.position_id)return {...point,...unavailable('noPosition')};
+     if(!row.athleteId||!named&&!person?.position_id)return {...point,...unavailable('noPosition')};
      if(!valueOk(row)||row.unit!==column.unit)return {...point,...unavailable('dataConflict')};
-     const cell=key=>cells.find(c=>c.position_id===person.position_id&&c.value_key===key)?.value;
+     const cell=key=>key?.startsWith('fixed__')&&validFixedReferencePolicy(policy)
+       ? resolveFixedTarget(namedReferenceRules(policy,key.slice(7)),namedProfiles.find(p=>p.id===row.athleteId))?.baseline
+       : cells.find(c=>c.position_id===person?.position_id&&c.value_key===key)?.value;
      const references=axis.valueKeys.map(key=>({key,label:kinds.find(kind=>kind.key===key)?.name??'Reference',value:cell(key)??null}));
      const radar=config.mode==='radar'?radarReferenceAxis({actual:row.value,anchor:cell(axis.anchorKey),references}):{status:references.some(ref=>typeof ref.value==='number')?'ok':'unavailable',reason:'missingReference',value:row.value};
      const band=axis.band?referenceBand(cell(axis.band.lowerKey),cell(axis.band.upperKey)):null;

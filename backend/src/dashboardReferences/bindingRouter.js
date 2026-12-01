@@ -44,6 +44,17 @@ export function createReferenceBindingRouter(){
    if(!page||!page.is_home&&(req.app?.locals?.dashboardPagesEnabled!==true||!await pageDatabaseEnabled(client.query.bind(client))))throw deny();
    if(!write){const series=(await client.query('select s.id,s.metric_definition_id,s.analytical_aggregation,s.data_scope_level,s.resolution_status,d.label,v.unit from training_load.dashboard_widget_series s left join training_load.metric_definitions d on d.id=s.metric_definition_id left join training_load.metric_definition_versions v on v.id=d.current_version_id where s.widget_id=$1 order by s.series_order,s.id',[widget.id])).rows;return{widget:{id:widget.id,title:widget.title,widgetType:widget.widget_type,displayConfig:widget.display_config,revision:widget.revision,groupBy:widget.group_by,referenceConfig:widget.presentation_config?.referenceConfig??null},series};}
    if(b.referenceConfig)await assertReferenceSource(client.query.bind(client),b.referenceConfig,ctx.owner.clubId,ctx.workspace,widget.presentation_config?.referenceConfig);
+   if(b.referenceConfig?.source==='preset'){
+    const config=b.referenceConfig;
+    const named=axis=>[...axis.valueKeys,axis.anchorKey,axis.band?.lowerKey,axis.band?.upperKey].filter(key=>key?.startsWith('fixed__'));
+    if(config.axes.some(axis=>named(axis).length)){
+     const rows=(await query(`select s.id,to_jsonb(v)->'fixed_thresholds'->(s.metric_definition_id::text) as policy
+        from training_load.dashboard_widget_series s cross join training_load.dashboard_reference_versions v
+        where s.widget_id=$1 and v.id=$2`,[widget.id,config.versionId])).rows;
+     if(config.axes.some(axis=>named(axis).some(key=>!rows.find(row=>row.id===axis.seriesId)?.policy?.targets?.some(target=>target.name===key.slice(7)))))
+      throw Object.assign(new Error('referenceValueRequired'),{code:'S2C02'});
+    }
+   }
    const hash=hashOf({contract:'dashboard-reference-binding/v1',dashboardId:d.id,widgetId:widget.id,body:b});
    const prior=await query('select 1 from training_load.dashboard_reference_requests where actor_id=$1 and request_id=$2',[ctx.userId,b.requestId]);
    const receipt=(await query('select training_load.save_dashboard_reference_binding($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) receipt',[ctx.userId,ctx.owner.clubId,ctx.teamId??null,b.requestId,hash,d.id,widget.id,b.expectedWidgetRevision,b.groupBy,b.referenceConfig])).rows[0].receipt;
