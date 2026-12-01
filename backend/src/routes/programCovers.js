@@ -8,7 +8,7 @@ export function programCoverPath(planId) {
   return `/api/program-covers/${encodeURIComponent(planId)}`;
 }
 
-export async function readProgramCover(req, res, next) {
+export async function readProgramCover(req, res, next, canReadDraftCover) {
   const planId = req.params.planId;
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(planId)) {
     return res.status(404).json({ error: "notFound" });
@@ -23,8 +23,7 @@ export async function readProgramCover(req, res, next) {
     );
     const plan = result.rows[0];
     const draft = plan && (plan.status === "draft" || plan.is_edit_draft);
-    if (!plan || (draft && !req.authz?.capabilities?.coachWorkspace)
-      || !(await canAccessPlan(query, req, planId, { editable: Boolean(draft) }))) {
+    if (!plan || !(draft ? await canReadDraftCover(req, planId) : await canAccessPlan(query, req, planId))) {
       return res.status(404).json({ error: "notFound" });
     }
     if (!store) return res.status(503).json({ error: "coverStorageUnavailable" });

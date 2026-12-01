@@ -46,7 +46,7 @@ export function createProgramCoverStore(env = process.env) {
         ...address(key), Body: bytes, ContentType: "image/webp", IfNoneMatch: "*",
       }));
     },
-    async removeUncommitted(key) {
+    async remove(key) {
       await send(new DeleteObjectCommand(address(key)));
     },
     async get(key) {

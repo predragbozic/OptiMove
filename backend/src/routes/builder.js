@@ -422,29 +422,18 @@ router.post("/plans/:planId/cover", raw({ type: ["image/jpeg", "image/png", "ima
     if (!image) return res.status(422).json({ error: "invalidCoverImage" });
     const key = "builder-covers/" + randomUUID() + ".webp";
     const url = programCoverPath(plan.id);
-    let putAttempted = false;
-    let commitAttempted = false;
-    try {
-      await withProgramPlanEdit(req, plan.id, async (client, current) => {
-        if (!isEditableDraftPlan(current)) throw refuseProgramEdit(409, "Open an edit draft to change its cover.");
-        putAttempted = true;
-        try { await store.put(key, image); }
-        catch { throw Object.assign(new Error("coverStorageUnavailable"), { status: 503 }); }
-        await client.query(
-          "update plans.plans set builder_cover_key = $2, cover_image_url = $3, updated_at = now() where id = $1",
-          [plan.id, key, url],
-        );
-      }, { beforeCommit: () => { commitAttempted = true; } });
-    } catch (error) {
-      // A lost COMMIT response is ambiguous. Retain the object in that case.
-      // Any transaction that never attempted COMMIT cannot publish this new key.
-      if (putAttempted && !commitAttempted) {
-        await store.removeUncommitted(key).catch(() => console.warn("Builder cover cleanup failed", key));
-      } else if (commitAttempted) {
-        console.warn("Builder cover commit outcome unknown; object retained", key);
-      }
-      throw error;
-    }
+    // The reservation survives the write transaction, including a lost COMMIT
+    // response. The delayed collector checks committed references before removal.
+    await query("insert into plans.builder_cover_objects (object_key) values ($1)", [key]);
+    await withProgramPlanEdit(req, plan.id, async (client, current) => {
+      if (!isEditableDraftPlan(current)) throw refuseProgramEdit(409, "Open an edit draft to change its cover.");
+      try { await store.put(key, image); }
+      catch { throw Object.assign(new Error("coverStorageUnavailable"), { status: 503 }); }
+      await client.query(
+        "update plans.plans set builder_cover_key = $2, cover_image_url = $3, updated_at = now() where id = $1",
+        [plan.id, key, url],
+      );
+    });
     return res.json({ coverImageUrl: url });
   } catch (error) { return next(error); }
 });
@@ -1878,7 +1867,7 @@ async function assertProgramEditPlanAccess(client, writer, plans) {
   }
 }
 
-async function withProgramPlanEdit(req, planId, write, { beforeCommit } = {}) {
+async function withProgramPlanEdit(req, planId, write) {
   const client = await pool.connect();
   try {
     await client.query("begin");
@@ -1886,13 +1875,29 @@ async function withProgramPlanEdit(req, planId, write, { beforeCommit } = {}) {
     const current = await lockProgramEditTarget(client, writer, planId);
     const result = await write(client, current, writer.actor);
     await recordProgramEditUse(client, result !== false && writer.checked);
-    beforeCommit?.();
     await client.query("commit");
     return result;
   } catch (error) {
     await client.query("rollback").catch(() => {});
     throw error;
   } finally {
+    client.release();
+  }
+}
+
+export async function canReadBuilderDraftCover(req, planId) {
+  if (!req.authz?.capabilities?.coachWorkspace) return false;
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const writer = await lockProgramEditActor(client, req);
+    const plan = await lockProgramEditTarget(client, writer, planId);
+    return plan.plan_type === "program" && isEditableDraftPlan(plan);
+  } catch (error) {
+    if ([403, 404].includes(error.status)) return false;
+    throw error;
+  } finally {
+    await client.query("rollback").catch(() => {});
     client.release();
   }
 }
