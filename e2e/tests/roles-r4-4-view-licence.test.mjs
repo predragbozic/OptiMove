@@ -53,6 +53,41 @@ after(async () => {
   await world?.stop();
 });
 
+test("licence closure appears as a locked menu item only for the club admin", async () => {
+  const platform = await openAs(browser, world, "platform_admin", 1280);
+  try {
+    const change = await request(platform.context, world, `${R}/clubs/${world.ids.clubA}/ceiling`, {
+      method: "POST", body: { requestKey: crypto.randomUUID(), close: ["calendar"], open: [], reason: "Calendar licence test" },
+    });
+    assert.equal(change.status, 200, change.text);
+    for (const [role, width] of [["club_admin", 1280], ["club_admin", 390], ["team_coach", 1280]]) {
+      const session = await openAs(browser, world, role, width);
+      try {
+        const calendar = session.page.locator("#calendarToggle");
+        if (role === "team_coach") {
+          await calendar.waitFor({ state: "hidden" });
+          assert.equal(await calendar.locator(".club-module-lock").count(), 0);
+        } else if (width === 390) {
+          await session.page.locator('.om-bottom-nav [data-nav-id="more"]').click();
+          const locked = session.page.locator(".om-bottom-sheet-item").filter({ hasText: "Not included for this club" });
+          await locked.waitFor();
+          assert.match(await locked.textContent(), /Calendar/);
+          assert.equal(await locked.isDisabled(), true);
+        } else {
+          await calendar.locator(".club-module-lock").waitFor();
+          assert.equal(await calendar.isDisabled(), true);
+        }
+      } finally { await session.context.close(); }
+    }
+  } finally {
+    try {
+      await request(platform.context, world, `${R}/clubs/${world.ids.clubA}/ceiling`, {
+        method: "POST", body: { requestKey: crypto.randomUUID(), close: [], open: ["calendar"], reason: "Restore fixture licence" },
+      });
+    } finally { await platform.context.close(); }
+  }
+});
+
 async function noSideScroll(page) {
   return page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
 }

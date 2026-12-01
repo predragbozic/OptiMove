@@ -32571,3 +32571,30 @@ body.athlete-questions-prompt-open {
 .builder-cover-field .search-field { min-width: 0; }
 .builder-cover-field input { width: 100%; }
 .builder-cover-preview { width: min(100%, 18rem); max-height: 10rem; object-fit: contain; object-position: left; border-radius: 0.5rem; }
+.club-module-hidden,
+.club-module-closed-group :is(.sidebar-subnav, .sidebar-submenu-toggle) { display: none !important; }
+
+.club-module-lock-icon { width: 14px; height: 14px; flex: none; }
+.club-module-lock {
+  position: absolute;
+  inset: auto 4px 4px auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #bdc7d3;
+}
+.rail-button[data-club-module-state="locked"] { position: relative; cursor: default; }
+.club-module-lock > span { display: none; }
+body:not(.athlete-mode):not(.login-mode).rail-expanded .rail-button[data-club-module-state="locked"] {
+  height: auto;
+  min-height: 60px;
+  padding-block: 6px;
+}
+body:not(.athlete-mode):not(.login-mode).rail-expanded .club-module-lock {
+  position: static;
+  grid-column: 2;
+  margin-top: -5px;
+  font-size: .7rem;
+}
+.om-bottom-sheet-item:disabled { cursor: default; opacity: 1; }
+.club-module-mobile-note { display: block; color: var(--muted); margin-top: 2px; }
