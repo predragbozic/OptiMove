@@ -46,6 +46,7 @@ import {
   formatDate,
   initialsFor,
   localDateIso,
+  weekDayName,
   weekMondayIso,
 } from "./utils.js";
 
@@ -62,17 +63,24 @@ const BUILDER_ENTRY_TILES = [
   ["template", "Template", ICON_ENTRY_TEMPLATE],
 ];
 
+const BUILDER_ENTRY_DESCRIPTIONS = {
+  weekly: "Plan seven days for an athlete or group.",
+  program: "Build a program with training blocks and sessions.",
+  template: "Create reusable blocks or a multi-week plan.",
+};
+
 function renderBuilderEntryTiles() {
   return `
     <section class="panel builder-setup-card builder-entry-tiles">
       <div class="section-heading">
-        <div><p class="eyebrow">Program builder</p><h3>What are you creating?</h3><p class="muted">Pick one to jump straight into its setup.</p></div>
+        <div><h3>What are you creating?</h3></div>
       </div>
       <div class="athlete-home-quick-actions-grid builder-entry-tiles-grid">
         ${BUILDER_ENTRY_TILES.map(([entryType, label, icon]) => `
-          <button class="athlete-home-quick-action" type="button" data-action="builder-choose-entry-type" data-entry-type="${entryType}">
+          <button class="athlete-home-quick-action" type="button" data-action="builder-choose-entry-type" data-entry-type="${entryType}" aria-labelledby="builder-entry-label-${entryType}" aria-describedby="builder-entry-description-${entryType}">
             ${icon}
-            <span class="athlete-home-quick-action-label">${escapeHtml(label)}</span>
+            <span class="builder-entry-tile-text"><span class="athlete-home-quick-action-label" id="builder-entry-label-${entryType}">${escapeHtml(label)}</span>
+            <span class="builder-entry-description" id="builder-entry-description-${entryType}">${escapeHtml(BUILDER_ENTRY_DESCRIPTIONS[entryType])}</span></span>
           </button>
         `).join("")}
       </div>
@@ -393,11 +401,75 @@ function disablePendingMoveButtons() {
   });
 }
 
+function renderBuilderBlockNavigation(blocks, { isWeekly, isWeeklyTemplate }) {
+  if (blocks.length < 2) return "";
+  const unit = isWeekly || isWeeklyTemplate ? "day" : "block";
+  return `
+    <nav class="builder-block-nav${unit === "block" ? " builder-block-nav-program" : ""}" aria-label="${unit === "day" ? "Plan days" : "Program blocks"}">
+      <button type="button" class="plain-button" data-builder-block-step="-1" aria-label="Previous ${unit}" disabled>‹</button>
+      <div class="builder-block-nav-current">
+        <select aria-label="Jump to ${unit}" data-builder-block-jump>
+          ${blocks.map((block, index) => {
+            const label = isWeekly ? weekDayName(block.date)
+              : isWeeklyTemplate ? `Day ${dayOfBlock(block)}`
+                : block.name || `Block ${block.index ?? index + 1}`;
+            return `<option value="${index}">${escapeHtml(label)}</option>`;
+          }).join("")}
+        </select>
+        <span data-builder-block-position aria-live="polite">1 / ${blocks.length}</span>
+      </div>
+      <button type="button" class="plain-button" data-builder-block-step="1" aria-label="Next ${unit}">›</button>
+    </nav>`;
+}
+
+function bindBuilderBlockNavigation() {
+  const nav = els.content.querySelector(".builder-block-nav");
+  const grid = els.content.querySelector(BUILDER_BLOCK_GRID_SELECTOR);
+  const select = nav?.querySelector?.("[data-builder-block-jump]");
+  if (!select || !grid) return;
+  const cards = Array.from(grid.children).filter((child) => child.classList.contains("builder-block"));
+  const previous = nav.querySelector('[data-builder-block-step="-1"]');
+  const next = nav.querySelector('[data-builder-block-step="1"]');
+  const position = nav.querySelector("[data-builder-block-position]");
+  const offset = (card) => card.getBoundingClientRect().left - grid.getBoundingClientRect().left + grid.scrollLeft;
+  let jumpTarget = null;
+  let currentIndex = -1;
+
+  function sync() {
+    const left = grid.scrollLeft;
+    if (jumpTarget && Math.abs(jumpTarget.left - left) > 1) jumpTarget = null;
+    const index = jumpTarget?.index ?? cards.reduce((nearest, card, i) =>
+      Math.abs(offset(card) - left) < Math.abs(offset(cards[nearest]) - left) ? i : nearest, 0);
+    cards[currentIndex]?.classList.remove("is-current-block");
+    cards[index]?.classList.add("is-current-block");
+    currentIndex = index;
+    select.value = String(index);
+    previous.disabled = index === 0;
+    next.disabled = index === cards.length - 1;
+    const label = `${index + 1} / ${cards.length}`;
+    if (position.textContent !== label) position.textContent = label;
+  }
+
+  function jump(index) {
+    if (!cards[index]) return;
+    grid.scrollTo({ left: offset(cards[index]), behavior: "instant" });
+    jumpTarget = { index, left: grid.scrollLeft };
+    sync();
+  }
+
+  select.addEventListener("change", () => jump(Number(select.value)));
+  previous.addEventListener("click", () => jump(Number(select.value) - 1));
+  next.addEventListener("click", () => jump(Number(select.value) + 1));
+  grid.addEventListener("scroll", sync, { passive: true });
+  sync();
+}
+
 export function renderBuilder() {
   preserveBuilderItemEdits(state.builder.draft);
   const scrollState = captureBuilderScrollState();
   renderBuilderInner();
   void mountBuilderRpeReview(els.content);
+  bindBuilderBlockNavigation();
   autosizeTextareas(els.content);
   restoreBuilderScrollState(scrollState);
   disablePendingMoveButtons();
@@ -651,9 +723,9 @@ function renderBuilderInner() {
   els.toolbar.innerHTML = "";
   if (!draft && !state.builder.entryType) {
     els.content.innerHTML = `
-      <section class="content-section builder-start">
-        ${renderBuilderDraftsPanel()}
+      <section class="content-section builder-start builder-start-entry">
         ${renderBuilderEntryTiles()}
+        ${renderBuilderDraftsPanel()}
       </section>
     `;
     return;
@@ -673,30 +745,27 @@ function renderBuilderInner() {
     const selectedCount = assignedAthletes.length;
     const isWeekly = state.builder.planType === "weekly";
     const isTemplate = state.builder.entryType === "template";
+    const appearanceSwatches = renderPastelSwatches("color", state.builder.createColor, { allowCustom: true });
     const weekStart = state.builder.weekStart || weekMondayIso(localDateIso());
     const heading = isWeekly ? "Create weekly plan" : (isTemplate ? "Create template" : "Create program");
     const subtitle = isWeekly
       ? "Choose an athlete and the week to plan."
-      : (isTemplate ? "Reusable across athletes - leave it unassigned." : "Assign an athlete to build a program just for them.");
+      : (isTemplate ? "Build a reusable template." : "Build a program for an athlete.");
     const athleteTitle = selectedCount > 1
       ? `${selectedCount} athletes selected`
       : assignedAthlete?.athlete || (isWeekly ? "Choose athlete" : "Choose athlete or template");
     const athleteSubtitle = selectedCount > 1
-      ? "Build once for all selected athletes, then fine-tune each copy."
+      ? "Fine-tune each copy after creating it."
       : assignedAthlete ? `ID ${assignedAthlete.athlete_id}` : "";
     els.content.innerHTML = `
-      <section class="content-section builder-start">
-        ${renderBuilderDraftsPanel()}
+      <section class="content-section builder-start builder-start-setup">
         <section class="panel builder-setup-card">
           <div class="section-heading">
-            <div><button class="text-action builder-entry-back" type="button" data-action="builder-entry-back">&larr; Back</button><p class="eyebrow">Program builder</p><h3>${heading}</h3><p class="muted">${subtitle}</p></div>
+            <div><button class="text-action builder-entry-back" type="button" data-action="builder-entry-back">&larr; Back to plan types</button><h3>${heading}</h3><p class="muted">${subtitle}</p></div>
           </div>
           <form class="builder-form builder-create-form" data-builder-form="create">
-            <div class="builder-details-row">
+            <div class="builder-create-main">
               <label class="search-field"><span>${isWeekly ? "Weekly plan name (optional)" : "Program name"}</span><input name="name" ${isWeekly ? "" : "required"} value="${escapeAttr(state.builder.createName)}" placeholder="${isWeekly ? "e.g. Match week" : "e.g. Preseason strength block"}"></label>
-              <div class="search-field builder-create-color-field"><span>Color</span>${renderPastelSwatches("color", state.builder.createColor, { allowCustom: true })}</div>
-            </div>
-            ${isWeekly ? "" : `${renderProgramCoverField("", state.builder.createCoverFile?.name)}`}
             ${isTemplate ? renderTemplateKindFieldsHtml(state.builder.createTemplateKind) : ""}
             <input type="hidden" name="planType" value="${isWeekly ? "weekly" : "program"}">
             <input type="hidden" name="athleteId" value="${escapeAttr(state.builder.createAthleteId)}">
@@ -704,12 +773,21 @@ function renderBuilderInner() {
             <div class="builder-assignment-row"><span class="builder-field-label">Athlete</span><button class="builder-athlete-trigger" type="button" data-action="builder-open-athlete-picker">
               ${assignedAthlete?.athlete_image_url || assignedAthlete?.image_url ? renderImage(assignedAthlete.athlete_image_url || assignedAthlete.image_url, "builder-athlete-avatar") : `<span class="builder-athlete-trigger-icon">${assignedAthlete ? escapeHtml(initialsFor(assignedAthlete.athlete)) : "+"}</span>`}<span><strong>${escapeHtml(athleteTitle)}</strong>${athleteSubtitle ? `<small>${escapeHtml(athleteSubtitle)}</small>` : ""}</span><span class="button-icon">></span>
             </button></div>
-            ${state.builder.showNote ? `<label class="search-field"><span>Program note</span><textarea name="note" rows="2" placeholder="Optional coaching note"></textarea></label>` : `<button class="text-action builder-note-toggle" type="button" data-action="builder-toggle-note">Add note</button>`}
+            ${state.builder.showNote ? `<label class="search-field"><span>Program note</span><textarea name="note" rows="2" placeholder="Optional coaching note">${escapeHtml(state.builder.createNote || "")}</textarea></label>` : `<button class="text-action builder-note-toggle" type="button" data-action="builder-toggle-note">Add note</button>`}
+            </div>
+            <aside class="builder-create-appearance" aria-label="Appearance">
+              <h4>Appearance</h4>
+              <div class="search-field builder-create-color-field"><span>Color</span>${appearanceSwatches}</div>
+              ${isWeekly ? "" : `${renderProgramCoverField(state.builder.createCoverImageUrl || "", state.builder.createCoverFile?.name)}`}
+            </aside>
+            <div class="builder-create-footer">
             <p class="builder-private-note">${isWeekly ? "Weekly plans are always assigned to the selected athlete." : "Private to your coach account until sharing and publishing are configured."}</p>
             <p class="builder-error" aria-live="polite"></p>
             <button class="plain-button builder-create-button" type="submit">${isWeekly ? "Create weekly plan" : "Create draft"}</button>
+            </div>
           </form>
         </section>
+        ${renderBuilderDraftsPanel()}
         ${state.builder.athletePickerOpen ? renderBuilderAthletePicker(state) : ""}
       </section>
     `;
@@ -784,6 +862,7 @@ function renderBuilderInner() {
           </div>
           ${isWeeklyTemplate ? renderTemplateWeekStripHtml(state) : ""}
           ${draft.blocks.length || !isWeekly ? `
+            ${renderBuilderBlockNavigation(shownBlocks, { isWeekly, isWeeklyTemplate })}
             <div class="builder-block-grid">
               ${shownBlocks.map((block) => renderBuilderBlock(block, selectedSession?.id, selectedNode?.id, isWeekly, structureContext)).join("")}
               ${isWeekly || isWeeklyTemplate ? "" : renderBuilderAddBlockCard(structureContext)}

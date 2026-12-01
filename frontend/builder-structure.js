@@ -11,13 +11,14 @@ export const ICON_X = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hi
 // standard "log out"/exit glyph, used for the workspace toolbar's Exit
 // button instead of a plain X, matching the coach's reference image.
 export const ICON_DOOR_EXIT = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><path d="M16 17l5-5-5-5"></path><path d="M21 12H9"></path></svg>`;
-const ICON_COPY = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"></path></svg>`;
-export const ICON_TRASH = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"></path></svg>`;
+// Copy, ClipboardPaste, Eye and Trash2 follow the Lucide 1.17.0 Builder sketch.
+const ICON_COPY = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg>`;
+export const ICON_TRASH = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`;
 // A clipboard with a page peeking out from behind it - reads as "paste"
 // more clearly than a bare page-with-lines, matching the coach's reference
 // image. Single shared constant - every paste button in the app uses this
 // one icon, so this one change updates all of them at once.
-const ICON_PASTE = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><rect x="4" y="5" width="12" height="16" rx="2"></rect><path d="M8 3.5h4a1 1 0 0 1 1 1V6H7V4.5a1 1 0 0 1 1-1Z"></path><path d="M12 10h9v10a1 1 0 0 1-1 1h-8"></path><path d="M15 14h3M15 17h3"></path></svg>`;
+const ICON_PASTE = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><path d="M11 14h10"></path><path d="M16 4h2a2 2 0 0 1 2 2v1.344"></path><path d="m17 18 4-4-4-4"></path><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113"></path><rect x="8" y="2" width="8" height="4" rx="1"></rect></svg>`;
 const ICON_PENCIL = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><path d="M4 20l1-4.5L15.5 5 19 8.5 8.5 19 4 20z"></path><path d="M13 7l4 4"></path></svg>`;
 const ICON_IMPORT = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><path d="M12 3v11"></path><path d="M8 10l4 4 4-4"></path><path d="M5 17v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2"></path></svg>`;
 // Two curved arrows forming a loop - "apply/sync these settings", used by
@@ -453,7 +454,7 @@ function renderSectionPreviewTrigger(node, context) {
   const isOpen = context.previewSectionId === node.id;
   return `
     <button class="builder-section-preview-trigger" type="button" data-action="builder-toggle-section-preview" data-node-id="${escapeAttr(node.id)}" aria-label="Preview exercises in ${escapeAttr(node.name)}" aria-expanded="${isOpen ? "true" : "false"}">
-      <svg viewBox="0 0 24 24" class="rail-icon" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><circle cx="9" cy="10" r="1.4"></circle><path d="M5 17l4.3-4.3a1.4 1.4 0 0 1 2 0L15 16.5"></path><path d="M13.5 15l1.3-1.3a1.4 1.4 0 0 1 2 0L19.5 16.5"></path></svg>
+      <svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"></path><circle cx="12" cy="12" r="3"></circle></svg>
     </button>
   `;
 }
@@ -475,28 +476,36 @@ function renderSectionPreviewPopover(node, context) {
 function renderBuilderNodeTree(session, parentId, selectedNodeId, context) {
   const nodes = session.nodes.filter((node) => node.parentId === parentId);
   const parentType = parentId ? (session.nodes.find((candidate) => candidate.id === parentId)?.type || "session") : "session";
-  return nodes.map((node) => `
+  return nodes.map((node) => {
+    const compactActions = node.type !== "domain";
+    const structureActions = renderBuilderAddTriggers(session, node.id, validChildTypes(node.type), context)
+      + renderBuilderNodeMoveActions(node, true, session.id, context);
+    const marker = context.builderNodeMarker(node.type);
+    return `
     <div class="builder-node builder-node-${escapeAttr(node.type)}">
+      ${compactActions ? '<div class="builder-node-with-actions">' : ""}
       <div class="builder-node-row">
         <button class="builder-node-button ${node.id === selectedNodeId ? "is-active" : ""}" data-action="builder-select-node" data-node-id="${escapeAttr(node.id)}" data-session-id="${escapeAttr(session.id)}" style="${node.color ? `--builder-node-color:${escapeAttr(node.color)}` : ""}">
-          <span class="builder-node-name"><span class="builder-node-icon">${renderBuilderNodeIcon(node.iconUrl, context)}</span><span class="builder-node-name-text">${escapeHtml(node.name)}</span></span><small>${context.builderNodeMarker(node.type)}${node.type === "section" ? context.builderExerciseCountDots(node.items.length) : ""}</small>
+          <span class="builder-node-name">${node.iconUrl ? `<span class="builder-node-icon">${renderBuilderNodeIcon(node.iconUrl, context)}</span>` : ""}<span class="builder-node-name-text">${escapeHtml(node.name)}</span>${marker}</span>
+          ${node.type === "section" ? `<small>${context.builderExerciseCountDots(node.items.length)}</small>` : ""}
         </button>
       </div>
       <div class="builder-node-row-actions">
-        ${node.type === "section" ? renderSectionPreviewTrigger(node, context) : ""}
-        ${renderBuilderAddTriggers(session, node.id, validChildTypes(node.type), context)}
-        ${renderBuilderNodeMoveActions(node, true, session.id, context)}
-        ${renderCopyNodeIconButton(node.id, `Copy ${node.type}`)}
-        ${renderDeleteIconButton("builder-delete-node", `data-node-id="${escapeAttr(node.id)}"`, `Delete ${node.type}`)}
-        ${node.type === "section"
-          ? renderNodePasteButton(session.id, parentId, parentType, context, "Paste as sibling here")
-          : renderNodePasteButton(session.id, node.id, node.type, context)}
+          ${compactActions ? "" : structureActions}
+          ${node.type === "section" ? renderSectionPreviewTrigger(node, context) : ""}
+          ${renderCopyNodeIconButton(node.id, `Copy ${node.type}`)}
+          ${node.type === "section"
+            ? renderNodePasteButton(session.id, parentId, parentType, context, "Paste as sibling here")
+            : renderNodePasteButton(session.id, node.id, node.type, context)}
+          ${renderDeleteIconButton("builder-delete-node", `data-node-id="${escapeAttr(node.id)}"`, `Delete ${node.type}`)}
       </div>
+      ${compactActions ? `</div><div class="builder-node-row-actions builder-node-structure-actions">${structureActions}</div>` : ""}
       ${node.type === "section" ? renderSectionPreviewPopover(node, context) : ""}
       ${isInlineAddHere(session, node.id, context) ? renderBuilderInlineAddForm(session, node.id, context) : ""}
       ${renderBuilderNodeTree(session, node.id, selectedNodeId, context)}
     </div>
-  `).join("");
+  `;
+  }).join("");
 }
 
 export function renderNodeEditForm(node, label, isOpen = false, presets = []) {
