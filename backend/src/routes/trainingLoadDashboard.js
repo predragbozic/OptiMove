@@ -270,9 +270,9 @@ async function requireManageableDashboard(req, res, dataWorkspace, dashboardId) 
   return row;
 }
 
-async function writeDashboardContent(req, res, dataWorkspace, dashboardRow, operation, status = 200) {
+async function writeDashboardContent(req, res, dataWorkspace, dashboardRow, operation, status = 200, options) {
   const result = await withLegacyDashboardWrite(req, dataWorkspace, dashboardRow, (runQuery, current) =>
-    current.status === "archived" ? null : operation(runQuery, current));
+    current.status === "archived" ? null : operation(runQuery, current), options);
   if (result === null) return res.status(409).json({ error: "dashboardArchived" });
   return res.status(status).json(result);
 }
@@ -587,7 +587,7 @@ router.post("/:dashboardId/widgets", async (req, res, next) => {
     await writeDashboardContent(req, res, dataWorkspace, dashboardRow, async (runQuery, current) => {
       await requireTableDisplayWorkspace(runQuery, dataWorkspace, current, b.displayConfig);
       return createWidget(req.params.dashboardId, { ...b, title: b.title.trim() }, runQuery);
-    }, 201);
+    }, 201, { lockDashboard: b.displayConfig !== undefined });
   } catch (error) {
     respondToServiceError(res, next, error);
   }
@@ -630,7 +630,7 @@ router.patch("/:dashboardId/widgets/:widgetId", async (req, res, next) => {
     await writeDashboardContent(req, res, dataWorkspace, dashboardRow, async (runQuery, current) => {
       await requireTableDisplayWorkspace(runQuery, dataWorkspace, current, b.displayConfig, req.params.widgetId);
       return updateWidgetContent(req.params.dashboardId, req.params.widgetId, b.title !== undefined ? { ...b, title: b.title.trim() } : b, runQuery);
-    });
+    }, 200, { lockDashboard: b.displayConfig !== undefined });
   } catch (error) {
     respondToServiceError(res, next, error);
   }

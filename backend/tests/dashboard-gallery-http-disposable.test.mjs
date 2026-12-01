@@ -312,3 +312,20 @@ test('table display configuration writes and resets require the dashboard worksp
   assert.deepEqual((await rows())[0].display_config,updated);
  }
 });
+
+test('platform legacy table settings can be written and cleared with the dashboard lock', async () => {
+ const made = await api('/api/training-load/dashboards',{name:'Platform table settings'});
+ assert.equal(made.status,201,made.text);
+ const dash = made.body.dashboard;
+ const url = '/api/training-load/dashboards/' + dash.id + '/widgets';
+ const displayConfig = {schemaVersion:2,tablePresentation:{icons:false}};
+ const widget = await api(url,{expectedDashboardRevision:dash.revision,widgetType:'table',title:'Platform table',
+  widgetOrder:1,x:0,y:0,width:6,height:5,mobileOrder:1,groupBy:'day',displayConfig});
+ assert.equal(widget.status,201,widget.text);
+ const snapshot = async () => (await q.query('select revision,display_config from training_load.dashboard_widgets where id=$1',[widget.body.widgetId])).rows[0];
+ const stored = await snapshot();
+ assert.deepEqual(stored.display_config,displayConfig);
+ const reset = await api(url+'/'+widget.body.widgetId,{expectedWidgetRevision:stored.revision,displayConfig:{schemaVersion:2}},'PATCH');
+ assert.equal(reset.status,200,reset.text);
+ assert.deepEqual((await snapshot()).display_config,{schemaVersion:2});
+});

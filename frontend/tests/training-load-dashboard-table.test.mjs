@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { normalizeDashboardDisplayConfig } from "../training-load-analysis-display-config.js";
 import { removeEditorSeries } from "../training-load-analysis-data.js";
 import { orderedTableEditorColumns, renderConfiguredDashboardTable, renderDashboardPivotTable } from "../training-load-dashboard-table.js";
 import { renderTrainingLoadAnalysisHtml } from "../training-load-analysis-view.js";
@@ -140,4 +141,9 @@ test("removing a metric preserves the order of surviving table columns", () => {
   const draft = { series: [{ key: "first" }, { key: "second" }], tableColumns: [{ key: "date", position: 1 }], removedIds: [] };
   removeEditorSeries(draft, "first");
   assert.deepEqual(orderedTableEditorColumns(draft.series, draft.tableColumns), [{ key: "date" }, { item: { key: "second" } }]);
+});
+
+test("V2 table display configuration allows appearance settings", () => {
+  const config = normalizeDashboardDisplayConfig({ widget_type: "table", display_config: { schemaVersion: 2, tablePresentation: { icons: false } } });
+  assert.equal(config.status, "ready");
 });
