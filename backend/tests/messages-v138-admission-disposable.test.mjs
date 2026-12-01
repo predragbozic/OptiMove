@@ -143,6 +143,9 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     }
     assert.deepEqual(await check("postcheck.sql"), postcheck);
 
+    // The v138 checks above need the exact migration boundary. The deployed
+    // worker below verifies the complete migration ledger for its build.
+    await db.applyThrough("999999999999");
     const f = fixtures(client);
     const club = await f.club("v138 club");
     const team = await f.team(club, "v138 team");
