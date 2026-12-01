@@ -231,7 +231,7 @@ async function loaded() {
 // ---------------------------------------------------------------------------
 // Who is offered the tab (T6 and the manager's visibility rule)
 // ---------------------------------------------------------------------------
-test("1. the Calendar tab: a club workspace with that club's club_admin role only - never through manageableClubIds", () => {
+test("1. the Calendar tab shows platform defaults or the active club's catalog according to role and workspace", () => {
   const offered = () => /data-section="calendar"/.test(renderSettingsNavHtml(state.organization.data, "overview"));
   assert.equal(offered(), true, "the club's admin in its workspace");
   state.currentUser = { activeWorkspace: { type: "club", scopeId: CLUB }, clubs: [] };
@@ -242,7 +242,10 @@ test("1. the Calendar tab: a club workspace with that club's club_admin role onl
   state.currentUser = { activeWorkspace: { type: "club", scopeId: CLUB }, clubs: [{ id: OTHER_CLUB, role: "club_admin" }] };
   assert.equal(offered(), false, "the admin of another club");
   state.currentUser = { activeWorkspace: { type: "platform", scopeId: null }, clubs: [{ id: CLUB, role: "club_admin" }] };
-  assert.equal(offered(), false, "the platform workspace");
+  assert.equal(offered(), true, "the platform admin in the platform workspace");
+  assert.match(renderCalendarSettingsPanelHtml(), /data-calendar-defaults="platform"/);
+  state.organization.data.isPlatformAdmin = false;
+  assert.equal(offered(), false, "the platform workspace without platform administration");
   state.currentUser = { activeWorkspace: { type: "team", scopeId: TM1 }, clubs: [], teams: [{ id: TM1, role: "team_coach" }] };
   assert.equal(offered(), false, "a team coach");
   state.currentUser = { activeWorkspace: { type: "athlete", scopeId: "a1" }, clubs: [] };

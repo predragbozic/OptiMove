@@ -29,10 +29,14 @@ export async function submitTaxonomyForm(form, { renderOrganizationPanel }) {
   const taxonomy = state.taxonomy;
   if (taxonomy.addSaving || !validateFilterableSelects(form)) return;
   const type = form.dataset.taxonomyForm;
-  const button = form.querySelector("button[type='submit']");
+  const dialog = form.closest("[data-taxonomy-dialog]");
+  const button = dialog?.querySelector("button[type='submit']") || form.querySelector("button[type='submit']");
+  const cancel = dialog?.querySelector("[data-taxonomy-cancel]");
+  const kind = taxonomy.addOpenKind;
   const error = form.querySelector(".builder-error");
   if (error) error.textContent = "";
   if (button) button.disabled = true;
+  if (cancel) cancel.disabled = true;
   const formData = new FormData(form);
   const payload = Object.fromEntries(formData.entries());
   const endpoint = resolveTaxonomyEndpoint(type);
@@ -41,14 +45,53 @@ export async function submitTaxonomyForm(form, { renderOrganizationPanel }) {
     await api(endpoint, { method: "POST", body: JSON.stringify(payload) });
     if (state.taxonomy !== taxonomy) return;
     taxonomy.addOpenKind = "";
+    taxonomy.draftColor = "";
     await loadTaxonomyData({ force: true });
-    if (state.activeTab === "organization") await renderOrganizationPanel({ refresh: false });
+    if (state.activeTab === "organization") {
+      await renderOrganizationPanel({ refresh: false });
+      focusTaxonomyAdd(kind);
+    }
   } catch (submitError) {
-    if (error) error.textContent = submitError.message || "Could not save.";
+    const live = state.taxonomy === taxonomy && taxonomy.addOpenKind === kind
+      ? form.ownerDocument.querySelector("[data-taxonomy-dialog] .builder-error") || error : null;
+    if (live) live.textContent = submitError.message || "Could not save.";
   } finally {
     taxonomy.addSaving = false;
     if (button) button.disabled = false;
+    if (cancel) cancel.disabled = false;
+    if (state.taxonomy === taxonomy && taxonomy.addOpenKind === kind) {
+      form.ownerDocument.querySelectorAll("[data-taxonomy-dialog] footer button").forEach(control => { control.disabled = false; });
+    }
   }
+}
+
+function focusTaxonomyAdd(kind) {
+  if (!kind) return;
+  Array.from(document.querySelectorAll(".tag-chip-head [data-taxonomy-kind]"))
+    .find(button => button.dataset.taxonomyKind === kind)?.focus({ preventScroll: true });
+}
+
+export function openTaxonomyDialog(root, renderOrganizationPanel) {
+  const dialog = root.querySelector("[data-taxonomy-dialog]:not([hidden])");
+  if (!dialog || dialog.closest("[hidden]")) return;
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeTaxonomyDialog(root, renderOrganizationPanel);
+  });
+  dialog.showModal();
+}
+
+export function closeTaxonomyDialog(root, renderOrganizationPanel) {
+  const dialog = root.querySelector("[data-taxonomy-dialog][open]");
+  if (!dialog) return null;
+  if (state.taxonomy.addSaving ||
+      ((state.taxonomy.draftColor || captureChangedFields(dialog).length) && !window.confirm("Discard these unsaved changes?"))) return false;
+  const kind = state.taxonomy.addOpenKind;
+  state.taxonomy.addOpenKind = "";
+  state.taxonomy.draftColor = "";
+  dialog.close();
+  void Promise.resolve(renderOrganizationPanel({ refresh: false })).then(() => focusTaxonomyAdd(kind));
+  return true;
 }
 
 function resolveTaxonomyEndpoint(type) {
@@ -64,15 +107,21 @@ export async function handleTaxonomyAction(action, { renderOrganizationPanel }) 
   if (type === "taxonomy-toggle-add") {
     const kind = action.dataset.taxonomyKind || "";
     const taxonomy = state.taxonomy;
+    if (action.hasAttribute("data-taxonomy-cancel")) {
+      closeTaxonomyDialog(action.ownerDocument, renderOrganizationPanel);
+      return true;
+    }
     if (taxonomy.addSaving) {
       window.alert("Wait for the preset to finish saving.");
       return true;
     }
-    if (taxonomy.addOpenKind && taxonomy.addOpenKind !== kind &&
-        captureChangedFields(action.closest?.(".taxonomy-panel")).some(field => field.form.includes("data-taxonomy-form=")) &&
-        !window.confirm("Discard the unsaved preset and open another form?")) return true;
+    if (taxonomy.addOpenKind &&
+        (taxonomy.draftColor || captureChangedFields(action.closest?.(".taxonomy-panel")).some(field => field.form.includes("data-taxonomy-form="))) &&
+        !window.confirm("Discard these unsaved changes?")) return true;
     taxonomy.addOpenKind = taxonomy.addOpenKind === kind ? "" : kind;
-    void renderOrganizationPanel({ refresh: false });
+    taxonomy.draftColor = "";
+    await renderOrganizationPanel({ refresh: false });
+    if (!taxonomy.addOpenKind) focusTaxonomyAdd(kind);
     return true;
   }
   if (type === "taxonomy-toggle-palette") {

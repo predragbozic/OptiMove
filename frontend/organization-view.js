@@ -1,5 +1,6 @@
 import { isViewWorkspace } from "./access.js";
 import { calendarSettingsContext } from "./calendar-settings-data.js";
+import { platformCalendarDefaultsAvailable } from "./calendar-defaults.js";
 import { renderCalendarSettingsPanelHtml } from "./calendar-settings-view.js";
 import { renderDataSourcesPanelHtml } from "./data-sources-view.js";
 import { renderAppHealthPanelHtml } from "./app-health-view.js";
@@ -124,7 +125,7 @@ export function renderOrganizationPanelHtml({ currentUser, data, error, role, sc
   if (state.organization.section === "appHealth" && !data.isPlatformAdmin) state.organization.section = "overview";
   if (state.organization.section === "sourceConnections" && !sourceConnectionsAdminContext()) state.organization.section = "overview";
   if (state.organization.section === "storage" && !storageAdminContext(data)) state.organization.section = "overview";
-  if (state.organization.section === "calendar" && !calendarSettingsContext()) state.organization.section = "overview";
+  if (state.organization.section === "calendar" && !calendarSettingsContext() && !platformCalendarDefaultsAvailable(data)) state.organization.section = "overview";
   if (state.organization.section === "roles" && !rolesContext(data)) state.organization.section = "overview";
   // A coach's Settings is "My team": a section outside its few tabs falls back to Athletes.
   const coach = isCoachSettings();
@@ -462,10 +463,10 @@ export function renderOrganizationBrowser(data) {
     const assignments = renderRolesWhoHtml(data);
     const showAssignments = Boolean(assignments) && state.organization.usersView === "assignments";
     const views = assignments ? `<nav class="organization-users-views" aria-label="Users views">
-      <button class="plain-button" type="button" data-action="organization-users-view" data-view="people" aria-pressed="${!showAssignments}">People</button>
+      <button class="plain-button" type="button" data-action="organization-users-view" data-view="people" aria-pressed="${!showAssignments}">User directory</button>
       <button class="plain-button" type="button" data-action="organization-users-view" data-view="assignments" aria-pressed="${showAssignments}">Role assignments</button>
     </nav>` : "";
-    body = `${head("Users", countLabel(activeUserCount, "active user"), showAssignments ? "" : organizationUsersControls(data))}
+    body = `${head("Users", countLabel(activeUserCount, "active user"))}
       ${views}
       <section class="organization-lists organization-lists-browser organization-users-view"${showAssignments ? " hidden" : ""}>${renderOrganizationUsersSection(data, { bare: true })}</section>
       ${assignments ? `<div class="organization-users-view"${showAssignments ? "" : " hidden"}>
@@ -1499,7 +1500,7 @@ function organizationUsersControls(data) {
   const manages = viewerManagesBlocks(data);
   const selection = manages && state.organizationUserSelection?.active ? state.organizationUserSelection : null;
   return `${disabledUsers.length ? `<button class="text-action" type="button" data-action="organization-toggle-disabled-users">${showDisabled ? "Hide disabled" : `Show disabled (${disabledUsers.length})`}</button>` : ""}
-        ${manages ? `<button class="plain-button compact-button organization-user-select-button" type="button" data-action="organization-user-select-mode" title="${selection ? "Stop selecting" : "Select accounts to grant them application blocks"}">${selection ? "Done" : "Select"}</button>` : ""}`;
+        ${manages ? `<button class="plain-button compact-button organization-user-select-button" type="button" data-action="organization-user-select-mode">${selection ? "Done selecting" : "Select for block grants"}</button>` : ""}`;
 }
 
 function renderOrganizationUsersSection(data, { bare = false } = {}) {
@@ -1513,9 +1514,11 @@ function renderOrganizationUsersSection(data, { bare = false } = {}) {
       ${bare ? "" : `<div class="organization-list-head">
         <p class="eyebrow">Users</p>
         <strong>${activeUsers.length}</strong>
-        ${organizationUsersControls(data)}
       </div>`}
-      ${listedUsers.length ? renderAthleteFilter(USER_DIRECTORY_FILTER, listedUsers.map(userDirectorySearchRow), { noun: "users", placeholder: "Name or email" }) : ""}
+      <div class="settings-user-directory-tools">
+        ${listedUsers.length ? renderAthleteFilter(USER_DIRECTORY_FILTER, listedUsers.map(userDirectorySearchRow), { noun: "users", placeholder: "Name or email" }) : ""}
+        <div class="settings-user-directory-actions">${organizationUsersControls(data)}</div>
+      </div>
       <div class="organization-list">
         ${listedUsers.length ? listedUsers.map((row) => renderOrganizationUserRow(row, selection)).join("") : `<p class="muted">No users yet.</p>`}
       </div>
@@ -1717,8 +1720,6 @@ ${renderDialogHead({ eyebrow: "Account", title: row.name || row.email || "User",
         ${state.organizationUserManage.roleAssignmentOpen
           ? renderRolesAssignHtml(data, { userId: row.id })
           : canGiveRoleFromAccount(data) ? `<button class="plain-button data-sources-primary organization-account-give-role" type="button" data-action="organization-manage-account-give-role"${pending || state.roles.assign.command ? " disabled" : ""}>Give a role</button>` : ""}
-        ${renderManageAccountClubRolesSection(row, data)}
-        ${renderManageAccountTeamRolesSection(row, data)}
         ${accessClubs.length ? `<section class="manage-account-section" aria-label="Individual access">
           <p class="eyebrow">Individual access</p>
           <p class="muted">Review the permissions this person gets from their roles, and any individual changes, in Roles.</p>
@@ -1726,6 +1727,8 @@ ${renderDialogHead({ eyebrow: "Account", title: row.name || row.email || "User",
             <button class="plain-button" type="button" data-action="organization-account-customize-access" data-club-id="${escapeAttr(club.id)}"${pending || state.roles.assign.command ? " disabled" : ""}>Customize access</button>
           </div>`).join("")}
         </section>` : ""}
+        ${renderManageAccountClubRolesSection(row, data)}
+        ${renderManageAccountTeamRolesSection(row, data)}
         ${renderManageAccountRoleSection({
           eyebrow: "Platform access",
           label: "Platform administrator",

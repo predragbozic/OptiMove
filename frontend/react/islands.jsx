@@ -3,6 +3,7 @@
 export { mountIsland, unmountIsland, isIslandMounted } from "./mount.jsx";
 export { BottomNav } from "./bottom-nav.jsx";
 export { SettingsNavigation } from "./settings-navigation.jsx";
+export { CalendarDefaults } from "./calendar-defaults.jsx";
 export { BuilderRpeReview } from "./builder-rpe-review.jsx";
 export { ReferenceTables, ReferenceValues } from "./reference-tables.jsx";
 export { ClubLicence } from "./club-licence.jsx";

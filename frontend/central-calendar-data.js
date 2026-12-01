@@ -486,6 +486,7 @@ async function readCatalogOnce(cal, generation) {
       cal.eventTypes = types;
       cal.eventCatalog = {
         fields: Array.isArray(data?.fields) ? data.fields : [],
+        defaultTypeId: typeof data?.defaultTypeId === "string" ? data.defaultTypeId : null,
         locations: Array.isArray(data?.locations) ? data.locations : [],
         teamDefaults: data?.teamDefaults && typeof data.teamDefaults === "object" ? data.teamDefaults : {},
         // K2b-2a-2b (B1): the owner club's Ask athletes switch (false without
