@@ -58,6 +58,25 @@ function noopCallbacks(overrides = {}) {
   };
 }
 
+test("Customize access only navigates to Roles for an offered club and the open account", async () => {
+  resetState();
+  state.currentUser.activeWorkspace = { type: "platform" };
+  state.organization.section = "users";
+  Object.assign(state.organization.data, {
+    isPlatformAdmin: true,
+    clubs: [{ id: "c1", name: "Demo club" }, { id: "c2", name: "Other club" }],
+  });
+  state.organization.data.users[0].clubRoles = [{ clubId: "c1", role: "club_admin", isActive: true }];
+  const calls = installFetchMock([]);
+  await handleOrganizationAction(fakeAction({ action: "organization-account-customize-access", clubId: "c2" }), noopCallbacks());
+  assert.equal(state.organization.section, "users");
+  await handleOrganizationAction(fakeAction({ action: "organization-account-customize-access", clubId: "c1" }), noopCallbacks());
+  assert.equal(state.organization.section, "roles");
+  assert.equal(state.organizationUserManage.open, false);
+  assert.deepEqual(state.organization.personAccessTarget, { clubId: "c1", userId: "user-1" });
+  assert.deepEqual(calls, []);
+});
+
 test("athlete steps skip hidden results and protect unsaved edits and pending saves", async () => {
   const { JSDOM } = await import("jsdom");
   resetState();

@@ -34,11 +34,12 @@ for (const width of [WIDTHS.phone, WIDTHS.desktop]) {
       assert.equal(initial.undoAllowed, true);
       await page.reload();
       await openSettings(page);
-      await openSettingsSection(page, "roles");
-      await page.getByLabel("Club for individual access").selectOption(world.ids.clubA);
-      await page.getByRole("button", { name: "Open club access" }).click();
+      await openSettingsSection(page, "users");
+      await page.getByRole("button", { name: "Manage account", exact: true }).and(page.locator(`[data-user-id="${target.id}"]`)).click();
+      const profile = page.getByRole("dialog", { name: "Manage account" });
+      await profile.locator(`[data-action="organization-account-customize-access"][data-club-id="${world.ids.clubA}"]`).click();
       const access = page.locator("[data-person-access]");
-      await access.getByRole("combobox", { name: "Person" }).selectOption(target.id);
+      assert.equal(await access.getByRole("combobox", { name: "Person" }).inputValue(), target.id);
       const undo = access.locator("[data-person-import-undo]");
       const change = async (label, reason) => {
         await undo.getByRole("button", { name: label, exact: true }).click();
