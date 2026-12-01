@@ -1,3 +1,4 @@
+import { viewModuleOpen } from "./view-modules.js";
 import { state } from "./state.js";
 import { addDaysIso, addMonthsIso, localDateIso } from "./utils.js";
 import {
@@ -141,9 +142,9 @@ export function renderCoachHomeSection(root, section, { rows = [], appended = []
     return replaceSection(root, "athletes", renderCoachHomeAthletesHtml(rows, coachHomeAthletesMode(state.coachHome)), { fallbackFocus: '.coach-home-athletes-tab[aria-pressed="true"]' });
   }
   if (section === "day") {
-    return replaceSection(root, "day", renderCoachHomeDayHtml({ rows, home: state.coachHome }), { fallbackFocus: ".coach-home-cal-day.is-selected" });
+    return replaceSection(root, "day", renderCoachHomeDayHtml({ rows, home: state.coachHome, readOnly: state.coachHome.viewReadOnly, canOpenPlans: !state.coachHome.viewReadOnly || viewModuleOpen("programs") }), { fallbackFocus: ".coach-home-cal-day.is-selected" });
   }
-  if (section === "programs") return replaceSection(root, "programs", renderCoachHomeProgramsHtml(state.coachHome.programs), { onNearEnd });
+  if (section === "programs") return replaceSection(root, "programs", renderCoachHomeProgramsHtml(state.coachHome.programs, { readOnly: state.coachHome.viewReadOnly }), { onNearEnd });
   if (section === "exercises-more") {
     const track = root?.querySelector?.('[data-coach-home-track="exercises"]');
     if (!track) return renderCoachHomeSection(root, "exercises", { rows, onNearEnd });
@@ -179,7 +180,7 @@ function selectCoachHomeDay(date, { onChange }) {
   const value = date === today ? "" : date;
   state.coachHome.calendar = { selected: value, cursor: value, expanded: false };
   onChange?.("day");
-  if (date !== today) void loadCoachHomeDay(date, { onChange });
+  if (date !== today || state.coachHome.viewReadOnly) void loadCoachHomeDay(date, { onChange });
   if (coachHomeGridRange(today).from !== before.from) void loadCoachHomeTrainingDays({ onChange });
 }
 

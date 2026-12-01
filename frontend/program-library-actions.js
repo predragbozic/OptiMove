@@ -1,8 +1,12 @@
+import { currentUserWorkspaceContextParts } from "./access.js";
 import { viewModuleOpen } from "./view-modules.js";
 import { api } from "./api.js";
 import { emptyTemplatePreview, state } from "./state.js";
 import { clean } from "./utils.js";
 import { invalidateTemplatesCache } from "./program-library-data.js";
+import { buildContextKey } from "./view-cache.js";
+
+let previewGeneration = 0;
 
 export async function openTemplatePreview(planId, renderAfter, options = {}) {
   const selected = state.lastTemplates.find((template) => String(template.plan_id) === String(planId));
@@ -20,12 +24,23 @@ export async function openTemplatePreviewFromCoachProgram(program, renderAfter, 
 }
 
 async function openTemplatePreviewWithRenderer(selected, renderAfter, options = {}) {
+  const generation = ++previewGeneration;
+  const contextKey = buildContextKey(currentUserWorkspaceContextParts());
+  const { activeTab, templateScope, programLibrarySection } = state;
+  const isCurrent = () => generation === previewGeneration
+    && contextKey === buildContextKey(currentUserWorkspaceContextParts())
+    && state.activeTab === activeTab
+    && state.templateScope === templateScope
+    && state.programLibrarySection === programLibrarySection
+    && state.selectedTemplateId === selected.plan_id
+    && state.templatePreview.open;
   const settingsOpen = options.settingsOpen === true;
   state.selectedTemplateId = selected.plan_id;
   state.templatePreview = emptyTemplatePreview({ open: true, loading: true, settingsOpen });
   renderAfter();
   try {
     const detail = await api(`/api/plans/${encodeURIComponent(selected.plan_id)}/program`);
+    if (!isCurrent()) return;
     let reviewsData = { reviews: [] };
     let reviewError = "";
     let accessRequestsData = { requests: [] };
@@ -35,6 +50,7 @@ async function openTemplatePreviewWithRenderer(selected, renderAfter, options = 
     } catch (reviewsLoadError) {
       reviewError = reviewsLoadError.message || "Could not load reviews.";
     }
+    if (!isCurrent()) return;
     // Roles V-7: a view workspace has no access requests to read (the route refuses it).
     if (String(state.currentUser?.accessScope || "").toLowerCase() !== "athlete" && !viewModuleOpen("programs")) {
       try {
@@ -43,6 +59,7 @@ async function openTemplatePreviewWithRenderer(selected, renderAfter, options = 
         accessRequestError = requestsLoadError.message || "Could not load access requests.";
       }
     }
+    if (!isCurrent()) return;
     state.templatePreview = emptyTemplatePreview({
       ...state.templatePreview,
       open: true,
@@ -56,6 +73,7 @@ async function openTemplatePreviewWithRenderer(selected, renderAfter, options = 
       reviewError,
     });
   } catch (error) {
+    if (!isCurrent()) return;
     state.templatePreview = emptyTemplatePreview({ ...state.templatePreview, open: true, loading: false, settingsOpen: state.templatePreview.settingsOpen || settingsOpen, detail: null, error: error.message || "Could not load program." });
   }
   renderAfter();

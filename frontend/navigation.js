@@ -3,7 +3,7 @@ import { calendarSettingsContext } from "./calendar-settings-data.js";
 import { sourceConnectionsAdminContext } from "./source-connections-data.js";
 import { rolesContext } from "./roles-data.js";
 import { coachSettingsSections, permissionTabAllowed, viewSettingsSections } from "./permission-nav.js";
-import { VIEW_SETTINGS_LABELS, viewHiddenMenuSelectors, viewWorkspaceTabs } from "./view-modules.js";
+import { VIEW_SETTINGS_LABELS, viewHiddenMenuSelectors, viewProgramLibraryScopes, viewWorkspaceTabs } from "./view-modules.js";
 import { storageAdminContext } from "./media-storage-admin-data.js";
 import { requestBottomNavSync } from "./bottom-nav.js";
 import { els } from "./dom.js";
@@ -180,7 +180,7 @@ export function visibleTemplateScopes() {
   const allowed = new Set(state.templateAllowedScopes || TEMPLATE_SCOPES);
   const base = isAthleteMode() ? ATHLETE_TEMPLATE_SCOPES : TEMPLATE_SCOPES;
   // Roles V-7: a view workspace reads the public library only; it has no programs of its own.
-  return base.filter((scope) => allowed.has(scope) && !(scope === "my_programs" && isViewWorkspace()));
+  return isViewWorkspace() ? viewProgramLibraryScopes() : base.filter((scope) => allowed.has(scope));
 }
 
 export function ensureTemplateScopeIsVisible() {

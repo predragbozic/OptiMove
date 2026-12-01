@@ -112,7 +112,7 @@ import { athleteMatches, clearAthleteFilters, handleAthleteFilter } from "./athl
 import { handleWeeklyTemplateAction } from "./builder-weekly-template-actions.js";
 import { handleWeeklyAssignAction, updateWeeklyAssignStartDate } from "./builder-weekly-assign-actions.js";
 import { handleSaveWeeksAction, updateSaveWeeksName } from "./builder-weekly-save-actions.js";
-import { invalidateCoachHomeCache, loadCoachHome as loadCoachHomeData, loadCoachHomeExtras, loadMoreCoachHomeExercises, resetCoachHomeForWorkspaceChange } from "./coach-home-data.js";
+import { coachHomeViewRoster, invalidateCoachHomeCache, loadCoachHome as loadCoachHomeData, loadCoachHomeExtras, loadMoreCoachHomeExercises, resetCoachHomeForWorkspaceChange } from "./coach-home-data.js";
 import { renderAthleteHomeHtml } from "./athlete-home.js";
 import { enterMyTraining, handleMyTrainingAction, handleMyTrainingBack, refreshMyTrainingEntry } from "./my-training-actions.js";
 import { resetMyTraining } from "./my-training-data.js";
@@ -354,6 +354,7 @@ let exerciseHeaderReveal = null;
 let coachHomeRows = [];
 let coachHomePicker = { mode: "", query: "" };
 let workspaceRosterGeneration = 0;
+let libraryNavigationGeneration = 0;
 // True until a roster has been read for the current workspace (the first load, a workspace
 // switch in flight, a failed read): the athlete list then stays blank and never says
 // "No athletes here" about a roster it has not seen.
@@ -472,6 +473,7 @@ function applyDefaultInitialTab() {
 // Load draft).
 function openLibraryTab({ libraryTab, templateScope, programLibrarySection, organizationSection } = {}) {
   if (!confirmLeaveTrainingLoad(libraryTab)) return Promise.resolve(false);
+  libraryNavigationGeneration += 1;
   if (state.activeTab !== libraryTab) pushAppHistory();
   state.activeTab = libraryTab;
   if (templateScope) {
@@ -2653,10 +2655,10 @@ async function loadCoachHome({ forceRefresh = false } = {}) {
   els.context.textContent = "Overview";
   els.title.textContent = "Home";
   els.toolbar.innerHTML = "";
-  // A view workspace (roles R4) has a short Home and reads nothing: the coach's cards belong to modules it cannot reach.
   if (isViewWorkspace()) {
-    els.content.innerHTML = renderViewHomeHtml(state.currentUser, viewSettingsSections());
-    return;
+    state.coachHome.viewReadOnly = true;
+    renderCoachHome({ rows: viewModuleOpen("athletes") ? coachHomeViewRoster(state.athletes || []) : [] });
+    return loadCoachHomeExtras({ onChange: refreshCoachHomeSection, forceRefresh });
   }
   // The calendar's dots, the chosen day and the exercise and program strips
   // load beside the roster, each drawing its own card when it arrives.
@@ -2850,7 +2852,15 @@ function renderCoachHome({ rows, error, clubs = [] }) {
   // A redraw (the athlete list opening, a background refresh) keeps every
   // strip where the coach left it and the focus where it was.
   const view = captureCoachHomeView(els.content.querySelector(".coach-home"));
-  els.content.innerHTML = renderCoachHomeHtml({ rows: coachHomeRows, error, user: state.currentUser, picker: coachHomePicker, home: state.coachHome, clubs });
+  const viewHome = { rows: coachHomeRows, picker: coachHomePicker, home: state.coachHome };
+  els.content.innerHTML = isViewWorkspace()
+    ? renderViewHomeHtml(state.currentUser, viewSettingsSections(), {
+      ...viewHome,
+      showCalendar: viewModuleOpen("calendar") && viewModuleOpen("athletes"),
+      showPlans: viewModuleOpen("athletes") && viewModuleOpen("programs"),
+      showPrograms: viewModuleOpen("programs"),
+    })
+    : renderCoachHomeHtml({ ...viewHome, error, user: state.currentUser, clubs });
   const home = els.content.querySelector(".coach-home");
   restoreCoachHomeView(home, view);
   bindCoachHomeCarousels(home, { onNearEnd: loadMoreCoachHomeOnNearEnd });
@@ -3551,6 +3561,7 @@ async function handleContentClick(event) {
     return;
   }
   if (type === "coach-home-open-athlete") {
+    if (isViewWorkspace() && (!viewModuleOpen("athletes") || !viewModuleOpen("programs") || action.dataset.mode === "load")) return;
     const row = coachHomeRows.find((entry) => entry.athleteId === action.dataset.athleteId);
     if (!row) return;
     if (action.dataset.mode === "load") {
@@ -3594,6 +3605,14 @@ async function handleContentClick(event) {
   // Home's library cards: the title opens the library itself, the menu's
   // way; an exercise or a program opens in it.
   if (type === "coach-home-open-library") {
+    if (isViewWorkspace()) {
+      const scopes = visibleTemplateScopes();
+      const templateScope = scopes.includes(state.templateScope) ? state.templateScope : scopes[0];
+      if (action.dataset.library === "programs" && viewModuleOpen("programs") && templateScope) {
+        await openLibraryTab({ libraryTab: "templates", templateScope });
+      }
+      return;
+    }
     await openLibraryTab(action.dataset.library === "programs" ? { libraryTab: "templates", templateScope: "my_programs" } : { libraryTab: "exercises" });
     return;
   }
@@ -3609,7 +3628,21 @@ async function handleContentClick(event) {
   }
   if (type === "coach-home-open-program") {
     const template = state.coachHome.programs.items.find((entry) => String(entry.plan_id) === action.dataset.templateId);
-    if (!template || !(await openLibraryTab({ libraryTab: "templates", templateScope: "my_programs" })) || state.activeTab !== "templates") return;
+    if (!template || (isViewWorkspace() && (!viewModuleOpen("programs") || !visibleTemplateScopes().includes(template.homeScope)))) return;
+    const contextKey = buildContextKey(currentUserWorkspaceContextParts());
+    const workspaceGeneration = workspaceRosterGeneration;
+    const templateScope = template.homeScope || "my_programs";
+    const navigation = openLibraryTab({ libraryTab: "templates", templateScope });
+    const navigationGeneration = libraryNavigationGeneration;
+    if (!(await navigation)
+      || workspaceGeneration !== workspaceRosterGeneration
+      || contextKey !== buildContextKey(currentUserWorkspaceContextParts())
+      || navigationGeneration !== libraryNavigationGeneration
+      || state.workspaceSwitcher.pending
+      || state.activeTab !== "templates"
+      || state.programLibrarySection !== "programs"
+      || state.templateScope !== templateScope
+      || (isViewWorkspace() && !viewModuleOpen("programs"))) return;
     await openTemplatePreviewFromCoachProgram(template, () => renderTemplateLibrary(state.lastTemplates));
     return;
   }
@@ -4141,6 +4174,8 @@ async function onWorkspaceChanged() {
   state.organizationUserSelection = { active: false, ids: new Map(), note: "" };
   clearAthleteFilters();
   const generation = ++workspaceRosterGeneration;
+  state.selectedTemplateId = null;
+  state.templatePreview = emptyTemplatePreview();
   const contextKey = buildContextKey(currentUserWorkspaceContextParts());
   coachHomeRows = [];
   coachHomePicker = { mode: "", query: "" };

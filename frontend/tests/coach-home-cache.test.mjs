@@ -217,3 +217,47 @@ test("11. after a failed FIRST load, loadCoachHome({ forceRefresh: true }) issue
   assert.equal(retry.renderCalls.at(-1).error, "");
   assert.equal(retry.renderCalls.at(-1).rows[0].athlete, "after-retry");
 });
+test("view Home reuses only the authorized Calendar and public library reads", async () => {
+  const { loadCoachHomeExtras, resetCoachHomeForWorkspaceChange } = await import("../coach-home-data.js");
+
+  const { localDateIso } = await import("../utils.js");
+  const today = localDateIso();
+  const day = { date: today, items: [
+    { kind: "planned", athleteIds: ["eligible", "out-of-roster"] },
+    { kind: "event", eventKind: "training", athleteIds: ["eligible"], cancelled: true },
+    { kind: "event", eventKind: "meeting", athleteIds: ["eligible"] },
+  ] };
+  const calls = [];
+  const athlete = { athlete_uuid: "eligible", athlete_id: "17", athlete: "Ana Test" };
+  state.athletes = [athlete];
+  state.templateAllowedScopes = ["my_programs", "optimove", "marketplace"];
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url, "http://example.test");
+    calls.push(parsed);
+    const data = parsed.pathname === "/api/calendar"
+      ? { days: [day] }
+      : { templates: [{ plan_id: "public-program", plan_name: "Public program" }] };
+    return { ok: true, status: 200, json: async () => data };
+  };
+  for (const type of ["club_view", "team_view"]) {
+    const user = { id: "reader", permissions: ["calendar.view", "athletes.view", "programs.view"], activeWorkspace: { type, scopeId: "scope" } };
+    resetState(user);
+    resetCoachHomeForWorkspaceChange();
+    state.coachHome.viewReadOnly = true;
+    calls.length = 0;
+    await loadCoachHomeExtras();
+    assert.deepEqual(calls.map((call) => call.pathname).sort(), ["/api/calendar", "/api/calendar", "/api/templates", "/api/templates"]);
+    assert.deepEqual(calls.filter((call) => call.pathname === "/api/templates").map((call) => call.searchParams.get("scope")), ["optimove", "marketplace"]);
+    assert.equal(state.coachHome.day.rows.length, 1);
+    assert.equal(state.coachHome.day.rows[0].sessionCount, 1);
+    assert.equal(state.coachHome.days.counts[today], 1);
+    assert.equal(state.coachHome.programs.items.length, 1);
+
+  }
+
+  resetState({ id: "limited", permissions: ["athletes.view"], activeWorkspace: { type: "club_view", scopeId: "scope" } });
+  resetCoachHomeForWorkspaceChange();
+  calls.length = 0;
+  await loadCoachHomeExtras();
+  assert.equal(calls.length, 0);
+});
