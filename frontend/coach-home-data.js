@@ -1,6 +1,8 @@
 import { api } from "./api.js";
 import { emptyCoachHomeState, state } from "./state.js";
-import { currentUserWorkspaceContextParts } from "./access.js";
+import { currentUserWorkspaceContextParts, isViewWorkspace } from "./access.js";
+import { centralCalendarUrl } from "./central-calendar-data.js";
+import { viewModuleOpen, viewProgramLibraryScopes } from "./view-modules.js";
 import { exerciseSearchUrl } from "./exercise-data.js";
 import { localDateIso, monthWeeksIso } from "./utils.js";
 import { buildContextKey, invalidateCacheNamespace, loadCachedView } from "./view-cache.js";
@@ -103,6 +105,34 @@ function coachHomeDayKey(date) {
 // One day other than today: the same rows as /today, for that date. A late
 // answer for a day the coach has already left is dropped (the context key
 // names the day).
+export function coachHomeViewRoster(rows) {
+  return rows.map((row) => ({
+    athleteId: row.athlete_id,
+    athleteUuid: row.athlete_uuid,
+    athlete: row.athlete,
+    athleteImageUrl: row.athlete_image_url,
+  }));
+}
+
+function calendarTrainingCounts(day) {
+  const counts = new Map();
+  for (const item of day?.items || []) {
+    if (item.cancelled || (item.kind !== "planned" && !(item.kind === "event" && item.eventKind === "training"))) continue;
+    for (const id of new Set(item.athleteIds || [])) counts.set(id, (counts.get(id) || 0) + 1);
+  }
+  return counts;
+}
+
+async function readCoachViewDay(date) {
+  const roster = coachHomeViewRoster(state.athletes || []);
+  const data = await api(centralCalendarUrl(date, date, localDateIso()));
+  const counts = calendarTrainingCounts(data.days?.find((day) => day.date === date));
+  return { rows: roster.map((row) => {
+    const sessionCount = counts.get(row.athleteUuid) || 0;
+    return { ...row, sessionCount, hasTrainingToday: sessionCount > 0 };
+  }) };
+}
+
 export async function loadCoachHomeDay(date, { onChange, forceRefresh = false } = {}) {
   const contextKey = coachHomeDayKey(date);
   const set = (day) => {
@@ -113,7 +143,7 @@ export async function loadCoachHomeDay(date, { onChange, forceRefresh = false } 
     namespace: COACH_HOME_DAY_NAMESPACE,
     contextKey,
     forceRefresh,
-    fetcher: () => api(`/api/athletes/today?date=${encodeURIComponent(date)}`),
+    fetcher: () => isViewWorkspace() ? readCoachViewDay(date) : api(`/api/athletes/today?date=${encodeURIComponent(date)}`),
     showLoading: () => set({ loading: true }),
     applyData: (data) => set({ rows: data.rows || [] }),
     applyError: (error) => set({ error: error.message || "Could not load this day." }),
@@ -134,7 +164,14 @@ export async function loadCoachHomeTrainingDays({ onChange, forceRefresh = false
     namespace: COACH_HOME_DAYS_NAMESPACE,
     contextKey,
     forceRefresh,
-    fetcher: () => api(`/api/athletes/training-days?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
+    fetcher: async () => {
+      if (!isViewWorkspace()) return api(`/api/athletes/training-days?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+      const roster = new Set((state.athletes || []).map((row) => row.athlete_uuid));
+      const data = await api(centralCalendarUrl(from, to, localDateIso()));
+      return { days: (data.days || []).map((day) => ({
+        date: day.date, athleteCount: [...calendarTrainingCounts(day).keys()].filter((id) => roster.has(id)).length,
+      })) };
+    },
     applyData: (data) => {
       const counts = {};
       for (const day of data.days || []) {
@@ -215,7 +252,7 @@ export async function loadMoreCoachHomeExercises({ onChange } = {}) {
 }
 
 function coachHomeProgramsKey() {
-  return buildContextKey([...currentUserWorkspaceContextParts(), "my_programs"]);
+  return buildContextKey([...currentUserWorkspaceContextParts(), ...(isViewWorkspace() ? ["coach-home-public", ...viewProgramLibraryScopes()] : ["my_programs"])]);
 }
 
 export async function loadCoachHomePrograms({ onChange, forceRefresh = false } = {}) {
@@ -227,7 +264,18 @@ export async function loadCoachHomePrograms({ onChange, forceRefresh = false } =
     namespace: TEMPLATES_CACHE_NAMESPACE,
     contextKey: coachHomeProgramsKey(),
     forceRefresh,
-    fetcher: () => api("/api/templates?scope=my_programs"),
+    fetcher: async () => {
+      if (!isViewWorkspace()) return api("/api/templates?scope=my_programs");
+      const scopes = viewProgramLibraryScopes();
+      const results = await Promise.all(scopes.map((scope) => api(`/api/templates?scope=${encodeURIComponent(scope)}`)));
+      const items = new Map();
+      results.forEach((result, index) => {
+        for (const template of result.templates || []) {
+          if (!items.has(template.plan_id)) items.set(template.plan_id, { ...template, homeScope: scopes[index] });
+        }
+      });
+      return { templates: [...items.values()].slice(0, 12) };
+    },
     showLoading: () => set({ loading: true, error: "" }),
     applyData: (data) => set({ items: data.templates || [], loaded: true, loading: false, error: "" }),
     applyError: (error) => set({ loading: false, error: error.message || "Could not load programs." }),
@@ -241,6 +289,14 @@ export async function loadCoachHomePrograms({ onChange, forceRefresh = false } =
 export function loadCoachHomeExtras({ onChange, forceRefresh = false } = {}) {
   const today = localDateIso();
   const selected = coachHomeSelectedDate(today);
+  if (isViewWorkspace()) {
+    const calendar = viewModuleOpen("calendar") && viewModuleOpen("athletes");
+    return Promise.all([
+      calendar && loadCoachHomeTrainingDays({ onChange, forceRefresh }),
+      calendar && loadCoachHomeDay(selected, { onChange, forceRefresh }),
+      viewModuleOpen("programs") && loadCoachHomePrograms({ onChange, forceRefresh }),
+    ]);
+  }
   return Promise.all([
     loadCoachHomeTrainingDays({ onChange, forceRefresh }),
     selected === today ? null : loadCoachHomeDay(selected, { onChange, forceRefresh }),

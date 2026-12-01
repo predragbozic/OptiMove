@@ -2,7 +2,12 @@
 // may open. The frontend twin of backend/src/moduleView.js: the same module keys, the same view words, the same list of
 // OPEN modules (frontend/tests/view-modules.test.mjs compares the two). A module opens only in its own V pull request;
 // until then nothing here shows anything new. It only hides: every route still decides again (the entry gate).
-import { state } from "./state.js";
+import { state, TEMPLATE_SCOPES } from "./state.js";
+
+export function viewProgramLibraryScopes() {
+  const allowed = new Set(state.templateAllowedScopes || TEMPLATE_SCOPES);
+  return TEMPLATE_SCOPES.filter((scope) => scope !== "my_programs" && allowed.has(scope));
+}
 
 export const MODULE_VIEW_WORDS = Object.freeze({
   data_configuration: "variables.view",
