@@ -1381,6 +1381,14 @@ function handleContentInput(event) {
     state.builder.createName = createNameInput.value;
     return;
   }
+  if (event.target.matches(".builder-create-form input[name='coverImageUrl']")) {
+    state.builder.createCoverImageUrl = event.target.value;
+    return;
+  }
+  if (event.target.matches(".builder-create-form textarea[name='note']")) {
+    state.builder.createNote = event.target.value;
+    return;
+  }
 
   // Re-arm the SAME per-item debounced autosave (see scheduleBuilderItemAutosave)
   // on every keystroke, not only on blur ("change", handled below in

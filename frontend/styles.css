@@ -10331,7 +10331,7 @@ body:not(.athlete-mode):not(.login-mode) .athlete-hero-compact .athlete-hero-fal
 }
 
 @media (hover: hover) {
-  .builder-node-row:hover ~ .builder-section-preview-popover,
+  .builder-node-with-actions:has(> .builder-node-row:hover) ~ .builder-section-preview-popover,
   .builder-section-preview-popover:hover {
     display: flex;
   }
@@ -11140,7 +11140,8 @@ body:not(.athlete-mode):not(.login-mode) .athlete-hero-compact .athlete-hero-fal
   }
 }
 
-/* =====================================================
+/* ==============================================}
+
    Tests module (Phase 2 - WELLNESS)
    ============================================================ */
 
@@ -12600,7 +12601,8 @@ button.tests-assignment-card {
   }
 }
 
-/* ============================================================
+/* =====================================================}
+
    Training load (RPE/sRPE), first complete phase.
 
    Deliberately its OWN visual language, never a copy of Tests' green-
@@ -21041,7 +21043,8 @@ body.exercise-header-pinned #viewToolbar {
   }
 }
 
-/* ============================================================
+/* =====================================================}
+
    Central calendar (K1b) - docs/ai/central-calendar-k1b-plan.md.
    One read of GET /api/calendar per visible range; a month, a week (the
    server's slot order as a list, or a time grid at >= 1024 px) or a day;
@@ -22780,7 +22783,8 @@ div.metric-mappings-flow:not(.metric-variables-head) {
   }
 }
 
-/* ============================================================
+/* =====================================================}
+
    Central calendar (K2a-2) - docs/ai/central-calendar-k2a-2-plan.md.
    Events in the screen: the collapsible Filters panel, the smaller chips
    (13 px, the owner's note), the type icons, the team pill, the Planned
@@ -24182,7 +24186,8 @@ div.metric-mappings-flow:not(.metric-variables-head) {
   }
 }
 
-/* ============================================================
+/* =====================================================}
+
    Settings -> Calendar (K2b-1c) - docs/ai/central-calendar-k2b-plan.md
    sections 8 and 20. The panel is a .data-sources panel, so every input,
    select and textarea in it is already 44 px tall and 16 px; this block
@@ -24931,7 +24936,8 @@ div.metric-mappings-flow:not(.metric-variables-head) {
   .gpexe-review-rows td.gpexe-leave-out-cell::before { display: none; }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    OptiMove design foundation (PR1): shared tokens and .om-* components.
    Additive only: nothing below changes an existing class. A screen adopts a
    component by adding its .om-* class; the old CSS of that screen is removed
@@ -25215,7 +25221,8 @@ div.metric-mappings-flow:not(.metric-variables-head) {
   .om-tabs { scroll-behavior: auto; }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design PR2: the page header (top bar) of the coach / admin shell.
    Scoped to the shell (not the athlete app, not the sign-in screen). Visual only.
    - the context label above the title in sentence case, as its text is written;
@@ -25288,7 +25295,8 @@ body:not(.athlete-mode):not(.login-mode) .topbar .workspace-toggle:focus-visible
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design PR3: Home for the three roles, U1b, and the workspace switcher's name.
    Visual only; built on the PR1 tokens.
    ========================================================================== */
@@ -25420,7 +25428,8 @@ p.coach-home-library-note.muted:not([role="status"]) {
   text-align: center;
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design PR4: Settings (the organization browser) and App health.
    Visual only, on the PR1 tokens. Scoped to the hero and the organization browser, so the
    Data sources / Source connections / App health panels inside Settings keep their own look.
@@ -25518,7 +25527,8 @@ p.coach-home-library-note.muted:not([role="status"]) {
   color: var(--om-info);
 }
 
-/* =====================================================
+/* ==============================================}
+
    Design: the Tests module's coach tabs use the shared tab row (.om-tabs), the same as
    Settings, instead of the full-width icon cards. The athlete's tabs are unchanged.
    ===================================================== */
@@ -25563,7 +25573,8 @@ p.coach-home-library-note.muted:not([role="status"]) {
   }
 }
 
-/* =====================================================
+/* ==============================================}
+
    Design: the Exercise Library and the Program Library.
    - Program Library: the scope buttons are an .om-tabs row (see program-library.js); the old
      filled active button had white text on an undefined colour and could not be seen.
@@ -25629,7 +25640,8 @@ p.coach-home-library-note.muted:not([role="status"]) {
   }
 }
 
-/* =====================================================
+/* ==============================================}
+
    Design: the calendar uses the shared tokens.
    - The day columns, the month cells, the cards and the Filters button take the .om-card border
      colour; a day column and a month cell take its radius. Today, an open card and hover keep
@@ -25659,7 +25671,8 @@ p.coach-home-library-note.muted:not([role="status"]) {
   line-clamp: 1;
 }
 
-/* =====================================================
+/* ==============================================}
+
    Design: no mid-word breaks in the calendar's week columns (a tablet's columns are about 100 px).
    - A card's title breaks a word only when the word alone does not fit (break-word), not at any
      letter (anywhere). The column, its card list and a card's body take exactly the width they
@@ -25699,7 +25712,8 @@ p.coach-home-library-note.muted:not([role="status"]) {
   padding-inline: 4px;
 }
 
-/* =====================================================
+/* ==============================================}
+
    Design: the coach's Account page (coach-account.js; the athlete's own settings, which share
    these forms, are not touched).
    - Only the first card carries the "Account" eyebrow (sentence case); each form card is named
@@ -25757,7 +25771,8 @@ p.coach-home-library-note.muted:not([role="status"]) {
   }
 }
 
-/* =====================================================
+/* ==============================================}
+
    Design: the athlete list in the rail.
    - An empty list uses the shared empty state (renderAthleteListHtml says why).
    - A plan count of zero is quieter than a real count.
@@ -25780,7 +25795,8 @@ p.coach-home-library-note.muted:not([role="status"]) {
   }
 }
 
-/* =====================================================
+/* ==============================================}
+
    Design: a coach's athlete header (A2). The athlete's picture, small and round, beside the shared
    tab row (.om-tabs) "Weekly plans | Specific programs"; the athlete's name is the page's title.
    Scoped to the coach's row (.athlete-toolbar-coach) and written with the body:not(.athlete-mode)
@@ -25823,7 +25839,8 @@ body:not(.athlete-mode):not(.login-mode) .athlete-toolbar-coach .athlete-tabs .o
   line-height: normal;
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: a coach's week (A3). Computer: the seven days are cards, seven in
    a row from 1180 px and 4 + 3 below, instead of a fixed 7 x 150 px row that
    cut Sunday off below a 1050 px grid (a viewport of about 1335 px). Phone:
@@ -25946,7 +25963,8 @@ body:not(.athlete-mode):not(.login-mode) .calendar-date .calendar-today-label {
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: the header panels (notifications, messages) on a coach's screens.
    panel-fit.js keeps an open panel inside the window; here the thread's one
    column may never grow wider than the panel (a long link widened it, so
@@ -25991,7 +26009,8 @@ body:not(.athlete-mode):not(.login-mode) .message-panel .message-compose input {
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: the Builder's fields (B2). A session's four fields (name, time of
    day, phase, time) sat in one flex row where the later .builder-text-input
    rule (width: 100%) overrode their compact widths, so each shrank to about
@@ -26061,7 +26080,8 @@ body:not(.athlete-mode):not(.login-mode) .builder-plan-cover-input:focus {
   box-shadow: 0 0 0 3px rgba(31, 111, 104, .12);
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: a coach's Home (PR5, the owner's choice of 2026-11-10). Today on
    top, then one Athletes card whose switch picks Training plan or Training
    load, then the two libraries side by side on a computer.
@@ -26116,7 +26136,8 @@ body:not(.athlete-mode):not(.login-mode) .coach-home-day-empty {
   gap: var(--om-space-2);
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: the closed menu drawer on a phone (≤760 px), for a coach and an
    athlete alike (the same drawer rule above serves both). It was only
    transparent (opacity: 0; pointer-events: none), so its links stayed in the
@@ -26136,7 +26157,8 @@ body:not(.athlete-mode):not(.login-mode) .coach-home-day-empty {
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: the athlete's phone header. Three things the coach's header
    already had:
    - Messages full screen (≤760 px): the bar's backdrop blur made the bar the
@@ -26184,7 +26206,8 @@ body:not(.athlete-mode):not(.login-mode) .coach-home-day-empty {
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: the session rating form (RPE). Its duration and note fields took
    the 13 px of their labels (font: inherit), and iOS zooms in on a field
    under 16 px. 16 px on phones and touch screens, the duration field 44 px
@@ -26201,7 +26224,8 @@ body:not(.athlete-mode):not(.login-mode) .coach-home-day-empty {
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: the Builder outline's touch targets (B1). The outline's actions
    (a block's copy and delete, a session's delete and add, a node's add,
    move, copy, delete and preview, adding a session) were 24-28 px and its
@@ -26316,7 +26340,8 @@ body:not(.athlete-mode):not(.login-mode) .coach-home-day-empty {
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: the Builder's start screen (B4). "Continue where you left off",
    its check boxes, Continue and Discard were 15-40 px; Discard and "Discard
    selected" were 12 px red words. Now every control is 44 px and both
@@ -26409,7 +26434,8 @@ body:not(.athlete-mode):not(.login-mode) .builder-drafts-panel .builder-drafts-t
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: the Builder's section editor on a computer (B5). On a computer
    with a mouse the exercise library card's Favourite and Mark were 24 px
    boxes, Tags an 11 px word 14 px tall and Add 34 px. Phones and touch
@@ -26493,7 +26519,8 @@ body:not(.athlete-mode):not(.login-mode) .builder-drafts-panel .builder-drafts-t
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: the section editor's library toolbar (B5b). With a mouse the
    Tile / Big / List switches were 32 px, and the big "Add custom exercise"
    button was 36 px on every screen that shows it. Both are now 44 px. A
@@ -26531,7 +26558,8 @@ body:not(.athlete-mode):not(.login-mode) .builder-drafts-panel .builder-drafts-t
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: the Settings forms (S1). The forms behind Tags & Presets "+ Add",
    Users (add user, assign access, manual login, Select / Done, Manage
    account) and Join links had 42 px fields, 40 px buttons, native selects
@@ -26636,7 +26664,8 @@ body:not(.athlete-mode):not(.login-mode) .organization-view .pastel-swatch-custo
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: the Builder's program bar (B3). Exit, Save and Discard were 32 px
    icons (Discard 42 x 40). They stay icons (the owner's decision), now 44 px,
    named by a short aria-label, and each shows its description (its
@@ -26868,7 +26897,8 @@ body:not(.athlete-mode):not(.login-mode) .builder-outline-info-buttons .builder-
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: Settings rows (S5). An athlete's "Active" / "Disabled" pill was a
    button that switched the login on a tap; it is now a plain badge, and the
    switch sits in the athlete's Account dialog ("Disable login" asks first).
@@ -26953,7 +26983,8 @@ body:not(.athlete-mode):not(.login-mode) .athlete-login-switch .plain-button {
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: Settings sections (S2). One section, one list: each section has
    one heading with its count (the "Organization browser" card no longer
    repeats in every section), and Overview is a summary whose tiles open
@@ -27091,7 +27122,8 @@ body:not(.athlete-mode):not(.login-mode) .organization-view .organization-sectio
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: Settings add forms (S3). A section's add action is a labelled
    button on its heading's row (it was a round icon whose meaning only its
    aria-label carried); the form opens under the heading, in one column,
@@ -27202,7 +27234,8 @@ body:not(.athlete-mode):not(.login-mode) .organization-view .organization-join-l
   gap: 12px;
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design: Settings dialog frame (S4). Manage account, Athlete account,
    Invite and Edit club / team / athlete share one frame: a head that stays
    put while the body scrolls (title, subtitle, a 44 px close icon), and a
@@ -27365,7 +27398,8 @@ body:not(.athlete-mode):not(.login-mode) .organization-edit-modal .athlete-acces
   border-top: 0;
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design S6 (shell): the header's controls are 44 px on a computer too. The
    workspace switcher, Notifications, Messages and Sign out were 40 px above
    the phone breakpoint (on a phone they already were 44). The "Online" status
@@ -27384,7 +27418,8 @@ body:not(.athlete-mode):not(.login-mode) .topbar-actions .sign-out-button {
 }
 /* End of design S6 (shell). */
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design S6 (Settings): App health's period, role and place chips are 44 px on
    every width (on a phone they already were). (Calendar settings' "Add …"
    button is hidden while its own form is open by the hidden attribute alone:
@@ -27395,7 +27430,8 @@ body:not(.athlete-mode):not(.login-mode) .app-health-chip {
 }
 /* End of design S6 (Settings). */
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design S7: Icons on a phone. The gallery is a grid of compact tiles (the
    icon, its name and Copy key) instead of one long list, and the category
    chips are one row that scrolls sideways and stays at the top while the page
@@ -27521,7 +27557,8 @@ body:not(.athlete-mode):not(.login-mode) .app-health-chip {
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design L1: the sign-in screens (sign in, password reset, invite, join,
    email verification and change, check-in). Each card carries the app's own
    logo, its one main action is the accent button, and every field, button and
@@ -27571,7 +27608,8 @@ body.login-mode .login-form .muted > a {
 }
 /* End of design L1. */
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design C1: the coach directory's Create / Edit my profile is 44 px.
    ========================================================================== */
 body:not(.login-mode) .coach-directory-head .plain-button {
@@ -27579,7 +27617,8 @@ body:not(.login-mode) .coach-directory-head .plain-button {
 }
 /* End of design C1. */
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design T1: the Tests week pager and Schedule toolbar (coach). The arrows
    sit next to the week and Today instead of at the two far edges, every
    pager and toolbar control is 44 px, and "Show cancelled" is a switch in a
@@ -27658,7 +27697,8 @@ body:not(.athlete-mode):not(.login-mode) .tests-show-cancelled-toggle input:chec
 
 /* End of design T1. */
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design T2: the Tests session, schedule and result screens (coach). Every
    button and text action in a detail is 44 px, a back button is as wide as
    its words (it stretched across the page), the reminder rows are 44 px with
@@ -27733,7 +27773,8 @@ body:not(.athlete-mode):not(.login-mode) .tests-link-box > .plain-button {
 }
 /* End of design T2. */
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design T3a: the coach's Test Library. Read-only is said once at the top,
    a search narrows the list, rows are 44 px cards with the description, and
    on a computer the cards sit in columns instead of full-width bars. The way
@@ -28002,7 +28043,8 @@ body:not(.athlete-mode):not(.login-mode) .tests-result-back {
 @media (max-width: 760px) {
   .session-types-settings .plain-button, .session-types-settings .primary-button { min-height: 44px; }
 }
-/* ==========================================================================
+/* ===================================================================}
+
    Design IMP1: the Imports screen as the "GPS Import Flow" sketch. One
    column of about 860 px, light cards (1 px line, radius 10, padding 20),
    a banner with what the last search found and one main button, then one
@@ -28279,7 +28321,8 @@ body:not(.athlete-mode):not(.login-mode) .imports-search .imports-facts {
 }
 /* End of design IMP1. */
 
-/* ==========================================================================
+/* ===================================================================}
+
    Design IMP2: the batch import dialog and the last light cards, as the
    "GPS Import Flow" sketch. The confirmation asks one question over one
    light list; what happens is folded; the result says what was imported
@@ -29544,7 +29587,8 @@ body.athlete-mode:not(.login-mode) .brand-mark {
 }
 /* End of athlete screens. */
 
-/* ==========================================================================
+/* ===================================================================}
+
    The athlete's Weekly plan on a phone (owner, 2026-11-16, item 4): one day
    under another, each a short row (the day on the left, what is planned on
    the right), nothing cut off or scrolled sideways; the short week range so
@@ -29666,7 +29710,8 @@ body.athlete-mode:not(.login-mode) .brand-mark {
   }
 }
 
-/* ==========================================================================
+/* ===================================================================}
+
    My training (owner, 2026-11-16): the athlete's own recorded sessions and
    values, read-only. A list of her sessions (44 px rows), one session with
    the whole session's values first, then each drill; only measured values
@@ -29871,7 +29916,8 @@ body.athlete-mode:not(.login-mode) .brand-mark {
 }
 /* End of My training. */
 
-/* ============================================================
+/* =====================================================}
+
    K3 (docs/ai/central-calendar-k3-plan.md 2.1 - 2.7; the owner-approved
    mockup docs/design/calendar-k4/01): Plan the training in the event's
    panel, its sheet, and in the Builder the band, the event's day, the
@@ -30535,7 +30581,8 @@ body.athlete-questions-prompt-open {
 /* 16 px at every width (iOS zoom); an older dialog rule sets 14 px on desktop, so this one is marked important. */
 .positions-section input, .positions-section select, [data-position-form] input, [data-position-form] select { font-size: 16px !important; }
 
-/* ============================================================
+/* =====================================================}
+
    Settings > Roles and the role assignment in Settings > Users (roles plan R3).
    The Roles panel is a .data-sources panel (inputs, selects and textareas are
    16 px and 44 px there); the Users widgets are not, so they get the same
@@ -30982,7 +31029,8 @@ body.athlete-questions-prompt-open {
 .cc-panel-bottom .cc-panel-delete-step { flex: 1 0 100%; }
 .cc-panel-k3 { margin: 0; }
 
-/* ==========================================================================
+/* ===================================================================}
+
    React island: the phone's bottom navigation (owner, 2026-11-24;
    react/bottom-nav.jsx, frontend/bottom-nav.js). Phones only (<= 760 px):
    wider screens keep the rail and never show it. The page ends above the bar
@@ -32116,4 +32164,333 @@ body.athlete-questions-prompt-open {
 @media (max-width: 600px) {
   .tl-table-appearance-options { display:grid; grid-template-columns:1fr; }
   .tl-table-appearance-options label { min-width:0; white-space:normal; }
+}
+
+/* Builder: neutral surfaces without changing control layout or interaction states. */
+.builder-workspace .builder-block-head {
+  border-bottom-width: 1px;
+  border-bottom-color: #dce2e7;
+}
+
+.builder-workspace .builder-session.is-active {
+  background-color: #f1f3f5;
+  color: #26323c;
+  border-bottom-color: #66737e;
+}
+
+.builder-workspace .builder-node-button.is-active {
+  background-color: #f1f3f5;
+  border-color: #a9b4be;
+  border-left-color: var(--builder-node-color, #66737e);
+}
+
+.builder-workspace .builder-program-actions .builder-finish-button .builder-icon-svg {
+  color: #34424e;
+}
+
+.builder-section-modal .builder-item,
+.builder-section-modal .builder-exercise-result.is-already-added {
+  background-color: #f6f7f8;
+}
+
+.builder-section-modal .builder-dose-inputs input {
+  color: #26323c;
+}
+
+.builder-section-modal .builder-dose-inputs input:focus-visible {
+  outline: 2px solid #626f7b;
+  outline-offset: 1px;
+}
+
+.builder-node-with-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.builder-node-with-actions > .builder-node-row {
+  flex: 1 1 12rem;
+  width: auto;
+}
+
+.builder-node-with-actions > .builder-node-row-actions {
+  justify-content: flex-end;
+  max-width: 100%;
+  margin: 0 0 0 auto;
+}
+
+.builder-node-row .builder-node-name {
+  display: inline-flex;
+}
+
+.builder-node-row .builder-node-name > .builder-node-level {
+  flex: 0 0 auto;
+  order: -1;
+}
+
+.builder-node-with-actions .builder-node-name-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.builder-node-structure-actions {
+  justify-content: flex-end;
+}
+
+.builder-workspace .builder-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.builder-block-nav {
+  display: none;
+}
+
+.builder-start:is(.builder-start-entry, .builder-start-setup) {
+  width: min(100%, 1280px);
+  margin-inline: auto;
+  align-items: start;
+  justify-items: stretch;
+  gap: 16px;
+}
+
+.builder-start:is(.builder-start-entry, .builder-start-setup) > .builder-setup-card,
+.builder-start:is(.builder-start-entry, .builder-start-setup) > .builder-drafts-panel {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+
+.builder-start-entry .builder-entry-tiles-grid {
+  max-width: none;
+}
+
+.builder-entry-tile-text {
+  display: grid;
+  gap: 4px;
+}
+
+.builder-start .builder-setup-card > .section-heading h3 {
+  margin: 0;
+  color: #26323c;
+  font-size: clamp(22px, 2.25vw, 30px);
+  font-weight: 700;
+  line-height: 1.18;
+  letter-spacing: -.025em;
+}
+
+.builder-start-setup .builder-setup-card > .section-heading .muted {
+  margin-top: 5px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.builder-start-entry .builder-entry-tile-text .athlete-home-quick-action-label {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: normal;
+}
+
+.builder-entry-description {
+  color: var(--muted, #667085);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+.builder-start-setup .builder-create-form :is(.search-field > span, .builder-field-label) {
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.builder-start-setup .builder-create-form :is(.search-field input, .search-field textarea) {
+  font-size: 16px;
+  line-height: 1.35;
+}
+
+.builder-start-setup .builder-create-appearance h4 {
+  color: #26323c;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.builder-start-setup .builder-create-form :is(.builder-private-note, .builder-week-start small) {
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.builder-create-main,
+.builder-create-appearance,
+.builder-create-footer {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  min-width: 0;
+}
+
+.builder-create-appearance {
+  border: 1px solid #dce2e7;
+  border-radius: 8px;
+  padding: 14px;
+  background: #f6f7f8;
+}
+
+.builder-create-appearance h4,
+.builder-create-appearance .search-field,
+.builder-create-main .search-field,
+.builder-create-footer .builder-error {
+  margin: 0;
+}
+
+.builder-create-footer {
+  grid-column: 1 / -1;
+  padding-top: 14px;
+  border-top: 1px solid #dce2e7;
+}
+
+@media (min-width: 760px) {
+  .builder-start-setup .builder-create-form {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 1180px) {
+  .builder-start-entry:has(> .builder-drafts-panel) {
+    grid-template-columns: minmax(0, 1.6fr) minmax(330px, 1fr);
+  }
+
+  .builder-start-entry .builder-entry-tiles-grid > button {
+    min-height: 114px;
+    align-content: center;
+  }
+}
+
+@media (max-width: 520px) {
+  .builder-start-entry .builder-entry-tiles-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.builder-block-nav-program {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  align-items: stretch;
+  gap: 6px;
+  margin: 8px 0 10px;
+}
+
+.builder-block-nav > button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  font-size: 24px;
+  line-height: 1;
+}
+
+.builder-block-nav > button:disabled {
+  opacity: .4;
+}
+
+.builder-block-nav-current {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid #dce2e7;
+  border-radius: 8px;
+  background: #f1f3f5;
+}
+
+.builder-block-nav-current select {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.builder-block-nav-current [data-builder-block-position] {
+  flex: none;
+  color: #52616b;
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 900px) {
+  .builder-block-nav {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    align-items: stretch;
+    gap: 6px;
+    margin: 8px 0 10px;
+  }
+}
+
+@media (min-width: 901px) {
+  .builder-block-nav-program {
+    width: min(100%, 380px);
+  }
+}
+
+.builder-outline:has(.builder-block-nav-program) .builder-block.is-current-block {
+  border-color: #8399a5;
+}
+.builder-node-with-actions > .builder-node-row-actions .builder-icon-svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 2;
+}
+
+.builder-node-with-actions > .builder-node-row-actions :is(
+  .builder-node-move-icon,
+  .builder-section-preview-trigger,
+  .builder-copy-icon,
+  .builder-paste-icon,
+  .builder-delete-icon
+) {
+  border-radius: 6px;
+  border-color: #dce2e7;
+  background: #fff;
+}
+
+.builder-node-with-actions > .builder-node-row-actions .builder-paste-icon {
+  border-color: #a9b4be;
+  background: #edf1f4;
+}
+
+.builder-node-with-actions > .builder-node-row-actions :is(
+  .builder-node-move-icon,
+  .builder-section-preview-trigger,
+  .builder-copy-icon,
+  .builder-paste-icon,
+  .builder-delete-icon
+):hover:not(:disabled) {
+  background: #f1f3f5;
+}
+
+.builder-node-with-actions > .builder-node-row-actions .builder-delete-icon:hover {
+  background: #fdf1f0;
+}
+
+@media (min-width: 600px) {
+  .builder-workspace .builder-block-grid > .builder-block {
+    flex-basis: min(100%, 580px);
+    width: min(100%, 580px);
+  }
+}
+
+@media (max-width: 599px) {
+  .builder-node-with-actions > .builder-node-row {
+    flex-basis: 100%;
+  }
 }
