@@ -4,7 +4,7 @@ import sharp from "sharp";
 export const MAX_PROGRAM_COVER_BYTES = 5 * 1024 * 1024;
 const imageFormats = new Set(["jpeg", "png", "webp"]);
 const keyPattern = /^builder-covers\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.webp$/i;
-const coverBuckets = new Set(["optimove-builder-covers-test", "optimove-builder-covers"]);
+
 
 export async function normalizeProgramCover(bytes) {
   if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes.length > MAX_PROGRAM_COVER_BYTES) return null;
@@ -21,7 +21,8 @@ export async function normalizeProgramCover(bytes) {
 export function createProgramCoverStore(env = process.env) {
   const { PROGRAM_COVER_R2_ACCOUNT_ID: accountId, PROGRAM_COVER_R2_ACCESS_KEY_ID: accessKeyId,
     PROGRAM_COVER_R2_SECRET_ACCESS_KEY: secretAccessKey, PROGRAM_COVER_R2_BUCKET: bucket } = env;
-  if (!/^[a-f\d]{32}$/i.test(accountId ?? "") || !accessKeyId || !secretAccessKey || !coverBuckets.has(bucket)) return null;
+  const expectedBucket = env.NODE_ENV === "production" ? "optimove-builder-covers" : "optimove-builder-covers-test";
+  if (!/^[a-f\d]{32}$/i.test(accountId ?? "") || !accessKeyId || !secretAccessKey || bucket !== expectedBucket) return null;
 
   const client = new S3Client({
     region: "auto",

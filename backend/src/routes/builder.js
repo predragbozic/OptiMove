@@ -422,7 +422,8 @@ router.post("/plans/:planId/cover", raw({ type: ["image/jpeg", "image/png", "ima
     if (!image) return res.status(422).json({ error: "invalidCoverImage" });
     const key = "builder-covers/" + randomUUID() + ".webp";
     const url = programCoverPath(plan.id);
-    await withProgramPlanEdit(req, plan.id, async (client) => {
+    await withProgramPlanEdit(req, plan.id, async (client, current) => {
+      if (!isEditableDraftPlan(current)) throw refuseProgramEdit(409, "Open an edit draft to change its cover.");
       try { await store.put(key, image); }
       catch { throw Object.assign(new Error("coverStorageUnavailable"), { status: 503 }); }
       await client.query(

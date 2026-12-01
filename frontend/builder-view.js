@@ -627,9 +627,10 @@ export function renderBuilderAddFeedback() {
   return true;
 }
 
-function renderProgramCoverField(url = "", pickedName = "", available = state.builder.programCoverUploadAvailable) {
+function renderProgramCoverField(url = "", pickedName = "", available = state.builder.programCoverUploadAvailable, revision = null) {
   const uploaded = url.startsWith("/api/program-covers/");
-  const preview = url ? renderImage(url, "builder-cover-preview", "Program cover") : "";
+  const previewUrl = uploaded && revision ? url + "?v=" + revision : url;
+  const preview = url ? renderImage(previewUrl, "builder-cover-preview", "Program cover") : "";
   return `<div class="builder-cover-field">${preview}
     ${available ? `<label class="search-field"><span>Cover image</span><input type="file" accept="image/jpeg,image/png,image/webp" data-builder-cover-file></label>
     <small data-builder-cover-status role="status">${escapeHtml(pickedName || "JPG, PNG or WebP · up to 5 MB")}</small>` : ""}
@@ -751,7 +752,7 @@ function renderBuilderInner() {
       ${k3 ? renderK3BandHtml(k3) : ""}
       ${k3 ? renderK3OutcomeHtml(k3) : ""}
       <header class="builder-program-bar">
-        <div><p class="eyebrow">${isEditDraft ? "Editing original" : isWeekly ? "Weekly plan" : isWeeklyTemplate ? `Weekly program · ${Number(draft.plan.weekCount) || 1} week${Number(draft.plan.weekCount) === 1 ? "" : "s"}` : (draft.plan.isTemplate ? "Reusable template" : "Athlete program")}</p><form class="builder-plan-name-inline" data-builder-form="update-plan" data-builder-autosave><input name="name" class="builder-plan-title-input" value="${escapeAttr(draft.plan.name || "")}" placeholder="${isWeekly ? "e.g. Match week" : "Program name"}" aria-label="${isWeekly ? "Weekly plan name" : "Program name"}">${isWeekly ? "" : `${renderProgramCoverField(draft.plan.coverImageUrl || "", "", draft.plan.programCoverUploadAvailable)}`}</form><p class="muted">${escapeHtml(isEditDraft ? "Changes are saved only when applied." : draft.plan.athleteName || "Private coach template")}</p></div>
+        <div><p class="eyebrow">${isEditDraft ? "Editing original" : isWeekly ? "Weekly plan" : isWeeklyTemplate ? `Weekly program · ${Number(draft.plan.weekCount) || 1} week${Number(draft.plan.weekCount) === 1 ? "" : "s"}` : (draft.plan.isTemplate ? "Reusable template" : "Athlete program")}</p><form class="builder-plan-name-inline" data-builder-form="update-plan" data-builder-autosave><input name="name" class="builder-plan-title-input" value="${escapeAttr(draft.plan.name || "")}" placeholder="${isWeekly ? "e.g. Match week" : "Program name"}" aria-label="${isWeekly ? "Weekly plan name" : "Program name"}">${isWeekly ? "" : `${renderProgramCoverField(draft.plan.coverImageUrl || "", "", draft.plan.programCoverUploadAvailable, draft.plan.coverImageRevision)}`}</form><p class="muted">${escapeHtml(isEditDraft ? "Changes are saved only when applied." : draft.plan.athleteName || "Private coach template")}</p></div>
         <div class="builder-program-actions">
           <span class="item-badge builder-status-chip${isEditDraft || (draft.plan.status || "draft") === "draft" ? " is-draft" : ""}">${isEditDraft ? "edit draft" : escapeHtml(draft.plan.status || "draft")}</span>
           <button class="plain-button icon-button builder-exit-button" type="button" data-action="builder-cancel" aria-label="Exit" aria-description="Exit and keep this draft for later.">${ICON_DOOR_EXIT}</button>

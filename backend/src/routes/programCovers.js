@@ -15,15 +15,16 @@ export async function readProgramCover(req, res, next) {
   }
   try {
     const result = await query(
-      `select builder_cover_key, status, is_edit_draft, created_by_user_id
+      `select builder_cover_key, status, is_edit_draft
        from plans.plans
        where id = $1 and plan_type = 'program' and builder_cover_key is not null and cover_image_url = $2
          and (coalesce(is_active, true) or is_edit_draft = true)`,
       [planId, programCoverPath(planId)],
     );
     const plan = result.rows[0];
-    if (!plan || ((plan.status === "draft" || plan.is_edit_draft) && plan.created_by_user_id !== req.user.id)
-      || !(await canAccessPlan(query, req, planId))) {
+    const draft = plan && (plan.status === "draft" || plan.is_edit_draft);
+    if (!plan || (draft && !req.authz?.capabilities?.coachWorkspace)
+      || !(await canAccessPlan(query, req, planId, { editable: Boolean(draft) }))) {
       return res.status(404).json({ error: "notFound" });
     }
     if (!store) return res.status(503).json({ error: "coverStorageUnavailable" });

@@ -1923,6 +1923,7 @@ export async function changeBuilderCover(input, renderBuilder) {
     const { coverImageUrl } = await uploadBuilderCover(plan.id, file);
     if (state.builder.draft?.plan.id === plan.id) {
       state.builder.draft.plan.coverImageUrl = coverImageUrl;
+      state.builder.draft.plan.coverImageRevision = Date.now();
       renderBuilder();
     }
   } catch (error) {
