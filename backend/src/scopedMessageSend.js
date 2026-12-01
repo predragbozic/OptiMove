@@ -28,8 +28,16 @@ export function scopedMessageSendHandler(query, { requireWorkspaceContext = fals
            select workspace_type, scope_id from public.user_workspace_preferences
            where user_id=$1 and workspace_type in ('club','team')
              and ($7::text is null or workspace_type || ':' || scope_id::text=$7)
+         ), eligible_scope as (
+           select * from workspace
+           union all
+           select s.scope_type, s.scope_id from messages_staff.scope s
+           where s.conversation_id=$4 and s.scope_type='team'
+             and 'team:' || s.scope_id::text=$7
+             and least($1::uuid,$3::uuid)=s.user_low and greatest($1::uuid,$3::uuid)=s.user_high
+             and not exists (select from workspace)
          )
-         select sent.* from workspace w cross join lateral
+         select sent.* from eligible_scope w cross join lateral
            messages_staff.send_v2($1,$2,w.workspace_type,w.scope_id,$3,$4,$5,$6) sent`,
         [req.user.id, sessionHash, input.recipientUserId, input.conversationId ?? null, input.body, input.requestId, expectedScope ? expectedScope[1] + ":" + expectedScope[2].toLowerCase() : null],
       );

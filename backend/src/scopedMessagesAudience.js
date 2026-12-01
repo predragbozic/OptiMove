@@ -70,13 +70,38 @@ const nativeAudienceSql = `
     ) result
   ),'[]') as recipients from workspace w`;
 
+const teamReplyAudienceSql = `
+  select s.scope_id, t.name as scope_name, coach.id as recipient_id,
+    coalesce(nullif(coach.display_name,''),nullif(coach.full_name,''),'Participant') as recipient_name
+  from messages_staff.scope s
+  join public.teams t on t.id=s.scope_id and t.club_id=s.club_id and t.is_active
+  join public.clubs c on c.id=s.club_id and c.is_active
+  join public.users coach on coach.id=case when s.user_low=$1 then s.user_high else s.user_low end and coach.is_active
+  where s.conversation_id=$3 and s.scope_type='team' and $1 in (s.user_low,s.user_high)
+    and exists (select from messages_staff.admission where singleton and enabled and epoch=1)
+    and exists (select from public.auth_sessions session join public.users actor on actor.id=session.user_id
+      where session.user_id=$1 and session.token_hash=$2 and session.expires_at>clock_timestamp() and actor.is_active)
+    and exists (select from public.athletes a join public.athlete_memberships m on m.athlete_id=a.id
+      where a.user_id=$1 and a.is_active and m.team_id=s.scope_id and m.club_id=s.club_id
+        and m.status='active' and m.archived_at is null and m.starts_at<=clock_timestamp()
+        and (m.ends_at is null or m.ends_at>clock_timestamp()))
+    and exists (select from public.user_team_roles r
+      where r.user_id=coach.id and r.team_id=s.scope_id and r.role='team_coach' and r.is_active)
+    and public.user_has_permission(coach.id,'messages.send','team',s.scope_id)`;
+
 export async function loadScopedMessagesAudience(query, req, conversationId = null) {
   if (!req.user?.id || !req.sessionToken || !(await scopedMessagesAdmissionOpen(query))) return null;
   const sessionHash = createHash("sha256").update(req.sessionToken).digest("base64url");
   try {
     const { rows: [row] } = await query(nativeAudienceSql, [req.user.id, sessionHash, conversationId]);
-    if (!row?.recipients.length) return null;
-    return { contextKey: row.scope_type + ":" + row.scope_id, scopeName: row.scope_name, recipients: row.recipients };
+    if (row?.recipients.length) {
+      return { contextKey: row.scope_type + ":" + row.scope_id, scopeName: row.scope_name, recipients: row.recipients };
+    }
+    if (!conversationId) return null;
+    const { rows: [reply] } = await query(teamReplyAudienceSql, [req.user.id, sessionHash, conversationId]);
+    if (!reply) return null;
+    return { contextKey: "team:" + reply.scope_id, scopeName: reply.scope_name,
+      recipients: [{ userId: reply.recipient_id, name: reply.recipient_name }] };
   } catch (error) {
     if (error.code === "42P01" || error.code === "3F000" || error.code === "42501") return null;
     throw error;

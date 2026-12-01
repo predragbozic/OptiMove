@@ -8,6 +8,12 @@ Establish the live build and full running/draining process inventory using provi
 
 Delivery requires its own reviewed policy, verification, and authorization. Keep the legacy consumer and database delivery fence in their held state.
 
+## In-app message notifications
+
+The in-app delivery migration installs a separate database switch, disabled by default. Keep MESSAGES_DELIVERY_WORKER_ENABLED off through the closed deploy. Verify the database switch is disabled, admission is closed, there are no delivery rows, and only the Messages schema owner can operate the switch or consumer. Use the ordinary notification center to verify weekly plans and program assignments.
+
+With separate approval after the send rollout, set MESSAGES_DELIVERY_WORKER_ENABLED for OptiMove-eu and verify the deployed process before turning on the database switch. The consumer creates one generic notice per message for its recipient. It links to the conversation and carries no message text. An inactive recipient, removed participant, deleted message or block suppresses the notice. Verify the recipient can open the conversation from the bell, the sender and unrelated users do not receive that notice, and a replay does not create another one. Turn off the database switch first if delivery needs to be paused. This rollout has no mobile push sender.
+
 ## Closed rollout on the existing OptiMove-eu service
 
 OptiMove-eu keeps its existing Render instance, startup and database login. It serves personal messages, history, Sources and Imports. It starts a local Inbox child when OPTIMOVE_INBOX_DATABASE_URL is configured. The child binds to loopback on a dynamically allocated port, uses a separate restricted login, and verifies the original session against the same database. The parent generates the relay key on each launch and passes only the configuration the child needs. No separate Render service or public endpoint is required.

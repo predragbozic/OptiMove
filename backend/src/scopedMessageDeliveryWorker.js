@@ -1,3 +1,5 @@
+import { emitRealtimeEvent } from "./realtime.js";
+
 const CYCLE_LIMIT = 25;
 
 async function queryDeliveryInTransaction(pool, shouldContinue) {
@@ -28,13 +30,16 @@ export async function runScopedMessageDeliveryOnce({ pool, env = process.env, sh
   const result = { state: "drained", published: 0, suppressed: 0 };
   for (let count = 0; count < CYCLE_LIMIT; count += 1) {
     if (!shouldContinue()) return { ...result, state: "stopped" };
-    // Scoped delivery only writes the durable notification. The inbox refresh authenticates each read.
+    // Emit only after the durable notification commits. Reads still authenticate the recipient.
     const delivery = await queryDeliveryInTransaction(pool, shouldContinue);
     if (!delivery) return { ...result, state: "stopped" };
     const { rows: [row] } = delivery;
     if (!row) return result;
     if (row.outcome !== "published" && row.outcome !== "suppressed") {
       throw new Error("Unexpected Messages delivery outcome.");
+    }
+    if (row.outcome === "published") {
+      emitRealtimeEvent(row.recipient_user_id, "notifications_changed", { type: "scoped_message_received" });
     }
     result[row.outcome] += 1;
   }
