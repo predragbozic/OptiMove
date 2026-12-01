@@ -91,6 +91,22 @@ test("(club_admin, 390 px) a team saves through the new form and appears in the 
     assert.deepEqual(pageErrors, []);
   } finally { await context.close(); }
 });
+test("Manage account offers platform grants from the same role assignment form", async () => {
+  const { context, page } = await openAs(browser, world, "platform_admin", 1280);
+  try {
+    await openSection(page, "users");
+    const coach = world.accounts.find(account => account.role === "team_coach");
+    await page.locator(`[data-action="organization-manage-account-open"][data-user-id="${coach.id}"]:visible`).first().click();
+    const dialog = page.getByRole("dialog", { name: "Manage account" });
+    await dialog.getByRole("button", { name: "Assign a role", exact: true }).click();
+    const form = dialog.locator('form[data-roles-form="assign"]');
+    await form.locator('select[name="scope"]').selectOption({ label: "Private coaching" });
+    await form.locator('select[name="roleId"]').selectOption({ label: "Independent coach (basic role)" });
+    await form.getByRole("button", { name: "Assign role", exact: true }).click();
+    await dialog.getByRole("status").filter({ hasText: "Independent coach assigned." }).waitFor();
+  } finally { await context.close(); }
+});
+
 test("Manage account opens role assignment for that person at phone and desktop widths", async () => {
   for (const width of [360, 375, 390, 1280]) {
     const { context, page, pageErrors } = await openAs(browser, world, "club_admin", width);

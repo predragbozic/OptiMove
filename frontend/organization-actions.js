@@ -529,7 +529,8 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
     const data = state.organization.data;
     const assign = state.roles.assign;
     if (state.organization.section !== "users" || !open || pending || !userId || assign.command
-      || !data || !canGiveRoleFromAccount(data) || !data.users?.some((user) => String(user.id) === String(userId))) return true;
+      || !data || !(canGiveRoleFromAccount(data) || data.isPlatformAdmin || data.manageableClubIds?.length || data.manageableTeamIds?.length)
+      || !data.users?.some((user) => String(user.id) === String(userId))) return true;
     state.organizationUserManage.roleAssignmentPrevious = {
       draft: assign.draft, error: assign.error, notice: assign.notice,
     };
@@ -538,7 +539,10 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
     assign.notice = "";
     state.organizationUserManage.roleAssignmentOpen = true;
     await renderOrganizationPanel({ refresh: false });
-    document.querySelector(".organization-manage-account-modal [data-roles-assign-field='scope']")?.focus();
+    const dialog = document.querySelector(".manage-user-account");
+    const field = dialog?.querySelector("[data-roles-assign-field='scope']")
+      || dialog?.querySelector("[data-manage-account-add='club'] select, [data-manage-account-add='team'] select");
+    field?.focus();
     return true;
   }
   if (type === "organization-block-grants-reload") {
@@ -632,7 +636,7 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
     const userId = action.dataset.userId || "";
     const role = action.dataset.role || "";
     const nextActive = action.dataset.nextActive === "true";
-    if (!userId || !role || state.organizationUserManage.pending) return true;
+    if (!userId || !role || state.organizationUserManage.pending || (nextActive && state.roles.assign.command)) return true;
     if (role === "platform_admin" && !nextActive) {
       if (!window.confirm("Remove platform administrator access from this account? Other roles and login access will remain unchanged.")) return true;
     }
@@ -644,9 +648,15 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
       await api(`/api/organization/users/${encodeURIComponent(userId)}/global-roles/${encodeURIComponent(role)}`, {
         method: nextActive ? "PUT" : "DELETE",
       });
+      if (nextActive && state.organizationUserManage.roleAssignmentOpen && String(state.organizationUserManage.userId) === String(userId)) {
+        state.roles.assign.draft.scope = "";
+        state.roles.assign.draft.roleId = "";
+        state.roles.assign.notice = role === "platform_admin" ? "Platform administrator assigned." : "Independent coach assigned.";
+      }
       state.organizationUserManage.pending = false;
       await refreshOrganizationData?.();
       await renderOrganizationPanel({ refresh: false });
+      if (nextActive) document.querySelector(".manage-user-account [data-roles-assign-notice]")?.focus();
     } catch (error) {
       state.organizationUserManage.pending = false;
       state.organizationUserManage.error = describeOrganizationAccountError(error);

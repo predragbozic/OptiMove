@@ -14,6 +14,10 @@ for (const [role, width] of [["platform_admin", 1280], ["club_admin", 390]]) {
     try {
       await openSettings(page);
       await openSettingsSection(page, "presets");
+      const cards = page.locator('[data-taxonomy-category="builder"] > .tag-chip-section');
+      await cards.nth(1).waitFor();
+      const [firstCard, secondCard] = await cards.evaluateAll(items => items.slice(0, 2).map(item => item.getBoundingClientRect().top));
+      assert.equal(firstCard === secondCard, width === 1280, "preset cards use columns only where they fit");
       for (const [category, section] of [["builder", "Domain presets"], ["templates", "Template groups"]]) {
         await page.getByRole("combobox", { name: "Category" }).selectOption(category);
         const opener = page.getByRole("button", { name: `Add to ${section}`, exact: true });

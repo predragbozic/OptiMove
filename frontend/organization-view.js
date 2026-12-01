@@ -1574,14 +1574,14 @@ function renderManageAccountBlocksSection(row, data) {
   `;
 }
 
-function renderManageAccountRoleSection({ eyebrow, label, active, canManage, userId, role, note, grantLabel = "Grant access", removeLabel = "Remove access" }) {
+function renderManageAccountRoleSection({ eyebrow, label, active, canManage, userId, role, note, removeLabel = "Remove access" }) {
   return `
     <section class="manage-account-section">
       <p class="eyebrow">${escapeHtml(eyebrow)}</p>
       <div class="manage-account-row">
         <span class="manage-account-state"><strong>${escapeHtml(label)}</strong><span class="user-status-badge ${active ? "is-active" : "is-inactive"}">${active ? "Active" : "Not assigned"}</span></span>
-        ${canManage ? `
-          <button class="plain-button compact-button ${active ? "danger-button" : ""}" type="button" data-action="organization-global-role-toggle" data-user-id="${escapeAttr(userId)}" data-role="${escapeAttr(role)}" data-next-active="${active ? "false" : "true"}" ${state.organizationUserManage.pending ? "disabled" : ""}>${active ? removeLabel : grantLabel}</button>
+        ${canManage && active ? `
+          <button class="plain-button compact-button danger-button" type="button" data-action="organization-global-role-toggle" data-user-id="${escapeAttr(userId)}" data-role="${escapeAttr(role)}" data-next-active="false" ${state.organizationUserManage.pending ? "disabled" : ""}>${removeLabel}</button>
         ` : ""}
       </div>
       ${note ? `<p class="muted">${escapeHtml(note)}</p>` : ""}
@@ -1613,17 +1613,18 @@ function renderManageAccountScopedRoleRow({ label, sublabel, roleValue, isActive
   `;
 }
 
-function renderManageAccountClubRolesSection(row, data) {
+function renderManageAccountClubRolesSection(row, data, { assignOnly = false } = {}) {
   const clubRoles = row.clubRoles || [];
   const manageableClubIds = data.manageableClubIds || [];
   const isManageableClub = (clubId) => manageableClubIds.some((id) => String(id) === String(clubId));
   const activeClubIds = new Set(clubRoles.filter((r) => r.role === "club_admin" && r.isActive).map((r) => String(r.clubId)));
   const addableClubs = (data.clubs || []).filter((club) => isManageableClub(club.id) && !activeClubIds.has(String(club.id)));
   const pending = state.organizationUserManage.pending;
+  if (assignOnly && !addableClubs.length) return "";
   return `
     <section class="manage-account-section">
       <p class="eyebrow">Club roles</p>
-      ${clubRoles.length ? `<div class="manage-account-list">${clubRoles.map((r) => renderManageAccountScopedRoleRow({
+      ${assignOnly ? "" : clubRoles.length ? `<div class="manage-account-list">${clubRoles.map((r) => renderManageAccountScopedRoleRow({
         label: r.clubName || "Club",
         roleValue: r.role,
         isActive: r.isActive,
@@ -1631,7 +1632,7 @@ function renderManageAccountClubRolesSection(row, data) {
         removeAction: "organization-club-role-remove",
         removeDataAttrs: `data-user-id="${escapeAttr(row.id)}" data-club-id="${escapeAttr(r.clubId)}" data-user-name="${escapeAttr(row.name || row.email || "this user")}" data-club-name="${escapeAttr(r.clubName || "this club")}"`,
       })).join("")}</div>` : `<p class="muted">No club roles.</p>`}
-      ${manageableClubIds.length ? `
+      ${assignOnly ? `
         <div class="manage-account-add-row" data-manage-account-add="club">
           <select name="clubId" ${addableClubs.length ? "" : "disabled"}>
             ${addableClubs.length ? addableClubs.map((club) => `<option value="${escapeAttr(club.id)}">${escapeHtml(club.name)}</option>`).join("") : `<option value="">No clubs available to add</option>`}
@@ -1643,17 +1644,18 @@ function renderManageAccountClubRolesSection(row, data) {
   `;
 }
 
-function renderManageAccountTeamRolesSection(row, data) {
+function renderManageAccountTeamRolesSection(row, data, { assignOnly = false } = {}) {
   const teamRoles = row.teamRoles || [];
   const manageableTeamIds = data.manageableTeamIds || [];
   const isManageableTeam = (teamId) => manageableTeamIds.some((id) => String(id) === String(teamId));
   const activeTeamIds = new Set(teamRoles.filter((r) => r.role === "team_coach" && r.isActive).map((r) => String(r.teamId)));
   const addableTeams = (data.teams || []).filter((team) => isManageableTeam(team.id) && !activeTeamIds.has(String(team.id)));
   const pending = state.organizationUserManage.pending;
+  if (assignOnly && !addableTeams.length) return "";
   return `
     <section class="manage-account-section">
       <p class="eyebrow">Team roles</p>
-      ${teamRoles.length ? `<div class="manage-account-list">${teamRoles.map((r) => renderManageAccountScopedRoleRow({
+      ${assignOnly ? "" : teamRoles.length ? `<div class="manage-account-list">${teamRoles.map((r) => renderManageAccountScopedRoleRow({
         label: r.teamName || "Team",
         sublabel: r.clubName || "",
         roleValue: r.role,
@@ -1662,7 +1664,7 @@ function renderManageAccountTeamRolesSection(row, data) {
         removeAction: "organization-team-role-remove",
         removeDataAttrs: `data-user-id="${escapeAttr(row.id)}" data-team-id="${escapeAttr(r.teamId)}" data-user-name="${escapeAttr(row.name || row.email || "this user")}" data-team-name="${escapeAttr(r.teamName || "this team")}"`,
       })).join("")}</div>` : `<p class="muted">No team roles.</p>`}
-      ${manageableTeamIds.length ? `
+      ${assignOnly ? `
         <div class="manage-account-add-row" data-manage-account-add="team">
           <select name="teamId" ${addableTeams.length ? "" : "disabled"}>
             ${addableTeams.length ? addableTeams.map((team) => `<option value="${escapeAttr(team.id)}">${escapeHtml(team.name)}${team.club_name ? ` - ${escapeHtml(team.club_name)}` : ""}</option>`).join("") : `<option value="">No teams available to add</option>`}
@@ -1711,6 +1713,10 @@ export function renderManageAccountModal(data) {
   const pending = state.organizationUserManage.pending;
   const error = state.organizationUserManage.error;
   const accessClubs = accountAccessClubs(row, data);
+  const scopedAssignment = canGiveRoleFromAccount(data);
+  const fallbackAssignments = scopedAssignment ? "" : renderManageAccountClubRolesSection(row, data, { assignOnly: true })
+    + renderManageAccountTeamRolesSection(row, data, { assignOnly: true });
+  const globalAssignment = viewerIsPlatformAdmin && (!platformAdminActive || !coachActive);
   return `
     <div class="exercise-tag-overlay" role="presentation">
       <button class="exercise-tag-backdrop" type="button" data-action="organization-manage-account-close" aria-label="Close manage account"></button>
@@ -1724,8 +1730,9 @@ ${renderDialogHead({ eyebrow: "Manage account", title: row.name || row.email || 
         <h4 id="manage-user-access" tabindex="-1">Roles and access</h4>
         <p class="muted">Assign roles and manage this person's access.</p>
         ${state.organizationUserManage.roleAssignmentOpen
-          ? renderRolesAssignHtml(data, { userId: row.id })
-          : canGiveRoleFromAccount(data) ? `<button class="plain-button organization-account-give-role" type="button" data-action="organization-manage-account-give-role"${pending || state.roles.assign.command ? " disabled" : ""}>Assign a role</button>` : ""}
+          ? `${scopedAssignment || globalAssignment ? renderRolesAssignHtml(data, { userId: row.id, scoped: scopedAssignment })
+            : state.roles.assign.notice ? `<p class="muted" role="status" tabindex="-1" data-roles-assign-notice>${escapeHtml(state.roles.assign.notice)}</p>` : ""}${fallbackAssignments}`
+          : scopedAssignment || globalAssignment || fallbackAssignments ? `<button class="plain-button organization-account-give-role" type="button" data-action="organization-manage-account-give-role"${pending || state.roles.assign.command ? " disabled" : ""}>Assign a role</button>` : ""}
         ${accessClubs.length ? `<section class="manage-account-section" aria-label="Individual access">
           <p class="eyebrow">Individual access</p>
           <p class="muted">Review inherited permissions and manage exceptions for this person by club.</p>
@@ -1750,7 +1757,6 @@ ${renderDialogHead({ eyebrow: "Manage account", title: row.name || row.email || 
           canManage: viewerIsPlatformAdmin,
           userId: row.id,
           role: "independent_coach",
-          grantLabel: "Grant private coaching",
           removeLabel: "Remove private coaching",
           note: "Can only manage athletes linked through an active private coach relationship. No automatic access to clubs or teams.",
         })}

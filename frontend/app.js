@@ -234,6 +234,7 @@ import {
 } from "./organization-actions.js";
 import {
   normalizeOrganizationSelection,
+  canGiveRoleFromAccount,
   renderOrganizationPanelHtml,
   renderOrganizationUserSelectionBar,
   USER_DIRECTORY_FILTER,
@@ -4060,14 +4061,14 @@ function renderRolesUsersSurface() {
   const data = state.organization.data;
   if (!data) return;
   const assign = els.content.querySelector("[data-roles-assign]");
-  if (assign && !rolesUsersAvailable(data)) {
+  if (assign && !assign.dataset.rolesAssignUserId && !rolesUsersAvailable(data)) {
     void renderOrganizationPanel({ refresh: false });
     return;
   }
   if (assign) {
     const userId = assign.dataset.rolesAssignUserId;
     const field = userId && assign.contains(document.activeElement) ? document.activeElement.dataset.rolesAssignField : "";
-    assign.outerHTML = renderRolesAssignHtml(data, { userId });
+    assign.outerHTML = renderRolesAssignHtml(data, { userId, scoped: !userId || canGiveRoleFromAccount(data) });
     if (field === "scope" || field === "roleId") {
       els.content.querySelector(`[data-roles-assign-user-id] [data-roles-assign-field="${field}"]`)?.focus({ preventScroll: true });
     }

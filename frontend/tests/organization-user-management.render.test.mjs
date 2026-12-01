@@ -174,8 +174,20 @@ test("a viewer with real platformAdministration sees Grant/Remove controls; a no
 
   const asAdmin = renderManageAccountModal(baseData([user], { isPlatformAdmin: true }));
   assert.ok(asAdmin.includes("Remove access"), "a platform admin viewer must see Remove access for the active platform admin role");
-  assert.ok(asAdmin.includes("Grant private coaching"), "a platform admin viewer must see Grant private coaching");
+  assert.match(asAdmin, /data-action="organization-manage-account-give-role"[^>]*>Assign a role/);
+  assert.doesNotMatch(asAdmin, /data-next-active="true"[^>]*>Grant private coaching/);
+  state.organizationUserManage.roleAssignmentOpen = true;
+  const assignment = renderManageAccountModal(baseData([user], { isPlatformAdmin: true }));
+  assert.match(assignment, /value="global:independent_coach"/);
+  assert.doesNotMatch(assignment, /value="global:platform_admin"/);
+  state.roles.assign.draft.scope = "global:independent_coach";
+  state.roles.assign.draft.roleId = "independent_coach";
+  const selected = renderManageAccountModal(baseData([user], { isPlatformAdmin: true }));
+  assert.match(selected, /data-role="independent_coach" data-next-active="true">Assign role/);
+  state.roles.assign.draft.scope = "";
+  state.roles.assign.draft.roleId = "";
 
+  state.organizationUserManage.roleAssignmentOpen = false;
   const asNonAdmin = renderManageAccountModal(baseData([user], { isPlatformAdmin: false }));
   assert.ok(!asNonAdmin.includes("Remove access"), "a non-platform-admin viewer must not see Remove access");
   assert.ok(!asNonAdmin.includes("Grant access"), "a non-platform-admin viewer must not see Grant access");
@@ -257,7 +269,7 @@ test("club and team badges show the real role name alongside the club/team name"
 
 // --- club/team role Add/Remove controls in the Manage account modal ---
 
-test("a viewer who manages this club sees Add club administrator and Remove role for an active row", () => {
+test("club role assignment has one entry point and active rows offer Remove role", () => {
   resetOrganizationState();
   const user = baseUser({
     id: "user-clubrole",
@@ -271,9 +283,10 @@ test("a viewer who manages this club sees Add club administrator and Remove role
   });
   const html = renderManageAccountModal(data);
 
-  assert.ok(html.includes("Add club administrator"), "a viewer who manages clubs must see the Add control");
-  assert.ok(html.includes("FK Vojvodina"), "the add-select must offer a manageable club the user doesn't already actively hold");
-  assert.ok(!html.includes('<option value="club-1">'), "a club the user already actively holds must not be offered again in the add-select");
+  assert.match(html, /data-action="organization-manage-account-give-role"[^>]*>Assign a role/);
+  assert.doesNotMatch(html, /data-action="organization-club-role-add"/);
+  state.organizationUserManage.roleAssignmentOpen = true;
+  assert.match(renderManageAccountModal(data), /value="club:club-2"/);
   assert.ok(html.includes('data-action="organization-club-role-remove"'), "an active club_admin row the viewer manages must offer Remove role");
 });
 
@@ -312,8 +325,10 @@ test("team roles: Add team coach and Remove role appear only for manageable team
   });
   const html = renderManageAccountModal(data);
 
-  assert.ok(html.includes("Add team coach"), "a viewer who manages teams must see the Add control");
-  assert.ok(html.includes("U15"), "the add-select must offer a manageable team not already actively held");
+  assert.match(html, /data-action="organization-manage-account-give-role"[^>]*>Assign a role/);
+  assert.doesNotMatch(html, /data-action="organization-team-role-add"/);
+  state.organizationUserManage.roleAssignmentOpen = true;
+  assert.match(renderManageAccountModal(data), /value="team:team-3"/);
   const removeButtons = html.match(/data-action="organization-team-role-remove"[^>]*data-team-id="([^"]*)"/g) || [];
   assert.ok(removeButtons.some((entry) => entry.includes('data-team-id="team-1"')), "the manageable team-1 row must offer Remove role");
   assert.ok(!removeButtons.some((entry) => entry.includes('data-team-id="team-2"')), "the non-manageable team-2 row must not offer Remove role");
