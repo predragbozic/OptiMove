@@ -412,8 +412,8 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     assert.deepEqual(staffGrants.map((row) => row.basic_key), ["club_admin", "team_coach"]);
     assert.equal((await f.one("select not enabled and epoch=0 as closed from messages_staff.admission")).closed, true);
     // Rehearse the application refusing send without the grants as well.
-    await editVariablesManageTestRole(client, "messages.send", false, ROLE_IDS.club_admin);
     await editVariablesManageTestRole(client, "messages.send", false, ROLE_IDS.team_coach);
+    await editVariablesManageTestRole(client, "messages.send", false, ROLE_IDS.club_admin);
     await client.query("select messages_staff.set_admission(true)");
     assert.equal(await scopedMessagesAdmissionOpen(query), true);
     assert.equal(await scopedMessagesAdmissionOpen(client.query.bind(client)), false, "owner route refuses live admission");
