@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/migrate.js && node src/server.js",
+    "start:runtime": "node src/server.js --verify-runtime-schema",
     "migrate": "node src/migrate.js",
     "media:cleanup": "node src/mediaUploadCleanupCli.js",
     "tests:notifications:worker": "node src/testsNotificationWorkerCli.js",

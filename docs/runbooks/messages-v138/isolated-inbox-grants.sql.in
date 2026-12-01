@@ -1,0 +1,60 @@
+-- Operator input: replace __inbox_runtime_role__ with the exact, dedicated LOGIN.
+-- Run separately from credential creation while Messages admission is closed.
+begin;
+
+do $guard$
+begin
+  if not exists (
+    select from pg_catalog.pg_roles r
+    cross join pg_catalog.pg_namespace n
+    where r.rolname='__inbox_runtime_role__' and n.nspname='messages_staff'
+      and r.rolcanlogin and not (r.rolsuper or r.rolcreaterole or r.rolcreatedb or r.rolreplication or r.rolbypassrls)
+      and r.oid<>n.nspowner and not exists (select from pg_catalog.pg_auth_members m where m.member=r.oid)
+  ) then raise exception 'A dedicated Inbox login without role memberships is required'; end if;
+  if not exists (select from messages_staff.admission where singleton and not enabled and epoch=0)
+  then raise exception 'Inbox admission must be at closed epoch zero'; end if;
+end;
+$guard$;
+
+grant usage on schema messages_staff to __inbox_runtime_role__;
+grant select (migration_name,checksum) on public.schema_migrations to __inbox_runtime_role__;
+grant select on messages_staff.admission, messages_staff.scope to __inbox_runtime_role__;
+grant select (user_id,token_hash,expires_at) on public.auth_sessions to __inbox_runtime_role__;
+grant select (id,email,full_name,display_name,role_hint,is_active) on public.users to __inbox_runtime_role__;
+grant select (user_id,workspace_type,scope_id) on public.user_workspace_preferences to __inbox_runtime_role__;
+grant select (id,name,is_active) on public.clubs to __inbox_runtime_role__;
+grant select (id,club_id,name,is_active) on public.teams to __inbox_runtime_role__;
+grant select (id,user_id,club_id,role,is_active,updated_at) on public.user_club_roles to __inbox_runtime_role__;
+grant select (id,user_id,team_id,role,is_active,updated_at) on public.user_team_roles to __inbox_runtime_role__;
+grant select (id,user_id,is_active) on public.athletes to __inbox_runtime_role__;
+grant select (athlete_id,club_id,team_id,status,archived_at,starts_at,ends_at) on public.athlete_memberships to __inbox_runtime_role__;
+grant select (word,platform_only,module_word) on public.permissions to __inbox_runtime_role__;
+grant select (user_id,role,is_active) on public.user_global_roles to __inbox_runtime_role__;
+grant select (club_id,module_word) on public.club_permission_ceiling to __inbox_runtime_role__;
+grant select (id,basic_key,owner_scope,archived_at) on public.permission_roles to __inbox_runtime_role__;
+grant select (id,user_id,scope_type,scope_id,role_id,expires_at,revoked_at) on public.user_role_assignments to __inbox_runtime_role__;
+grant select (id,user_id,base_role_id,scope_type,scope_id,ended_at,holding_assignment_id,holding_row_table,holding_row_id,holding_row_version)
+  on public.permission_custom_roles to __inbox_runtime_role__;
+grant select (custom_role_id,permission_word) on public.permission_custom_role_items to __inbox_runtime_role__;
+grant select (id,club_id,system_role_id,ended_at) on public.permission_club_role_versions to __inbox_runtime_role__;
+grant select (version_id,permission_word) on public.permission_club_role_version_items to __inbox_runtime_role__;
+grant select (role_id,permission_word) on public.permission_role_items to __inbox_runtime_role__;
+grant execute on function public.user_has_permission(uuid,text,text,uuid),
+  public.permission_club_module_closed(uuid,text), public.permission_module_parent(text),
+  public.permission_user_holdings(uuid), public.permission_role_club_items(uuid,uuid),
+  public.permission_club_closed_modules(uuid),
+  messages_staff.send_v2(uuid,text,text,uuid,uuid,uuid,text,uuid) to __inbox_runtime_role__;
+
+create policy scoped_inbox_runtime_read on messages_staff.admission for select to __inbox_runtime_role__ using (true);
+create policy scoped_inbox_runtime_read on messages_staff.scope for select to __inbox_runtime_role__ using (true);
+create policy scoped_inbox_runtime_read on public.permissions for select to __inbox_runtime_role__ using (true);
+create policy scoped_inbox_runtime_read on public.club_permission_ceiling for select to __inbox_runtime_role__ using (true);
+create policy scoped_inbox_runtime_read on public.permission_roles for select to __inbox_runtime_role__ using (true);
+create policy scoped_inbox_runtime_read on public.user_role_assignments for select to __inbox_runtime_role__ using (true);
+create policy scoped_inbox_runtime_read on public.permission_custom_roles for select to __inbox_runtime_role__ using (true);
+create policy scoped_inbox_runtime_read on public.permission_custom_role_items for select to __inbox_runtime_role__ using (true);
+create policy scoped_inbox_runtime_read on public.permission_club_role_versions for select to __inbox_runtime_role__ using (true);
+create policy scoped_inbox_runtime_read on public.permission_club_role_version_items for select to __inbox_runtime_role__ using (true);
+create policy scoped_inbox_runtime_read on public.permission_role_items for select to __inbox_runtime_role__ using (true);
+
+commit;
