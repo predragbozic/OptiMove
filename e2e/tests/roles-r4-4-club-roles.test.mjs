@@ -2,7 +2,7 @@
 //  - a club's admin changes the club's version of Team coach in Settings > Roles and sees it saved;
 //  - Imports, taken out of the club's licence, shows closed and locked in the role's words;
 //  - OptiMove changes Team coach's default: the club's admin answers the question with Keep ours;
-//  - in Settings > Users the club's admin makes a custom Team coach for one coach and then goes back to the role;
+//  - in Settings > Roles the club's admin makes a custom Team coach for one coach and then goes back to the role;
 //  - at 360, 375 and 390 px no side scroll, 44 px targets and 16 px fields.
 // Every name is invented.
 import { after, before, test } from "node:test";
@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import pg from "pg";
 import { startWorld } from "../lib/world.mjs";
-import { launch, openAs, openSettings, request, WIDTHS } from "../lib/browser.mjs";
+import { launch, openAs, openSettings, openSettingsSection, request, WIDTHS } from "../lib/browser.mjs";
 
 let world;
 let browser;
@@ -41,7 +41,7 @@ after(async () => {
 
 async function openRoles(page) {
   await openSettings(page);
-  await page.click('[data-action="organization-section"][data-section="roles"]');
+  await openSettingsSection(page, "roles");
   await page.locator("[data-club-roles]").waitFor();
   await page.locator(`[data-club-role="${coachRoleId}"]`).waitFor();
 }
@@ -152,7 +152,7 @@ test("3. Users: a custom Team coach for one coach, then back to the role", async
   const coach = world.accounts.find((a) => a.role === "team_coach");
   try {
     await openSettings(page);
-    await page.click('[data-action="organization-section"][data-section="users"]');
+    await openSettingsSection(page, "roles");
     const access = page.locator("[data-person-access]");
     await access.waitFor();
     await access.locator("select").selectOption(coach.id);
@@ -195,7 +195,7 @@ for (const width of [360, 375, 390]) {
       assert.equal(await noSideScroll(page), true, "editor: no horizontal scroll");
       assert.deepEqual(await smallTargets(page, "[data-club-roles]"), [], "editor: 44 px");
       assert.deepEqual(await smallFonts(page, "[data-club-roles]"), [], "editor: 16 px fields");
-      await page.click('[data-action="organization-section"][data-section="users"]');
+      await openSettingsSection(page, "roles");
       const access = page.locator("[data-person-access]");
       await access.waitFor();
       assert.equal(await noSideScroll(page), true, "users: no horizontal scroll");
@@ -388,7 +388,7 @@ test("Mappings Manage and Variables Manage can be edited independently for Club 
 });
 
 for (const width of [WIDTHS.desktop, WIDTHS.phone]) {
-  test(`Import approval fits Settings Users and replays an unconfirmed save (${width}px)`, async () => {
+  test(`Import approval fits Settings Roles and replays an unconfirmed save (${width}px)`, async () => {
     const administrator = world.accounts.find((account) => account.role === "club_admin");
     const { context, page, pageErrors } = await openAs(browser, world, "platform_admin", width);
     const fixture = new pg.Client({ connectionString: world.databaseUrl });
@@ -446,16 +446,12 @@ for (const width of [WIDTHS.desktop, WIDTHS.phone]) {
       assert.equal(JSON.parse(workspace.text).activeWorkspace.type, "platform");
       await page.reload();
       await openSettings(page);
-      await page.locator(".settings-tab[data-section=users]").click();
+      await openSettingsSection(page, "roles");
+      const club = page.getByLabel("Club for individual access");
+      await club.selectOption(world.ids.clubB);
+      await page.getByRole("button", { name: "Open club access" }).click();
       const access = page.locator("[data-person-access]");
-      const accountRow = page.getByRole("button", { name: "Manage account" }).and(page.locator(`[data-user-id="${administrator.id}"]`));
-      await accountRow.click();
-      const dialog = page.getByRole("dialog", { name: "Manage account" });
-      const firstShortcut = dialog.locator(`[data-action="organization-manage-account-edit-access"][data-club-id="${world.ids.clubA}"]`);
-      const shortcut = dialog.locator(`[data-action="organization-manage-account-edit-access"][data-club-id="${world.ids.clubB}"]`);
-      await firstShortcut.waitFor();
-      await shortcut.press("Enter");
-      assert.equal(await page.getByRole("dialog", { name: "Manage account" }).getByText(administrator.label, { exact: true }).count(), 1);
+      await access.getByRole("combobox", { name: "Person" }).selectOption(administrator.id);
       const approval = access.locator("[data-person-import-approval]");
       await approval.getByText(/Import approval · Allowed/).waitFor();
       assert.equal(await approval.getByText("Imports are closed for this club.").count(), 1);
@@ -466,11 +462,6 @@ for (const width of [WIDTHS.desktop, WIDTHS.phone]) {
       await approval.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
       await restrict.waitFor();
       assert.equal(await restrict.evaluate((el) => document.activeElement === el), true);
-      await dialog.getByRole("button", { name: "Back to account" }).press("Enter");
-      await shortcut.waitFor();
-      assert.equal(await shortcut.evaluate((el) => document.activeElement === el), true);
-      assert.equal(await firstShortcut.evaluate((el) => document.activeElement === el), false);
-      await shortcut.press("Enter");
       await restrict.press("Enter");
       await reason.fill("Approval is reserved for team staff");
       assert.equal(await noSideScroll(page), true);

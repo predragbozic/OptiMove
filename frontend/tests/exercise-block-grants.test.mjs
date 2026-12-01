@@ -108,15 +108,12 @@ test("opening Manage account reads the account's blocks; Grant block and Remove 
   let putAnswer = { changed: true, added: [{ collectionId: "block-a", userId: "coach" }], removed: [], unchanged: 0 };
   const accessUrl = "/api/organization/roles/users/coach/clubs/c1";
   const blockGrantsUrl = "/api/exercise-collections/user-grants?userIds=coach";
-  const calls = fetchFake((call) => {
-    if (call.url === accessUrl) return { holdings: [] };
-    return call.method === "PUT" ? putAnswer : data;
-  });
+  const calls = fetchFake((call) => call.method === "PUT" ? putAnswer : data);
   const prompts = [];
   globalThis.window = { confirm: (text) => { prompts.push(text); return true; } };
   await handleOrganizationAction(fakeAction({ action: "organization-manage-account-open", userId: "coach" }), panel);
   await settle();
-  assert.deepEqual(calls.filter((call) => call.method === "GET").map((call) => call.url), [blockGrantsUrl, accessUrl]);
+  assert.deepEqual(calls.filter((call) => call.method === "GET").map((call) => call.url), [blockGrantsUrl]);
   assert.equal(state.organizationUserManage.blocks.loading, false);
   assert.deepEqual(state.organizationUserManage.blocks.data, data);
   const select = { value: "block-a", selectedOptions: [{ textContent: "Speed — selected users" }] };
@@ -125,7 +122,7 @@ test("opening Manage account reads the account's blocks; Grant block and Remove 
   const put = calls.find((call) => call.method === "PUT");
   assert.deepEqual(put.body, { userIds: ["coach"], add: ["block-a"] });
   assert.equal(calls.filter((call) => call.method === "GET" && call.url === blockGrantsUrl).length, 2, "block grants are read again after the change");
-  assert.equal(calls.filter((call) => call.method === "GET" && call.url === accessUrl).length, 1, "block changes do not reload club access");
+  assert.equal(calls.filter((call) => call.method === "GET" && call.url === accessUrl).length, 0, "Users does not load the individual access editor");
   assert.equal(state.organizationUserManage.blocks.note, "“Speed” granted. The account can use its exercises now.");
   // Grant block waits for a chosen block.
   const button = { disabled: true };

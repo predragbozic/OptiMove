@@ -2,6 +2,8 @@ import { builderIconGlyph } from "./builder-helpers.js";
 import { renderImage } from "./media.js";
 import { renderFilterableSelect } from "./organization-select.js";
 import { renderPositionsSectionHtml } from "./positions-view.js";
+import { renderSessionTypesPanelHtml } from "./session-types-view.js";
+import { athleteFilterAttrs, renderAthleteFilter } from "./athlete-list-tools.js";
 import { state } from "./state.js";
 import { escapeAttr, escapeHtml } from "./utils.js";
 import { viewModuleOpen } from "./view-modules.js";
@@ -38,16 +40,36 @@ export const taxonomyReadOnly = () => viewModuleOpen("presets");
 export function renderTaxonomyPanelHtml(data) {
   const tags = state.taxonomy.templateTags || [];
   const readOnly = taxonomyReadOnly();
+  const sessionTypes = renderSessionTypesPanelHtml();
+  const categories = [
+    ["builder", "Builder presets"],
+    ["templates", "Template groups"],
+    ["exercises", "Exercise filters"],
+    ...(!readOnly ? [["positions", "Positions"]] : []),
+    ...(sessionTypes ? [["sessions", "Session types"]] : []),
+  ];
+  const selected = categories.some(([key]) => key === state.taxonomy.settingsCategory) ? state.taxonomy.settingsCategory : "builder";
+  const category = (key, body, rows) => `<div class="taxonomy-category" data-taxonomy-category="${key}"${rows ? " data-athlete-filter-scope" : ""}${key === selected ? "" : " hidden"}>
+    ${rows?.length ? renderAthleteFilter(`settings-presets-${key}`, rows, { noun: "values", placeholder: "Search by name" }) : ""}
+    ${body}
+  </div>`;
   return `
     <section class="taxonomy-panel${readOnly ? " is-read-only" : ""}">
+      <div class="panel taxonomy-category-picker">
+        <label class="search-field"><span>Category</span><select aria-label="Category" data-taxonomy-category-picker>
+          ${categories.map(([key, label]) => `<option value="${key}"${key === selected ? " selected" : ""}>${label}</option>`).join("")}
+        </select></label>
+      </div>
       ${state.taxonomy.error ? `<p class="builder-error">${escapeHtml(state.taxonomy.error)}</p>` : ""}
       ${readOnly ? `<p class="muted taxonomy-read-only-note">You can look at these tags and presets here; an administrator of the club adds and changes them.</p>` : ""}
+      ${category("builder", `
       <section class="panel taxonomy-intro">
         <p class="eyebrow">Builder tree presets</p>
         <h3>Domain, category and section presets</h3>
         <p class="muted">These show up as suggestions when adding a domain, category or section in the builder, with their color and icon prefilled. Typing something new that isn't in the list still works as before.</p>
       </section>
-      ${NODE_TYPES.map((type) => renderNodePresetSection(type, data)).join("")}
+      ${NODE_TYPES.map((type) => renderNodePresetSection(type, data)).join("")}`, state.taxonomy.nodePresets || [])}
+      ${category("templates", `
       <section class="panel taxonomy-intro">
         <p class="eyebrow">Program library</p>
         <h3>Template groups</h3>
@@ -57,10 +79,12 @@ export function renderTaxonomyPanelHtml(data) {
         title: "Template groups",
         rows: tags,
         kind: "template-tag",
+        filterKey: "settings-presets-templates",
         showColor: false,
         addPlaceholder: "e.g. Pre-season",
         data,
-      })}
+      })}`, tags)}
+      ${category("exercises", `
       <section class="panel taxonomy-intro">
         <p class="eyebrow">Exercise Library</p>
         <h3>Exercise filters</h3>
@@ -70,16 +94,27 @@ export function renderTaxonomyPanelHtml(data) {
         title: LIBRARY_KIND_META[kind].label,
         rows: state.taxonomy.libraryRows[kind] || [],
         kind: `lib:${kind}`,
+        filterKey: "settings-presets-exercises",
         showColor: LIBRARY_KIND_META[kind].showColor,
         addPlaceholder: `e.g. ${LIBRARY_KIND_META[kind].label}`,
         data,
-      })).join("")}
-      ${readOnly ? "" : renderPositionsSectionHtml()}
+      })).join("")}`, LIBRARY_FILTER_KINDS.flatMap(kind => state.taxonomy.libraryRows[kind] || []))}
+      ${readOnly ? "" : category("positions", renderPositionsSectionHtml())}
+      ${sessionTypes ? category("sessions", sessionTypes) : ""}
     </section>
   `;
 }
 
-function renderChipSection({ title, rows, kind, showColor, addPlaceholder, data }) {
+export function selectTaxonomyCategory(input) {
+  if (!input.matches?.("[data-taxonomy-category-picker]")) return false;
+  state.taxonomy.settingsCategory = input.value;
+  for (const panel of input.closest(".taxonomy-panel").querySelectorAll("[data-taxonomy-category]")) {
+    panel.hidden = panel.dataset.taxonomyCategory !== input.value;
+  }
+  return true;
+}
+
+function renderChipSection({ title, rows, kind, filterKey, showColor, addPlaceholder, data }) {
   const readOnly = taxonomyReadOnly();
   const isAddOpen = !readOnly && state.taxonomy.addOpenKind === kind;
   return `
@@ -88,31 +123,32 @@ function renderChipSection({ title, rows, kind, showColor, addPlaceholder, data 
         <p class="eyebrow">${escapeHtml(title)}</p>
         ${readOnly ? "" : `<button class="text-action" type="button" data-action="taxonomy-toggle-add" data-taxonomy-kind="${escapeAttr(kind)}">${isAddOpen ? "Cancel" : "+ Add"}</button>`}
       </div>
+      ${isAddOpen ? renderChipAddForm(kind, title, addPlaceholder, showColor, data) : ""}
       <div class="tag-chip-row">
-        ${rows.length ? rows.map((row) => renderChip(kind, row, showColor, readOnly)).join("") : `<span class="muted">Nothing yet.</span>`}
+        ${rows.length ? rows.map((row) => renderChip(kind, row, showColor, readOnly, filterKey)).join("") : `<span class="muted">Nothing yet.</span>`}
       </div>
-      ${isAddOpen ? renderChipAddForm(kind, addPlaceholder, showColor, data) : ""}
     </section>
   `;
 }
 
-function renderChip(kind, row, showColor, readOnly = false) {
+function renderChip(kind, row, showColor, readOnly, filterKey) {
   const style = showColor ? ` style="background:${escapeAttr(row.color || PASTEL_COLORS[0])}"` : "";
   return `
-    <span class="tag-chip"${style}>
+    <span class="tag-chip"${style} ${athleteFilterAttrs(row, filterKey)}>
       ${escapeHtml(row.name)}
       ${readOnly ? "" : `<button class="tag-chip-remove" type="button" data-action="taxonomy-remove" data-taxonomy-kind="${escapeAttr(kind)}" data-taxonomy-id="${escapeAttr(row.id)}" aria-label="Remove ${escapeAttr(row.name)}">&times;</button>`}
     </span>
   `;
 }
 
-function renderChipAddForm(kind, placeholder, showColor, data) {
+function renderChipAddForm(kind, title, placeholder, showColor, data) {
   const { clubOptions, teamOptions, scopeOptions } = renderScopeOptions(data);
   return `
     <form class="tag-chip-add-form" data-taxonomy-form="${escapeAttr(kind)}">
+      <h4>Add to ${escapeHtml(title)}</h4>
       <div class="tag-chip-add-row">
-        <input name="name" placeholder="${escapeAttr(placeholder)}" required autofocus>
-        <select name="scope" data-taxonomy-scope-select>${scopeOptions.map(([value, label]) => `<option value="${value}">${escapeHtml(label)}</option>`).join("")}</select>
+        <label class="search-field"><span>Name</span><input name="name" placeholder="${escapeAttr(placeholder)}" required autofocus></label>
+        <label class="search-field"><span>Available to</span><select name="scope" aria-label="Available to" data-taxonomy-scope-select>${scopeOptions.map(([value, label]) => `<option value="${value}">${escapeHtml(label)}</option>`).join("")}</select></label>
         ${teamOptions.length ? renderFilterableSelect({ name: "teamId", label: "Team", options: teamOptions, value: teamOptions.length === 1 ? teamOptions[0].value : "", placeholder: "Type team name" }) : ""}
         ${clubOptions.length ? renderFilterableSelect({ name: "clubId", label: "Club", options: clubOptions, value: clubOptions.length === 1 ? clubOptions[0].value : "", placeholder: "Type club name" }) : ""}
         <button class="plain-button compact-button" type="submit">Add</button>
@@ -166,17 +202,17 @@ function renderNodePresetSection(type, data) {
         <p class="eyebrow">${escapeHtml(NODE_TYPE_LABELS[type])}</p>
         ${readOnly ? "" : `<button class="text-action" type="button" data-action="taxonomy-toggle-add" data-taxonomy-kind="${escapeAttr(kind)}">${isAddOpen ? "Cancel" : "+ Add"}</button>`}
       </div>
+      ${isAddOpen ? renderNodePresetAddForm(type, data) : ""}
       <div class="tag-chip-row">
         ${rows.length ? rows.map((preset) => renderNodePresetChip(preset, readOnly)).join("") : `<span class="muted">Nothing yet.</span>`}
       </div>
-      ${isAddOpen ? renderNodePresetAddForm(type, data) : ""}
     </section>
   `;
 }
 
 function renderNodePresetChip(preset, readOnly = false) {
   return `
-    <span class="tag-chip" style="background:${escapeAttr(preset.color || PASTEL_COLORS[0])}">
+    <span class="tag-chip" style="background:${escapeAttr(preset.color || PASTEL_COLORS[0])}" ${athleteFilterAttrs(preset, "settings-presets-builder")}>
       ${renderTaxonomyIcon(preset.icon_url)}
       ${escapeHtml(preset.name)}
       ${readOnly ? "" : `<button class="tag-chip-remove" type="button" data-action="taxonomy-remove" data-taxonomy-kind="node-preset" data-taxonomy-id="${escapeAttr(preset.id)}" aria-label="Remove ${escapeAttr(preset.name)}">&times;</button>`}
@@ -188,11 +224,12 @@ function renderNodePresetAddForm(type, data) {
   const { clubOptions, teamOptions, scopeOptions } = renderScopeOptions(data);
   return `
     <form class="tag-chip-add-form" data-taxonomy-form="node-preset">
+      <h4>Add to ${escapeHtml(NODE_TYPE_LABELS[type])}</h4>
       <input type="hidden" name="nodeType" value="${escapeAttr(type)}">
       <div class="tag-chip-add-row">
-        <input name="name" placeholder="e.g. ${escapeAttr(NODE_TYPE_LABELS[type])}" required autofocus>
-        <input name="iconUrl" type="url" placeholder="Icon URL (optional)">
-        <select name="scope" data-taxonomy-scope-select>${scopeOptions.map(([value, label]) => `<option value="${value}">${escapeHtml(label)}</option>`).join("")}</select>
+        <label class="search-field"><span>Name</span><input name="name" placeholder="e.g. ${escapeAttr(NODE_TYPE_LABELS[type])}" required autofocus></label>
+        <label class="search-field"><span>Icon URL (optional)</span><input name="iconUrl" type="url"></label>
+        <label class="search-field"><span>Available to</span><select name="scope" aria-label="Available to" data-taxonomy-scope-select>${scopeOptions.map(([value, label]) => `<option value="${value}">${escapeHtml(label)}</option>`).join("")}</select></label>
         ${teamOptions.length ? renderFilterableSelect({ name: "teamId", label: "Team", options: teamOptions, value: teamOptions.length === 1 ? teamOptions[0].value : "", placeholder: "Type team name" }) : ""}
         ${clubOptions.length ? renderFilterableSelect({ name: "clubId", label: "Club", options: clubOptions, value: clubOptions.length === 1 ? clubOptions[0].value : "", placeholder: "Type club name" }) : ""}
         <button class="plain-button compact-button" type="submit">Add</button>

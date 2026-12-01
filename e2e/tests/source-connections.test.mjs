@@ -7,7 +7,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { startWorld } from "../lib/world.mjs";
-import { launch, openAs, openSettings, request, WIDTHS } from "../lib/browser.mjs";
+import { launch, openAs, openSettings, openSettingsSection, request, WIDTHS } from "../lib/browser.mjs";
 import { FAKE_PASSWORD, FAKE_TOKEN, FAKE_USERNAME } from "../../backend/tests/support/gpexe-fake-source.mjs";
 
 let world;
@@ -35,7 +35,7 @@ const json = (r) => JSON.parse(r.text);
 
 async function sourceScreen(page) {
   await openSettings(page);
-  await page.click('.settings-tabs [data-section="sourceConnections"]');
+  await openSettingsSection(page, "sourceConnections");
   await page.waitForSelector("text=Club account (label only)", { timeout: 15_000 }).catch(() => {});
   await page.waitForTimeout(500);
   return (await page.locator(".training-load-root, main, #app").first().innerText()).replace(/\s+/g, " ");

@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 // directly here, unlike most of this suite's app.js/builder-*.js-adjacent
 // tests.
 
-const { renderTaxonomyPanelHtml } = await import("../taxonomy-view.js");
+const { renderTaxonomyPanelHtml, selectTaxonomyCategory } = await import("../taxonomy-view.js");
 const { state } = await import("../state.js");
 
 function emptyOrgData() {
@@ -37,6 +37,51 @@ beforeEach(() => {
     libraryRows: { domain: [], category: [], section: [], tag: [], attractor: [] },
     addOpenKind: "",
   };
+});
+
+test("switching the Settings category leaves the current preset draft in place", async () => {
+  const { JSDOM } = await import("jsdom");
+  state.taxonomy.addOpenKind = "node-preset:domain";
+  const { window } = new JSDOM(renderTaxonomyPanelHtml(emptyOrgData()));
+  try {
+    const picker = window.document.querySelector("[data-taxonomy-category-picker]");
+    const builder = window.document.querySelector('[data-taxonomy-category="builder"]');
+    const templates = window.document.querySelector('[data-taxonomy-category="templates"]');
+    const field = builder.querySelector('input[name="name"]');
+    field.value = "Unsaved preset";
+    picker.value = "templates";
+    assert.equal(selectTaxonomyCategory(picker), true);
+    assert.equal(builder.hidden, true);
+    assert.equal(templates.hidden, false);
+    assert.equal(state.taxonomy.settingsCategory, "templates");
+    assert.match(renderTaxonomyPanelHtml(emptyOrgData()), /value="templates" selected/);
+    picker.value = "builder";
+    selectTaxonomyCategory(picker);
+    assert.equal(field.value, "Unsaved preset");
+  } finally {
+    window.close();
+  }
+});
+
+test("opening another preset form asks before replacing a typed draft", async () => {
+  const { JSDOM } = await import("jsdom");
+  const { handleTaxonomyAction } = await import("../taxonomy-actions.js");
+  state.taxonomy.addOpenKind = "node-preset:domain";
+  const { window } = new JSDOM(renderTaxonomyPanelHtml(emptyOrgData()));
+  const previousWindow = globalThis.window;
+  try {
+    window.document.querySelector('[data-taxonomy-form="node-preset"] input[name="name"]').value = "Draft";
+    const another = window.document.querySelector('[data-taxonomy-kind="template-tag"]');
+    globalThis.window = { confirm: () => false };
+    await handleTaxonomyAction(another, { renderOrganizationPanel() {} });
+    assert.equal(state.taxonomy.addOpenKind, "node-preset:domain");
+    globalThis.window = { confirm: () => true };
+    await handleTaxonomyAction(another, { renderOrganizationPanel() {} });
+    assert.equal(state.taxonomy.addOpenKind, "template-tag");
+  } finally {
+    globalThis.window = previousWindow;
+    window.close();
+  }
 });
 
 test("a preset with a plain (non-Drive) http(s) icon_url still renders as a direct <img>", () => {

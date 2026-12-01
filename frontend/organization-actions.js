@@ -1,18 +1,16 @@
 import { api } from "./api.js";
-import { resetLiveForm } from "./form-keep.js";
+import { captureChangedFields, resetLiveForm } from "./form-keep.js";
 import { CALENDAR_SETTINGS_ICON_HOST } from "./calendar-settings-actions.js";
 import { enterCalendarSettingsSection } from "./calendar-settings-data.js";
 import { enterRolesSection, markRolesUsersStale, rolesContext } from "./roles-data.js";
-
-import { person, readPersonAccess, writeOpen } from "./roles-layers-data.js";
-import { canEditNativeClubHolding } from "./roles-import-approval.js";
+import { person, writeOpen } from "./roles-layers-data.js";
 import { enterDataSourcesSection } from "./data-sources-data.js";
 import { enterAppHealthSection } from "./app-health-data.js";
 import { closeIconPicker, iconPickerOpenFor } from "./icon-picker.js";
 import { enterIconGallery } from "./icon-gallery.js";
 import { openExerciseBlockGrants, USER_SELECTION_LIMIT } from "./exercise-block-grants.js";
 import { emptyAccountStorage, enterStorageAdminSection, loadManageAccountStorage, storageAdminContext } from "./media-storage-admin-data.js";
-import { canGiveRoleFromAccount, userCanReceiveBlocks, viewerManagesBlocks, visibleOrganizationUsers } from "./organization-view.js";
+import { athleteEditorResults, canGiveRoleFromAccount, userCanReceiveBlocks, viewerManagesBlocks, visibleOrganizationUsers } from "./organization-view.js";
 import { confirmLeaveSourceConnections } from "./source-connections-actions.js";
 import { enterSourceConnectionsSection } from "./source-connections-data.js";
 import { filterOrganizationSelect, syncOrganizationTeamSelect, validateFilterableSelects } from "./organization-select.js";
@@ -21,6 +19,11 @@ import { state } from "./state.js";
 export async function submitOrganizationForm(form, { loadAthletes, renderOrganizationPanel }) {
   if (!validateFilterableSelects(form)) return;
   const type = form.dataset.organizationForm;
+  const editor = state.organizationEditor;
+  const athleteEditorForm = editor?.open && editor.type === "athlete" &&
+    ((type === "edit-athlete" && form.dataset.organizationEditId === String(editor.row?.id)) ||
+      (type === "athleteLibraryAccess" && form.dataset.athleteId === String(editor.row?.id)));
+  if (athleteEditorForm && (editor.saving || state.positions.busy)) return;
   const button = form.querySelector("button[type='submit']");
   const error = form.querySelector(".builder-error");
   if (error) error.textContent = "";
@@ -86,6 +89,7 @@ export async function submitOrganizationForm(form, { loadAthletes, renderOrganiz
     payload.expiresInDays = Number(payload.expiresInDays) || 7;
     payload.maxUses = payload.maxUses ? Number(payload.maxUses) : null;
   }
+  if (athleteEditorForm) editor.saving = true;
   try {
     const result = await api(endpoint, { method, body: JSON.stringify(payload) });
     if (type === "joinLink") {
@@ -113,7 +117,9 @@ export async function submitOrganizationForm(form, { loadAthletes, renderOrganiz
     }
     // The form on screen now, which a repaint during the request may have replaced (form-keep.js).
     resetLiveForm(form);
-    state.organizationEditor = { open: false, type: "", row: null };
+    if (!athleteEditorForm || state.organizationEditor === editor) {
+      state.organizationEditor = { open: false, type: "", row: null };
+    }
     if (["club", "team", "athlete", "user"].includes(type)) state.organization.addFormOpen = false;
     await loadAthletes();
     if (state.activeTab === "organization") await renderOrganizationPanel();
@@ -143,6 +149,7 @@ export async function submitOrganizationForm(form, { loadAthletes, renderOrganiz
       error.textContent = (submitError.data?.error === "MULTI_ROLE_ACCOUNT" && submitError.data.message) || submitError.message || "Could not save.";
     }
   } finally {
+    if (athleteEditorForm) editor.saving = false;
     if (button) button.disabled = false;
   }
 }
@@ -279,18 +286,41 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
   if (type === "organization-edit") {
     const row = findOrganizationRow(action.dataset.orgType, action.dataset.orgId);
     if (!row) return true;
-    state.organizationEditor = { open: true, type: action.dataset.orgType, row };
+    const roster = action.dataset.orgType === "athlete" ? action.closest?.("[data-athlete-filter-scope]") : null;
+    const athleteIds = roster ? [...new Set([...roster.querySelectorAll('[data-action="organization-edit"][data-org-type="athlete"]')]
+      .filter((button) => !button.closest("[hidden], .is-archived"))
+      .map((button) => button.dataset.orgId))] : [];
+    state.organizationEditor = { open: true, type: action.dataset.orgType, row, athleteIds };
     void renderOrganizationPanel();
+    return true;
+  }
+  if (type === "organization-edit-athlete-step") {
+    const editor = state.organizationEditor;
+    const dialog = action.closest(".organization-edit-modal");
+    if (!editor.open || editor.type !== "athlete" || !dialog || editor.saving || state.positions.busy || dialog.querySelector('button[type="submit"]:disabled')) return true;
+    const ids = athleteEditorResults(state.organization.data, editor);
+    const current = ids.indexOf(String(editor.row.id));
+    const direction = action.dataset.direction === "previous" ? -1 : 1;
+    const row = current < 0 ? null : findOrganizationRow("athlete", ids[current + direction]);
+    if (!row?.has_active_access || row.is_active === false) return true;
+    if (captureChangedFields(dialog).length && !window.confirm("Discard unsaved changes and open another athlete?")) return true;
+    editor.row = row;
+    await renderOrganizationPanel({ refresh: false });
+    document.querySelector('.organization-edit-modal .organization-dialog-close')?.focus();
     return true;
   }
   if (type === "organization-select-club") {
     state.organization.selectedClubId = action.dataset.clubId || "";
     state.organization.selectedTeamId = "";
+    delete state.organization.teamDirectoryClubId;
     state.organization.assignOpen = false;
     void renderOrganizationPanel({ refresh: false });
     return true;
   }
   if (type === "organization-select-team") {
+    if (!state.organization.selectedTeamId || state.organization.section === "clubs") {
+      state.organization.teamDirectoryClubId = state.organization.selectedClubId || "";
+    }
     state.organization.selectedTeamId = action.dataset.teamId || "";
     const team = findOrganizationRow("team", state.organization.selectedTeamId);
     if (team?.club_id) state.organization.selectedClubId = team.club_id;
@@ -301,15 +331,51 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
   if (type === "organization-clear-selection") {
     state.organization.selectedClubId = "";
     state.organization.selectedTeamId = "";
+    delete state.organization.teamDirectoryClubId;
     state.organization.assignOpen = false;
     void renderOrganizationPanel({ refresh: false });
     return true;
   }
+  if (type === "organization-role-access-club") {
+    const ctx = rolesContext();
+    if (state.organization.section !== "roles" || !ctx?.platform || ctx.clubId || writeOpen(person)) return true;
+    const clubId = action.parentElement?.querySelector("[data-person-access-club-picker]")?.value || "";
+    if (clubId && !state.organization.data?.clubs?.some((club) => String(club.id) === clubId)) return true;
+    state.organization.personAccessClubId = clubId;
+    await renderOrganizationPanel({ refresh: false });
+    return true;
+  }
+  if (type === "organization-users-view") {
+    const next = action.dataset.view;
+    const revoke = state.roles.who.command;
+    if (state.organization.section !== "users" || !["people", "assignments"].includes(next)
+        || next === (state.organization.usersView || "people")) return true;
+    if (revoke?.busy || revoke?.unconfirmed) {
+      window.alert(revoke.unconfirmed ? "Check the result of the role removal before leaving Role assignments." : "Wait for the role removal to finish.");
+      return true;
+    }
+    state.organization.usersView = next;
+    await renderOrganizationPanel({ refresh: false });
+    document.querySelector(`[data-action="organization-users-view"][data-view="${next}"]`)?.focus();
+    return true;
+  }
   if (type === "organization-section") {
     const next = action.dataset.section || "overview";
+    const fromPicker = action.closest?.(".settings-section-picker");
+    const revoke = state.roles.who.command;
+    if (state.organization.section === "users" && next !== "users" && (revoke?.busy || revoke?.unconfirmed)) {
+      window.alert(revoke.unconfirmed ? "Check the result of the role removal before leaving Role assignments." : "Wait for the role removal to finish.");
+      return true;
+    }
     // Leaving Source connections while a write runs or its answer is not
     // confirmed asks first; declined changes nothing.
     if (state.organization.section === "sourceConnections" && next !== "sourceConnections" && !confirmLeaveSourceConnections()) return true;
+    const directoryScope = action.dataset.directoryScope;
+    if (directoryScope === "all") state.organization.selectedClubId = "";
+    if (directoryScope === "all" || directoryScope === "club") {
+      state.organization.selectedTeamId = "";
+      delete state.organization.teamDirectoryClubId;
+    }
     state.organization.section = next;
     state.organization.addFormOpen = false;
     // Opening Data sources reads the chosen team again: another admin may
@@ -330,7 +396,12 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
     if (state.organization.section === "users") markRolesUsersStale();
     // The icon picker belongs to the section it was opened from.
     if (next !== "calendar" && iconPickerOpenFor(CALENDAR_SETTINGS_ICON_HOST)) closeIconPicker();
-    void renderOrganizationPanel({ refresh: false });
+    const rendered = renderOrganizationPanel({ refresh: false });
+    if (fromPicker) {
+      await rendered;
+      const picker = document.querySelector(".settings-section-picker");
+      (picker?.open ? picker.querySelector('[aria-current="page"]') : picker?.querySelector("summary"))?.focus({ preventScroll: true });
+    }
     return true;
   }
   // S3: the Users add panel's tabs (New account, Give access, Athlete login).
@@ -434,26 +505,6 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
     void renderOrganizationPanel({ refresh: false });
     if (blocks) void loadManageAccountBlocks(userId, renderOrganizationPanel);
     if (storage) void loadManageAccountStorage(userId, () => renderOrganizationPanel({ refresh: false }));
-    void loadManageAccountClubAccess(userId, renderOrganizationPanel);
-    return true;
-  }
-  if (type === "organization-manage-account-edit-access") {
-    const manage = state.organizationUserManage;
-    const clubId = action.dataset.clubId;
-    if (state.organization.section !== "users" || !manage.open || manage.pending || !manage.userId
-        || !manage.editableClubIds?.includes(clubId) || !rolesContext()?.platform
-        || state.roles.assign.command || writeOpen(person)) return true;
-    manage.personAccessClubId = clubId;
-    await renderOrganizationPanel({ refresh: false });
-    return true;
-  }
-  if (type === "organization-manage-account-access-back") {
-    if (writeOpen(person)) return true;
-    const clubId = state.organizationUserManage.personAccessClubId;
-    delete state.organizationUserManage.personAccessClubId;
-    await renderOrganizationPanel({ refresh: false });
-    const shortcuts = document.querySelectorAll(".organization-manage-account-modal [data-action='organization-manage-account-edit-access']");
-    [...shortcuts].find((button) => button.dataset.clubId === clubId)?.focus();
     return true;
   }
   if (type === "organization-manage-account-give-role") {
@@ -1128,26 +1179,6 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
 // Reads which blocks the account of the open Manage account modal is
 // granted; a late answer for another account, or after the modal closed,
 // is dropped. `note` is what the last change said, shown with the fresh list.
-async function loadManageAccountClubAccess(userId, renderOrganizationPanel) {
-  const data = state.organization.data;
-  const context = rolesContext(data);
-  if (!context?.platform || String(state.currentUser?.id) === String(userId)) return;
-  const account = data.users?.find((user) => String(user.id) === String(userId));
-  const clubs = new Set((account?.clubRoles || [])
-    .filter((role) => role.role === "club_admin" && role.isActive && (!context.clubId || String(role.clubId) === context.clubId))
-    .map((role) => String(role.clubId)));
-  if (!clubs.size) return;
-  const manage = state.organizationUserManage;
-  const eligible = await Promise.all([...clubs].map(async (clubId) => {
-    const view = await readPersonAccess(userId, clubId).catch(() => null);
-    return view?.holdings?.some((holding) => String(holding.scopeId) === clubId && canEditNativeClubHolding(holding)) ? clubId : null;
-  }));
-  if (manage !== state.organizationUserManage || !rolesContext()?.platform || rolesContext().clubId !== context.clubId) return;
-  manage.editableClubIds = eligible.filter(Boolean);
-  if (!manage.editableClubIds.length) return;
-  void renderOrganizationPanel({ refresh: false });
-}
-
 async function loadManageAccountBlocks(userId, renderOrganizationPanel, note = "") {
   const manage = state.organizationUserManage;
   const current = () => state.organizationUserManage === manage && manage.open && manage.userId === userId && manage.blocks;
@@ -1270,7 +1301,6 @@ async function handleOrganizationUserSelectionAction(action, { renderOrganizatio
 }
 
 export function closeManageAccountModal(renderOrganizationPanel) {
-  if (state.organizationUserManage.personAccessClubId && writeOpen(person)) return;
   const previous = state.organizationUserManage.roleAssignmentPrevious;
   if (previous) {
     if (state.roles.assign.command) return;

@@ -3,7 +3,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { startWorld } from "../lib/world.mjs";
-import { launch, openAs, openSettings } from "../lib/browser.mjs";
+import { launch, openAs, openSettings, openSettingsSection } from "../lib/browser.mjs";
 
 let world;
 let browser;
@@ -12,7 +12,7 @@ after(async () => { await browser?.close(); await world?.stop(); });
 
 async function openSection(page, section) {
   await openSettings(page);
-  await page.locator(`.settings-tabs [data-section="${section}"]`).first().click();
+  await openSettingsSection(page, section);
 }
 
 for (const width of [1280, 390]) test(`(platform_admin, ${width} px) App health's chips are 44 px`, async () => {

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 // the action, and its login switch comes last. Edit athlete is two parts with their own headings and saves. Browser
 // proof: e2e/tests/settings-dialogs.test.mjs.
 globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
-const { renderManageAccountModal, renderAthleteAccountModal, renderOrganizationEditModal, renderOrganizationBrowser } = await import("../organization-view.js");
+const { renderManageAccountModal, renderAthleteAccountModal, renderOrganizationEditModal, renderOrganizationBrowser, renderOrganizationPanelHtml } = await import("../organization-view.js");
 const { state } = await import("../state.js");
 
 function reset() {
@@ -22,6 +22,55 @@ const user = { id: "u2", name: "Coach Demo", email: "coach@example.invalid", log
 const athlete = { id: "a1", name: "Ana Demo", athlete_id: "A1", user_id: "u9", login_active: true, is_active: true, has_active_access: true, memberships: [] };
 const data = { isPlatformAdmin: true, clubs: [{ id: "c1", name: "Demo Club" }], teams: [{ id: "t1", club_id: "c1", name: "Demo Team" }], athletes: [athlete], users: [user], manageableClubIds: ["c1"], manageableTeamIds: ["t1"] };
 const head = (html, action) => new RegExp(`class="builder-modal-head organization-dialog-head"[\\s\\S]*?<h3>[^<]+</h3>[\\s\\S]*?<button class="plain-button icon-button organization-dialog-close" type="button" data-action="${action}" aria-label="Close"><svg`).test(html);
+
+test("athlete editor shows boundaries from the filtered roster order", () => {
+  reset();
+  state.organizationEditor = { open: true, type: "athlete", row: athlete, athleteIds: [athlete.id, "a3"] };
+  const html = renderOrganizationEditModal({ ...data, athletes: [athlete, { id: "a3", has_active_access: true }] });
+  assert.match(html, /data-direction="previous" disabled/);
+  assert.match(html, />1 of 2</);
+  assert.match(html, /data-direction="next">/);
+  state.organizationEditor.athleteIds = [athlete.id];
+  assert.doesNotMatch(renderOrganizationEditModal(data), /organization-edit-athlete-step/);
+});
+
+test("club person access is available in Roles and absent from Users for a platform admin", () => {
+  reset();
+  state.organization.data = data;
+  const render = section => {
+    state.organization.section = section;
+    return renderOrganizationPanelHtml({ currentUser: state.currentUser, data });
+  };
+  assert.doesNotMatch(render("users"), /data-person-access-host/);
+  const roles = render("roles");
+  assert.match(roles, /data-person-access-host data-club-id="c1"/);
+  assert.match(roles, /name="settings-section-group" open>\s*<summary>Access<\/summary>/);
+});
+
+test("platform Roles can open individual access for a selected club", () => {
+  reset();
+  state.currentUser.activeWorkspace = { type: "platform" };
+  state.organization = { ...state.organization, section: "roles", data };
+  const render = () => renderOrganizationPanelHtml({ currentUser: state.currentUser, data });
+  assert.match(render(), /data-person-access-club-picker/);
+  assert.doesNotMatch(render(), /data-person-access-host/);
+  state.organization.personAccessClubId = "c1";
+  assert.match(render(), /data-person-access-host data-club-id="c1"/);
+});
+
+test("Users defaults to People and can put role assignments in their own view", () => {
+  reset();
+  state.organization.section = "users";
+  state.organization.data = data;
+  const render = () => renderOrganizationPanelHtml({ currentUser: state.currentUser, data });
+  assert.match(render(), /data-view="people" aria-pressed="true"/);
+  assert.match(render(), /aria-label="Search users"/);
+  state.organization.usersView = "assignments";
+  const assignments = render();
+  assert.match(assignments, /data-view="assignments" aria-pressed="true"/);
+  assert.match(assignments, /organization-lists-browser organization-users-view" hidden/);
+  assert.match(assignments, /data-section="roles">Manage role permissions in Roles/);
+});
 
 test("every Settings dialog has the frame's head with a close icon, not an 'x' glyph", () => {
   reset();
@@ -83,7 +132,8 @@ test("Manage account: rows read name and state, then the action; the login switc
   state.organizationUserManage.editableClubIds = ["c1"];
   const eligible = clubRow.exec(renderManageAccountModal(data))?.[1];
   assert.ok(eligible, "eligible club role keeps its state and actions together");
-  assert.match(eligible, /<button[^>]*data-action="organization-manage-account-edit-access" data-club-id="c1"[^>]*>Edit access<\/button>\s*<button[^>]*data-action="organization-club-role-remove"/);
+  assert.doesNotMatch(eligible, /organization-manage-account-edit-access/);
+  assert.match(eligible, /<button[^>]*data-action="organization-club-role-remove"/);
   assert.match(html, /<span class="manage-account-state"><strong>Platform administrator<\/strong><span class="user-status-badge is-inactive">Not assigned<\/span><\/span>/);
 });
 
