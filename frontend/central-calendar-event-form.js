@@ -107,16 +107,21 @@ export function applyCentralCalendarEventType(form, type, catalog = null) {
   return true;
 }
 
-// A new event in the active workspace, on `day`: the first type preselected,
+function defaultEventType(types, catalog) {
+  return types?.find(type => type.id === catalog?.defaultTypeId) || types?.[0];
+}
+
+// A new event in the active workspace, on `day`: the effective type preselected,
 // a team workspace's own team (or the club's teams the Groups chips chose)
 // as the first target.
 export function newCentralCalendarCreateForm({ day, owner, types, targets = [], catalog = null }) {
   const form = baseForm("create", { owner, loading: !types });
   form.draft.day = day;
   form.draft.targets = targets.map((target) => ({ ...target }));
-  if (catalog?.questionsEnabled) form.questions = ccNewFormQuestions(types?.[0]);
-  if (types?.length) applyCentralCalendarEventType(form, types[0]);
-  if (types && catalog) initCentralCalendarCreateDetails(form, types[0], catalog);
+  const type = defaultEventType(types, catalog);
+  if (catalog?.questionsEnabled) form.questions = ccNewFormQuestions(type);
+  if (type) applyCentralCalendarEventType(form, type);
+  if (types && catalog) initCentralCalendarCreateDetails(form, type, catalog);
   return form;
 }
 
@@ -126,9 +131,9 @@ export function newCentralCalendarCreateForm({ day, owner, types, targets = [], 
 export function centralCalendarFormTypesLoaded(form, types, catalog = null) {
   form.loading = false;
   if (form.mode === "create" && catalog?.questionsEnabled && !form.questions) {
-    form.questions = ccNewFormQuestions((types || []).find((type) => type.id === form.draft.eventTypeId) || types?.[0]);
+    form.questions = ccNewFormQuestions(types?.find(type => type.id === form.draft.eventTypeId) || defaultEventType(types, catalog));
   }
-  if (form.mode === "create" && !form.draft.eventTypeId && types?.length) applyCentralCalendarEventType(form, types[0]);
+  if (form.mode === "create" && !form.draft.eventTypeId) applyCentralCalendarEventType(form, defaultEventType(types, catalog));
   if (form.mode === "create" && catalog) initCentralCalendarCreateDetails(form, (types || []).find((type) => type.id === form.draft.eventTypeId), catalog);
 }
 

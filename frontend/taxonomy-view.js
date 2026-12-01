@@ -121,9 +121,9 @@ function renderChipSection({ title, rows, kind, filterKey, showColor, addPlaceho
     <section class="panel tag-chip-section">
       <div class="tag-chip-head">
         <p class="eyebrow">${escapeHtml(title)}</p>
-        ${readOnly ? "" : `<button class="text-action" type="button" data-action="taxonomy-toggle-add" data-taxonomy-kind="${escapeAttr(kind)}">${isAddOpen ? "Cancel" : "+ Add"}</button>`}
+        ${readOnly ? "" : taxonomyAddButton(kind, title)}
       </div>
-      ${isAddOpen ? renderChipAddForm(kind, title, addPlaceholder, showColor, data) : ""}
+      ${isAddOpen ? renderTaxonomyDialog(kind, title, renderChipAddForm(kind, addPlaceholder, showColor, data)) : ""}
       <div class="tag-chip-row">
         ${rows.length ? rows.map((row) => renderChip(kind, row, showColor, readOnly, filterKey)).join("") : `<span class="muted">Nothing yet.</span>`}
       </div>
@@ -141,19 +141,33 @@ function renderChip(kind, row, showColor, readOnly, filterKey) {
   `;
 }
 
-function renderChipAddForm(kind, title, placeholder, showColor, data) {
+function taxonomyAddButton(kind, title) {
+  return `<button class="plain-button compact-button" type="button" aria-haspopup="dialog" aria-label="Add to ${escapeAttr(title)}" data-action="taxonomy-toggle-add" data-taxonomy-kind="${escapeAttr(kind)}">Add</button>`;
+}
+
+function renderTaxonomyDialog(kind, title, form) {
+  const disabled = state.taxonomy.addSaving ? " disabled" : "";
+  return `<dialog class="settings-taxonomy-dialog" aria-labelledby="settings-taxonomy-dialog-title" data-taxonomy-dialog>
+    <header><h3 id="settings-taxonomy-dialog-title">Add to ${escapeHtml(title)}</h3></header>
+    ${form}
+    <footer>
+      <button class="plain-button" type="button" data-action="taxonomy-toggle-add" data-taxonomy-kind="${escapeAttr(kind)}" data-taxonomy-cancel${disabled}>Cancel</button>
+      <button class="plain-button data-sources-primary" type="submit" form="settings-taxonomy-form"${disabled}>Add</button>
+    </footer>
+  </dialog>`;
+}
+
+function renderChipAddForm(kind, placeholder, showColor, data) {
   const { clubOptions, teamOptions, scopeOptions } = renderScopeOptions(data);
   return `
-    <form class="tag-chip-add-form" data-taxonomy-form="${escapeAttr(kind)}">
-      <h4>Add to ${escapeHtml(title)}</h4>
+    <form class="tag-chip-add-form" id="settings-taxonomy-form" data-taxonomy-form="${escapeAttr(kind)}">
       <div class="tag-chip-add-row">
         <label class="search-field"><span>Name</span><input name="name" placeholder="${escapeAttr(placeholder)}" required autofocus></label>
-        <label class="search-field"><span>Available to</span><select name="scope" aria-label="Available to" data-taxonomy-scope-select>${scopeOptions.map(([value, label]) => `<option value="${value}">${escapeHtml(label)}</option>`).join("")}</select></label>
+        <label class="search-field"><span>Available to</span><select name="scope" aria-label="Available to" data-taxonomy-scope-select>${scopeOptions.map(([value, label], index) => `<option value="${value}"${index === 0 ? " selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select></label>
         ${teamOptions.length ? renderFilterableSelect({ name: "teamId", label: "Team", options: teamOptions, value: teamOptions.length === 1 ? teamOptions[0].value : "", placeholder: "Type team name" }) : ""}
         ${clubOptions.length ? renderFilterableSelect({ name: "clubId", label: "Club", options: clubOptions, value: clubOptions.length === 1 ? clubOptions[0].value : "", placeholder: "Type club name" }) : ""}
-        <button class="plain-button compact-button" type="submit">Add</button>
       </div>
-      ${showColor ? renderPastelSwatches("color", PASTEL_COLORS[0], { allowCustom: true }) : ""}
+      ${showColor ? renderPastelSwatches("color", state.taxonomy.draftColor || PASTEL_COLORS[0], { allowCustom: true }) : ""}
       <p class="builder-error" aria-live="polite"></p>
     </form>
   `;
@@ -200,9 +214,9 @@ function renderNodePresetSection(type, data) {
     <section class="panel tag-chip-section">
       <div class="tag-chip-head">
         <p class="eyebrow">${escapeHtml(NODE_TYPE_LABELS[type])}</p>
-        ${readOnly ? "" : `<button class="text-action" type="button" data-action="taxonomy-toggle-add" data-taxonomy-kind="${escapeAttr(kind)}">${isAddOpen ? "Cancel" : "+ Add"}</button>`}
+        ${readOnly ? "" : taxonomyAddButton(kind, NODE_TYPE_LABELS[type])}
       </div>
-      ${isAddOpen ? renderNodePresetAddForm(type, data) : ""}
+      ${isAddOpen ? renderTaxonomyDialog(kind, NODE_TYPE_LABELS[type], renderNodePresetAddForm(type, data)) : ""}
       <div class="tag-chip-row">
         ${rows.length ? rows.map((preset) => renderNodePresetChip(preset, readOnly)).join("") : `<span class="muted">Nothing yet.</span>`}
       </div>
@@ -223,18 +237,16 @@ function renderNodePresetChip(preset, readOnly = false) {
 function renderNodePresetAddForm(type, data) {
   const { clubOptions, teamOptions, scopeOptions } = renderScopeOptions(data);
   return `
-    <form class="tag-chip-add-form" data-taxonomy-form="node-preset">
-      <h4>Add to ${escapeHtml(NODE_TYPE_LABELS[type])}</h4>
+    <form class="tag-chip-add-form" id="settings-taxonomy-form" data-taxonomy-form="node-preset">
       <input type="hidden" name="nodeType" value="${escapeAttr(type)}">
       <div class="tag-chip-add-row">
         <label class="search-field"><span>Name</span><input name="name" placeholder="e.g. ${escapeAttr(NODE_TYPE_LABELS[type])}" required autofocus></label>
         <label class="search-field"><span>Icon URL (optional)</span><input name="iconUrl" type="url"></label>
-        <label class="search-field"><span>Available to</span><select name="scope" aria-label="Available to" data-taxonomy-scope-select>${scopeOptions.map(([value, label]) => `<option value="${value}">${escapeHtml(label)}</option>`).join("")}</select></label>
+        <label class="search-field"><span>Available to</span><select name="scope" aria-label="Available to" data-taxonomy-scope-select>${scopeOptions.map(([value, label], index) => `<option value="${value}"${index === 0 ? " selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select></label>
         ${teamOptions.length ? renderFilterableSelect({ name: "teamId", label: "Team", options: teamOptions, value: teamOptions.length === 1 ? teamOptions[0].value : "", placeholder: "Type team name" }) : ""}
         ${clubOptions.length ? renderFilterableSelect({ name: "clubId", label: "Club", options: clubOptions, value: clubOptions.length === 1 ? clubOptions[0].value : "", placeholder: "Type club name" }) : ""}
-        <button class="plain-button compact-button" type="submit">Add</button>
       </div>
-      ${renderPastelSwatches("color", PASTEL_COLORS[0], { allowCustom: true })}
+      ${renderPastelSwatches("color", state.taxonomy.draftColor || PASTEL_COLORS[0], { allowCustom: true })}
       <p class="builder-error" aria-live="polite"></p>
     </form>
   `;

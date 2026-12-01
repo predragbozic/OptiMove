@@ -9,8 +9,10 @@
 import { Router } from "express";
 import {
   archiveField, archiveLocation, archiveType, createField, createLocation, createType, getSettings, orderTypes, restoreField,
-  restoreLocation, restoreType, setQuestionsSwitch, updateField, updateLocation, updateTeam, updateType,
+  restoreLocation, restoreType, setQuestionsSwitch, settingsClub, updateField, updateLocation, updateTeam, updateType,
 } from "../calendarSettingsService.js";
+import { readEventDefaults, saveEventDefaults } from "../calendarEventDefaults.js";
+import { isPlatformAdministrator } from "../authz.js";
 import { calendarCommand, calendarContextOf, respondCalendarError } from "./calendarRouteErrors.js";
 import { calendarViewRefused } from "../calendarModuleContext.js";
 import { viewEntryGate } from "../moduleView.js";
@@ -32,6 +34,19 @@ router.get("/", async (req, res) => {
 });
 
 const command = (run) => calendarCommand(run, ERRORS);
+
+function defaultsClub(ctx) {
+  if (ctx.type === "coach" && ctx.workspace?.type === "platform" && isPlatformAdministrator(ctx.authz)) return null;
+  return settingsClub(ctx, { withId: true }).clubId;
+}
+
+router.get("/event-defaults", calendarCommand(async ctx => ({
+  status: 200, body: await readEventDefaults(defaultsClub(ctx)),
+}), { ...ERRORS, read: true }));
+router.put("/event-defaults", command(async (ctx, req) => {
+  await saveEventDefaults(ctx.userId, defaultsClub(ctx), req.body);
+  return { status: 200, body: { saved: true } };
+}));
 
 router.post("/types", command((ctx, req) => createType(ctx, req.body)));
 router.post("/types/order", command((ctx, req) => orderTypes(ctx, req.body)));

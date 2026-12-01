@@ -1,5 +1,6 @@
 import { hasOrganizationAccess, isAthleteMode, isViewWorkspace } from "./access.js";
 import { calendarSettingsContext } from "./calendar-settings-data.js";
+import { platformCalendarDefaultsAvailable } from "./calendar-defaults.js";
 import { sourceConnectionsAdminContext } from "./source-connections-data.js";
 import { rolesContext } from "./roles-data.js";
 import { coachSettingsSections, permissionTabAllowed, viewSettingsSections } from "./permission-nav.js";
@@ -310,7 +311,7 @@ export function renderSettingsNavHtml(data = {}, section = state.organization.se
     // The club's calendar catalog (K2b-1c): an active club workspace and
     // that club's club_admin role. Every route behind it decides the same
     // again (T6) and answers everyone else 403 / the one 404.
-    ...(calendarSettingsContext() ? [["calendar", "Calendar"]] : []),
+    ...(calendarSettingsContext() || platformCalendarDefaultsAvailable(data) ? [["calendar", "Calendar"]] : []),
     // Roles (R3): a platform admin, or the club's admin in that club's workspace, from today's /me facts. Every
     // route behind it decides again and answers everyone else the one 404.
     ...(rolesContext(data) ? [["roles", "Roles"]] : []),

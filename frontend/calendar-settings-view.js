@@ -15,6 +15,7 @@ import {
   calendarTypeById,
 } from "./calendar-settings-data.js";
 import { CALENDAR_QUESTION_KINDS, CALENDAR_SETTINGS_ICON_HOST, subjectTitle } from "./calendar-settings-actions.js";
+import { platformCalendarDefaultsAvailable } from "./calendar-defaults.js";
 import { CENTRAL_CALENDAR_EVENT_EXPECTS, CENTRAL_CALENDAR_EVENT_KINDS } from "./central-calendar-data.js";
 import { CENTRAL_CALENDAR_EXPECT_LABELS, CENTRAL_CALENDAR_EXPECT_SHORT } from "./central-calendar-event-form.js";
 import { CENTRAL_CALENDAR_EVENT_KIND_ICONS, CENTRAL_CALENDAR_EVENT_KIND_LABELS } from "./central-calendar-view.js";
@@ -62,6 +63,14 @@ function typeIconHtml(type, size = 22) {
 // The panel
 // ---------------------------------------------------------------------------
 export function renderCalendarSettingsPanelHtml() {
+  if (platformCalendarDefaultsAvailable()) return `
+    <section class="panel data-sources calendar-settings" aria-labelledby="cs-title">
+      <div class="data-sources-head">
+        <h3 id="cs-title">Calendar defaults</h3>
+        <p class="muted">Set the starting values clubs can adapt in their own Calendar settings.</p>
+      </div>
+      <div data-calendar-defaults="platform"></div>
+    </section>`;
   const ctx = calendarSettingsContext();
   const d = state.calendarSettings;
   if (!ctx) {
@@ -80,6 +89,7 @@ export function renderCalendarSettingsPanelHtml() {
         <h3 id="cs-title">Calendar</h3>
         <p class="muted">The event types, details, places and team colours coaches use when they plan this club's events.</p>
       </div>
+      <div data-calendar-defaults="${escapeAttr(ctx.clubId)}"></div>
       ${tabsHtml(d)}
       ${commandBannerHtml(d)}
       ${noticeHtml(d)}

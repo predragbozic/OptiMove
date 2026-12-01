@@ -29,6 +29,7 @@ import { hashOf, runCalendarCommand } from "./calendarCommandRunner.js";
 import { holdsClubAdminRole, isPlatformAdministrator } from "./authz.js";
 import { can, clubScope } from "./permissions.js";
 import { questionsOff, typeQuestions, validateDefaultQuestions } from "./calendarQuestions.js";
+import { effectiveDefaultEventType } from "./calendarEventDefaults.js";
 
 export const EVENT_KINDS = Object.freeze(["training", "match", "travel", "meeting", "day_off", "camp", "test"]);
 export const VALUE_KINDS = Object.freeze(["choice", "number", "scale_1_5", "yes_no", "short_text"]);
@@ -1021,7 +1022,8 @@ export async function eventFormOptions(ctx) {
     const byId = new Map(rows.map((r) => [String(r.id), r]));
     formTypes = types.map((t) => ({ ...t, defaultQuestions: typeQuestions(byId.get(String(t.id))) }));
   }
-  return { types: formTypes, ...(await formCatalog(pool, { club, teamIds })), questions: { enabled: questionsOn } };
+  const defaultTypeId = await effectiveDefaultEventType(club, formTypes);
+  return { types: formTypes, ...(await formCatalog(pool, { club, teamIds })), questions: { enabled: questionsOn }, defaultTypeId };
 }
 
 // ---------------------------------------------------------------------------
