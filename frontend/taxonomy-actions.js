@@ -1,4 +1,5 @@
 import { api } from "./api.js";
+import { captureChangedFields } from "./form-keep.js";
 import { validateFilterableSelects } from "./organization-select.js";
 import { state } from "./state.js";
 
@@ -25,7 +26,8 @@ export async function loadTaxonomyData({ force = false } = {}) {
 }
 
 export async function submitTaxonomyForm(form, { renderOrganizationPanel }) {
-  if (!validateFilterableSelects(form)) return;
+  const taxonomy = state.taxonomy;
+  if (taxonomy.addSaving || !validateFilterableSelects(form)) return;
   const type = form.dataset.taxonomyForm;
   const button = form.querySelector("button[type='submit']");
   const error = form.querySelector(".builder-error");
@@ -34,14 +36,17 @@ export async function submitTaxonomyForm(form, { renderOrganizationPanel }) {
   const formData = new FormData(form);
   const payload = Object.fromEntries(formData.entries());
   const endpoint = resolveTaxonomyEndpoint(type);
+  taxonomy.addSaving = true;
   try {
     await api(endpoint, { method: "POST", body: JSON.stringify(payload) });
-    state.taxonomy.addOpenKind = "";
+    if (state.taxonomy !== taxonomy) return;
+    taxonomy.addOpenKind = "";
     await loadTaxonomyData({ force: true });
     if (state.activeTab === "organization") await renderOrganizationPanel({ refresh: false });
   } catch (submitError) {
     if (error) error.textContent = submitError.message || "Could not save.";
   } finally {
+    taxonomy.addSaving = false;
     if (button) button.disabled = false;
   }
 }
@@ -58,7 +63,15 @@ export async function handleTaxonomyAction(action, { renderOrganizationPanel }) 
   if (!type?.startsWith("taxonomy-")) return false;
   if (type === "taxonomy-toggle-add") {
     const kind = action.dataset.taxonomyKind || "";
-    state.taxonomy.addOpenKind = state.taxonomy.addOpenKind === kind ? "" : kind;
+    const taxonomy = state.taxonomy;
+    if (taxonomy.addSaving) {
+      window.alert("Wait for the preset to finish saving.");
+      return true;
+    }
+    if (taxonomy.addOpenKind && taxonomy.addOpenKind !== kind &&
+        captureChangedFields(action.closest?.(".taxonomy-panel")).some(field => field.form.includes("data-taxonomy-form=")) &&
+        !window.confirm("Discard the unsaved preset and open another form?")) return true;
+    taxonomy.addOpenKind = taxonomy.addOpenKind === kind ? "" : kind;
     void renderOrganizationPanel({ refresh: false });
     return true;
   }

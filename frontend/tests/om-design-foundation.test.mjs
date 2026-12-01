@@ -21,13 +21,14 @@ function asWorkspace(workspace, section) {
 }
 const buttons = (html) => [...html.matchAll(/<button class="([^"]+)"[^>]*data-section="([^"]+)"/g)].map((m) => ({ cls: m[1], section: m[2], tag: m[0] }));
 
-test("the Settings tab bar is an .om-tabs row; every tab keeps its old class and exactly the active one says aria-current", () => {
+test("administrative Settings groups the sections and marks exactly one current page", () => {
   asWorkspace({ type: "club", scopeId: "c1", label: "Example Club" }, "users");
   const html = renderSettingsNavHtml({ isPlatformAdmin: true }, "users");
-  assert.match(html, /<nav class="settings-tabs om-tabs" aria-label="Settings sections">/);
+  assert.match(html, /<nav class="settings-tabs settings-group-list" aria-label="Settings sections">/);
+  assert.match(html, /name="settings-section-group" open>\s*<summary>Access<\/summary>/);
   const all = buttons(html);
   assert.ok(all.length >= 8);
-  for (const b of all) assert.match(b.cls, /\bsettings-tab om-tab\b/);
+  for (const b of all) assert.match(b.cls, /\bsettings-tab\b/);
   const current = all.filter((b) => /aria-current="page"/.test(b.tag));
   assert.deepEqual(current.map((b) => b.section), ["users"]);
   assert.match(current[0].cls, /is-active/);

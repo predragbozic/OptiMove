@@ -1,6 +1,9 @@
 // Settings -> Tags & Presets -> Session types (ST-5): the list, in the coach's words. No key, id or code is shown.
 import { SESSION_TYPE_LABEL_MAX, sessionTypesState } from "./session-types-data.js";
+import { athleteFilterAttrs, renderAthleteFilter } from "./athlete-list-tools.js";
 import { escapeAttr, escapeHtml } from "./utils.js";
+
+const SESSION_TYPE_FILTER = "settings-presets-session-types";
 
 function noticeHtml(st) {
   const n = st.notice;
@@ -29,7 +32,7 @@ function rowHtml(st, type, locked) {
       </li>`;
   }
   return `
-    <li class="session-types-row${type.active ? "" : " is-archived"}">
+    <li class="session-types-row${type.active ? "" : " is-archived"}" ${type.active ? athleteFilterAttrs({ name: type.label }, SESSION_TYPE_FILTER) : ""}>
       <span class="session-types-name"><strong>${escapeHtml(type.label)}</strong> <small class="muted">${escapeHtml(owner)}${type.active ? "" : " · archived"}</small></span>
       ${type.editable ? `<span class="session-types-actions">
         ${type.active ? `<button type="button" class="plain-button" data-action="session-types-rename" data-key="${escapeAttr(type.key)}" aria-label="Rename ${escapeAttr(type.label)}" ${dis}>Rename</button>` : ""}
@@ -46,7 +49,7 @@ export function renderSessionTypesPanelHtml() {
   const archived = (st.types || []).filter((t) => !t.active);
   const whose = st.canAdd === "club" ? "your club" : st.canAdd === "system" ? "every club" : "";
   return `
-    <section class="panel session-types-settings">
+    <section class="panel session-types-settings" data-athlete-filter-scope>
       <p class="eyebrow">Training Load</p>
       <h3>Session types</h3>
       <p class="muted">What a session was: chosen when a session is imported, and on the session's roster for an athlete who did something else. Estimates compare a session only with sessions of the same type (a friendly game also counts games).</p>
@@ -54,6 +57,7 @@ export function renderSessionTypesPanelHtml() {
       ${st.loading && !st.loaded ? `<p class="muted" role="status">Loading...</p>` : ""}
       ${noticeHtml(st)}
       ${st.loaded ? `
+        ${active.length ? renderAthleteFilter(SESSION_TYPE_FILTER, active.map(type => ({ name: type.label })), { noun: "active session types", placeholder: "Search by name" }) : ""}
         <ul class="session-types-list">${active.map((t) => rowHtml(st, t, locked)).join("") || `<li class="muted">No session types.</li>`}</ul>
         ${st.canAdd ? `
           <form class="session-types-form session-types-add" data-session-types-form="add">

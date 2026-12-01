@@ -20,14 +20,18 @@ export function matchingAthletes(rows, key) {
 
 export function clearAthleteFilters() { queries.clear(); }
 
+export function matchesListFilter(row, key) {
+  return athleteMatches(row, queries.get(key) || "");
+}
+
 export function athleteFilterAttrs(row, key) {
   return `data-athlete-filter-row="${escapeAttr(key)}" data-athlete-filter-text="${escapeAttr(`${name(row)} ${id(row)}`)}"${athleteMatches(row, queries.get(key) || "") ? "" : " hidden"}`;
 }
 
-export function renderAthleteFilter(key, rows) {
+export function renderAthleteFilter(key, rows, { noun = "athletes", placeholder = "Name or ID" } = {}) {
   const query = queries.get(key) || "";
   const empty = query && !rows.some((row) => athleteMatches(row, query));
-  return `<label class="search-field athlete-list-search"><span>Search athletes</span><input type="search" data-athlete-filter="${escapeAttr(key)}" aria-label="Search athletes" placeholder="Name or ID" value="${escapeAttr(query)}"></label><p class="muted" role="status" data-athlete-filter-empty="${escapeAttr(key)}" ${empty ? "" : "hidden"}>No athletes match your search.</p>`;
+  return `<label class="search-field athlete-list-search"><span>Search ${escapeAttr(noun)}</span><input type="search" data-athlete-filter="${escapeAttr(key)}" aria-label="Search ${escapeAttr(noun)}" placeholder="${escapeAttr(placeholder)}" value="${escapeAttr(query)}"></label><p class="muted" role="status" data-athlete-filter-empty="${escapeAttr(key)}" ${empty ? "" : "hidden"}>No ${escapeAttr(noun)} match your search.</p>`;
 }
 
 // Filter only the rendered roster: no network request or form re-render per keystroke.

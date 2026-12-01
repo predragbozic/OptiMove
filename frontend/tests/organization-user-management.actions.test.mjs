@@ -58,6 +58,49 @@ function noopCallbacks(overrides = {}) {
   };
 }
 
+test("athlete steps skip hidden results and protect unsaved edits and pending saves", async () => {
+  const { JSDOM } = await import("jsdom");
+  resetState();
+  state.organization.data.athletes = ["a1", "a2", "a3"].map(id => ({ id, has_active_access: true }));
+  const { window: dom } = new JSDOM(`
+    <div data-athlete-filter-scope>
+      <button data-action="organization-edit" data-org-type="athlete" data-org-id="a1"></button>
+      <article hidden><button data-action="organization-edit" data-org-type="athlete" data-org-id="a2"></button></article>
+      <button data-action="organization-edit" data-org-type="athlete" data-org-id="a3"></button>
+    </div>
+    <section class="organization-edit-modal">
+      <form data-organization-form="edit-athlete"><input name="name" value="Original"><button type="submit">Save</button></form>
+      <button data-action="organization-edit-athlete-step" data-direction="next"></button>
+    </section>`);
+  const callbacks = noopCallbacks();
+  await handleOrganizationAction(dom.document.querySelector("[data-org-id='a1']"), callbacks);
+  assert.deepEqual(state.organizationEditor.athleteIds, ["a1", "a3"]);
+  const step = dom.document.querySelector("[data-direction='next']");
+  const field = dom.document.querySelector("input");
+  const save = dom.document.querySelector("[type='submit']");
+  const previousWindow = globalThis.window;
+  try {
+    field.value = "Unsaved";
+    globalThis.window = { confirm: () => false };
+    await handleOrganizationAction(step, callbacks);
+    assert.equal(state.organizationEditor.row.id, "a1");
+    field.value = field.defaultValue;
+    save.disabled = true;
+    await handleOrganizationAction(step, callbacks);
+    assert.equal(state.organizationEditor.row.id, "a1");
+    save.disabled = false;
+    state.organizationEditor.saving = true;
+    await handleOrganizationAction(step, callbacks);
+    assert.equal(state.organizationEditor.row.id, "a1");
+    state.organizationEditor.saving = false;
+    await handleOrganizationAction(step, callbacks);
+    assert.equal(state.organizationEditor.row.id, "a3");
+  } finally {
+    globalThis.window = previousWindow;
+    dom.close();
+  }
+});
+
 test("granting platform_admin sends a PUT to the exact global-roles endpoint", async () => {
   resetState();
   const calls = installFetchMock([{ status: 200, body: { ok: true, globalRoles: [] } }]);

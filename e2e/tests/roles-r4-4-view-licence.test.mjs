@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import pg from "pg";
 import { createSession, hashPassword } from "../../backend/src/auth.js";
 import { startWorld } from "../lib/world.mjs";
-import { launch, navTo, openAs, openSettings, request, WIDTHS } from "../lib/browser.mjs";
+import { launch, navTo, openAs, openSettings, openSettingsSection, request, WIDTHS } from "../lib/browser.mjs";
 
 let world;
 let browser;
@@ -68,7 +68,7 @@ test("1. a platform administrator takes Imports out of Example Club's licence (1
   const { context, page, pageErrors } = await openAs(browser, world, "platform_admin", WIDTHS.desktop);
   try {
     await openSettings(page);
-    await page.click('[data-action="organization-section"][data-section="clubs"]');
+    await openSettingsSection(page, "clubs");
     await page.click(`[data-action="organization-select-club"][data-club-id="${world.ids.clubA}"]`);
     const licence = page.locator("[data-club-licence]");
     await licence.waitFor();
@@ -95,7 +95,7 @@ for (const width of [360, 375, 390]) {
     const { context, page, pageErrors } = await openAs(browser, world, "platform_admin", width);
     try {
       await openSettings(page);
-      await page.click('[data-action="organization-section"][data-section="clubs"]');
+      await openSettingsSection(page, "clubs");
       await page.click(`[data-action="organization-select-club"][data-club-id="${world.ids.clubA}"]`);
       const licence = page.locator("[data-club-licence]");
       await licence.waitFor();
@@ -140,7 +140,7 @@ for (const [label, width] of [["1280 px", WIDTHS.desktop], ["390 px", WIDTHS.pho
       await page.click('[data-action="view-home-open-settings"][data-section="overview"]');
       await page.waitForSelector(".settings-tabs");
       assert.deepEqual(await page.$$eval(".settings-tabs button", (e) => e.map((x) => x.textContent.trim())), ["Overview", "Clubs", "Teams"]);
-      await page.click('[data-action="organization-section"][data-section="clubs"]');
+      await openSettingsSection(page, "clubs");
       await page.waitForSelector('[data-action="organization-select-club"]');
       assert.equal(await page.locator('[data-action="organization-edit"], [data-action="organization-delete"]').count(), 0, "no Edit or Delete");
       // A chosen club: its teams, and nothing that writes (the server sends no athlete, no archived team, no add right).

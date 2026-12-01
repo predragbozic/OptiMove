@@ -4,7 +4,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { startWorld } from "../lib/world.mjs";
-import { launch, openAs, openSettings, request, WIDTHS } from "../lib/browser.mjs";
+import { launch, openAs, openSettings, openSettingsSection, request, WIDTHS } from "../lib/browser.mjs";
 
 let world;
 let browser;
@@ -42,7 +42,7 @@ for (const [label, width] of [["1280 px", WIDTHS.desktop], ["390 px", WIDTHS.pho
     try {
       const tabs = await openSettings(page);
       assert.ok(tabs.includes("App health"));
-      await page.click('.settings-tabs [data-section="appHealth"]');
+      await openSettingsSection(page, "appHealth");
       await page.getByText("e2e_seeded_error").first().waitFor({ timeout: 15_000 });
       // The page header names the signed-in viewer; the App health section itself must name nobody.
       const text = (await page.locator("section.app-health").textContent()).replace(/\s+/g, " ");

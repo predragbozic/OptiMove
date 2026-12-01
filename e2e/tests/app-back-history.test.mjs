@@ -157,7 +157,7 @@ for (const [label, width] of [["1280 px", WIDTHS.desktop], ["390 px", WIDTHS.pho
       // calendar -> Builder -> Back; calendar -> Settings -> Back: the same week.
       for (const go of [
         async () => { await navTo(page, '[data-library-tab="builder"]'); },
-        async () => { await navTo(page, '.sidebar .sidebar-nav-button[data-library-tab="organization"]'); await page.waitForSelector(".settings-tabs"); },
+        async () => { await navTo(page, '.sidebar .sidebar-nav-button[data-library-tab="organization"]'); await page.waitForSelector(".settings-tabs", { state: "attached" }); },
       ]) {
         // A phone's open panel sheet covers the bottom bar: it is closed first.
         if (width < 600 && await page.locator(".cc-panel-close").count()) {
@@ -189,7 +189,7 @@ for (const [label, width] of [["1280 px", WIDTHS.desktop], ["390 px", WIDTHS.pho
       await page.click("#athletesToggle");
       await page.waitForFunction(() => document.querySelector("#athletesToggle")?.getAttribute("aria-expanded") === "false", null, { timeout: 10_000 });
       await navTo(page, '.sidebar .sidebar-nav-button[data-library-tab="organization"]');
-      await page.waitForSelector(".settings-tabs");
+      await page.waitForSelector(".settings-tabs", { state: "attached" });
       await backTo(page, calendarAt, [atCalendar.period, atCalendar.openKey]);
       // Every title shown on the way to the Builder.
       await page.evaluate(() => {

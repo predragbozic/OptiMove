@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { launch, openAs, openSettings, request, WIDTHS } from "../lib/browser.mjs";
+import { launch, openAs, openSettings, openSettingsSection, request, WIDTHS } from "../lib/browser.mjs";
 import { startWorld } from "../lib/world.mjs";
 
 let world;
@@ -34,11 +34,12 @@ for (const width of [WIDTHS.phone, WIDTHS.desktop]) {
       assert.equal(initial.undoAllowed, true);
       await page.reload();
       await openSettings(page);
-      await page.locator(".settings-tab[data-section=users]").click();
-      await page.getByRole("button", { name: "Manage account", exact: true }).and(page.locator(`[data-user-id="${target.id}"]`)).click();
-      const dialog = page.getByRole("dialog", { name: "Manage account" });
-      await dialog.getByRole("button", { name: "Edit access" }).and(dialog.locator(`[data-club-id="${world.ids.clubA}"]`)).click();
-      const undo = dialog.locator("[data-person-import-undo]");
+      await openSettingsSection(page, "roles");
+      await page.getByLabel("Club for individual access").selectOption(world.ids.clubA);
+      await page.getByRole("button", { name: "Open club access" }).click();
+      const access = page.locator("[data-person-access]");
+      await access.getByRole("combobox", { name: "Person" }).selectOption(target.id);
+      const undo = access.locator("[data-person-import-undo]");
       const change = async (label, reason) => {
         await undo.getByRole("button", { name: label, exact: true }).click();
         await undo.getByRole("textbox", { name: /Reason/ }).fill(reason);
@@ -68,7 +69,7 @@ test("Edit and save Undo imports directly in Settings Roles", async () => {
     assert.equal(workspace.status, 200, workspace.text);
     await page.reload();
     await openSettings(page);
-    await page.locator(".settings-tab[data-section=roles]").click();
+    await openSettingsSection(page, "roles");
     const coach = page.locator(".roles-row").filter({ has: page.getByText("Team coach", { exact: true }) });
     const edit = coach.getByRole("button", { name: "Edit", exact: true });
     const form = page.locator('[data-roles-form="role"]');

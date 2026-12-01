@@ -188,6 +188,97 @@ export function ensureTemplateScopeIsVisible() {
   if (scopes.length && !scopes.includes(state.templateScope)) state.templateScope = scopes[0];
 }
 
+const settingsGroups = [
+  ["Organization", ["overview", "clubs", "teams", "athletes"]],
+  ["Access", ["users", "roles", "joinLinks"]],
+  ["Configuration", ["calendar", "presets", "icons"]],
+  ["Integrations & Health", ["dataSources", "sourceConnections", "storage", "appHealth"]],
+];
+
+function renderSettingsGroups(items, section) {
+  const activeLabel = items.find(([value]) => value === section)?.[1] || "Overview";
+  const known = new Set(settingsGroups.flatMap(([, values]) => values));
+  const groups = [...settingsGroups, ["More settings", items.filter(([value]) => !known.has(value)).map(([value]) => value)]];
+  const desktop = globalThis.matchMedia?.("(min-width: 901px)").matches === true;
+  const visibleGroups = groups.map(([label, values]) => [label, values.map((value) => items.find(([id]) => id === value)).filter(Boolean)])
+    .filter(([, buttons]) => buttons.length);
+  const authorizedSection = items.some(([id]) => id === section) ? section : "";
+  const props = { groups: visibleGroups, section: authorizedSection, activeLabel, desktop };
+  return `
+    <div class="settings-nav-slot" data-settings-nav="${escapeAttr(JSON.stringify(props))}">
+    <details class="settings-section-picker"${desktop ? " open" : ""}>
+      <summary>Sections <strong>${escapeHtml(activeLabel)}</strong></summary>
+      <nav class="settings-tabs settings-group-list" aria-label="Settings sections">
+        <label class="settings-section-search">Search settings
+          <input type="search" data-settings-section-search placeholder="Search sections">
+        </label>
+        <p class="muted settings-section-no-results" role="status" hidden>No matching sections.</p>
+        ${visibleGroups.map(([label, buttons]) => {
+          return `<details class="settings-group" name="settings-section-group"${buttons.some(([id]) => id === section) ? " open" : ""}>
+            <summary>${escapeHtml(label)}</summary>
+            ${buttons.map(([id, title]) => `<button class="settings-tab ${id === section ? "is-active" : ""}" type="button"${id === section ? ' aria-current="page"' : ""} data-action="organization-section" data-section="${escapeAttr(id)}">${escapeHtml(title)}</button>`).join("")}
+          </details>`;
+        }).join("")}
+      </nav>
+    </details></div>`;
+}
+
+export function filterSettingsSections(input) {
+  if (!input.matches?.("[data-settings-section-search]")) return false;
+  const nav = input.closest(".settings-group-list");
+  const query = input.value.trim().toLowerCase();
+  const activeGroup = nav.querySelector('[aria-current="page"]')?.closest(".settings-group");
+  let resultCount = 0;
+  for (const group of nav.querySelectorAll(".settings-group")) {
+    let count = 0;
+    for (const button of group.querySelectorAll("button")) {
+      button.hidden = !button.textContent.toLowerCase().includes(query);
+      if (!button.hidden) count += 1;
+    }
+    group.hidden = count === 0;
+    resultCount += count;
+    if (!query) group.open = group === activeGroup;
+  }
+  if (query) {
+    const visible = [...nav.querySelectorAll(".settings-group")].filter((group) => !group.hidden);
+    if (!visible.some((group) => group.open) && visible[0]) visible[0].open = true;
+  }
+  nav.querySelector(".settings-section-no-results").hidden = resultCount > 0;
+  return true;
+}
+
+let settingsNavigationHost;
+let settingsNavigationIslands;
+
+export async function syncSettingsNavigation(root) {
+  const host = root?.querySelector("[data-settings-nav]");
+  if (host === settingsNavigationHost) return;
+  if (settingsNavigationHost) settingsNavigationIslands?.unmountIsland(settingsNavigationHost);
+  settingsNavigationHost = host;
+  if (!host) return;
+  const fallback = host.innerHTML;
+  try {
+    settingsNavigationIslands ??= await import("./react-build/islands.js");
+    if (settingsNavigationHost !== host || !host.isConnected) return;
+    // If someone already started a search while React loaded, keep that live fallback for this paint.
+    if (host.querySelector("[data-settings-section-search]")?.value) return;
+    const focused = host.contains(host.ownerDocument.activeElement);
+    const props = JSON.parse(host.dataset.settingsNav);
+    props.initialOpen = host.querySelector(".settings-section-picker")?.open ?? props.desktop;
+    props.initialGroup = host.querySelector(".settings-group[open] > summary")?.textContent;
+    settingsNavigationIslands.mountIsland(host, settingsNavigationIslands.SettingsNavigation, props, {
+      name: "settings_navigation",
+      onError: () => { if (host.isConnected) host.innerHTML = fallback; },
+    });
+    if (focused) {
+      const picker = host.querySelector(".settings-section-picker");
+      (picker?.open ? picker.querySelector('[aria-current="page"]') : picker?.querySelector("summary"))?.focus({ preventScroll: true });
+    }
+  } catch {
+    if (host.isConnected) host.innerHTML = fallback;
+  }
+}
+
 export function renderSettingsNavHtml(data = {}, section = state.organization.section || "overview") {
   if (isViewWorkspace()) {
     // Roles V-1: the sections an open module adds carry their own labels (view-modules.js).
@@ -239,9 +330,5 @@ export function renderSettingsNavHtml(data = {}, section = state.organization.se
     // App health (A2): the recorded errors, a platform administrator only; the route answers everyone else the unknown-route 404.
     ...(data.isPlatformAdmin ? [["appHealth", "App health"]] : []),
   ].filter(([value]) => permissionTabAllowed(value));
-  return `
-    <nav class="settings-tabs om-tabs" aria-label="Settings sections">
-      ${items.map(([value, label]) => `<button class="settings-tab om-tab ${section === value ? "is-active" : ""}" type="button"${section === value ? ' aria-current="page"' : ""} data-action="organization-section" data-section="${escapeAttr(value)}">${escapeHtml(label)}</button>`).join("")}
-    </nav>
-  `;
+  return renderSettingsGroups(items, section);
 }

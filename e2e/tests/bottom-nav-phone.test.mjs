@@ -110,7 +110,7 @@ test("(team_coach, 390 px) Training load and Calendar from the bar, the current 
     const onTop = await page.evaluate(() => [[20, 20], [innerWidth - 20, 60]].map(([x, y]) => document.elementFromPoint(x, y)?.className || ""));
     assert.deepEqual(onTop, ["om-bottom-sheet-backdrop", "om-bottom-sheet-backdrop"], "the backdrop is on top of the header");
     await page.locator(".om-bottom-sheet-item", { hasText: "Settings" }).click();
-    await page.waitForSelector(".settings-tabs");
+    await page.waitForSelector(".settings-tabs", { state: "attached" });
     await page.waitForFunction(() => document.querySelector('.om-bottom-nav [data-nav-id="more"]')?.classList.contains("is-active"));
     assert.equal(await page.locator(".om-bottom-sheet").count(), 0, "the sheet closed");
     // Athletes opens the athlete list.

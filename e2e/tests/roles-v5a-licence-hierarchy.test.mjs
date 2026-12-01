@@ -7,7 +7,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { startWorld } from "../lib/world.mjs";
-import { launch, openAs, openSettings, request, WIDTHS } from "../lib/browser.mjs";
+import { launch, openAs, openSettings, openSettingsSection, request, WIDTHS } from "../lib/browser.mjs";
 
 let world;
 let browser;
@@ -26,7 +26,7 @@ after(async () => {
 
 async function openLicence(page) {
   await openSettings(page);
-  await page.click('[data-action="organization-section"][data-section="clubs"]');
+  await openSettingsSection(page, "clubs");
   await page.click(`[data-action="organization-select-club"][data-club-id="${world.ids.clubA}"]`);
   const licence = page.locator("[data-club-licence]");
   await licence.waitFor();

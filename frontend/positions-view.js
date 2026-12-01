@@ -1,12 +1,14 @@
 // v87: positions. The list in Settings -> Tags & Presets, and an athlete's position in the athlete's Edit window
 // (Settings -> Athletes). One position per athlete (the owner, 2026-11-22). Used by the Position average estimate.
 import { state } from "./state.js";
+import { athleteFilterAttrs, renderAthleteFilter } from "./athlete-list-tools.js";
 import { escapeAttr, escapeHtml } from "./utils.js";
 
 // A default is offered to every club, which may rename or hide it for itself; a club's own position is added by it.
 const OWNER_WORD = { system: "Default", club: "Added by your club" };
 // The row's actions, as the server offers them for this caller.
 const ACTION_BUTTONS = { rename: "Rename", archive: "Archive", restore: "Restore", hide: "Hide", show: "Show" };
+const POSITION_FILTER = "settings-presets-positions";
 
 function messageHtml(forWhat) {
   const p = state.positions;
@@ -37,7 +39,7 @@ function positionRowHtml(position) {
   const actions = (position.actions || []).map((a) => ACTION_BUTTONS[a]
     ? `<button class="text-action" type="button" data-action="positions-${a}" data-position-id="${escapeAttr(position.id)}" ${busy}>${ACTION_BUTTONS[a]}</button>` : "").join("");
   return `
-    <li class="positions-row ${position.active ? "" : "is-archived"}">
+    <li class="positions-row ${position.active ? "" : "is-archived"}" ${athleteFilterAttrs(position, POSITION_FILTER)}>
       <span><strong>${escapeHtml(position.name)}</strong>${renamed}<small class="muted"> · ${escapeHtml(OWNER_WORD[position.ownerScope] ?? "")}</small>${status}</span>
       <span class="positions-actions">${actions}</span>
       ${messageHtml(`row:${position.id}`)}
@@ -66,13 +68,14 @@ export function renderPositionsSectionHtml() {
       <h3>Positions</h3>
       <p class="muted">Each athlete has one position, chosen in Settings → Athletes (Edit). The Position average estimate uses it.${p.canAdd === "club" ? " The defaults are suggestions: rename or hide them, or add your own. Changes apply to your club only." : ""}</p>
     </section>
-    <section class="panel tag-chip-section positions-section">
+    <section class="panel tag-chip-section positions-section" data-athlete-filter-scope>
       <div class="tag-chip-head">
         <p class="eyebrow">Positions</p>
         ${p.canAdd ? `<button class="text-action" type="button" data-action="positions-toggle-add">${p.addOpen ? "Cancel" : "+ Add"}</button>` : ""}
       </div>
-      ${body}
       ${add}
+      ${p.list.length && !p.error ? renderAthleteFilter(POSITION_FILTER, p.list, { noun: "positions", placeholder: "Search by name" }) : ""}
+      ${body}
     </section>`;
 }
 
