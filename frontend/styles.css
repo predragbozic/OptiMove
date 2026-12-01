@@ -1076,6 +1076,22 @@ body:not(.athlete-mode):not(.login-mode) .brand-mark {
 }
 .settings-taxonomy-dialog .tag-chip-add-row { display: grid; grid-template-columns: minmax(0, 1fr); }
 .settings-taxonomy-dialog .search-field { width: 100%; }
+.preset-icon-choice-actions,
+.preset-icon-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.preset-icon-choice button { min-height: 44px; }
+.preset-icon-chooser { display: grid; gap: 8px; margin-top: 8px; }
+.preset-icon-results {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 6px;
+  max-height: min(12rem, 28dvh);
+  margin: 0;
+  padding: 3px;
+  overflow: auto;
+  list-style: none;
+}
+.preset-icon-results button { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; }
+.preset-icon-link summary { cursor: pointer; }
 .settings-taxonomy-dialog > footer button,
 .settings-user-directory-actions button { min-height: 44px; }
 .settings-user-directory-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
@@ -10503,12 +10519,14 @@ body:not(.athlete-mode):not(.login-mode) .athlete-hero-compact .athlete-hero-fal
 .taxonomy-category .taxonomy-intro { padding: 12px 14px; }
 .taxonomy-category .taxonomy-intro :is(h3, p:last-child) { margin-block: 4px 0; }
 
-@container (min-width: 38rem) {
-  .taxonomy-category:is([data-taxonomy-category="builder"], [data-taxonomy-category="exercises"]) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
+@media (min-width: 761px) {
+  @container (min-width: 38rem) {
+    .taxonomy-category:is([data-taxonomy-category="builder"], [data-taxonomy-category="exercises"]) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: start;
+    }
+    .taxonomy-category > :not(.tag-chip-section) { grid-column: 1 / -1; }
   }
-  .taxonomy-category > :not(.tag-chip-section) { grid-column: 1 / -1; }
 }
 
 .taxonomy-intro p.eyebrow {

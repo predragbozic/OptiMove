@@ -1,4 +1,5 @@
 import { renderImage } from "./media.js";
+import { renderStoredIconHtml } from "./icon-render.js";
 import { isAthleteMode, isViewWorkspace } from "./access.js";
 import { btaNodes, sessionNodes, structureNodes } from "./program-structure.js";
 import {
@@ -112,7 +113,7 @@ export function renderCalendarEventHtml(node) {
   return `
     <button class="calendar-event" data-action="node" data-node-id="${escapeAttr(node.id)}" style="${node.color ? `--node-color:${escapeAttr(node.color)}` : ""}">
       <span class="calendar-event-head">
-        ${node.icon ? `${renderImage(node.icon, "calendar-event-icon")}<span class="calendar-event-dot calendar-event-dot-fallback"></span>` : `<span class="calendar-event-dot"></span>`}
+        ${renderStoredIconHtml(node.icon, { size: 18, className: "calendar-event-icon" }) || (node.icon ? `${renderImage(node.icon, "calendar-event-icon")}<span class="calendar-event-dot calendar-event-dot-fallback"></span>` : `<span class="calendar-event-dot"></span>`)}
         <span class="calendar-event-title">${escapeHtml(node.label)}</span>
       </span>
       ${shortNote ? `<span class="calendar-event-note">${escapeHtml(shortNote)}</span>` : ""}
@@ -318,7 +319,7 @@ export function renderNodeButtonHtml(node) {
   return `
     <button class="node-card" data-action="node" data-node-id="${escapeAttr(node.id)}" style="${node.color ? `--node-color:${escapeAttr(node.color)}` : ""}">
       <span class="node-card-head">
-        ${node.icon ? `${renderImage(node.icon, "node-icon")}<span class="node-dot node-dot-fallback"></span>` : `<span class="node-dot"></span>`}
+        ${renderStoredIconHtml(node.icon, { size: 18, className: "node-icon" }) || (node.icon ? `${renderImage(node.icon, "node-icon")}<span class="node-dot node-dot-fallback"></span>` : `<span class="node-dot"></span>`)}
         <span>
           <span class="node-title">${escapeHtml(node.label)}</span>
           <span class="node-sub">${escapeHtml(node.subtitle || countLabel(node.items))}</span>

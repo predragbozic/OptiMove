@@ -5,6 +5,7 @@ export { BottomNav } from "./bottom-nav.jsx";
 export { SettingsNavigation } from "./settings-navigation.jsx";
 export { ManageAccountNavigation } from "./manage-account-navigation.jsx";
 export { CalendarDefaults } from "./calendar-defaults.jsx";
+export { PresetIconChoice } from "./preset-icon-choice.jsx";
 export { BuilderRpeReview } from "./builder-rpe-review.jsx";
 export { ReferenceTables, ReferenceValues } from "./reference-tables.jsx";
 export { ClubLicence } from "./club-licence.jsx";
