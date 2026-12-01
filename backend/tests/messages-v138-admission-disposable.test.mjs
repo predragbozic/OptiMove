@@ -8,6 +8,7 @@ import test from "node:test";
 import pg from "pg";
 import { loadScopedMessagesAudience, scopedMessagesAdmissionOpen } from "../src/scopedMessagesAudience.js";
 import { verifyRuntimeSchema } from "../src/verifyRuntimeSchema.js";
+import { runScopedMessageDeliveryOnce } from "../src/scopedMessageDeliveryWorker.js";
 import { sameInboxDatabase } from "../src/scopedInboxLocal.js";
 import { importsApproveAvailable } from "../src/importsApprovePhase.js";
 import { importsUndoAvailable } from "../src/importsUndoPhase.js";
@@ -145,7 +146,19 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
 
     // The v138 checks above need the exact migration boundary. The deployed
     // worker below verifies the complete migration ledger for its build.
+    const teamReplyMigration = await readFile(new URL("../../migrations_v2/202701151130_messages_team_athlete_replies.sql", import.meta.url), "utf8");
+    await client.query("begin");
+    try {
+      await client.query("alter function messages_staff.send_v2(uuid,text,text,uuid,uuid,uuid,text,uuid) security invoker");
+      await assert.rejects(client.query(teamReplyMigration), (error) =>
+        error.code === "55000" && error.message.includes("exact closed Messages writer"));
+    } finally {
+      await client.query("rollback");
+    }
     await db.applyThrough("999999999999");
+    assert.deepEqual(await check("replies-delivery-staff-postcheck.sql"), {
+      reviewed_migrations: true, send_closed: true, delivery_closed: true, native_grants_exact: true, private_controls: true,
+    });
     const f = fixtures(client);
     const club = await f.club("v138 club");
     const team = await f.team(club, "v138 team");
@@ -390,6 +403,17 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     assert.equal(personalThroughGateway.status, 200, personalThroughGateway.text);
     const closedSend = await gateway.api(actorCookie, "/api/messages/scoped-send", { method: "POST", body: {} });
     assert.equal(closedSend.status, 404, closedSend.text);
+    const { rows: staffGrants } = await client.query(`select r.basic_key from public.permission_role_items i
+      join public.permission_roles r on r.id=i.role_id
+      join public.permission_role_changes change on change.role_id=r.id and change.revision_after=r.revision
+      where i.permission_word='messages.send'
+        and change.migration_name='migrations_v2/202701151150_messages_native_staff_grants.sql'
+      order by r.basic_key`);
+    assert.deepEqual(staffGrants.map((row) => row.basic_key), ["club_admin", "team_coach"]);
+    assert.equal((await f.one("select not enabled and epoch=0 as closed from messages_staff.admission")).closed, true);
+    // Rehearse the application refusing send without the grants as well.
+    await editVariablesManageTestRole(client, "messages.send", false, ROLE_IDS.club_admin);
+    await editVariablesManageTestRole(client, "messages.send", false, ROLE_IDS.team_coach);
     await client.query("select messages_staff.set_admission(true)");
     assert.equal(await scopedMessagesAdmissionOpen(query), true);
     assert.equal(await scopedMessagesAdmissionOpen(client.query.bind(client)), false, "owner route refuses live admission");
@@ -427,6 +451,56 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     const inbox = await gateway.api(recipientCookie, "/api/messages/" + conversationId);
     assert.equal(inbox.status, 200);
     assert.match(inbox.text, /v138 note/);
+    assert.equal(inbox.body.staffSend?.contextKey, "team:" + team);
+    assert.deepEqual(inbox.body.staffSend.recipients.map(({ userId }) => userId), [actor]);
+    const athleteReplyInput = { recipientUserId: actor, workspaceContext: "team:" + team, conversationId,
+      body: "Athlete reply in the same thread", requestId: randomUUID() };
+    const athleteSend = (input) => gateway.api(recipientCookie, "/api/messages/scoped-send", { method: "POST", body: input });
+    assert.equal((await athleteSend({ ...athleteReplyInput, conversationId: null })).status, 404);
+    assert.equal((await athleteSend({ ...athleteReplyInput, recipientUserId: outsider })).status, 404);
+    assert.equal((await athleteSend({ ...athleteReplyInput, workspaceContext: "team:" + randomUUID() })).status, 404);
+    const athleteReply = await athleteSend(athleteReplyInput);
+    assert.equal(athleteReply.status, 201, athleteReply.text);
+    assert.equal(athleteReply.body.conversationId, conversationId);
+    const replayReply = await athleteSend(athleteReplyInput);
+    assert.equal(replayReply.status, 200, replayReply.text);
+    assert.deepEqual(replayReply.body, athleteReply.body);
+    assert.deepEqual(await f.one(`select r.actor_user_id,r.recipient_user_id,r.conversation_id,d.outcome,d.notification_id
+      from messages_staff.send_receipt r join messages_staff.send_delivery d on d.message_id=r.message_id
+      where r.request_id=$1 and r.message_id=$2`, [athleteReplyInput.requestId,athleteReply.body.messageId]),
+      { actor_user_id: recipient, recipient_user_id: actor, conversation_id: conversationId, outcome: "pending", notification_id: null });
+    const coachInbox = await gateway.api(actorCookie, "/api/messages/" + conversationId);
+    assert.match(coachInbox.text, /Athlete reply in the same thread/);
+    const coachReply = await send({ ...body, conversationId, body: "Coach reply in the same thread", requestId: randomUUID() });
+    assert.equal(coachReply.code, 201);
+    assert.equal(coachReply.value.conversationId, conversationId);
+    const toggleThreadBlock = (blocked) => gateway.api(actorCookie, "/api/messages/" + conversationId + "/block",
+      { method: "POST", body: { blocked } });
+    assert.equal((await toggleThreadBlock(true)).body.blocked, true);
+    assert.equal((await athleteSend({ ...athleteReplyInput, requestId: randomUUID() })).status, 403);
+    assert.equal((await toggleThreadBlock(false)).body.blocked, false);
+    await client.query("update public.athlete_memberships set ends_at=clock_timestamp() where athlete_id=$1 and team_id=$2", [athlete.id,team]);
+    const leftTeam = await gateway.api(recipientCookie, "/api/messages/" + conversationId);
+    assert.equal(leftTeam.status, 200, leftTeam.text);
+    assert.equal(leftTeam.body.staffSend, undefined);
+    assert.equal((await athleteSend({ ...athleteReplyInput, requestId: randomUUID() })).status, 404);
+    await client.query("update public.athlete_memberships set ends_at=null where athlete_id=$1 and team_id=$2", [athlete.id,team]);
+    await editVariablesManageTestRole(client, "messages.send", false, ROLE_IDS.team_coach);
+    const revokedCoach = await gateway.api(recipientCookie, "/api/messages/" + conversationId);
+    assert.equal(revokedCoach.body.staffSend, undefined);
+    assert.equal((await athleteSend({ ...athleteReplyInput, requestId: randomUUID() })).status, 404);
+    await editVariablesManageTestRole(client, "messages.send", true, ROLE_IDS.team_coach);
+
+    await f.grantClub(actor, club);
+    await client.query("update public.user_workspace_preferences set workspace_type='club', scope_id=$2 where user_id=$1", [actor,club]);
+    const clubThread = await send({ ...body, workspaceContext: "club:" + club, requestId: randomUUID() });
+    assert.equal(clubThread.code, 201);
+    const clubInbox = await gateway.api(recipientCookie, "/api/messages/" + clubThread.value.conversationId);
+    assert.equal(clubInbox.status, 200, clubInbox.text);
+    assert.equal(clubInbox.body.staffSend, undefined);
+    assert.equal((await athleteSend({ ...athleteReplyInput, workspaceContext: "club:" + club,
+      conversationId: clubThread.value.conversationId, requestId: randomUUID() })).status, 404);
+    await client.query("update public.user_workspace_preferences set workspace_type='team', scope_id=$2 where user_id=$1", [actor,team]);
     const recipientList = await gateway.api(recipientCookie, "/api/messages");
     assert.equal(recipientList.status, 200, recipientList.text);
     assert.ok(recipientList.body.conversations.some(({ id }) => id === conversationId));
@@ -438,6 +512,50 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
       [conversationId,actor]), { code: "23514" });
     const intent = () => f.one("select outcome, notification_id from messages_staff.send_delivery where message_id=$1", [messageId]);
     assert.deepEqual(await intent(), { outcome: "pending", notification_id: null });
+    assert.deepEqual((await client.query("select * from messages_staff.deliver_next()")).rows, []);
+    await assert.rejects(query("update messages_staff.in_app_delivery set enabled=true"), { code: "42501" });
+    const deliveryEnv = { MESSAGES_DELIVERY_WORKER_ENABLED: "true" };
+    const deliveryPool = new pg.Pool({ connectionString: db.url, max: 2 });
+    try {
+      await client.query("update messages_staff.in_app_delivery set enabled=true where singleton");
+      assert.deepEqual(await runScopedMessageDeliveryOnce({ pool: deliveryPool, env: {} }), { state: "disabled" });
+      assert.deepEqual(await intent(), { outcome: "pending", notification_id: null });
+      const drains = await Promise.all(Array.from({ length: 2 }, () =>
+        runScopedMessageDeliveryOnce({ pool: deliveryPool, env: deliveryEnv })));
+      assert.equal(drains.reduce((count, drain) => count + drain.published, 0), 4);
+      const firstNotice = await intent();
+      assert.equal(firstNotice.outcome, "published");
+      assert.ok(firstNotice.notification_id);
+      assert.equal((await f.one(`select count(*)::int as count from public.app_notifications
+        where dedupe_key='scoped-message:' || $1::uuid`, [messageId])).count, 1);
+      const athleteNotices = await gateway.api(recipientCookie, "/api/notifications");
+      const notice = athleteNotices.body.notifications.find(({ id }) => id === firstNotice.notification_id);
+      assert.equal(notice?.type, "scoped_message_received");
+      assert.equal(notice.entity_type, "message_conversation");
+      assert.equal(notice.entity_id, conversationId);
+      assert.equal(notice.body, null, "notification contains no message text");
+      assert.equal((await gateway.api(outsiderCookie, "/api/notifications/" + notice.id + "/read", { method: "POST" })).status, 404);
+      const coachNotices = await gateway.api(actorCookie, "/api/notifications");
+      assert.equal(coachNotices.body.notifications.filter(({ type }) => type === "scoped_message_received").length, 1);
+      assert.equal((await gateway.api(recipientCookie, "/api/notifications/" + notice.id + "/read", { method: "POST" })).status, 200);
+      assert.ok((await gateway.api(recipientCookie, "/api/notifications")).body.notifications.find(({ id }) => id === notice.id).read_at);
+
+      const blockedNotice = await send({ ...body, conversationId, requestId: randomUUID() });
+      assert.equal(blockedNotice.code, 201);
+      const personalBlock = (blocked) => gateway.api(actorCookie, personalPath + "/block",
+        { method: "POST", body: { blocked } });
+      assert.equal((await personalBlock(true)).body.blocked, true);
+      assert.deepEqual(await runScopedMessageDeliveryOnce({ pool: deliveryPool, env: deliveryEnv }),
+        { state: "drained", published: 0, suppressed: 1 });
+      assert.deepEqual(await f.one("select outcome,notification_id from messages_staff.send_delivery where message_id=$1",
+        [blockedNotice.value.messageId]), { outcome: "suppressed", notification_id: null });
+      assert.equal((await personalBlock(false)).body.blocked, false);
+    } finally {
+      await client.query("update messages_staff.in_app_delivery set enabled=false where singleton");
+      await deliveryPool.end();
+    }
+    const heldNotice = await send({ ...body, conversationId, requestId: randomUUID() });
+    assert.equal(heldNotice.code, 201);
     assert.deepEqual((await client.query("select * from messages_staff.deliver_next()")).rows, []);
 
     const hash = createHash("sha256").update(sessionToken).digest("base64url");
@@ -469,7 +587,8 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     await assert.rejects(client.query("select messages_staff.set_admission(true)"), { code: "55000" });
     assert.deepEqual((await client.query("select enabled, login_role= session_user and operator_role=current_user as owner from messages_staff.admission_audit order by enabled desc")).rows,
       [{ enabled: true, owner: true }, { enabled: false, owner: true }]);
-    assert.deepEqual(await intent(), { outcome: "pending", notification_id: null });
+    assert.deepEqual(await f.one("select outcome,notification_id from messages_staff.send_delivery where message_id=$1",
+      [heldNotice.value.messageId]), { outcome: "pending", notification_id: null });
     const workerPresent = async () => (await f.one(
       "select exists(select from pg_stat_activity where datname=current_database() and usename=$1) as present",
       [workerRole],
