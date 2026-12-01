@@ -108,7 +108,13 @@ test("Manage account opens role assignment for that person at phone and desktop 
       const dialog = page.getByRole("dialog", { name: "Manage account" });
       const frame = await dialog.boundingBox();
       assert.ok(frame.x >= 0 && frame.x + frame.width <= width + 0.5, `${width}: account dialog fits in the viewport`);
-      const entry = dialog.getByRole("button", { name: "Give a role", exact: true });
+      const navigation = dialog.getByRole("navigation", { name: "Manage account sections" });
+      for (const section of ["Profile and resources", "Login settings", "Roles and access"]) {
+        await navigation.getByRole("button", { name: section, exact: true }).click();
+        assert.equal(await dialog.getByRole("heading", { name: section, exact: true })
+          .evaluate(heading => heading === document.activeElement), true, `${width}: moves focus to ${section}`);
+      }
+      const entry = dialog.getByRole("button", { name: "Assign a role", exact: true });
       assert.ok((await entry.boundingBox()).height >= 43.5, `${width}: role action is a full-size touch target`);
       await entry.click();
 

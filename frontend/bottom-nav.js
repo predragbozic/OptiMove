@@ -84,11 +84,15 @@ export function buildBottomNavModel(doc = globalThis.document, appState = state,
     sections.push({ id: "home", label: "Home", icon: HOME_ICON, active: HOME_TABS.has(appState.activeTab) });
   }
   for (const el of sidebar.querySelectorAll(".rail-button")) {
-    if (el.closest(".sidebar-subnav") || el.closest(".brand") || isHidden(el)) continue;
+    if (el.closest(".sidebar-subnav") || el.closest(".brand") || isHidden(el) || el.dataset.clubModuleState === "hidden") continue;
     const id = idOf(el);
     if (!id || targets.has(id)) continue;
     targets.set(id, el);
     const section = { id, label: labelOf(el), icon: el.querySelector("svg.rail-icon")?.outerHTML || "", active: el.classList.contains("is-active") };
+    if (el.dataset.clubModuleState === "locked") {
+      section.locked = true;
+      section.active = false;
+    }
     // A count the menu shows on its item (the athlete's pending tests): the bar shows it too, the drawer being gone.
     const badge = el.querySelector("[data-tests-count], .notification-count, .sidebar-count");
     if (badge && !isHidden(badge) && badge.textContent.trim()) section.badge = badge.textContent.trim();
@@ -100,7 +104,7 @@ export function buildBottomNavModel(doc = globalThis.document, appState = state,
     }
     const children = [];
     el.closest(".sidebar-submenu")?.querySelectorAll(".sidebar-subnav-button").forEach((child, index) => {
-      if (isHidden(child)) return;
+      if (section.locked || isHidden(child)) return;
       const childId = `${id}/${index}`;
       targets.set(childId, child);
       children.push({ id: childId, label: child.textContent.trim(), active: child.classList.contains("is-active") });
@@ -115,18 +119,19 @@ export function buildBottomNavModel(doc = globalThis.document, appState = state,
     sections.push({ id: "messages", label: "Messages", icon: messages.querySelector("svg")?.outerHTML || "", active: doc.body.classList.contains("messages-open") });
   }
   const role = navRoleOf(shell, appState);
-  const options = sections.filter((s) => s.id !== "home");
+  const options = sections.filter((s) => s.id !== "home" && !s.locked);
   const available = options.map((s) => s.id);
   const defaults = resolveSlots([], DEFAULT_SLOTS[role], available);
   const slots = resolveSlots(stored === undefined ? readBarSlots(shell, appState.currentUser?.id) : stored, DEFAULT_SLOTS[role], available);
   const byId = new Map(sections.map((s) => [s.id, s]));
   const items = ["home", ...slots].map((id) => byId.get(id)).filter(Boolean).map(({ children, ...rest }) => rest);
-  const more = options.filter((s) => !slots.includes(s.id));
+  const more = sections.filter((s) => s.id !== "home" && !slots.includes(s.id));
   return { shell, role, items, more, slots, defaults, options: options.map(({ id, label }) => ({ id, label })), targets };
 }
 
 // A tap on the bar or in More: the menu's own control runs. Athletes opens the menu drawer with the athlete list.
 export function runBottomNav(id, model, doc = globalThis.document, appState = state) {
+  if (model?.targets.get(id)?.dataset.clubModuleState) return false;
   if (id === "athletes") {
     const menu = doc.getElementById("mobileNavToggle");
     if (appState.mobileNavOpen && appState.athletesExpanded) { menu?.click(); return true; }
@@ -242,7 +247,7 @@ export function syncBottomNav({ doc = globalThis.document, win = globalThis.wind
   const userId = state.currentUser?.id;
   const props = {
     items: model.items,
-    more: model.more.map(({ id, label, icon, active, badge, children }) => ({ id, label, icon, active, badge, children })),
+    more: model.more,
     slots: model.slots,
     defaults: model.defaults,
     options: model.options,

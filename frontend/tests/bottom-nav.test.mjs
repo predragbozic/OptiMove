@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
+import { renderClubModuleNavigation } from "../club-module-navigation.js";
 import { DEFAULT_SLOTS, FALLBACK_MS, PHONE_QUERY, buildBottomNavModel, navRoleOf, readBarSlots, resolveSlots, runBottomNav, syncBottomNav, writeBarSlots } from "../bottom-nav.js";
 
 const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
@@ -13,6 +14,28 @@ function shell(file) {
   return new JSDOM(read(file), { url: "http://localhost/" }).window.document;
 }
 const ids = (list) => list.map((s) => s.id);
+
+test("a club closure is locked in the club admin's More menu and absent for a coach", () => {
+  const doc = shell("index.html");
+  const calendar = doc.getElementById("calendarToggle");
+  const admin = { activeWorkspace: { type: "club", scopeId: "c1" }, clubs: [{ id: "c1", role: "club_admin" }], closedModules: ["calendar"] };
+  renderClubModuleNavigation(doc, admin);
+  const model = buildBottomNavModel(doc, { currentUser: admin }, ["central-calendar"]);
+  assert.equal(calendar.disabled, true);
+  assert.match(calendar.textContent, /Not included for this club/);
+  assert.equal(model.more.find(item => item.id === "central-calendar")?.locked, true);
+  assert.ok(!model.slots.includes("central-calendar"));
+  assert.equal(runBottomNav("central-calendar", model, doc), false);
+
+  const coach = { ...admin, activeWorkspace: { type: "team", scopeId: "t1" } };
+  renderClubModuleNavigation(doc, coach);
+  assert.ok(!buildBottomNavModel(doc, { currentUser: coach }).targets.has("central-calendar"));
+  assert.equal(calendar.querySelector(".club-module-lock"), null);
+
+  renderClubModuleNavigation(doc, { ...admin, capabilities: { platformAdministration: true } });
+  assert.equal(calendar.disabled, false);
+  assert.ok(!calendar.classList.contains("club-module-hidden"));
+});
 
 test("coach shell: Home, Calendar, Athletes and Training load on the bar; the rest of the menu in More, in the menu's order", () => {
   const doc = shell("index.html");

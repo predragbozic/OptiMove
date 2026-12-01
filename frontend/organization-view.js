@@ -1714,15 +1714,21 @@ export function renderManageAccountModal(data) {
   return `
     <div class="exercise-tag-overlay" role="presentation">
       <button class="exercise-tag-backdrop" type="button" data-action="organization-manage-account-close" aria-label="Close manage account"></button>
-      <section class="panel exercise-tag-modal organization-manage-account-modal" role="dialog" aria-modal="true" aria-label="Manage account">
-${renderDialogHead({ eyebrow: "Account", title: row.name || row.email || "User", subtitle: row.email || "", badge: loginActive ? "" : `<span class="user-status-badge is-disabled organization-dialog-badge">Login disabled</span>`, closeAction: "organization-manage-account-close" })}
-        ${error ? `<p class="builder-error">${escapeHtml(error)}</p>` : ""}
+      <section class="panel exercise-tag-modal organization-manage-account-modal manage-user-account" role="dialog" aria-modal="true" aria-label="Manage account" data-manage-user-id="${escapeAttr(row.id)}">
+        <div class="manage-user-header">
+${renderDialogHead({ eyebrow: "Manage account", title: row.name || row.email || "User", subtitle: row.email || "", badge: `<span class="manage-user-login-label">${loginActive ? "Login active" : "Login disabled"}</span>`, closeAction: "organization-manage-account-close" })}
+          <div data-manage-account-navigation></div>
+        </div>
+        ${error ? `<p class="builder-error" role="alert">${escapeHtml(error)}</p>` : ""}
+        <section class="manage-user-group" aria-labelledby="manage-user-access">
+        <h4 id="manage-user-access" tabindex="-1">Roles and access</h4>
+        <p class="muted">Assign roles and manage this person's access.</p>
         ${state.organizationUserManage.roleAssignmentOpen
           ? renderRolesAssignHtml(data, { userId: row.id })
-          : canGiveRoleFromAccount(data) ? `<button class="plain-button data-sources-primary organization-account-give-role" type="button" data-action="organization-manage-account-give-role"${pending || state.roles.assign.command ? " disabled" : ""}>Give a role</button>` : ""}
+          : canGiveRoleFromAccount(data) ? `<button class="plain-button organization-account-give-role" type="button" data-action="organization-manage-account-give-role"${pending || state.roles.assign.command ? " disabled" : ""}>Assign a role</button>` : ""}
         ${accessClubs.length ? `<section class="manage-account-section" aria-label="Individual access">
           <p class="eyebrow">Individual access</p>
-          <p class="muted">Review the permissions this person gets from their roles, and any individual changes, in Roles.</p>
+          <p class="muted">Review inherited permissions and manage exceptions for this person by club.</p>
           ${accessClubs.map(club => `<div class="manage-account-row"><span>${escapeHtml(club.name)}</span>
             <button class="plain-button" type="button" data-action="organization-account-customize-access" data-club-id="${escapeAttr(club.id)}"${pending || state.roles.assign.command ? " disabled" : ""}>Customize access</button>
           </div>`).join("")}
@@ -1748,12 +1754,18 @@ ${renderDialogHead({ eyebrow: "Account", title: row.name || row.email || "User",
           removeLabel: "Remove private coaching",
           note: "Can only manage athletes linked through an active private coach relationship. No automatic access to clubs or teams.",
         })}
-        ${renderManageAccountBlocksSection(row, data)}
-        ${renderManageAccountStorageSection(row, data)}
+        </section>
+        <section class="manage-user-group" aria-labelledby="manage-user-resources">
+        <h4 id="manage-user-resources" tabindex="-1">Profile and resources</h4>
         <section class="manage-account-section">
           <p class="eyebrow">Athlete profile</p>
           <p>${row.isAthlete === true ? "Athlete profile linked" : "No athlete profile linked"}</p>
         </section>
+        ${renderManageAccountBlocksSection(row, data)}
+        ${renderManageAccountStorageSection(row, data)}
+        </section>
+        <section class="manage-user-group" aria-labelledby="manage-user-login">
+        <h4 id="manage-user-login" tabindex="-1">Login settings</h4>
         ${/* S4: the account's one destructive switch, its login, comes last. */ ""}
         <section class="manage-account-section manage-account-danger">
           <p class="eyebrow">Account status</p>
@@ -1766,6 +1778,7 @@ ${renderDialogHead({ eyebrow: "Account", title: row.name || row.email || "User",
                 : `<span class="muted">You don't have permission to change this login.</span>`}
           </div>
           <p class="muted">Roles, athlete profile, memberships, and history are not changed by disabling or enabling this login.</p>
+        </section>
         </section>
       </section>
     </div>

@@ -7,6 +7,7 @@ import { coachSettingsSections, permissionTabAllowed, viewSettingsSections } fro
 import { VIEW_SETTINGS_LABELS, viewHiddenMenuSelectors, viewProgramLibraryScopes, viewWorkspaceTabs } from "./view-modules.js";
 import { storageAdminContext } from "./media-storage-admin-data.js";
 import { requestBottomNavSync } from "./bottom-nav.js";
+import { renderClubModuleNavigation } from "./club-module-navigation.js";
 import { els } from "./dom.js";
 import { ATHLETE_TEMPLATE_SCOPES, TEMPLATE_SCOPES, state } from "./state.js";
 import { escapeAttr, escapeHtml } from "./utils.js";
@@ -150,6 +151,7 @@ export function renderLibraryNav() {
   document.querySelector("#athletesToggle")?.classList.toggle("is-active", state.athletesExpanded);
   // The rail's Calendar is the central calendar (K1b, D1).
   document.querySelector("#calendarToggle")?.classList.toggle("is-active", state.activeTab === "central-calendar");
+  renderClubModuleNavigation();
   // The phone's bottom bar shows the same sections and the same current one.
   requestBottomNavSync();
 }

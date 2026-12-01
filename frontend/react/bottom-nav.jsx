@@ -3,6 +3,7 @@
 // existing menu (the same items, hidden for the same roles) and passes them here, and a tap goes back to the plain
 // app through onSelect, which runs the menu's own control (its leave guards and history included).
 import { useEffect, useId, useRef, useState } from "react";
+import { CLUB_MODULE_LOCK_ICON, CLUB_MODULE_LOCK_NOTE } from "../club-module-navigation.js";
 
 function Icon({ markup }) {
   // The markup is the menu's own static <svg> from index.html / athlete.html, never data from the server or a user.
@@ -117,10 +118,10 @@ function MoreSheet({ groups, titleId, onClose, onSelect, edit }) {
         <ul className="om-bottom-sheet-list">
           {groups.map((group) => (
             <li key={group.id} className="om-bottom-sheet-group">
-              <button className={`om-bottom-sheet-item${group.active ? " is-active" : ""}`} type="button" aria-current={group.active ? "page" : undefined} onClick={() => onSelect(group.id)}>
+              <button className={`om-bottom-sheet-item${group.active && !group.locked ? " is-active" : ""}`} type="button" aria-current={group.active && !group.locked ? "page" : undefined} disabled={group.locked} onClick={() => onSelect(group.id)}>
                 <Icon markup={group.icon} />
-                <span>{group.label}</span>
-                <Badge value={group.badge} />
+                <span>{group.label}{group.locked ? <small className="club-module-mobile-note">{CLUB_MODULE_LOCK_NOTE}</small> : null}</span>
+                {group.locked ? <Icon markup={CLUB_MODULE_LOCK_ICON} /> : <Badge value={group.badge} />}
               </button>
               {group.children?.length ? (
                 <ul className="om-bottom-sheet-sublist" aria-label={`${group.label} sections`}>
