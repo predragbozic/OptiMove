@@ -77,10 +77,10 @@ async function legacyDashboardTransaction(run) {
   }
 }
 
-export async function withLegacyDashboardWrite(req, dataWorkspace, dashboard, run) {
+export async function withLegacyDashboardWrite(req, dataWorkspace, dashboard, run, { lockDashboard = false } = {}) {
   const owner = dashboardOwnerWriteScope(dashboard);
   const scopes = [dashboardWorkspaceWriteScope(dataWorkspace), owner].filter(Boolean);
-  if (!scopes.length) return run(query, dashboard, req);
+  if (!scopes.length && !lockDashboard) return run(query, dashboard, req);
   const deny = () => httpError(404, "Dashboard not found.");
   return legacyDashboardTransaction(async runQuery => {
     const { actor } = await authorizeLegacyDashboardActor(runQuery, req, dataWorkspace, scopes, deny);

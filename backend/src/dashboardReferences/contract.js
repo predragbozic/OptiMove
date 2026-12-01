@@ -6,13 +6,14 @@ const order = value => Number.isInteger(value) && value >= 0;
 export { uuid as referenceUuid };
 export const REFERENCE_LIMITS = Object.freeze({ columns: 20, rows: 100, valueKinds: 20, cells: 300, bytes: 60_000 });
 export function validReferenceDraft(draft) {
-  if (!keys(draft, ["columns", "rows", "valueKinds", "cells"])) return false;
+  const required = ["columns", "rows", "valueKinds", "cells"];
+  if (!keys(draft, [...required, "fixedThresholds"], required)) return false;
   for (const field of Object.keys(REFERENCE_LIMITS).filter(key => key !== "bytes")) {
     if (!Array.isArray(draft[field]) || draft[field].length > REFERENCE_LIMITS[field]) return false;
   }
   if (!draft.columns.every(column => keys(column,["definitionId","unit","aggregation","dataLevel","order"])
     && uuid(column.definitionId) && (column.unit === null || boundedText(column.unit,30))
-    && ["sum","avg","max","last","none","ratio"].includes(column.aggregation)
+    && ["sum","avg","min","max","last","none","ratio"].includes(column.aggregation)
     && ["session","component","day"].includes(column.dataLevel) && order(column.order))) return false;
   if (!draft.rows.every(row => keys(row,["positionId","order"]) && uuid(row.positionId) && order(row.order))) return false;
   if (!draft.valueKinds.every(value => keys(value,["key","name","order"]) && /^[a-z][a-z0-9_]{0,39}$/.test(value.key)
