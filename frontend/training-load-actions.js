@@ -63,6 +63,7 @@ import {
   deleteAnalysisDashboard,
   cancelAnalysisLayoutDraft,
   cloneAnalysisDashboard,
+  publishAnalysisSystemTemplate,
   closedAnalysisWidgetEditor,
   createAnalysisDashboard,
   deleteAnalysisWidget,
@@ -1358,6 +1359,17 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
       switcher.focus();
       if (switcher.getAttribute("aria-expanded") !== "true") switcher.click();
     }
+    return true;
+  }
+  if (type === "training-load-analysis-publish-system-template") {
+    const analysis = state.trainingLoad.analysis;
+    const dashboard = analysis.dashboard;
+    if (!dashboard || !analysis.canPublishSystemTemplate || analysis.saving) return true;
+    closeAnalysisPopovers();
+    if (window.confirm(`Publish a copy of “${dashboard.name}” as a system template for clubs?`)) {
+      await publishAnalysisSystemTemplate(dashboard.id, renderTrainingLoad);
+    }
+    renderTrainingLoad();
     return true;
   }
   if (type === "training-load-analysis-clone-template") {

@@ -331,9 +331,20 @@ for (const width of [1280, 390]) test(width + ' px: system and workspace templat
  const name = 'System template ' + width;
  try {
   const created = await admin.page.request.post(world.baseUrl+'/api/training-load/dashboards', {
-   data:{name,ownerScope:'system',isTemplate:true},
+   data:{name},
   });
   assert.equal(created.status(),201,await created.text());
+  const source = (await created.json()).dashboard;
+  await openTrainingLoad(admin.page);
+  await admin.page.getByRole('tab',{name:'Data & Analysis'}).click();
+  const dashboards = admin.page.getByRole('tab',{name:'Dashboards'});
+  if (await dashboards.isVisible()) await dashboards.click();
+  await admin.page.locator('.tl-dash-picker-trigger').click();
+  await admin.page.locator('[data-dashboard-id="' + source.id + '"]').first().click();
+  await admin.page.getByRole('button',{name:'Dashboard actions',exact:true}).click();
+  admin.page.once('dialog', dialog => dialog.accept());
+  await admin.page.getByRole('menuitem',{name:'Publish as system template',exact:true}).click();
+  await admin.page.getByText('System template published.', {exact:false}).waitFor();
  } finally { await admin.context.close(); }
  const {context,page,pageErrors} = await openAs(browser,world,'club_admin',width);
  try {

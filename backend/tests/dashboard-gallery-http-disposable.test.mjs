@@ -403,3 +403,53 @@ test('the same manager can clone a workspace template only from its own workspac
  assert.equal(accepted.body.dashboard.data_workspace_scope_id,world.ids.clubA);
  assert.equal(await copies(),1);
 });
+
+test('platform owner publishes a portable system copy of a live dashboard', async () => {
+ const base = '/api/training-load/dashboards';
+ const club = world.accounts.find(account => account.role === 'club_admin');
+ const athleteId = world.ids.athleteIds[0];
+ const [metric] = await seedGalleryMeasurements(q,{actorId:actor.id,clubId:world.ids.clubA,athleteIds:[athleteId],labels:['Portable distance']});
+ const source = await api(base,{name:'Publishable dashboard',defaultFilter:{athleteIds:[athleteId]}});
+ assert.equal(source.status,201,source.text);
+ const dash = source.body.dashboard;
+ const widget = await api(base+'/'+dash.id+'/widgets',{expectedDashboardRevision:dash.revision,widgetType:'table',
+  title:'Distance',widgetOrder:0,x:0,y:0,width:6,height:4,mobileOrder:0,groupBy:'day',localFilterOverride:{athleteIds:[athleteId]}});
+ assert.equal(widget.status,201,widget.text);
+ const bound = await api(base+'/'+dash.id+'/widgets/'+widget.body.widgetId+'/series',{
+  expectedWidgetRevision:1,seriesOrder:0,metricDefinitionId:metric.id,dataScopeLevel:'session',analyticalAggregation:'sum'});
+ assert.equal(bound.status,201,bound.text);
+ const detail=await api(base+'/'+dash.id,null,'GET');
+ assert.equal(detail.body.canPublishSystemTemplate,true);
+ const denied = await api(base+'/'+dash.id+'/clone',{publishSystemTemplate:true},'POST',club);
+ assert.equal(denied.status,404,denied.text);
+ const published = await api(base+'/'+dash.id+'/clone',{publishSystemTemplate:true});
+ assert.equal(published.status,201,published.text);
+ const template = published.body.dashboard;
+ assert.equal(template.owner_scope,'system');
+ assert.equal(template.name,dash.name);
+ assert.equal(template.default_filter,null);
+ const original=await api(base+'/'+dash.id,null,'GET');
+ assert.equal(original.body.dashboard.is_template,false);
+ assert.deepEqual(original.body.dashboard.default_filter,{athleteIds:[athleteId]});
+ const clubCopy=await api(base+'/'+template.id+'/clone',{ownerScope:'user',isTemplate:false},'POST',club);
+ assert.equal(clubCopy.status,201,clubCopy.text);
+ const copy=await api(base+'/'+clubCopy.body.dashboard.id,null,'GET',club);
+ assert.equal(copy.body.dashboard.data_workspace_scope_id,world.ids.clubA);
+ assert.equal(copy.body.widgets[0].local_filter_override,null);
+ assert.equal(copy.body.widgets[0].series[0].metric_definition_id,metric.id);
+});
+
+test('publication refuses opaque settings without creating a system template',async()=>{
+ const base='/api/training-load/dashboards';
+ const source=await api(base,{name:'Dashboard with opaque settings'});
+ assert.equal(source.status,201,source.text);
+ const dash=source.body.dashboard;
+ const widget=await api(base+'/'+dash.id+'/widgets',{expectedDashboardRevision:dash.revision,
+  widgetType:'table',title:'Distance',widgetOrder:0,x:0,y:0,width:6,height:4,mobileOrder:0,groupBy:'day',
+  displayConfig:{schemaVersion:2,opaque:{privateId:crypto.randomUUID()}}});
+ assert.equal(widget.status,201,widget.text);
+ const denied=await api(base+'/'+dash.id+'/clone',{publishSystemTemplate:true});
+ assert.deepEqual([denied.status,denied.body.error],[409,'templateNotPortable']);
+ const count=(await q.query("select count(*)::int as n from training_load.dashboards where owner_scope='system' and name=$1",[dash.name])).rows[0].n;
+ assert.equal(count,0);
+});
