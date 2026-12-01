@@ -27,7 +27,7 @@ import {
   withLegacyDashboardWrite,
 } from "../trainingLoadDashboardCatalog.js";
 import {
-  replaceLayout, updateWidgetLayout, createWidget, updateWidgetContent, deleteWidget,
+  replaceLayout, updateWidgetLayout, createWidget, updateWidgetContent, deleteWidget, hasDashboardTableDisplayConfig,
   addSeries, updateSeries, deleteSeries, reorderSeries, resolveSeriesBinding,
 } from "../trainingLoadDashboardWidgets.js";
 import { queryDashboardForViewer } from "../trainingLoadDashboardQuery.js";
@@ -275,6 +275,17 @@ async function writeDashboardContent(req, res, dataWorkspace, dashboardRow, oper
     current.status === "archived" ? null : operation(runQuery, current));
   if (result === null) return res.status(409).json({ error: "dashboardArchived" });
   return res.status(status).json(result);
+}
+
+async function requireTableDisplayWorkspace(runQuery, workspace, dashboard, config, widgetId) {
+  if (config === undefined || dataWorkspaceMatches(workspace, dashboard)) return;
+  if (hasDashboardTableDisplayConfig(config)) throw httpError(404, "Dashboard not found.", "notFound");
+  if (!widgetId) return;
+  const result = await runQuery(
+    "select display_config from training_load.dashboard_widgets where id=$1 and dashboard_id=$2 for update",
+    [widgetId, dashboard.id],
+  );
+  if (hasDashboardTableDisplayConfig(result.rows[0]?.display_config)) throw httpError(404, "Dashboard not found.", "notFound");
 }
 
 async function widgetTypeIsActive(widgetType) {
@@ -573,8 +584,10 @@ router.post("/:dashboardId/widgets", async (req, res, next) => {
     if (!dataWorkspace) return;
     const dashboardRow = await requireManageableDashboard(req, res, dataWorkspace, req.params.dashboardId);
     if (!dashboardRow) return;
-    await writeDashboardContent(req, res, dataWorkspace, dashboardRow, runQuery =>
-      createWidget(req.params.dashboardId, { ...b, title: b.title.trim() }, runQuery), 201);
+    await writeDashboardContent(req, res, dataWorkspace, dashboardRow, async (runQuery, current) => {
+      await requireTableDisplayWorkspace(runQuery, dataWorkspace, current, b.displayConfig);
+      return createWidget(req.params.dashboardId, { ...b, title: b.title.trim() }, runQuery);
+    }, 201);
   } catch (error) {
     respondToServiceError(res, next, error);
   }
@@ -614,8 +627,10 @@ router.patch("/:dashboardId/widgets/:widgetId", async (req, res, next) => {
     if (!dataWorkspace) return;
     const dashboardRow = await requireManageableDashboard(req, res, dataWorkspace, req.params.dashboardId);
     if (!dashboardRow) return;
-    await writeDashboardContent(req, res, dataWorkspace, dashboardRow, runQuery =>
-      updateWidgetContent(req.params.dashboardId, req.params.widgetId, b.title !== undefined ? { ...b, title: b.title.trim() } : b, runQuery));
+    await writeDashboardContent(req, res, dataWorkspace, dashboardRow, async (runQuery, current) => {
+      await requireTableDisplayWorkspace(runQuery, dataWorkspace, current, b.displayConfig, req.params.widgetId);
+      return updateWidgetContent(req.params.dashboardId, req.params.widgetId, b.title !== undefined ? { ...b, title: b.title.trim() } : b, runQuery);
+    });
   } catch (error) {
     respondToServiceError(res, next, error);
   }

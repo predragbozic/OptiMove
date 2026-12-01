@@ -265,3 +265,50 @@ test('Advanced table preview reads staged measurements and leaves the saved widg
  const denied=await api(url+'/query',{...period,advancedPreview:draft},'POST',world.accounts.find(a=>a.role==='athlete'));
  assert.equal(denied.status,404,denied.text);
 });
+
+test('table display configuration writes and resets require the dashboard workspace', async () => {
+ const club = world.accounts.find(account => account.role === 'club_admin');
+ const made = await api('/api/training-load/dashboards', {name:'Scoped table settings'}, 'POST', club);
+ assert.equal(made.status, 201, made.text);
+ const dash = made.body.dashboard;
+ const page = (await q.query('select id,revision from training_load.dashboard_pages where dashboard_id=$1',[dash.id])).rows[0];
+ const legacy = '/api/training-load/dashboards/' + dash.id + '/widgets';
+ const pages = '/api/training-load/dashboards/' + dash.id + '/pages/' + page.id + '/widgets';
+ const config = {schemaVersion:1,tableColumns:[{key:'date',position:0}],tableDimensions:['date'],
+  tableCriteria:{[crypto.randomUUID()]:{tableId:crypto.randomUUID(),versionId:crypto.randomUUID()}}};
+ const create = {widgetType:'table',title:'Scoped config',widgetOrder:1,x:0,y:0,width:6,height:5,mobileOrder:1,groupBy:'day',displayConfig:config};
+ const initial = await api(pages,{...create,expectedPageRevision:page.revision},'POST',club);
+ assert.equal(initial.status,200,initial.text);
+ const widgetId = initial.body.widgetId;
+ const rows = async () => (await q.query(
+  'select id,title,revision,display_config from training_load.dashboard_widgets where dashboard_id=$1 order by id',[dash.id])).rows;
+ const before = await rows();
+ const pageRevision = (await q.query('select revision from training_load.dashboard_pages where id=$1',[page.id])).rows[0].revision;
+ const dashRevision = (await q.query('select revision from training_load.dashboards where id=$1',[dash.id])).rows[0].revision;
+ const updated = {...config,tableDimensions:['date','athlete']};
+ const changeWorkspace = (type,id) => q.query('update public.user_workspace_preferences set workspace_type=$2,scope_id=$3 where user_id=$1',[club.id,type,id]);
+ await q.query("insert into public.user_team_roles(user_id,team_id,role,is_active) values($1,$2,'team_coach',true)",[club.id,world.ids.teamA]);
+ await changeWorkspace('team',world.ids.teamA);
+ try {
+  for (const [url, version] of [[pages, {expectedPageRevision:pageRevision}], [legacy, {expectedDashboardRevision:dashRevision}]]) {
+   const deniedCreate = await api(url,{...create,...version,widgetOrder:2,y:5,mobileOrder:2},'POST',club);
+   assert.equal(deniedCreate.status,404,deniedCreate.text);
+   for (const displayConfig of [updated,{schemaVersion:1}]) {
+    const denied = await api(url+'/'+widgetId,{expectedWidgetRevision:before[0].revision,displayConfig},'PATCH',club);
+    assert.equal(denied.status,404,denied.text);
+   }
+  }
+  assert.deepEqual(await rows(),before);
+  const ordinary = await api(legacy+'/'+widgetId,{expectedWidgetRevision:before[0].revision,title:'Ordinary title edit'},'PATCH',club);
+  assert.equal(ordinary.status,200,ordinary.text);
+  assert.deepEqual((await rows())[0].display_config,config);
+ } finally {
+  await changeWorkspace('club',world.ids.clubA);
+ }
+ for (const url of [pages,legacy]) {
+  const [current] = await rows();
+  const saved = await api(url+'/'+widgetId,{expectedWidgetRevision:current.revision,displayConfig:updated},'PATCH',club);
+  assert.equal(saved.status,200,saved.text);
+  assert.deepEqual((await rows())[0].display_config,updated);
+ }
+});
