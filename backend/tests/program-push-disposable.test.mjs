@@ -8,33 +8,43 @@ import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { startServer } from "./support/permission-roles-world.mjs";
 
 test("program push is queued for active recipient devices only and sent with a minimal payload", async () => {
-  const db = await createPagesDatabase({ through: "202701151200", label: "program_push" });
+  const db = await createPagesDatabase({ through: "202701151150", label: "program_push" });
   const pool = new pg.Pool({ connectionString: db.url });
   const savedDatabaseUrl = process.env.DATABASE_URL;
   let server;
   try {
+    const { rows: apiRoles } = await db.client.query(`select rolname from pg_roles
+      where rolname in ('anon', 'authenticated', 'service_role', 'push_default_group')`);
+    for (const { rolname } of apiRoles) {
+      await db.client.query(`alter default privileges grant usage on schemas to "${rolname}"`);
+      await db.client.query(`alter default privileges grant select, insert, update, delete on tables to "${rolname}"`);
+      await db.client.query(`alter default privileges grant execute on functions to "${rolname}"`);
+    }
+    await db.applyThrough("202701151200");
     const user = randomUUID();
     const other = randomUUID();
     await db.client.query(`insert into public.users (id, email, password_hash, full_name, first_name, last_name, role_hint, is_active)
       values ($1, 'push-one@test.local', 'unused', 'Push One', 'Push', 'One', 'athlete', true),
              ($2, 'push-two@test.local', 'unused', 'Push Two', 'Push', 'Two', 'athlete', true)`, [user, other]);
-    const { rows: browserRoles } = await db.client.query(`select rolname,
-      has_table_privilege(rolname, 'public.program_push_devices', 'select') or
-      has_table_privilege(rolname, 'public.program_push_jobs', 'select') as readable
-      from pg_roles where rolname in ('anon', 'authenticated')`);
-    assert.ok(browserRoles.every((role) => !role.readable));
+    const { rows: roleAccess } = await db.client.query(`select rolname,
+      has_schema_privilege(rolname, 'program_push_private', 'usage,create')
+      or has_function_privilege(rolname, 'program_push_private.enqueue_program_push()', 'execute')
+      or has_table_privilege(rolname, 'program_push_private.program_push_devices', 'select,insert,update,delete,truncate,references,trigger')
+      or has_table_privilege(rolname, 'program_push_private.program_push_jobs', 'select,insert,update,delete,truncate,references,trigger') as can_access
+      from pg_roles where rolname in ('anon', 'authenticated', 'service_role', 'push_inherited_api')`);
+    assert.deepEqual(roleAccess.filter((role) => role.can_access), []);
     await db.client.query(`insert into public.auth_sessions (user_id, token_hash, expires_at)
       values ($1, 'active', now() + interval '1 hour'), ($1, 'expired', now() - interval '1 hour'),
              ($2, 'other', now() + interval '1 hour')`, [user, other]);
     const endpoint = "https://fcm.googleapis.com/fcm/send/test";
     for (const [suffix, session] of [["", "active"], ["-expired", "expired"], ["-other", "other"]]) {
-      await db.client.query("insert into public.program_push_devices values ($1, $2, 'unused', 'unused')", [endpoint + suffix, session]);
+      await db.client.query("insert into program_push_private.program_push_devices values ($1, $2, 'unused', 'unused')", [endpoint + suffix, session]);
     }
     const insert = async (type, entity = "plan") => (await db.client.query(`
       insert into public.app_notifications (recipient_user_id, type, title, body, entity_type)
       values ($1, $2, 'Private title', 'Private body', $3) returning id`, [user, type, entity])).rows[0].id;
-    await insert("scoped_message_received");
-    await insert("weekly_plan_assigned", "unrelated");
+    const message = await insert("scoped_message_received");
+    const unrelated = await insert("weekly_plan_assigned", "unrelated");
     const id = await insert("weekly_plan_training_added");
     server = await startServer(db.url);
     const cookie = await server.cookieFor(user);
@@ -45,7 +55,7 @@ test("program push is queued for active recipient devices only and sent with a m
     assert.equal((await server.api(cookie, root + "/" + id, { method: "HEAD" })).status, 404);
     assert.equal((await server.api(otherCookie, root + "/" + id, { method: "HEAD" })).status, 404);
     assert.equal((await server.api(null, root + "/" + id, { method: "HEAD" })).status, 401);
-    assert.deepEqual((await db.client.query("select endpoint, notification_id from public.program_push_jobs")).rows,
+    assert.deepEqual((await db.client.query("select endpoint, notification_id from program_push_private.program_push_jobs")).rows,
       [{ endpoint, notification_id: id }]);
     const sent = [];
     await deliverOne(pool, {}, async (device, payload) => {
@@ -53,9 +63,20 @@ test("program push is queued for active recipient devices only and sent with a m
     });
     assert.deepEqual(sent, [[endpoint, { id, type: "weekly_plan_training_added" }]]);
     assert.equal(await deliverOne(pool, {}, () => assert.fail("duplicate delivery")), false);
+    for (const ineligibleId of [message, unrelated]) {
+      await db.client.query("insert into program_push_private.program_push_jobs (notification_id, endpoint) values ($1, $2)",
+        [ineligibleId, endpoint]);
+    }
+    const unexpected = [];
+    const recordUnexpected = async (_device, payload) => { unexpected.push(payload); };
+    assert.equal(await deliverOne(pool, {}, recordUnexpected), true);
+    assert.equal(await deliverOne(pool, {}, recordUnexpected), true);
+    assert.deepEqual(unexpected, []);
+    assert.equal((await db.client.query("select 1 from program_push_private.program_push_jobs")).rowCount, 0);
+    assert.equal(await deliverOne(pool, {}, () => assert.fail("ineligible notification retained")), false);
     await insert("assigned_program_block_added");
     await deliverOne(pool, {}, () => { throw Object.assign(new Error("gone"), { statusCode: 410 }); });
-    assert.equal((await db.client.query("select 1 from public.program_push_devices where endpoint = $1", [endpoint])).rowCount, 0);
+    assert.equal((await db.client.query("select 1 from program_push_private.program_push_devices where endpoint = $1", [endpoint])).rowCount, 0);
     assert.equal(await deliverOne(pool, {}, () => assert.fail("expired subscription retained")), false);
     const vapid = webPush.generateVAPIDKeys();
     process.env.OPTIMOVE_PROGRAM_PUSH = "true";
@@ -124,7 +145,7 @@ test("program push is queued for active recipient devices only and sent with a m
     assert.equal(trainingNotices.rowCount, 1);
     assert.equal(trainingNotices.rows[0].metadata.weekStart, "2027-02-08");
     assert.equal((await server.api(cookie, "/api/auth/logout", { method: "POST" })).status, 200);
-    assert.equal((await db.client.query("select 1 from public.program_push_devices where endpoint = $1", [endpoint])).rowCount, 0);
+    assert.equal((await db.client.query("select 1 from program_push_private.program_push_devices where endpoint = $1", [endpoint])).rowCount, 0);
     assert.equal((await server.api(cookie, root + "/" + id, { method: "HEAD" })).status, 401);
   } finally {
     await server?.stop();

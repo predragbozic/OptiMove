@@ -15,7 +15,7 @@ const router = Router();
 router.get("/program-push", async (req, res, next) => {
   try {
     const publicKey = programPushConfig()?.publicKey || null;
-    const { rows: [device] } = await query("select 1 from public.program_push_devices where session_hash = $1 limit 1",
+    const { rows: [device] } = await query("select 1 from program_push_private.program_push_devices where session_hash = $1 limit 1",
       [hashSessionToken(req.sessionToken)]);
     res.set("Cache-Control", "no-store").json({ publicKey, enabled: Boolean(device) });
   } catch (error) {
@@ -31,15 +31,15 @@ router.put("/program-push", async (req, res, next) => {
     if (!validProgramPushEndpoint(endpoint)) return res.sendStatus(400);
     const sessionHash = hashSessionToken(req.sessionToken);
     if (enabled === false) {
-      await query("delete from public.program_push_devices where endpoint = $1 and session_hash = $2", [endpoint, sessionHash]);
+      await query("delete from program_push_private.program_push_devices where endpoint = $1 and session_hash = $2", [endpoint, sessionHash]);
       return res.json({ enabled: false });
     }
     if (!programPushConfig()) return res.sendStatus(503);
     if (enabled !== true || typeof keys?.p256dh !== "string" || !/^B[A-Za-z0-9_-]{86}$/.test(keys.p256dh)
       || typeof keys?.auth !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(keys.auth)) return res.sendStatus(400);
-    await query(`delete from public.program_push_devices d using public.auth_sessions s
+    await query(`delete from program_push_private.program_push_devices d using public.auth_sessions s
       where d.endpoint = $1 and d.session_hash = s.token_hash and s.expires_at <= now()`, [endpoint]);
-    const saved = await query(`insert into public.program_push_devices(endpoint, session_hash, p256dh, auth)
+    const saved = await query(`insert into program_push_private.program_push_devices(endpoint, session_hash, p256dh, auth)
       values ($1, $2, $3, $4) on conflict (endpoint) do update set p256dh = excluded.p256dh, auth = excluded.auth
       where program_push_devices.session_hash = excluded.session_hash`, [endpoint, sessionHash, keys.p256dh, keys.auth]);
     if (!saved.rowCount) return res.status(409).json({ error: "This device is linked to another session." });
@@ -60,7 +60,7 @@ router.get("/program-push/:id", async (req, res, next) => {
       and entity_type = 'plan' and type in ('weekly_plan_assigned', 'specific_program_assigned',
         'weekly_plan_training_added', 'assigned_program_day_added', 'assigned_program_block_added')
       and ($3::text is null or exists (
-        select 1 from public.program_push_devices d where d.session_hash = $3
+        select 1 from program_push_private.program_push_devices d where d.session_hash = $3
       ))`, [req.params.id, req.user.id, deliverySession]);
     if (!notification) return res.sendStatus(404);
     res.json({ notification });
