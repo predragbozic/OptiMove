@@ -4155,6 +4155,9 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     // action near its end (Account status) shows its result in place.
     const openDialog = els.content.querySelector?.('[role="dialog"][aria-modal="true"]');
     const dialogScroll = openDialog ? { label: openDialog.getAttribute("aria-label"), top: openDialog.scrollTop } : null;
+    const focusedHeading = document.activeElement?.matches(".manage-user-group > h4[tabindex='-1']")
+      ? document.activeElement : null;
+    const focusedAccount = focusedHeading?.closest("[data-manage-user-id]")?.dataset.manageUserId;
     // F1: what the person typed in an open form survives the repaint (form-keep.js); only for this one repaint.
     const keptFields = captureChangedFields(els.content);
     const previousCalendarDefaults = els.content.querySelector("[data-calendar-defaults]");
@@ -4177,6 +4180,10 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     if (dialogScroll?.top) {
       const again = [...els.content.querySelectorAll('[role="dialog"][aria-modal="true"]')].find((dialog) => dialog.getAttribute("aria-label") === dialogScroll.label);
       if (again) again.scrollTop = dialogScroll.top;
+    }
+    const liveAccount = els.content.querySelector("[data-manage-user-id]");
+    if (focusedAccount && liveAccount?.dataset.manageUserId === focusedAccount) {
+      liveAccount.querySelector(`#${focusedHeading.id}`)?.focus({ preventScroll: true });
     }
     // The Settings tab row scrolls sideways when it does not fit: keep the active tab in view.
     revealActiveTab(els.content);

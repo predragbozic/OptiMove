@@ -1714,7 +1714,7 @@ export function renderManageAccountModal(data) {
   return `
     <div class="exercise-tag-overlay" role="presentation">
       <button class="exercise-tag-backdrop" type="button" data-action="organization-manage-account-close" aria-label="Close manage account"></button>
-      <section class="panel exercise-tag-modal organization-manage-account-modal manage-user-account" role="dialog" aria-modal="true" aria-label="Manage account">
+      <section class="panel exercise-tag-modal organization-manage-account-modal manage-user-account" role="dialog" aria-modal="true" aria-label="Manage account" data-manage-user-id="${escapeAttr(row.id)}">
         <div class="manage-user-header">
 ${renderDialogHead({ eyebrow: "Manage account", title: row.name || row.email || "User", subtitle: row.email || "", badge: `<span class="manage-user-login-label">${loginActive ? "Login active" : "Login disabled"}</span>`, closeAction: "organization-manage-account-close" })}
           <div data-manage-account-navigation></div>
