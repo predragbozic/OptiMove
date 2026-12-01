@@ -22,23 +22,21 @@ function sliceFunction(source, name, windowSize = 6500) {
   return source.slice(start, start + windowSize);
 }
 
-test("the create form's Cover image URL field is present, named coverImageUrl (auto-included by the existing FormData-based submit, no submit-path change needed)", () => {
-  const body = sliceFunction(builderViewSource, "renderBuilderInner");
-  assert.match(body, /<input name="coverImageUrl" type="url" placeholder="https:\/\/\.\.\."/);
+test("the shared cover field includes an external URL and enables the file input only when storage is configured", () => {
+  const body = sliceFunction(builderViewSource, "renderProgramCoverField", 1100);
+  assert.match(body, /name="coverImageUrl" type="url"/);
+  assert.match(body, /available \? .*<input type="file"/);
 });
 
-test("the cover image field only shows for program/template mode, not weekly - it's gated the same way as the rest of the isWeekly branch", () => {
+test("the cover field is displayed for Program and Template, and omitted for Weekly", () => {
   const body = sliceFunction(builderViewSource, "renderBuilderInner");
-  const fieldIndex = body.indexOf('name="coverImageUrl"');
-  assert.ok(fieldIndex >= 0);
-  const precedingLine = body.slice(Math.max(0, fieldIndex - 200), fieldIndex);
-  assert.match(precedingLine, /\$\{isWeekly \? "" : `/, "must be wrapped in the same isWeekly ? \"\" : ... ternary the rest of the program-only fields use");
+  assert.match(body, /isWeekly \? "" : .*renderProgramCoverField/);
 });
 
-test("the field lives in the SAME create form (data-builder-form=\"create\") as name/color/icon - not a second form needing its own submit wiring", () => {
+test("the cover field is rendered inside the existing create form", () => {
   const body = sliceFunction(builderViewSource, "renderBuilderInner");
   const formStart = body.indexOf('data-builder-form="create"');
-  const fieldIndex = body.indexOf('name="coverImageUrl"');
+  const fieldIndex = body.indexOf("renderProgramCoverField", formStart);
   const formEnd = body.indexOf("</form>", formStart);
-  assert.ok(formStart >= 0 && fieldIndex > formStart && fieldIndex < formEnd, "coverImageUrl must be inside the same <form> element as the rest of the create fields");
+  assert.ok(formStart >= 0 && fieldIndex > formStart && fieldIndex < formEnd);
 });

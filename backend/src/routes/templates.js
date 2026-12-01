@@ -386,6 +386,7 @@ router.patch("/:planId/metadata", async (req, res, next) => {
     const priceCents = isFree ? null : Math.max(0, Math.round(Number(req.body?.priceCents || 0)));
     const requestedStatus = normalizeProgramStatus(req.body?.programStatus);
     const libraryCategory = textOrNull(req.body?.libraryCategory);
+    const hasCoverImageUrl = Object.hasOwn(req.body ?? {}, "coverImageUrl");
     const coverImageUrl = textOrNull(req.body?.coverImageUrl);
     const description = textOrNull(req.body?.description);
     const availableUntil = dateTextOrNull(req.body?.availableUntil);
@@ -422,7 +423,8 @@ router.patch("/:planId/metadata", async (req, res, next) => {
         update plans.plans
         set library_scope = $2,
             library_category = $3,
-            cover_image_url = $4,
+            cover_image_url = case when $20 then $4 else cover_image_url end,
+            builder_cover_key = case when $20 and cover_image_url is distinct from $4 then null else builder_cover_key end,
             is_free = $5,
             price_cents = $6,
             available_until = $7::date,
@@ -462,6 +464,7 @@ router.patch("/:planId/metadata", async (req, res, next) => {
           booleanValue(req.body?.requiresApproval, false),
           metadataPolicy.status,
           description,
+          hasCoverImageUrl,
         ],
       );
       return { ...saved, publishes };
