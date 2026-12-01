@@ -156,8 +156,12 @@ function rerenderPerson() {
   const clubId = hostClub(host);
   if (clubId && person.clubId !== clubId && !writeOpen(person)) void loadPersonClub(clubId, rerenderPerson);
   else if (clubId && person.clubId === clubId && person.stale) void refreshPerson(rerenderPerson);
-  if (clubId === person.clubId && host.dataset.userId && host.dataset.userId !== person.userId && !writeOpen(person)) {
-    void loadPerson(host.dataset.userId, rerenderPerson);
+  if (clubId === person.clubId && host.dataset.userId && !writeOpen(person)) {
+    const userId = host.dataset.userId;
+    const target = state.organization.personAccessTarget;
+    if (target?.clubId === clubId && target.userId === userId) delete state.organization.personAccessTarget;
+    if (!host.hasAttribute("data-direct-club-access")) delete host.dataset.userId;
+    if (userId !== person.userId) void loadPerson(userId, rerenderPerson);
   }
   void mount("person", host, "PersonAccess", personProps, "person_access");
 }

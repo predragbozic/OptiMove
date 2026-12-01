@@ -10,7 +10,7 @@ import { closeIconPicker, iconPickerOpenFor } from "./icon-picker.js";
 import { enterIconGallery } from "./icon-gallery.js";
 import { openExerciseBlockGrants, USER_SELECTION_LIMIT } from "./exercise-block-grants.js";
 import { emptyAccountStorage, enterStorageAdminSection, loadManageAccountStorage, storageAdminContext } from "./media-storage-admin-data.js";
-import { athleteEditorResults, canGiveRoleFromAccount, userCanReceiveBlocks, viewerManagesBlocks, visibleOrganizationUsers } from "./organization-view.js";
+import { accountAccessClubs, athleteEditorResults, canGiveRoleFromAccount, userCanReceiveBlocks, viewerManagesBlocks, visibleOrganizationUsers } from "./organization-view.js";
 import { confirmLeaveSourceConnections } from "./source-connections-actions.js";
 import { enterSourceConnectionsSection } from "./source-connections-data.js";
 import { filterOrganizationSelect, syncOrganizationTeamSelect, validateFilterableSelects } from "./organization-select.js";
@@ -343,6 +343,23 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
     if (clubId && !state.organization.data?.clubs?.some((club) => String(club.id) === clubId)) return true;
     state.organization.personAccessClubId = clubId;
     await renderOrganizationPanel({ refresh: false });
+    return true;
+  }
+  if (type === "organization-account-customize-access") {
+    const manage = state.organizationUserManage;
+    const data = state.organization.data;
+    const row = data?.users?.find(user => String(user.id) === String(manage.userId));
+    const clubId = action.dataset.clubId;
+    if (state.organization.section !== "users" || !data || !manage.open || manage.pending || state.roles.assign.command
+        || state.roles.who.command || writeOpen(person) || !accountAccessClubs(row, data).some(club => String(club.id) === clubId)) return true;
+    if (manage.roleAssignmentPrevious) Object.assign(state.roles.assign, manage.roleAssignmentPrevious);
+    state.organizationUserManage = { open: false, userId: "", pending: false, error: "" };
+    state.organization.personAccessClubId = clubId;
+    state.organization.personAccessTarget = { clubId, userId: String(row.id) };
+    state.organization.section = "roles";
+    enterRolesSection();
+    await renderOrganizationPanel({ refresh: false });
+    document.querySelector("[data-person-access-host]")?.scrollIntoView?.({ block: "nearest" });
     return true;
   }
   if (type === "organization-users-view") {

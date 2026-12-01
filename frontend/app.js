@@ -247,8 +247,10 @@ import { loadPositions, resetPositions } from "./positions-data.js";
 import { handlePositionAction, submitPositionForm } from "./positions-actions.js";
 import {
   closeNotificationsIfOutside,
+  closeProgramPushAlerts,
   handleNotificationAction,
   loadNotifications,
+  openProgramPushNotice,
   renderNotifications,
 } from "./notifications.js";
 import { renderPlanMoreMenu } from "./plan-actions-view.js";
@@ -423,7 +425,7 @@ async function init() {
   renderNotifications();
   renderMessages();
   if (state.currentUser.activeWorkspace?.type === "athlete" && !document.body.classList.contains("athlete-mode")) {
-    window.location.replace("/athlete");
+    window.location.replace("/athlete" + window.location.search);
     return;
   }
   // The signed-in shell: a menu tap made before app.js was bound opens the menu now (an even count leaves it closed).
@@ -447,6 +449,8 @@ async function init() {
   }, refreshExerciseLibraryAccess);
   startInboxPolling();
   await loadAthletes();
+  const noticeId = new URLSearchParams(window.location.search).get("notification");
+  if (noticeId && /^[0-9a-f-]{36}$/i.test(noticeId)) await openProgramPushNotice(noticeId);
 }
 
 // Called both from init()'s bootstrap path (a page load/reload with an
@@ -1906,6 +1910,7 @@ function syncTemplateFilterSuggestions(input) {
 async function signOut() {
   try {
     await api("/api/auth/logout", { method: "POST" });
+    await closeProgramPushAlerts().catch(() => {});
   } finally {
     stopInboxPolling();
     // Explicit even though the reload below tears it down anyway - the
@@ -4214,6 +4219,7 @@ async function onWorkspaceChanged() {
   // v87: the positions list and the athletes' positions are the workspace's own.
   resetPositions();
   resetRolesForWorkspaceChange();
+  delete state.organization.personAccessTarget;
   delete state.organization.usersView;
   // Roles R4-4: a club's licence on screen belongs to the old workspace (the switch already asked about an open write).
   resetClubLicence();

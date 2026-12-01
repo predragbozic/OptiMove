@@ -121,7 +121,8 @@ test("Manage account: rows read name and state, then the action; the login switc
   state.organizationUserManage = { open: true, userId: "u2", pending: false, error: "" };
   const html = renderManageAccountModal(data);
   const sections = [...html.matchAll(/<section class="manage-account-section[^"]*"[^>]*>\s*<p class="eyebrow">([^<]+)<\/p>/g)].map((m) => m[1]);
-  assert.deepEqual(sections.slice(0, 4), ["Club roles", "Team roles", "Platform access", "Private coaching"]);
+  assert.deepEqual(sections.slice(0, 5), ["Club roles", "Team roles", "Individual access", "Platform access", "Private coaching"]);
+  assert.match(html, /data-action="organization-account-customize-access" data-club-id="c1"/);
   assert.equal(sections.at(-1), "Account status", sections.join(", "));
   assert.match(html, /manage-account-section manage-account-danger">\s*<p class="eyebrow">Account status<\/p>[\s\S]*?<span class="manage-account-state"><strong>Login<\/strong><span class="user-status-badge is-active">Active login<\/span><\/span>[\s\S]*?>Disable login<\/button>/);
   const clubRow = /<span class="manage-account-state"><span>Demo Club<\/span>[\s\S]*?Active<\/span><\/span>\s*<span class="manage-account-role-actions">([\s\S]*?)<\/span>/;
