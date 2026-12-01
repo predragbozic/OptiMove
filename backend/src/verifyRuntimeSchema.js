@@ -19,11 +19,25 @@ export async function verifyRuntimeSchema(query, migrationsRoot = MIGRATIONS_V2_
         and not has_table_privilege(session_user,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,MAINTAIN')
         and not has_any_column_privilege(session_user,c.oid,'INSERT,UPDATE,REFERENCES')
         and not coalesce(has_function_privilege(session_user,
-          to_regprocedure('messages_staff.set_admission(boolean)'),'EXECUTE'),false) as isolated
+          to_regprocedure('messages_staff.set_admission(boolean)'),'EXECUTE'),false)
+        and not coalesce(has_function_privilege(session_user,
+          to_regprocedure('messages_staff.deliver_next()'),'EXECUTE'),false) as isolated
     from pg_catalog.pg_class c
     join pg_catalog.pg_roles r on r.rolname=session_user
     join pg_catalog.pg_namespace n on n.nspname='messages_staff'
     where c.oid=to_regclass('public.schema_migrations')
+      and not exists (
+        select from pg_catalog.pg_roles reachable
+        where reachable.oid <> r.oid
+          and pg_has_role(r.oid,reachable.oid,'MEMBER')
+          and (reachable.rolsuper or reachable.rolcreaterole or reachable.rolbypassrls
+            or has_function_privilege(reachable.oid,
+              to_regprocedure('messages_staff.set_admission(boolean)'),'EXECUTE')
+            or has_function_privilege(reachable.oid,
+              to_regprocedure('messages_staff.deliver_next()'),'EXECUTE')
+            or has_table_privilege(reachable.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,MAINTAIN')
+            or has_any_column_privilege(reachable.oid,c.oid,'INSERT,UPDATE,REFERENCES'))
+      )
   `);
   if (role?.isolated !== true || role.database_name.toLowerCase() === "monitoring2") {
     throw new Error("The runtime requires a separate database login and a prepared migration ledger.");

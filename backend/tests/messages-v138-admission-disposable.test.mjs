@@ -8,6 +8,8 @@ import test from "node:test";
 import pg from "pg";
 import { loadScopedMessagesAudience, scopedMessagesAdmissionOpen } from "../src/scopedMessagesAudience.js";
 import { verifyRuntimeSchema } from "../src/verifyRuntimeSchema.js";
+import { importsApproveAvailable } from "../src/importsApprovePhase.js";
+import { importsUndoAvailable } from "../src/importsUndoPhase.js";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
 import { fixtures, ROLE_IDS, startServer } from "./support/permission-roles-world.mjs";
 import { editVariablesManageTestRole } from "./support/variables-manage-grants.mjs";
@@ -167,6 +169,7 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     for (const capability of [
       "update (checksum) on public.schema_migrations",
       "execute on function messages_staff.set_admission(boolean)",
+      "execute on function messages_staff.deliver_next()",
     ]) {
       await client.query(`grant ${capability} to ${role}`);
       try {
@@ -176,6 +179,41 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
       }
     }
     await verifyRuntimeSchema(server.pool.query.bind(server.pool));
+    const operatorRole = role + "_ops";
+    await client.query(`create role ${operatorRole} nologin;
+      grant usage on schema messages_staff to ${operatorRole};
+      grant execute on function messages_staff.set_admission(boolean) to ${operatorRole};
+      grant ${operatorRole} to ${role} with inherit false`);
+    try {
+      await assert.rejects(verifyRuntimeSchema(server.pool.query.bind(server.pool)), /separate database login/);
+      await client.query(`revoke execute on function messages_staff.set_admission(boolean) from ${operatorRole};
+        grant select on messages_staff.send_receipt to ${operatorRole}`);
+      const sql = await readFile(new URL("runtime-role-check.sql", checks), "utf8");
+      const { rows: [acl] } = await server.pool.query(sql);
+      assert.equal(acl.operator_isolation_ready, false, "assumable private-table rights fail the ACL check");
+    } finally {
+      await client.query(`revoke ${operatorRole} from ${role}; drop owned by ${operatorRole}; drop role ${operatorRole}`);
+    }
+    const runtimeQuery = server.pool.query.bind(server.pool);
+    assert.equal(await importsApproveAvailable(client), true, "owner baseline for Approve");
+    assert.equal(await importsUndoAvailable(client), true, "owner baseline for Undo");
+    assert.equal(await importsApproveAvailable(runtimeQuery), false, "Inbox ACL does not carry Approve");
+    assert.equal(await importsUndoAvailable(runtimeQuery), false, "Inbox ACL does not carry Undo");
+    const sourceClaim = "training_load.source_provider_claim_command(text,uuid,bytea,uuid,uuid,uuid,uuid,text,text,text,uuid,text,integer,integer,text)";
+    const { oid: sourceClaimOid } = await f.one("select $1::regprocedure::oid as oid", [sourceClaim]);
+    const canClaim = async (query) => (await query(
+      "select has_function_privilege(current_user,$1::oid,'EXECUTE') as allowed", [sourceClaimOid],
+    )).rows[0].allowed;
+    assert.equal(await canClaim(client.query.bind(client)), true);
+    assert.equal(await canClaim(runtimeQuery), false, "Inbox ACL cannot claim a Sources command");
+    await client.query(`grant usage on schema training_load to ${role}`);
+    try {
+      assert.equal(await importsApproveAvailable(runtimeQuery), false, "schema usage alone does not restore Approve");
+      assert.equal(await importsUndoAvailable(runtimeQuery), false, "schema usage alone does not restore Undo");
+      assert.equal(await canClaim(runtimeQuery), false, "schema usage alone does not restore the Sources claim");
+    } finally {
+      await client.query(`revoke usage on schema training_load from ${role}`);
+    }
     const { createSession, hashPassword } = await import("../src/auth.js");
     const password = randomUUID();
     const { email } = await f.one("update public.users set password_hash=$1 where id=$2 returning email",
