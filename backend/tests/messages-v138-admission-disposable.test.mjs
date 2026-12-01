@@ -97,7 +97,8 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
         public.permission_custom_roles, public.permission_custom_role_items, public.permission_club_role_versions,
         public.permission_club_role_version_items, public.permission_role_items,
         public.message_conversations, public.message_participants, public.messages, public.coach_profiles to ${role};
-      grant update (last_read_at) on public.message_participants to ${role};
+      grant update (last_read_at,hidden_at,blocked_at,blocked_by_user_id) on public.message_participants to ${role};
+      grant update (last_message_at,updated_at) on public.message_conversations to ${role};
       grant execute on function public.user_has_permission(uuid,text,text,uuid),
         public.permission_club_module_closed(uuid,text), public.permission_module_parent(text),
         public.permission_user_holdings(uuid), public.permission_role_club_items(uuid,uuid),
@@ -125,6 +126,19 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     const personal = await server.api(recipientCookie, "/api/messages/" + personalId);
     assert.equal(personal.status, 200, personal.text);
     assert.match(personal.text, /Existing personal note/);
+    const personalPath = "/api/messages/" + personalId;
+    const personalReply = (body) => server.api(actorCookie, personalPath + "/messages", { method: "POST", body: { body } });
+    const blockPersonal = (blocked) => server.api(recipientCookie, personalPath + "/block", { method: "POST", body: { blocked } });
+    const reply = await personalReply("Personal reply");
+    assert.equal(reply.status, 201, reply.text);
+    assert.equal((await blockPersonal(true)).body.blocked, true);
+    assert.equal((await personalReply("Blocked reply")).status, 403);
+    assert.equal((await blockPersonal(false)).body.blocked, false);
+    assert.equal((await server.api(recipientCookie, personalPath + "/hide", { method: "POST" })).body.hidden, true);
+    assert.equal((await personalReply("Personal reply after hiding")).status, 201);
+    const visibleAgain = await server.api(recipientCookie, "/api/messages");
+    assert.equal(visibleAgain.status, 200, visibleAgain.text);
+    assert.ok(visibleAgain.body.conversations.some(({ id }) => id === personalId));
     runtime = new pg.Client({ connectionString: runtimeUrl.href });
     await runtime.connect();
     const query = runtime.query.bind(runtime);
