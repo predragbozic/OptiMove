@@ -326,7 +326,7 @@ test('PDF never executes or fetches active content from a live SVG snapshot',asy
  }finally{await context.close()}
 });
 
-for (const width of [1280, 390]) test(width + ' px: system template is offered only when adding a dashboard', async () => {
+for (const width of [1280, 390]) test(width + ' px: system and workspace templates are offered when adding a dashboard', async () => {
  const admin = await openAs(browser,world,'platform_admin',width);
  const name = 'System template ' + width;
  try {
@@ -337,6 +337,11 @@ for (const width of [1280, 390]) test(width + ' px: system template is offered o
  } finally { await admin.context.close(); }
  const {context,page,pageErrors} = await openAs(browser,world,'club_admin',width);
  try {
+  const workspaceTemplate = 'Personal club template ' + width;
+  const created = await page.request.post(world.baseUrl+'/api/training-load/dashboards', {
+   data:{name:workspaceTemplate,ownerScope:'user',isTemplate:true},
+  });
+  assert.equal(created.status(),201,await created.text());
   await openTrainingLoad(page);
   await page.getByRole('tab',{name:'Data & Analysis'}).click();
   const dashboards = page.getByRole('tab',{name:'Dashboards'});
@@ -344,12 +349,19 @@ for (const width of [1280, 390]) test(width + ' px: system template is offered o
   await page.locator('.tl-dash-picker-trigger').click();
   const picker = page.getByRole('dialog',{name:'Choose dashboard'});
   assert.equal(await picker.getByRole('option',{name}).count(),0);
+  assert.equal(await picker.getByRole('option',{name:workspaceTemplate}).count(),0);
   await picker.getByRole('button',{name:'New dashboard'}).click();
   const form = page.getByRole('dialog',{name:'New dashboard'});
   await form.getByText('System templates',{exact:true}).click();
   await form.getByRole('button',{name,exact:true}).click();
   await form.waitFor({state:'hidden'});
   await page.getByText(name+' (copy)',{exact:true}).first().waitFor();
+  await page.locator('.tl-dash-picker-trigger').click();
+  await picker.getByRole('button',{name:'New dashboard'}).click();
+  await form.getByText('Workspace templates',{exact:true}).click();
+  await form.getByRole('button',{name:workspaceTemplate,exact:true}).click();
+  await form.waitFor({state:'hidden'});
+  await page.getByText(workspaceTemplate+' (copy)',{exact:true}).first().waitFor();
   assert.deepEqual(pageErrors,[]);
  } finally { await context.close(); }
 });

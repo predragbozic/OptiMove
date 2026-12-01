@@ -51,6 +51,7 @@ import { startGpexeRetentionSchedule } from "./gpexeImportService.js";
 import { startConfirmationRemovalSchedule } from "./sourceMetricConfirmationRemoval.js";
 import { appErrorsRouter } from "./routes/appErrors.js";
 import { startScopedMessageDeliverySchedule } from "./scopedMessageDeliveryWorker.js";
+import { localInbox } from "./scopedInboxLocal.js";
 import { collectRouteWords, recordServerError, setRouteWords, startAppErrorRetentionSchedule } from "./appErrorTracking.js";
 import { attachAuthorizationContext, authMiddleware, requireAuth, requireCoach } from "./auth.js";
 import { organizationEntryGate } from "./organizationEntry.js";
@@ -69,6 +70,19 @@ import { createMediaUploadService } from './mediaUploads.js';
 import { createDriveCopyService } from './driveCopies.js';
 import { createR2UploadStore } from './r2UploadStore.js';
 import { createMediaStorageRouter } from './routes/mediaStorage.js';
+
+const isMainModule = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMainModule && process.argv.includes("--verify-runtime-schema")) {
+  try {
+    const { verifyRuntimeSchema } = await import("./verifyRuntimeSchema.js");
+    await verifyRuntimeSchema(pool.query.bind(pool));
+  } catch (error) {
+    await pool.end();
+    const reason = /^(Required runtime migration |The runtime )/.test(error.message)
+      ? error.message : "Database migration evidence could not be read.";
+    throw new Error(reason);
+  }
+}
 
 const app = express();
 const port = Number(process.env.PORT || 3001);
@@ -343,7 +357,6 @@ setRouteWords(routeWords);
 // Without them every failed request would be stored as "/:x/:x": closed, and useless - say so once.
 if (routeWords.size === 0) console.warn("[app-errors] no route words were collected; the request of a browser report is stored without its words");
 
-const isMainModule = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMainModule) {
   // Refuses to start at all in production if the configured email provider
   // is missing what it needs (see backend/src/email.js) - a no-op outside
@@ -360,6 +373,7 @@ if (isMainModule) {
         "Run `npm run build` in frontend/ (wired into the root build step - see package.json) before starting the server in production.",
     );
   }
+  localInbox.start();
   const server = app.listen(port, () => {
     console.log(`Optimove backend listening on http://localhost:${port}`);
   });
@@ -373,7 +387,10 @@ if (isMainModule) {
   startAppErrorRetentionSchedule();
   server.once("close", startProgramCoverCleanup());
   const messageDelivery = startScopedMessageDeliverySchedule({ pool });
-  server.once("close", () => { void messageDelivery.stop(); });
+  server.once("close", () => {
+    localInbox.stop();
+    void messageDelivery.stop();
+  });
   if (messageDelivery.started && process.platform !== "win32") {
     // An open SSE response can delay server.close(). Stop delivery immediately, then
     // restore the normal host termination after the bounded transaction finishes.

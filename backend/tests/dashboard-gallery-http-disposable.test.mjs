@@ -356,3 +356,23 @@ test('system templates are offered and cloned into the active club workspace', a
  assert.equal(copied.body.dashboard.data_workspace_scope_id,world.ids.clubA);
  assert.equal(copied.body.dashboard.is_template,false);
 });
+
+test('workspace templates remain available to authorized personal, club and team creators',async()=>{
+ const base='/api/training-load/dashboards';
+ const club=world.accounts.find(a=>a.role==='club_admin');
+ const team=world.accounts.find(a=>a.role==='team_coach');
+ for(const [ownerScope,scope,account,other] of [
+  ['user',{},club,team],['club',{ownerClubId:world.ids.clubA},club,team],['team',{ownerTeamId:world.ids.teamA},team,club],
+ ]){
+  const made=await api(base,{name:'Workspace template '+ownerScope,ownerScope,...scope,isTemplate:true},'POST',account);
+  assert.equal(made.status,201,made.text);
+  const id=made.body.dashboard.id;
+  const visible=await api(base+'?activeWorkspaceOnly=true',null,'GET',account);
+  assert.ok(visible.body.dashboards.some(row=>row.id===id),visible.text);
+  const out=await api(base+'?activeWorkspaceOnly=true',null,'GET',other);
+  assert.ok(!out.body.dashboards.some(row=>row.id===id),out.text);
+  const copy=await api(base+'/'+id+'/clone',{ownerScope:'user',isTemplate:false},'POST',account);
+  assert.equal(copy.status,201,copy.text);
+  assert.equal(copy.body.dashboard.data_workspace_type,ownerScope==='team'?'team':'club');
+ }
+});

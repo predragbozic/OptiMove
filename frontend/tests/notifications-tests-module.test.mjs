@@ -44,6 +44,28 @@ function baseRow(overrides) {
   return { id: "n1", title: "Notification", body: "", read_at: null, created_at: new Date().toISOString(), metadata: {}, ...overrides };
 }
 
+test("an in-app Messages notification marks itself read and opens its exact conversation", async () => {
+  resetNotificationsState();
+  state.notifications.rows = [baseRow({ type: "scoped_message_received", title: "New message",
+    entity_type: "message_conversation", entity_id: "thread-1" })];
+  renderNotifications();
+  assert.match(panelHtml, /data-action="notification-open-conversation"/);
+  assert.match(panelHtml, /data-conversation-id="thread-1"/);
+
+  const conversation = { id: "thread-1" };
+  const calls = installFetchMock((call) => {
+    if (call.url === "/api/notifications/n1/read") return { body: { notification: { id: "n1", read_at: "now" } } };
+    if (call.url === "/api/messages") return { body: { conversations: [conversation], unreadCount: 0 } };
+    if (call.url === "/api/messages/thread-1") return { body: { conversation, messages: [] } };
+    return { status: 404, body: {} };
+  });
+  await handleNotificationAction(fakeAction({ action: "notification-open-conversation",
+    notificationId: "n1", conversationId: "thread-1" }));
+  assert.ok(calls.some(({ url, method }) => url === "/api/notifications/n1/read" && method === "POST"));
+  assert.ok(calls.some(({ url }) => url === "/api/messages/thread-1"));
+  assert.equal(state.messages.selectedId, "thread-1");
+});
+
 // ------------------------------------------------------------
 // Row rendering: which data-action each new type gets
 // ------------------------------------------------------------

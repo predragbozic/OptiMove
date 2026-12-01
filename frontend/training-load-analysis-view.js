@@ -651,7 +651,11 @@ function renderDashboardFormHtml() {
   const form = state.trainingLoad.analysis.dashboardForm;
   if (!form) return "";
   const isRename = form.mode === "rename";
-  const templates = isRename ? [] : state.trainingLoad.analysis.dashboards.filter(d => d.owner_scope === "system" && d.is_template && d.status === "active");
+  const templates = isRename ? [] : state.trainingLoad.analysis.dashboards.filter(d => d.is_template && d.status === "active");
+  const templateGroups = [
+    { label: "System templates", rows: templates.filter(template => template.owner_scope === "system") },
+    { label: "Workspace templates", rows: templates.filter(template => template.owner_scope !== "system") },
+  ];
   return `
     <div class="builder-athlete-overlay">
       <button class="builder-athlete-backdrop" type="button" data-action="training-load-analysis-dashboard-form-cancel" aria-label="Close"></button>
@@ -664,10 +668,10 @@ function renderDashboardFormHtml() {
           <label>Name<input type="text" name="name" data-action="training-load-analysis-dashboard-form-name" value="${escapeAttr(form.name)}" maxlength="200" required autocomplete="off" ${form.submitting ? "disabled" : ""}></label>
           ${isRename ? "" : `<label>Description <span class="muted">(optional)</span><input type="text" name="description" data-action="training-load-analysis-dashboard-form-description" value="${escapeAttr(form.description)}" maxlength="2000" autocomplete="off" ${form.submitting ? "disabled" : ""}></label>`}
         </div>
-        ${templates.length ? `<details><summary>System templates</summary>
+        ${templateGroups.filter(group => group.rows.length).map(group => `<details><summary>${group.label}</summary>
           <p class="muted">Create a dashboard that uses data from this workspace.</p>
-          ${templates.map(template => `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-clone-template" data-template-id="${escapeAttr(template.id)}" ${form.submitting ? "disabled" : ""}>${escapeHtml(template.name)}</button>`).join("")}
-        </details>` : ""}
+          ${group.rows.map(template => `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-clone-template" data-template-id="${escapeAttr(template.id)}" ${form.submitting ? "disabled" : ""}>${escapeHtml(template.name)}</button>`).join("")}
+        </details>`).join("")}
         ${form.error ? `<p class="builder-error" role="alert">${escapeHtml(form.error)}</p>` : ""}
         <div class="tl-analysis-modal-actions tl-dash-form-actions">
           <button type="button" class="plain-button compact-button" data-action="training-load-analysis-dashboard-form-cancel" ${form.submitting ? "disabled" : ""}>Cancel</button>

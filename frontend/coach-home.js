@@ -96,11 +96,12 @@ function renderAthleteAvatar(row, className = "coach-home-avatar", { lazy = fals
 // loadCoachHomeDay), loading until its answer for that very day arrives.
 export function coachHomeDayView(rows, home, today = localDateIso()) {
   const date = home.calendar.selected || today;
-  if (date === today) return { date, isToday: true, status: "ready", rows, error: "" };
+  if (date === today && !home.viewReadOnly) return { date, isToday: true, status: "ready", rows, error: "" };
   const day = home.day;
-  if (day.date !== date || day.loading) return { date, isToday: false, status: "loading", rows: [], error: "" };
-  if (day.error) return { date, isToday: false, status: "error", rows: [], error: day.error };
-  return { date, isToday: false, status: "ready", rows: day.rows, error: "" };
+  const isToday = date === today;
+  if (day.date !== date || day.loading) return { date, isToday, status: "loading", rows: [], error: "" };
+  if (day.error) return { date, isToday, status: "error", rows: [], error: day.error };
+  return { date, isToday, status: "ready", rows: day.rows, error: "" };
 }
 
 // K6 follow-up (PR2): the athletes (UUIDs, in the list's order) with a session on the day Home shows - the very rows
@@ -162,7 +163,7 @@ export function coachHomeAthletesMode(home = emptyCoachHomeState()) {
   return home?.athletesMode === "load" ? "load" : "plan";
 }
 
-export function renderCoachHomeAthletesHtml(rows, mode = "plan") {
+export function renderCoachHomeAthletesHtml(rows, mode = "plan", { planOnly = false } = {}) {
   const current = mode === "load" ? "load" : "plan";
   const { title, opens } = COACH_HOME_ATHLETE_MODES[current];
   const items = sortAthletes(rows).map((row) => `<li><button class="coach-home-strip-item coach-home-strip-athlete" type="button" data-action="coach-home-open-athlete" data-mode="${current}" data-athlete-id="${escapeAttr(row.athleteId)}" data-athlete-uuid="${escapeAttr(row.athleteUuid || "")}" aria-label="${escapeAttr(`${row.athlete}, ${title}`)}">
@@ -172,10 +173,10 @@ export function renderCoachHomeAthletesHtml(rows, mode = "plan") {
   const tabs = Object.entries(COACH_HOME_ATHLETE_MODES).map(([key, entry]) => `<button class="om-tab coach-home-athletes-tab coach-home-athletes-tab-${key}${key === current ? " is-active" : ""}" type="button" data-action="coach-home-athletes-mode" data-mode="${key}" aria-pressed="${key === current}">${renderMenuIcon(entry.icon)}<span>${entry.title}</span></button>`).join("");
   return `<section class="coach-home-panel coach-home-athletes coach-home-panel-${current}" data-coach-home-section="athletes" aria-labelledby="coachHomeAthletesTitle">
       <header class="coach-home-panel-head">
-        <h3 class="coach-home-panel-title" id="coachHomeAthletesTitle">${renderMenuIcon("athletes")}<span>Athletes</span></h3>
+        <h3 class="coach-home-panel-title" id="coachHomeAthletesTitle">${renderMenuIcon("athletes")}<span>${planOnly ? "Training plan" : "Athletes"}</span></h3>
         <button class="plain-button coach-home-search-button" type="button" aria-haspopup="dialog" data-action="coach-home-picker-open" data-mode="${current}" aria-label="Search athletes to open ${opens}">${ICON_SEARCH}<span>Search</span></button>
       </header>
-      <div class="om-tabs coach-home-athletes-tabs" role="group" aria-label="Open athletes in">${tabs}</div>
+      ${planOnly ? "" : `<div class="om-tabs coach-home-athletes-tabs" role="group" aria-label="Open athletes in">${tabs}</div>`}
       <p class="muted coach-home-athletes-hint">Tap an athlete to open ${opens}.</p>
       ${renderCarousel(current, `Athletes for ${title}`, items, { previousLabel: `Previous athletes for ${title}`, nextLabel: `Next athletes for ${title}` })}
     </section>`;
@@ -225,7 +226,7 @@ function renderDaysErrorHtml(home, weeks) {
         </div>`;
 }
 
-function renderDayListHtml(day, today) {
+function renderDayListHtml(day, today, { readOnly = false, canOpenPlans = true } = {}) {
   if (day.status === "loading") return `<p class="muted coach-home-day-note" role="status">Loading athletes...</p>`;
   if (day.status === "error") {
     return `<div class="coach-home-day-note" role="alert">
@@ -238,8 +239,14 @@ function renderDayListHtml(day, today) {
   if (!training.length) {
     return `<div class="coach-home-day-note coach-home-day-empty">
           <p class="muted">${day.isToday ? "No athletes have a session scheduled today." : "No athletes have a session scheduled on this day."}</p>
-          ${day.date >= localDateIso() ? `<button class="plain-button coach-home-inline-button coach-home-plan-session" type="button" data-action="coach-home-plan-session" data-date="${escapeAttr(day.date)}">Plan a session</button>` : ""}
+          ${!readOnly && day.date >= localDateIso() ? `<button class="plain-button coach-home-inline-button coach-home-plan-session" type="button" data-action="coach-home-plan-session" data-date="${escapeAttr(day.date)}">Plan a session</button>` : ""}
         </div>`;
+  }
+  if (!canOpenPlans) {
+    return `<ul class="coach-home-view-sections">${training.map((row) => `<li class="coach-home-day-athlete">
+      ${renderAthleteAvatar(row, "coach-home-avatar", { lazy: true })}
+      <span class="coach-home-day-athlete-text"><strong>${escapeHtml(row.athlete)}</strong><small>${escapeHtml(sessionCountLabel(row.sessionCount))}</small></span>
+    </li>`).join("")}</ul>`;
   }
   // One markup, two layouts (styles.css): a list beside the calendar on a
   // computer, the first COACH_HOME_DAY_LIST_LIMIT of them; on a phone a
@@ -256,7 +263,7 @@ function renderDayListHtml(day, today) {
 // The day card: the calendar and the chosen day's athletes. Today by
 // default, as the old Today row was; any other day is one tap on the
 // calendar, and "Today" brings it back.
-export function renderCoachHomeDayHtml({ rows = [], home = emptyCoachHomeState(), today = localDateIso() } = {}) {
+export function renderCoachHomeDayHtml({ rows = [], home = emptyCoachHomeState(), today = localDateIso(), readOnly = false, canOpenPlans = true } = {}) {
   const day = coachHomeDayView(rows, home, today);
   const training = day.rows.filter((row) => row.hasTrainingToday).length;
   const count = day.status === "ready"
@@ -275,7 +282,7 @@ export function renderCoachHomeDayHtml({ rows = [], home = emptyCoachHomeState()
       </header>
       <div class="coach-home-day-body">
         ${renderCalendarHtml(home, today, day.date)}
-        <div class="coach-home-day-list">${renderDayListHtml(day, today)}</div>
+        <div class="coach-home-day-list">${renderDayListHtml(day, today, { readOnly, canOpenPlans })}</div>
       </div>
     </section>`;
 }
@@ -331,11 +338,11 @@ export function renderCoachHomeExercisesHtml(exercises) {
   return renderLibraryPanel({ section: "exercises", title: "Exercise Library", titleId: "coachHomeExercisesTitle", icon: "exercises", library: "exercises", body });
 }
 
-export function renderCoachHomeProgramsHtml(programs) {
+export function renderCoachHomeProgramsHtml(programs, { readOnly = false } = {}) {
   const note = renderLibraryStateHtml(programs, {
     loadingText: "Loading programs...",
     errorText: "Programs could not be loaded.",
-    emptyText: "No programs in My Programs yet.",
+    emptyText: readOnly ? "No programs available to view." : "No programs in My Programs yet.",
     library: "programs",
   });
   const items = programs.items.map((template) => `<li><button class="coach-home-strip-item coach-home-strip-card" type="button" data-action="coach-home-open-program" data-template-id="${escapeAttr(template.plan_id)}">
@@ -388,17 +395,23 @@ function renderPlatformClubsHtml(clubs) {
 }
 
 // The short Home of a view workspace (club_view / team_view, roles R4 contract 5.2): the club's or team's name, one
-// sentence, and a button for each Settings section /me lets it open (V-2: Athletes with athletes.view). Nothing is read:
-// the coach's cards (a day's plans, exercises, programs) belong to modules a view workspace does not reach yet.
+// sentence, and a button for each Settings section /me lets it open (V-2: Athletes with athletes.view). The read-only cards above
+// appear only when their existing modules are available to the viewer.
 // Roles V-1: one label map for every section a view workspace can open (view-modules.js).
 const VIEW_SECTION_LABELS = VIEW_SETTINGS_LABELS;
-export function renderViewHomeHtml(user, sections = []) {
+export function renderViewHomeHtml(user, sections = [], { rows = [], home = emptyCoachHomeState(), picker = {}, showCalendar = false, showPlans = false, showPrograms = false } = {}) {
   const workspace = user?.activeWorkspace;
   const place = workspace?.type === "team_view" ? "team" : "club";
   const others = (user?.availableWorkspaces || []).filter((entry) => entry.type !== "platform"
     && !(entry.type === workspace?.type && String(entry.scopeId || "") === String(workspace?.scopeId || "")));
   return `<section class="content-section coach-home coach-home-view">
     <header class="coach-home-header"><h2>${escapeHtml(coachHomeWorkspaceLabel(workspace))}</h2></header>
+    ${showCalendar || showPlans || showPrograms ? `<div class="coach-home-grid">
+      ${showCalendar ? renderCoachHomeDayHtml({ rows, home, readOnly: true, canOpenPlans: showPlans }) : ""}
+      ${showPlans ? renderCoachHomeAthletesHtml(rows, "plan", { planOnly: true }) : ""}
+      ${showPrograms ? renderCoachHomeProgramsHtml(home.programs, { readOnly: true }) : ""}
+    </div>` : ""}
+    ${showPlans && picker.mode ? renderPickerDialog(coachHomePickerRows(rows, picker, home), picker, localDateIso()) : ""}
     <p class="muted coach-home-view-note">${sections.length
     ? `You can see this ${place}'s details. More parts of OptiMove will open here as your role allows them.`
     : `Your role does not open any part of OptiMove in this ${place} yet.`}</p>

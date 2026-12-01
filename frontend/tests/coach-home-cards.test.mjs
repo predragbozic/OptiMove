@@ -15,7 +15,7 @@ globalThis.window = dom.window;
 dom.window.requestAnimationFrame = (callback) => { callback(); return 1; };
 
 const { state, emptyCoachHomeState } = await import("../state.js");
-const { renderCoachHomeHtml, renderCoachHomeDayHtml, renderCoachHomeExercisesHtml, renderCoachHomeProgramsHtml } = await import("../coach-home.js");
+const { renderCoachHomeHtml, renderCoachHomeDayHtml, renderCoachHomeExercisesHtml, renderCoachHomeProgramsHtml, renderViewHomeHtml } = await import("../coach-home.js");
 const actions = await import("../coach-home-actions.js");
 const data = await import("../coach-home-data.js");
 const { addDaysIso, addMonthsIso, localDateIso, monthWeeksIso } = await import("../utils.js");
@@ -556,7 +556,7 @@ test("app.js: a library title opens the library the menu's way, an exercise or a
   const openExercise = block('if (type === "coach-home-open-exercise")');
   assert.match(openExercise, /openLibraryTab\(\{ libraryTab: "exercises" \}\)/);
   assert.match(openExercise, /pushAppHistory\(\);\s*await renderExerciseDetail\(/);
-  assert.match(block('if (type === "coach-home-open-program")'), /openTemplatePreviewFromCoachProgram\(template,/);
+  assert.match(block('if (type === "coach-home-open-program")', 1400), /openTemplatePreviewFromCoachProgram\(template,/);
   assert.match(block('if (type === "coach-home-open-athlete")', 2600), /action\.dataset\.mode === "day"\) await openWeeklyPlanOnDate\(\/\^\\d\{4\}-\\d\{2\}-\\d\{2\}\$\/\.test\(action\.dataset\.date/);
   assert.match(block("async function onWorkspaceChanged() {", 700), /resetCoachHomeForWorkspaceChange\(\);/);
   assert.match(block("els.libraryTabs.forEach((button) => {", 200), /openLibraryTab\(button\.dataset\)/);
@@ -599,4 +599,30 @@ test("Plan a session is offered on an empty day from today on, carrying that day
   const future = addDaysIso(today, 3);
   assert.equal(at(future, empty)?.dataset.date, future, "a later day");
   assert.equal(at(addDaysIso(today, -2), empty), null, "no planning in the past");
+});
+test("view Home adds permitted cards while preserving Settings and excluding write controls", () => {
+  const user = {
+    id: "reader",
+    activeWorkspace: { type: "team_view", scopeId: "team", label: "First team" },
+  };
+  const today = localDateIso();
+  const home = {
+    ...emptyCoachHomeState(),
+    viewReadOnly: true,
+    day: { date: today, rows: roster },
+    programs: { items: [{ plan_id: "public", plan_name: "Public program" }], loaded: true },
+  };
+  content.innerHTML = renderViewHomeHtml(user, ["overview", "athletes"], {
+    rows: roster, home, showCalendar: true, showPlans: true, showPrograms: true,
+  });
+  assert.ok(content.querySelector('[data-coach-home-section="day"] [data-action="coach-home-open-athlete"]'));
+  assert.ok(content.querySelector('[data-coach-home-section="athletes"] [data-action="coach-home-picker-open"]'));
+  assert.ok(content.querySelector('[data-coach-home-section="programs"] [data-template-id="public"]'));
+  assert.ok(content.querySelector('[data-action="view-home-open-settings"][data-section="overview"]'));
+  assert.ok(content.querySelector('[data-action="view-home-open-settings"][data-section="athletes"]'));
+  assert.equal(content.querySelector('[data-action="home-add-athlete"],[data-action="coach-home-plan-session"],[data-mode="load"]'), null);
+
+  content.innerHTML = renderViewHomeHtml(user, ["overview"], { rows: roster, home, showCalendar: true });
+  assert.match(content.textContent, /Ana Test/);
+  assert.equal(content.querySelector('[data-action="coach-home-open-athlete"],[data-coach-home-section="programs"]'), null);
 });

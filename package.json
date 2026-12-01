@@ -5,6 +5,7 @@
   "scripts": {
     "build": "npm --prefix backend ci && npm --prefix frontend ci --include=dev && npm --prefix frontend run build",
     "start": "npm --prefix backend start",
+    "start:runtime": "npm --prefix backend run start:runtime",
     "dev": "npm --prefix backend run dev",
     "verify:render-build": "node scripts/verify-render-build.mjs",
     "test:runner": "node scripts/test-runner.selftest.mjs",

@@ -135,13 +135,17 @@ test("the picker replaces the <select>: a named trigger, grouped options with ba
   assert.match(html, /data-action="training-load-analysis-new-dashboard"/);
 });
 
-test("system templates appear when adding a dashboard", async () => {
+test("system and workspace templates appear in separate groups when adding a dashboard", async () => {
   state.trainingLoad.analysis.dashboardForm = { mode: "create", name: "", description: "" };
   state.trainingLoad.analysis.dashboards = [
     dashboard({ id: templateId, name: "Weekly template", is_template: true, owner_scope: "system" }),
+    dashboard({ id: "club-template", name: "Club template", is_template: true, owner_scope: "club" }),
+    dashboard({ id: "personal-template", name: "Personal template", is_template: true, owner_scope: "user" }),
+    dashboard({ id: "team-template", name: "Team template", is_template: true, owner_scope: "team" }),
   ];
   const html = renderTrainingLoadAnalysisHtml();
   assert.match(html, /System templates/);
+  assert.match(html, /Workspace templates[\s\S]*Club template[\s\S]*Personal template[\s\S]*Team template/);
   assert.match(html, /data-action="training-load-analysis-clone-template"[\s\S]*Weekly template/);
   state.trainingLoad.analysis.dashboardForm = null;
 });
