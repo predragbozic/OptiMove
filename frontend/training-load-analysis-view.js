@@ -259,6 +259,7 @@ function renderDashboardMenuHtml() {
         <div class="tl-popover tl-menu" role="menu" aria-label="Dashboard actions">
           ${menuItemHtml({ action: "training-load-analysis-print", label: "Export page as PDF" })}
           ${canEditDashboard() ? menuItemHtml({ action: "training-load-analysis-rename-dashboard", label: "Rename" }) : ""}
+          ${a.canPublishSystemTemplate && !a.detailLoading && !a.detailError ? menuItemHtml({ action: "training-load-analysis-publish-system-template", label: "Publish as system template" }) : ""}
           ${!readOnlyView() && a.dashboard.status !== "archived" && !a.dashboard.is_template ? `
             ${isActive
               ? menuItemHtml({ action: "training-load-analysis-set-active", label: "Active dashboard", disabled: true })

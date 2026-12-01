@@ -216,6 +216,7 @@ function applyDashboardDetail(detail, { fromCache }) {
   }
   const outsideWorkspace = detail.inActiveWorkspace === false;
   analysis.outsideWorkspace = outsideWorkspace;
+  analysis.canPublishSystemTemplate = false;
   analysis.dashboard = detail.dashboard;
   if (outsideWorkspace) {
     const space = { platform: "Platform", club: "Club", team: "Team", private_coach: "Private coach", athlete: "Athlete" }[detail.dashboard?.data_workspace_type];
@@ -231,6 +232,7 @@ function applyDashboardDetail(detail, { fromCache }) {
     && analysis.dashboards.some(row => row.id === detail.dashboard.id)) {
     try { globalThis.localStorage?.setItem("dashboard:last:" + listContextKey(), detail.dashboard.id); } catch {}
   }
+  analysis.canPublishSystemTemplate = !fromCache && detail.canPublishSystemTemplate === true;
   analysis.dashboardCanManage = !fromCache && detail.canManage === true;
   analysis.simplePreview = detail.simplePreview === true;
   analysis.chartShapes = detail.chartShapes === true;
@@ -425,6 +427,18 @@ export async function createAnalysisDashboard({ name, description = "" }, onPain
     method: "POST",
     body: JSON.stringify({ name, description: description || null, ownerScope: "user", isTemplate: false }),
   }), onPainted);
+}
+
+export async function publishAnalysisSystemTemplate(dashboardId, onPainted) {
+  const result = await mutateDashboard(async () => {
+    await api(`/api/training-load/dashboards/${encodeURIComponent(dashboardId)}/clone`, {
+      method: "POST",
+      body: JSON.stringify({ publishSystemTemplate: true }),
+    });
+    return { published: true };
+  }, onPainted, { reloadDetail: false });
+  if (result) state.trainingLoad.analysis.notice = "System template published. Clubs can now choose it when adding a dashboard.";
+  onPainted?.();
 }
 
 export async function cloneAnalysisDashboard(templateId, onPainted) {
