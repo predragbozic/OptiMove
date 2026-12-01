@@ -161,7 +161,16 @@ test("Messages v138 installs closed, then a separate runtime role can send but c
     await assert.rejects(query("select * from messages_staff.deliver_next()"), { code: "42501" });
     await assert.rejects(query("select * from messages_staff.send_receipt"), { code: "42501" });
 
+    const roleSql = await readFile(new URL("runtime-role-check.sql", checks), "utf8");
+    const roleCheck = async (pool) => (await pool.query(roleSql)).rows[0];
+    const isolated = { effective_role: role, login_role: role, isolated_login_ready: true,
+      inbox_acl_ready: false, operator_isolation_ready: true };
+    assert.deepEqual(await roleCheck(server.pool), isolated);
+    const ownerCheck = await roleCheck(client);
+    assert.equal(ownerCheck.isolated_login_ready, false);
+    assert.equal(ownerCheck.operator_isolation_ready, false);
     await client.query(`grant execute on function ${command} to ${role}`);
+    assert.deepEqual(await roleCheck(server.pool), { ...isolated, inbox_acl_ready: true });
     assert.equal(await scopedMessagesAdmissionOpen(query), false);
     await client.query("select messages_staff.set_admission(true)");
     assert.equal(await scopedMessagesAdmissionOpen(query), true);
