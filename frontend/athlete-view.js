@@ -178,8 +178,8 @@ export function renderAthleteSettingsHtml(athlete, currentUser, emailChangeStatu
           </article>
         </div>
       </section>
-      ${renderContentLanguageSectionHtml(currentUser, { athlete: true })}
       ${renderAccountGuidesHtml()}
+      ${renderContentLanguageSectionHtml(currentUser, { athlete: true })}
       ${renderAccountEmailPasswordSectionsHtml(currentUser, emailChangeStatus)}
     </section>
   `;

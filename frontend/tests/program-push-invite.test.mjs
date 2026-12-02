@@ -89,5 +89,9 @@ test("iPhone installation guide appears once even when push is unavailable", asy
   assert.equal(invite().querySelector("button").textContent, "Got it");
   resetProgramPushSession();
   await offerProgramPushOnFirstSignIn();
+  assert.ok(invite());
+  invite().querySelector("button").click();
+  resetProgramPushSession();
+  await offerProgramPushOnFirstSignIn();
   assert.equal(invite(), null);
 });

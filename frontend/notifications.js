@@ -83,9 +83,10 @@ export async function offerProgramPushOnFirstSignIn() {
       installSteps,
       offerPush: offerPush && !pushEnabled,
       onDismiss: () => {
-        if (isCurrent() && offerPush) {
+        if (isCurrent()) {
           try {
-            window.localStorage.setItem(key, "1");
+            if (installSteps) window.localStorage.setItem(installKey, "1");
+            if (offerPush) window.localStorage.setItem(key, "1");
           } catch {}
         }
         dismiss();
@@ -97,11 +98,6 @@ export async function offerProgramPushOnFirstSignIn() {
       },
     }, { name: "program-push-invite", onError: dismiss });
     shownPushInvites.add(account);
-    if (installSteps) {
-      try {
-        window.localStorage.setItem(installKey, "1");
-      } catch {}
-    }
   } catch {
     // Push availability must not affect sign-in.
   }
