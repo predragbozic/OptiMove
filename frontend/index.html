@@ -198,7 +198,14 @@
               <div class="workspace-panel" id="workspacePanel" hidden></div>
             </div>
             <button class="plain-button install-app-toggle" id="installAppToggle" data-action="install-app" type="button" hidden aria-label="Install OptiMove" title="Install OptiMove">
-              <span aria-hidden="true">↓</span><span>Install OptiMove</span>
+              <span class="topbar-icon install-app-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" focusable="false">
+                  <path d="M12 3.5v10m-3.4-3.4 3.4 3.4 3.4-3.4"></path>
+                  <path d="M6 12.7H5a2.5 2.5 0 0 0-2.5 2.5v3A2.3 2.3 0 0 0 4.8 20.5h14.4a2.3 2.3 0 0 0 2.3-2.3v-3a2.5 2.5 0 0 0-2.5-2.5h-1"></path>
+                  <circle cx="6.5" cy="16.7" r=".8" fill="currentColor" stroke="none"></circle>
+                </svg>
+              </span>
+              <span>Install OptiMove</span>
             </button>
             <div class="notification-menu">
               <button class="plain-button notification-toggle" id="notificationToggle" data-action="notifications-toggle" type="button" aria-label="Notifications" title="Notifications" hidden>
