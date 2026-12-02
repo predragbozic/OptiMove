@@ -1,3 +1,4 @@
+import { renderAccountGuidesHtml } from "./phone-install-guide.js";
 import { ICON_CALENDAR, ICON_SPECIFIC_PROGRAMS } from "./athlete-home.js";
 import { renderContentLanguageSectionHtml } from "./account-language.js";
 import { renderImage } from "./media.js";
@@ -178,6 +179,7 @@ export function renderAthleteSettingsHtml(athlete, currentUser, emailChangeStatu
         </div>
       </section>
       ${renderContentLanguageSectionHtml(currentUser, { athlete: true })}
+      ${renderAccountGuidesHtml()}
       ${renderAccountEmailPasswordSectionsHtml(currentUser, emailChangeStatus)}
     </section>
   `;

@@ -1,3 +1,4 @@
+import { phoneInstallSteps } from "./phone-install-guide.js";
 import { api } from "./api.js";
 import { els } from "./dom.js";
 import { openMessageConversation } from "./messages.js";
@@ -11,6 +12,9 @@ let pushSubscription;
 let pushEnabled = false;
 let pushBusy = false;
 let pushStatus = "";
+const shownPushInvites = new Set();
+let dismissPushInvite;
+let pushSession = 0;
 
 export async function closeProgramPushAlerts() {
   const registration = await navigator.serviceWorker?.getRegistration("/");
@@ -20,48 +24,138 @@ export async function closeProgramPushAlerts() {
   }
 }
 
+export function resetProgramPushSession() {
+  pushSession++;
+  shownPushInvites.clear();
+  dismissPushInvite?.();
+  pushKey = null;
+  pushSubscription = null;
+  pushEnabled = false;
+  pushStatus = "";
+}
+
 async function loadProgramPushControl() {
   if (!window.isSecureContext || !("PushManager" in window) || !("Notification" in window)
       || !navigator.serviceWorker) return;
+  const session = pushSession;
+  const account = state.currentUser?.id;
   const [config, registration] = await Promise.all([api(pushRoute), navigator.serviceWorker.getRegistration("/")]);
+  const subscription = await registration?.pushManager.getSubscription();
+  if (session !== pushSession || state.currentUser?.id !== account) return;
   pushKey = config.publicKey;
-  pushSubscription = await registration?.pushManager.getSubscription();
+  pushSubscription = subscription;
   pushEnabled = Boolean(config.enabled && pushSubscription);
   renderNotifications();
 }
 
+export async function offerProgramPushOnFirstSignIn() {
+  const account = state.currentUser?.id;
+  const session = pushSession;
+  const isCurrent = () => session === pushSession && state.currentUser?.id === account;
+  if (!account || shownPushInvites.has(account)) return;
+  const key = `optimove:program-push-invite:${account}`;
+  const installKey = `optimove:phone-install-guide:${account}`;
+  let pushDecided = false;
+  let installSeen = false;
+  try {
+    pushDecided = Boolean(window.localStorage.getItem(key));
+    installSeen = Boolean(window.localStorage.getItem(installKey));
+  } catch {}
+
+  const standalone = navigator.standalone || window.matchMedia?.("(display-mode: standalone)").matches;
+  const installSteps = installSeen ? null : phoneInstallSteps(navigator.userAgent, standalone);
+  try {
+    await loadProgramPushControl().catch(() => {});
+    const offerPush = Boolean(!pushDecided && pushKey && !pushEnabled && window.Notification?.permission !== "denied");
+    if (!isCurrent() || (!installSteps && !offerPush)) return;
+    const { mountIsland, unmountIsland, ProgramPushInvite } = await import("./react-build/islands.js");
+    if (!isCurrent() || shownPushInvites.has(account)) return;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const dismiss = () => {
+      if (dismissPushInvite === dismiss) dismissPushInvite = undefined;
+      unmountIsland(host);
+      host.remove();
+    };
+    dismissPushInvite?.();
+    dismissPushInvite = dismiss;
+    mountIsland(host, ProgramPushInvite, {
+      installSteps,
+      offerPush: offerPush && !pushEnabled,
+      onDismiss: () => {
+        if (isCurrent() && offerPush) {
+          try {
+            window.localStorage.setItem(key, "1");
+          } catch {}
+        }
+        dismiss();
+      },
+      onEnable: async () => {
+        if (!isCurrent()) return false;
+        if (!pushEnabled) await toggleProgramPush();
+        return isCurrent() && pushEnabled;
+      },
+    }, { name: "program-push-invite", onError: dismiss });
+    shownPushInvites.add(account);
+    if (installSteps) {
+      try {
+        window.localStorage.setItem(installKey, "1");
+      } catch {}
+    }
+  } catch {
+    // Push availability must not affect sign-in.
+  }
+}
+
 async function toggleProgramPush() {
   if (pushBusy) return;
+  const account = state.currentUser?.id;
+  const session = pushSession;
+  const isCurrent = () => session === pushSession && state.currentUser?.id === account;
   pushBusy = true;
   pushStatus = "";
   try {
     const enabled = !pushEnabled;
     if (enabled) {
-      if (!pushKey || (await Notification.requestPermission()) !== "granted") {
+      const key = pushKey;
+      if (!key) return;
+      const permission = await Notification.requestPermission();
+      if (!isCurrent()) return;
+      if (permission !== "granted") {
         pushStatus = "Allow notifications in your device settings to continue.";
         return;
       }
       await navigator.serviceWorker.register("/push-worker.js");
       const registration = await navigator.serviceWorker.ready;
       const staleSubscription = await registration.pushManager.getSubscription();
+      if (!isCurrent()) return;
       if (staleSubscription) await staleSubscription.unsubscribe();
-      const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKey });
+      if (!isCurrent()) return;
+      const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      if (!isCurrent()) {
+        await subscription.unsubscribe();
+        return;
+      }
       try {
         await api(pushRoute, { method: "PUT", body: JSON.stringify({ ...subscription.toJSON(), enabled }) });
       } catch (error) {
         if (error.status !== 409) await subscription.unsubscribe();
         throw error;
       }
+      if (!isCurrent()) return;
       pushSubscription = subscription;
     } else {
-      await api(pushRoute, { method: "PUT", body: JSON.stringify({ endpoint: pushSubscription.endpoint, enabled }) });
-      await pushSubscription.unsubscribe();
+      const subscription = pushSubscription;
+      await api(pushRoute, { method: "PUT", body: JSON.stringify({ endpoint: subscription.endpoint, enabled }) });
+      if (!isCurrent()) return;
+      await subscription.unsubscribe();
+      if (!isCurrent()) return;
       pushSubscription = null;
     }
     pushEnabled = enabled;
     pushStatus = enabled ? "Program alerts enabled on this device." : "Program alerts disabled on this device.";
   } catch {
-    pushStatus = "Could not change program alerts on this device.";
+    if (isCurrent()) pushStatus = "Could not change program alerts on this device.";
   } finally {
     pushBusy = false;
     renderNotifications();

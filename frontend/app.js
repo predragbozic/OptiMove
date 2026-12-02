@@ -255,8 +255,10 @@ import {
   closeProgramPushAlerts,
   handleNotificationAction,
   loadNotifications,
+  offerProgramPushOnFirstSignIn,
   openProgramPushNotice,
   renderNotifications,
+  resetProgramPushSession,
 } from "./notifications.js";
 import { renderPlanMoreMenu } from "./plan-actions-view.js";
 import {
@@ -453,8 +455,9 @@ async function init() {
     renderConnectionIndicator();
   }, refreshExerciseLibraryAccess);
   startInboxPolling();
-  await loadAthletes();
   const noticeId = new URLSearchParams(window.location.search).get("notification");
+  if (!noticeId) void offerProgramPushOnFirstSignIn();
+  await loadAthletes();
   if (noticeId && /^[0-9a-f-]{36}$/i.test(noticeId)) await openProgramPushNotice(noticeId);
 }
 
@@ -1118,6 +1121,7 @@ async function handleContentSubmit(event) {
       }
       applyDefaultInitialTab();
       ensureBackGuard();
+      void offerProgramPushOnFirstSignIn();
       await loadAthletes();
     } catch (loginError) {
       if (error) error.textContent = loginError.message || "Login failed.";
@@ -1922,6 +1926,7 @@ function syncTemplateFilterSuggestions(input) {
 }
 
 async function signOut() {
+  resetProgramPushSession();
   try {
     await api("/api/auth/logout", { method: "POST" });
     await closeProgramPushAlerts().catch(() => {});
