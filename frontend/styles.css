@@ -32820,7 +32820,7 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
   white-space: nowrap;
 }
 .install-app-toggle[hidden] { display: none; }
-.install-app-toggle > span:first-child { margin-right: .25rem; font-weight: 700; }
+.install-app-icon { margin-right: .25rem; vertical-align: middle; }
 .install-app-dialog {
   width: min(35rem, calc(100% - 1.5rem));
   max-height: calc(100dvh - 2rem);
@@ -32833,7 +32833,7 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
 .install-app-dialog::backdrop { background: #14223580; }
 @media (max-width: 760px) {
   .install-app-toggle { width: var(--om-tap-target, 44px); padding: 0; }
-  .install-app-toggle > span:first-child { display: inline; margin: 0; font-size: 1.25rem; }
+  .install-app-icon { margin: 0; }
   .install-app-toggle > span:last-child { display: none; }
   body:not(.athlete-mode):not(.login-mode) .topbar-actions:has(.install-app-toggle:not([hidden])) {
     grid-template-columns: var(--om-tap-target) minmax(0, 1fr) repeat(4, var(--om-tap-target));
