@@ -329,7 +329,7 @@ test("GPEXE imports: the review shows participation and GPS apart, a left-out va
   assert.match(html, /GPEXE athlete \d+/);
   assert.match(html, /<summary>[\s\S]*?Not imported: This GPEXE athlete is not linked/, "the per-athlete summary keeps its own sentence");
   assert.match(html, /Session review \(\d+ athletes\)/);
-  assert.match(html, /<th scope="row" data-label="Athlete" role="rowheader">Bo Example<\/th>\s*<td data-label="Status" role="cell"><span class="gpexe-badge ">No GPEXE record<\/span>/);
+  assert.match(html, /<th scope="row" data-label="Athlete" role="rowheader">(?:<label[^>]*><input[^>]*><\/label>)?Bo Example<\/th>\s*<td data-label="Status" role="cell"><span class="gpexe-badge ">No GPEXE record<\/span>/);
   assert.match(html, /Bo Example/);
   assert.match(html, /3,000 m/);
 });
@@ -2617,8 +2617,9 @@ test("check (J19 U1): when polling is started again after it gave up, it gets th
 // ---------------------------------------------------------------------------
 
 function reviewRows(html) {
-  const section = html.slice(html.indexOf('class="gpexe-review-table"'), html.indexOf("</section>", html.indexOf('class="gpexe-review-table"')));
-  return [...section.matchAll(/<tr class="gpexe-review-row is-([a-z_]+)"[^>]*>\s*<th scope="row"[^>]*>([^<]*)<\/th>/g)].map((m) => ({ status: m[1], name: m[2] }));
+  const start = html.indexOf('class="gpexe-review-table');
+  const section = html.slice(start, html.indexOf("</section>", start) < 0 ? undefined : html.indexOf("</section>", start));
+  return [...section.matchAll(/<tr class="gpexe-review-row is-([a-z_]+)"[^>]*>\s*<th scope="row"[^>]*>(?:<label[^>]*><input[^>]*><\/label>)?([^<]*)<\/th>/g)].map((m) => ({ status: m[1], name: m[2] }));
 }
 
 test("J20-A2: one row per athlete with one status each; the button names the athletes it imports (Importable and Participation only)", async () => {
@@ -2833,7 +2834,7 @@ test("J20-A2 M1/H2: chips with counts (Needs you by default), the three value co
   assert.deepEqual(reviewRows(html.slice(0, html.indexOf('<details class="gpexe-fine"'))).map((r) => r.status), ["needs_link", "no_record", "no_record"], "the default view holds what needs a person - with the attendance chooser, the no-data rows too");
   assert.match(html, /data-filter="not_linked"[^>]*aria-pressed="false">Not linked <span class="gpexe-chip-count">1<\/span>/);
   assert.match(html, /data-filter="no_data"[^>]*>No GPS <span class="gpexe-chip-count">2<\/span>/);
-  assert.match(html, /data-filter="all"[^>]*>All <span class="gpexe-chip-count">4<\/span>/);
+  assert.match(html, /data-filter="all"[^>]*>All athletes <span class="gpexe-chip-count">4<\/span>/);
   assert.match(html, /<th scope="col" role="columnheader">Duration<\/th><th scope="col" role="columnheader">Total distance<\/th><th scope="col" role="columnheader">Max running speed<\/th>/);
   const fine = html.slice(html.indexOf('<details class="gpexe-fine"'), html.indexOf("</details>", html.indexOf('<details class="gpexe-fine"')));
   assert.match(fine, /1 athlete is fine/);
@@ -2847,7 +2848,9 @@ test("J20-A2 M1/H2: chips with counts (Needs you by default), the three value co
   assert.deepEqual(reviewRows(html).slice(0, 2).map((r) => r.status), ["no_record", "no_record"]);
   assert.ok(!/is-needs_link/.test(html.slice(html.indexOf('class="gpexe-values-wrap"'), html.indexOf('<details class="gpexe-fine"'))), "only the chosen kind is in the table");
   await act("training-load-gpexe-review-filter", { filter: "all" });
-  assert.match(renderTrainingLoadCoachHtml(), /<details class="gpexe-fine" open>/);
+  html = renderTrainingLoadCoachHtml();
+  assert.equal((html.match(/class="gpexe-values gpexe-review-rows"/g) || []).length, 1, "all athletes share one table");
+  assert.equal(reviewRows(html).length, 4);
 });
 
 test("J20-A2 M2/L1: the heading is plain words and a DD.MM.YYYY date (the raw GPEXE name only for an administrator); the close button shares the heading's row", async () => {
