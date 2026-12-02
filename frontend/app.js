@@ -100,6 +100,7 @@ import { bindCoachHomeCarousels, captureCoachHomeView, handleCoachHomeAction, re
 import { answerSaveFirst, builderEventMade, builderEventTargets, builderEventsResetForWorkspaceChange, checkBuilderEventsResult, chooseSessionEvent, chooseWholeDay, loadBuilderEvents, setBuilderEventsRender } from "./builder-events-row.js";
 import { appHistoryEntryOf, appHistoryTopEntry, beginAppBack, clearAppHistoryEntries, endAppBack, popAppHistoryEntry, pushAppHistoryEntry, skipStaleAppBackEntry, takeAppBackEntry } from "./app-history.js";
 import { athleteSwitcherScrollIntoView } from "./athlete-switcher.js";
+import { mountWeeklyLayout, unmountWeeklyLayout, readWeeklyLayout } from "./weekly-layout.js";
 import { chooseWeeklyGroup, noteNotInSession, renderWeeklyK6Html, switchWeeklyAthlete, toggleWeeklyStrip, weeklyBackToCalendar, weeklyFlowFromHome } from "./weekly-k6-actions.js";
 import { slotPathFor, weeklyDayItems } from "./weekly-k6.js";
 import { findExistingWeeklyPlan, openExistingWeeklyPlan, renderWeeklyExistingHtml } from "./weekly-open-existing.js";
@@ -2624,6 +2625,7 @@ function notInViewWorkspace(open) {
 }
 
 async function loadActiveTab() {
+  if (state.activeTab !== "weekly") unmountWeeklyLayout();
   if (isAthleteMode() && state.activeTab === "coach-home") state.activeTab = "athlete-home";
   renderTabs();
   renderLibraryNav();
@@ -4505,6 +4507,9 @@ function buildBlankWeek(weekStart) {
 }
 
 function renderWeeklyRoot(data) {
+  unmountWeeklyLayout();
+  const userId = state.currentUser?.id;
+  const layout = readWeeklyLayout(userId);
   renderLibraryNav();
   const weeks = data?.weeks || [];
   const fallbackStart = weeks[Math.max(0, Math.min(weeks.length - 1, state.selectedWeekIndex))]?.weekStart || weekMondayIso(localDateIso());
@@ -4524,7 +4529,9 @@ function renderWeeklyRoot(data) {
     makeNode,
     renderPlanMoreMenu,
     weekSelectorMarkup,
+    layout,
   });
+  mountWeeklyLayout(els.content, userId, layout);
   // K6 follow-up: a repaint redraws the pills at scroll 0, so the chosen pill is brought into view again.
   athleteSwitcherScrollIntoView(els.content);
   if (state.pendingScrollDate) {
@@ -4709,6 +4716,7 @@ function renderProgramDayCard(node) {
 }
 
 function renderNode(node) {
+  unmountWeeklyLayout();
   const next = nextNodes(node);
   const crumbs = state.navStack.map((entry) => entry.label);
   const siblingState = nodeSiblingState();

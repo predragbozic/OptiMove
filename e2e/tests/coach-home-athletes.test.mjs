@@ -49,6 +49,15 @@ for (const [label, width] of [["1280 px", WIDTHS.desktop], ["390 px", WIDTHS.pho
       await page.waitForSelector('.tab[data-tab="weekly"].is-active', { timeout: 20_000 });
       assert.equal((await page.textContent("#screenTitle")).trim(), planName);
       assert.equal(await page.locator('[data-action="training-load-section"]').count(), 0, "not Training Load");
+      const layout = page.getByRole("group", { name: "Weekly plan layout" });
+      const horizontal = layout.getByRole("button", { name: "Horizontal" });
+      const vertical = layout.getByRole("button", { name: "Vertical" });
+      await horizontal.waitFor();
+      const next = width <= 760 ? horizontal : vertical;
+      await next.click();
+      assert.equal(await next.getAttribute("aria-pressed"), "true");
+      assert.equal(await page.locator(".calendar-grid").getAttribute("data-weekly-layout"), width <= 760 ? "horizontal" : "vertical");
+
       await backHome(page);
       assert.deepEqual(await pressed(page), ["plan:true", "load:false"]);
 

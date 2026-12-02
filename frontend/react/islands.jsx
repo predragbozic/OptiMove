@@ -2,6 +2,7 @@
 // lazily (import("./react-build/islands.js")), so a page that never shows an island never downloads React.
 export { mountIsland, unmountIsland, isIslandMounted } from "./mount.jsx";
 export { BottomNav } from "./bottom-nav.jsx";
+export { WeeklyLayoutControls } from "./weekly-layout-controls.jsx";
 export { SettingsNavigation } from "./settings-navigation.jsx";
 export { ManageAccountNavigation } from "./manage-account-navigation.jsx";
 export { CalendarDefaults } from "./calendar-defaults.jsx";

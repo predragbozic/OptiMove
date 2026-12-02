@@ -166,6 +166,7 @@ export function renderWeeklyRootHtml({
   makeNode,
   renderPlanMoreMenu,
   weekSelectorMarkup,
+  layout,
 }) {
   const weekRange = `${formatDate(activeWeek.weekStart)} - ${formatDate(activeWeek.weekEnd)}`;
   // A coach's phone shows the short form (design A3); the athlete's app keeps the full one.
@@ -190,7 +191,7 @@ export function renderWeeklyRootHtml({
       <section class="panel">
         ${isAthleteMode() && athleteWeekIsEmpty(activeWeek.days)
           ? `<p class="calendar-week-empty">Nothing is planned this week.</p>`
-          : `<div class="calendar-grid">
+          : `<div data-weekly-layout-controls></div><div class="calendar-grid" data-weekly-layout="${layout === "horizontal" || layout === "vertical" ? layout : ""}">
           ${(activeWeek.days || []).map((day) => renderDayEntryHtml(day, makeNode)).join("")}
         </div>`}
       </section>
