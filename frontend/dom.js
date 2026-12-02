@@ -18,6 +18,7 @@ export const els = {
   mediaTitle: document.querySelector("#mediaTitle"),
   mediaBody: document.querySelector("#mediaBody"),
   signOut: document.querySelector("#signOutButton"),
+  installAppToggle: document.querySelector("#installAppToggle"),
   notificationToggle: document.querySelector("#notificationToggle"),
   notificationPanel: document.querySelector("#notificationPanel"),
   messageToggle: document.querySelector("#messageToggle"),

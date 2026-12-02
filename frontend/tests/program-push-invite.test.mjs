@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { JSDOM } from "jsdom";
 
-const { window } = new JSDOM("<!doctype html><body></body>", { url: "https://example.test/" });
+const { window } = new JSDOM("<!doctype html><body><button id='installAppToggle' hidden></button></body>", { url: "https://example.test/" });
 for (const key of ["window", "document", "navigator", "MouseEvent"]) {
   Object.defineProperty(globalThis, key, { value: key === "window" ? window : window[key], configurable: true });
 }
@@ -19,7 +19,7 @@ globalThis.fetch = async (path) => {
   assert.equal(path, "/api/notifications/program-push");
   return { ok: true, json: async () => ({ publicKey: configured ? "configured" : null, enabled: false }) };
 };
-const { offerPhoneOnboarding, resetProgramPushSession } = await import("../notifications.js");
+const { handleNotificationAction, offerPhoneOnboarding, renderNotifications, resetProgramPushSession } = await import("../notifications.js");
 const { state } = await import("../state.js");
 const invite = () => document.querySelector(".program-push-invite");
 const usePhone = (userAgent, standalone = false) => {
@@ -157,4 +157,45 @@ test("unsupported Android browsers do not open the automatic push invitation", a
   state.currentUser = { id: "android-firefox" };
   await offerPhoneOnboarding();
   assert.equal(invite(), null);
+});
+
+test("Install OptiMove is available after Skip, and is hidden in installed mode", async () => {
+  resetProgramPushSession();
+  usePhone("iPhone Safari");
+  state.currentUser = { id: "manual-install" };
+  window.localStorage.setItem("optimove:phone-install-guide:manual-install", "1");
+  const button = document.querySelector("#installAppToggle");
+  renderNotifications();
+  assert.equal(button.hidden, false);
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  const startPrompts = prompts;
+  await handleNotificationAction({ dataset: { action: "install-app" } });
+  const dialog = document.querySelector("dialog[open]");
+  assert.ok(dialog.querySelector(".phone-install-steps--safari"));
+  assert.equal(prompts, startPrompts);
+  dialog.querySelector("button").click();
+  assert.equal(document.querySelector("dialog"), null);
+  assert.equal(document.activeElement, button);
+  usePhone("iPhone Safari", true);
+  renderNotifications();
+  assert.equal(button.hidden, true);
+  await handleNotificationAction({ dataset: { action: "install-app" } });
+  assert.equal(document.querySelector("dialog"), null);
+});
+
+test("the install button invokes the browser install prompt only on click", async () => {
+  usePhone("Desktop Chrome");
+  state.currentUser = { id: "native-install" };
+  const button = document.querySelector("#installAppToggle");
+  let installPrompts = 0;
+  const event = new window.Event("beforeinstallprompt", { cancelable: true });
+  event.prompt = async () => { installPrompts++; };
+  window.dispatchEvent(event);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(button.hidden, false);
+  assert.equal(installPrompts, 0);
+  await handleNotificationAction({ dataset: { action: "install-app" } });
+  assert.equal(installPrompts, 1);
+  window.dispatchEvent(new window.Event("appinstalled"));
+  assert.equal(button.hidden, true);
 });
