@@ -40,7 +40,7 @@ function card({ attrs, tile, title, summary, rows = [] }) {
     ? `<ul class="dc-card-rows${scrolls ? " is-scrolling" : ""}" role="list" aria-label="${title} list"${scrolls ? ` tabindex="0"` : ""}>${rows.map((row) => `<li class="dc-card-row">${row}</li>`).join("")}</ul>`
     : "";
   return `
-    <li class="dc-card" ${attrs}>
+    <li class="dc-card" data-dc-search-item="${title}" ${attrs}>
       <button type="button" class="dc-card-open" ${attrs}>
         <span class="dc-card-head">
           ${tile}
@@ -115,22 +115,64 @@ function boardCard() {
     summary: boardContext()?.platform ? "Drag a GPEXE column onto an OptiMove variable, for any linked team, and compare two athletes." : "Drag a GPEXE column onto your variable and compare two athletes.", rows: [] });
 }
 
+
+let searchHost;
+let searchIsland;
+
+export function disposeDataConfigSearch() {
+  if (searchHost && searchIsland) searchIsland.unmountIsland(searchHost);
+  searchHost = null;
+}
+
+export async function mountDataConfigSearch(container) {
+  const host = container.querySelector("[data-dc-search]");
+  if (!host) return;
+  searchHost = host;
+  searchIsland ??= await import("./react-build/islands.js");
+  if (searchHost !== host || !host.isConnected) return;
+  const home = host.closest(".dc-home");
+  const groups = [...home.querySelectorAll("[data-dc-group]")];
+  searchIsland.mountIsland(host, searchIsland.DataConfigSearch, {
+    onSearch(query) {
+      const words = query.trim().toLowerCase().split(/\s+/);
+      let matches = 0;
+      for (const group of groups) {
+        const cards = [...group.querySelectorAll("[data-dc-search-item]")];
+        for (const card of cards) {
+          card.hidden = !words.every((word) => card.dataset.dcSearchItem.toLowerCase().includes(word));
+          if (!card.hidden && (!card.hasAttribute("data-reference-island") || card.querySelector("button"))) matches++;
+        }
+        group.hidden = cards.every((card) => card.hidden);
+      }
+      home.querySelector("[data-dc-no-results]").hidden = matches > 0;
+    },
+  }, { name: "data_config_search" });
+}
+
 export function renderDataConfigHomeHtml(s, ctx) {
-  return `<div data-reference-island="entry"></div>
-    <div class="metric-variables-head">
-      <div>
-        <h2 id="metric-variables-title" tabindex="-1">Data configuration</h2>
-        <p class="muted">${intro(ctx)}</p>
-      </div>
-    </div>
+  const sources = [
+    sourceFieldsContext() ? sourceFieldsCard() : "",
+    mappingsContext() ? mappingsCard() : "",
+    boardContext() ? boardCard() : "",
+  ].filter(Boolean);
+  return `<div class="dc-home">
+    <div class="metric-variables-head"><div>
+      <h2 id="metric-variables-title" tabindex="-1">Data configuration</h2>
+      <p class="muted">${intro(ctx)}</p>
+    </div></div>
     ${s.notice ? `<p class="metric-variables-notice" role="status">${escapeHtml(s.notice)}</p>` : ""}
-    <ul class="dc-home-grid">
-      ${variablesCard(s)}
-      ${nodesCard(s, "domain")}
-      ${nodesCard(s, "category")}
-      ${sourceFieldsContext() ? sourceFieldsCard() : ""}
-      ${mappingsContext() ? mappingsCard() : ""}
-      ${boardContext() ? boardCard() : ""}
-    </ul>
-  `;
+    <div data-dc-search></div>
+    <div class="dc-home-reference" data-dc-group>
+      <div data-dc-search-item="Reference tables targets zones" data-reference-island="entry"></div>
+    </div>
+    <section data-dc-group aria-labelledby="dc-metrics-heading">
+      <h3 id="dc-metrics-heading">Variables and classification</h3>
+      <ul class="dc-home-grid">${variablesCard(s)}${nodesCard(s, "domain")}${nodesCard(s, "category")}</ul>
+    </section>
+    ${sources.length ? `<section data-dc-group aria-labelledby="dc-sources-heading">
+      <h3 id="dc-sources-heading">Sources and mappings</h3>
+      <ul class="dc-home-grid">${sources.join("")}</ul>
+    </section>` : ""}
+    <p data-dc-no-results class="muted" role="status" hidden>No matching sections.</p>
+  </div>`;
 }

@@ -1,3 +1,4 @@
+import { api } from "./api.js";
 import {
   CC_FORM_QUESTION_TEXT,
   CC_QUESTION_KINDS,
@@ -16,7 +17,7 @@ import {
   ccWindowWire,
 } from "./central-calendar-questions.js";
 import { currentUserWorkspaceContextParts } from "./access.js";
-import { canCreateCalendarEvents } from "./permission-nav.js";
+import { canCreateCalendarEvents, canManageExternalSchedules } from "./permission-nav.js";
 import { athleteSwitcherScrollIntoView } from "./athlete-switcher.js";
 import { weeklyFlowFromCalendar, weeklyFlowFromPanel } from "./weekly-k6-actions.js";
 import {
@@ -31,7 +32,7 @@ import {
   toggleCentralCalendarStripHidden,
 } from "./central-calendar-switcher.js";
 import { k3SheetAction, k3StartFromPanel } from "./central-calendar-k3-actions.js";
-import { ccAnswersPaths, ccAnswersReadable, ccMergeWeekly } from "./central-calendar-answers.js";
+import { CC_PLANNED_REMINDER_LIMIT, ccAnswerEntries, ccAnswersPaths, ccAnswersReadable, ccExternalFollowUpReadable, ccMergeWeekly, ccPlannedReminderTargets, ccRpeFollowUp } from "./central-calendar-answers.js";
 import { ensureGpsReview, gpsReviewMark } from "./central-calendar-gps-review.js";
 import { state } from "./state.js";
 import { addDaysIso, addMonthsIso, localDateIso } from "./utils.js";
@@ -887,7 +888,7 @@ function syncPanelAnswers(cal, render, { force = false } = {}) {
   const current = cal.panelAnswers;
   // Only a panel that can carry a value reads (no athletes, or nothing linked
   // or folded that asks: no read and no "answers" line).
-  if (!ccAnswersReadable(item)) {
+  if (!ccAnswersReadable(item) && !(ccExternalFollowUpReadable(item) && canManageExternalSchedules())) {
     if (current) cal.panelAnswers = null;
     return null;
   }
@@ -2643,6 +2644,63 @@ export async function handleCentralCalendarAction(action, { render, openWeeklyPl
   }
   if (type === "central-calendar-retry-athletes") {
     await loadCentralCalendarDay({ render, forceRefresh: true });
+    return true;
+  }
+  if (type === "central-calendar-rpe-copy" || type === "central-calendar-rpe-remind" || type === "central-calendar-rpe-remind-planned") {
+    const panel = cal.panel;
+    const item = panel.open && !panel.loading && !panel.error ? findItemOnDay(cal, panel.key, panel.date) : null;
+    if (!item) return true;
+    const answerView = cal.panelAnswers;
+    const entries = answerView?.panel === panel && answerView.key === item.key && answerView.weekly
+      ? ccAnswerEntries(item, answerView.weekly) : null;
+    const { people, assignmentIds } = ccRpeFollowUp(item, panel.athletes, entries);
+    if (!people.length || panel.rpeFollowUp?.sending) return true;
+    const showFeedback = (feedback) => {
+      if (state.centralCalendar !== cal || cal.panel !== panel) return;
+      panel.rpeFollowUp = { feedback };
+      render?.();
+    };
+    if (type === "central-calendar-rpe-copy") {
+      try {
+        await navigator.clipboard.writeText(people.map((athlete) => athlete.name || "Athlete").join("\n"));
+        showFeedback("Names copied.");
+      } catch {
+        showFeedback("Could not copy. You can select the names in the list.");
+      }
+      return true;
+    }
+    const planned = type === "central-calendar-rpe-remind-planned";
+    const scheduleId = item.links?.externalScheduleId;
+    const selected = new Set(Array.from(action.closest?.(".cc-rpe-follow-up")?.querySelectorAll("[data-planned-rpe-session]:checked") || [],
+      (input) => input.dataset.plannedRpeSession));
+    const targets = planned && canManageExternalSchedules() && item.date <= today ? ccPlannedReminderTargets(item, people, entries).filter(({ sessionId }) => selected.has(sessionId)) : [];
+    if (planned) panel.rpeReminderSelection = selected;
+    if (planned && targets.length > CC_PLANNED_REMINDER_LIMIT) {
+      showFeedback(`Select at most ${CC_PLANNED_REMINDER_LIMIT} athletes per send. No reminders were sent.`);
+      return true;
+    }
+    if (planned && !targets.length) {
+      showFeedback("Select at least one athlete.");
+      return true;
+    }
+    if (!planned && (!scheduleId || !assignmentIds.length || !canManageExternalSchedules())) return true;
+    const names = targets.map(({ person }) => person.name || "Athlete");
+    const countSelected = planned ? names.length : assignmentIds.length;
+    const question = planned ? `Send an in-app RPE reminder to ${names.join(", ")}?`
+      : `Send an in-app RPE reminder to ${countSelected} ${countSelected === 1 ? "athlete" : "athletes"}?`;
+    if (!window.confirm(question)) return true;
+    panel.rpeFollowUp = { sending: true, feedback: "Sending reminders…" };
+    render?.();
+    try {
+      const path = planned ? "/api/training-load/sessions/remind" : `/api/training-load/external-schedules/${encodeURIComponent(scheduleId)}/remind`;
+      const body = planned ? { sessionIds: targets.map(({ sessionId }) => sessionId) } : { assignmentIds };
+      const result = await api(path, { method: "POST", body: JSON.stringify(body) });
+      const count = result.notifiedCount ?? 0;
+      const skipped = countSelected - count;
+      showFeedback(`Reminders sent: ${count}.${skipped ? ` Skipped by the reminder service: ${skipped}.` : ""}`);
+    } catch {
+      showFeedback("Reminders could not be confirmed. Check the list before trying again.");
+    }
     return true;
   }
   if (type === "central-calendar-answers-retry") {

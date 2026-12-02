@@ -219,6 +219,7 @@ async function activeLinks(client, ownerTeamId) {
 async function activeTeamAthleteIds(client, ownerTeamId) {
   return (await client.query(
     `select distinct m.athlete_id from public.athlete_memberships m
+     join public.athletes a on a.id = m.athlete_id and a.is_active
      where m.team_id = $1 and m.membership_type = 'team' and m.status = 'active'`,
     [ownerTeamId],
   )).rows.map((r) => String(r.athlete_id));

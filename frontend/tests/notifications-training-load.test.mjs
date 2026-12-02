@@ -41,7 +41,7 @@ function installFetchMock(responder) {
 }
 
 const { handleNotificationAction, renderNotifications } = await import("../notifications.js");
-const { openExternalAssignmentFromNotification } = await import("../training-load-actions.js");
+const { openExternalAssignmentFromNotification, openPlannedRpeFromNotification } = await import("../training-load-actions.js");
 const { emptyTrainingLoadState, state } = await import("../state.js");
 
 function resetState() {
@@ -213,5 +213,35 @@ test("clicking an invitation notification for an ALREADY-RATED assignment is a s
 
   await openExternalAssignmentFromNotification("asg-9");
 
+  assert.equal(state.trainingLoad.rpeForm, null);
+});
+
+test("planned RPE reminder passes the stable session identity and date to the athlete form opener", async () => {
+  resetState();
+  state.notifications.rows = [baseRow({ type:"training_load_planned_reminder", entity_type:"training_load_planned_session",
+    entity_id:"logical-1", metadata:{ sessionId:"session-1", sessionDate:"2026-09-08" } })];
+  renderNotifications();
+  assert.match(panelHtml, /data-action="notification-open-planned-rpe"/);
+  assert.match(panelHtml, /data-logical-session-id="logical-1" data-scheduled-date="2026-09-08"/);
+  assert.match(panelHtml, /Open RPE/);
+  installFetchMock(() => ({ status:200, body:{} }));
+  let opened;
+  await handleNotificationAction(fakeAction({ action:"notification-open-planned-rpe", notificationId:"n1",
+    logicalSessionId:"logical-1", scheduledDate:"2026-09-08" }), { openPlannedRpe:(...args) => { opened=args; } });
+  assert.deepEqual(opened, ["logical-1","2026-09-08"]);
+});
+
+test("planned reminder opens the current physical session after its weekly plan is republished", async () => {
+  resetState();
+  installFetchMock(() => ({ status:200, body:{ weekStart:"2026-09-07", weekEnd:"2026-09-13",
+    days:[{ date:"2026-09-08", sessions:[
+      { source:"planned", logicalSessionId:"other", sessionId:"other-new", actionable:true, rated:false },
+      { source:"planned", logicalSessionId:"logical-1", sessionId:"republished-new", actionable:true, rated:false },
+      { source:"planned", logicalSessionId:"finished", sessionId:"finished-new", actionable:true, rated:true },
+    ] }] } }));
+  assert.equal(await openPlannedRpeFromNotification("logical-1","2026-09-08"), true);
+  assert.equal(state.trainingLoad.rpeForm.sessionId, "republished-new");
+  state.trainingLoad.rpeForm = null;
+  assert.equal(await openPlannedRpeFromNotification("finished","2026-09-08"), false);
   assert.equal(state.trainingLoad.rpeForm, null);
 });

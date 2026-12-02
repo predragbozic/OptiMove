@@ -23,6 +23,7 @@ import * as runner from "../src/migrate.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const MIGRATIONS = [
+  "202608280900_app_notifications_dedupe_key.sql",
   "202608310900_training_load_v1_session_feedback.sql",
   "202608320900_training_load_v2_logical_session_identity.sql",
   "202609010900_training_load_v3_rpe_enabled.sql",
@@ -231,6 +232,7 @@ before(async () => {
   assert.equal(ownCheck.rows[0].db, db.name, "SAFETY: test connection landed on an unexpected database");
 
   await adminClient.query(LEGACY_FIXTURE_SQL);
+  await adminClient.query(await fsp.readFile(path.resolve(__dirname, "../../create_notifications_schema.sql"), "utf8"));
   migrationsDir = await writeMigrationsDir("primary", await readMigrationFiles(MIGRATIONS));
   await runner.runMigrations({ databaseUrl: db.url, migrationsRoot: migrationsDir });
   await applyRoleReadMigrations(db.url);
@@ -639,6 +641,7 @@ test("9. conflict count: two effective values for the same athlete/metric/scope 
   const items = itemsFor(res, "2026-09-08");
   assert.equal(items.length, 1);
   assert.equal(items[0].conflictCount, 1);
+  assert.equal(items[0].hasGps, false, "manual metric values do not count as GPS");
   assert.deepEqual(items[0].metrics, { total: 1, withData: 1 });
 });
 
@@ -672,3 +675,39 @@ test("11. the athlete's own calendar shows only their own items, self-scoped, fi
   assert.equal(items[0].athleteId, athleteId);
 });
 
+
+test("planned RPE reminder is scoped, ignores answered sessions, and applies cooldown", async () => {
+  const { clubId, coachCookie } = await makeClubCoach("reminders");
+  const { coachCookie: otherCookie } = await makeClubCoach("reminders-other");
+  const { athleteId, userId } = await makeAthleteInClub(clubId);
+  const { athleteId: answeredId } = await makeAthleteInClub(clubId);
+  const owner = { ownerScope: "club", ownerClubId: clubId };
+  const pending = await makePlanSessionForAthlete(athleteId, { owner, date: "2000-01-01" });
+  const answered = await makePlanSessionForAthlete(answeredId, { owner, date: "2000-01-01" });
+  const future = await makePlanSessionForAthlete(athleteId, { owner, date: "2999-01-01" });
+  const teamId = (await query("insert into public.teams(club_id,name) values ($1,'Training team') returning id", [clubId])).rows[0].id;
+  const teamSession = await makePlanSessionForAthlete(athleteId, {
+    owner: { ownerScope:"team", ownerTeamId:teamId }, date:"2000-01-01",
+  });
+  const planSessions = [pending, answered, future].map(({ sessionId }) => sessionId);
+  const week = await api("/api/training-load/weekly?weekStart=1999-12-27", { cookie:coachCookie });
+  assert.equal(week.status, 200);
+  const rows = week.body.days.flatMap((day) => day.sessions);
+  assert.equal(rows.find((row) => row.sessionId === pending.sessionId)?.canSendPlannedRpeReminder, true);
+  assert.equal(rows.find((row) => row.sessionId === teamSession.sessionId)?.canSendPlannedRpeReminder, false);
+  const post = (sessionIds) => api("/api/training-load/sessions/remind", { method:"POST", cookie:coachCookie, body:{sessionIds} });
+  assert.equal((await post([...planSessions, teamSession.sessionId])).status, 404);
+  assert.equal((await post(Array(101).fill(pending.sessionId))).status, 400);
+  await query("update plans.plan_sessions set rpe_enabled = true where id = any($1::uuid[])", [planSessions]);
+  await query("insert into training_load.planned_rpe_workspace_settings(owner_scope, owner_club_id, enabled, enabled_at) values ('club',$1,true,'1999-01-01Z')", [clubId]);
+  await submitRpe(answeredId, answered.logicalSessionId, { date: "2000-01-01" });
+  const send = (cookie) => api("/api/training-load/sessions/remind", { method: "POST", cookie, body: { sessionIds: planSessions } });
+  assert.equal((await send(otherCookie)).status, 404);
+  const first = await send(coachCookie);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.notifiedCount, 1);
+  const notifications = await query("select recipient_user_id, entity_id, metadata from public.app_notifications where type = 'training_load_planned_reminder'");
+  assert.deepEqual(notifications.rows.map((row) => [row.recipient_user_id, row.entity_id, row.metadata.sessionId]), [[userId, pending.logicalSessionId, pending.sessionId]]);
+  assert.equal((await send(coachCookie)).body.notifiedCount, 0);
+  assert.equal((await post(Array(100).fill(pending.sessionId))).status, 200);
+});

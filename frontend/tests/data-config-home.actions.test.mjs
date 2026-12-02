@@ -295,3 +295,29 @@ test("7. a card shows every row its read holds; from the fifth row on its list s
   await handleTrainingLoadAction(fieldRow.closest("[data-action]"), { renderTrainingLoad: () => {}, openWeeklyPlanForAthleteOnDate: () => {} });
   assert.equal(state.trainingLoad.section, "source-fields");
 });
+
+test("configuration search filters sections, preserves access and clears the empty state", async () => {
+  const { mountDataConfigSearch, disposeDataConfigSearch } = await import("../data-config-home-view.js");
+  await loadVariablesSection(render);
+  await mountDataConfigSearch(content);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const input = $("#dc-section-search");
+    assert.ok(input);
+    const setInput = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    const search = (value) => {
+      setInput.call(input, value);
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    };
+    search("source fields");
+    assert.equal($('.dc-card[data-section="source-fields"]').hidden, false);
+    assert.equal($('.dc-card[data-view="variables"]').hidden, true);
+    search("not a section");
+    assert.equal($("[data-dc-no-results]").hidden, false);
+    search("");
+    assert.equal($('.dc-card[data-view="variables"]').hidden, false);
+    assert.equal($("[data-dc-no-results]").hidden, true);
+  } finally {
+    disposeDataConfigSearch();
+  }
+});

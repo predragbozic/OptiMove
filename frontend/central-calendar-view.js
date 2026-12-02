@@ -1,3 +1,4 @@
+import { canManageExternalSchedules } from "./permission-nav.js";
 import { calendarColorIndex, calendarTeamColorIndexes } from "./calendar-colors.js";
 import { CENTRAL_CALENDAR_EVENT_KINDS, CENTRAL_CALENDAR_SHOW_ONLY, centralCalendarShownData, centralCalendarTeamLabel } from "./central-calendar-data.js";
 import {
@@ -36,12 +37,15 @@ import {
 import { CC_WAITING_SENTENCE, ccPanelAskOffered, ccPanelQuestionList, ccPanelQuestionsWaiting, renderCentralCalendarQuestionsHtml } from "./central-calendar-questions.js";
 import { centralCalendarGridHours, centralCalendarMinutesOf, centralCalendarTimeLayout } from "./central-calendar-timegrid.js";
 import {
+  CC_PLANNED_REMINDER_LIMIT,
   ccAnswerEntries,
   ccAnswersReadable,
   ccAnswersSummary,
   ccAnswersSummaryParts,
   ccAnswersSummarySpoken,
   ccAnswersWanted,
+  ccRpeFollowUp,
+  ccPlannedReminderTargets,
   ccAthleteAnswerText,
   ccChangedAtOf,
   ccChangedText,
@@ -57,7 +61,7 @@ import {
   renderCentralCalendarSwitcherHtml,
 } from "./central-calendar-switcher.js";
 import { state } from "./state.js";
-import { addDaysIso, escapeAttr, escapeHtml, monthLabel, monthWeeksIso, weekMondayIso } from "./utils.js";
+import { addDaysIso, escapeAttr, escapeHtml, localDateIso, monthLabel, monthWeeksIso, weekMondayIso } from "./utils.js";
 
 // Central calendar (K1b, K2a-2) - the screen over GET /api/calendar
 // (docs/ai/central-calendar-k1b-plan.md, docs/ai/central-calendar-k2a-2-plan.md).
@@ -1141,7 +1145,7 @@ function renderPanelAthletesHtml(item, cal, roster, { headless = false } = {}) {
   const rosterNote = recorded && item.attendance.needsState > 0 && !(item.links?.activityIds || []).length
     ? `<p class="cc-panel-note">Who still needs an attendance state is on the activity's Roster tab in Training Load.</p>`
     : "";
-  const answersView = manager && cal.panelAnswers && cal.panelAnswers.panel === panel && cal.panelAnswers.key === item.key ? cal.panelAnswers : null;
+  const answersView = cal.panelAnswers && cal.panelAnswers.panel === panel && cal.panelAnswers.key === item.key ? cal.panelAnswers : null;
   const entries = answersView?.weekly ? ccAnswerEntries(item, answersView.weekly) : null;
   const questionsRead = cal.panelQuestions && cal.panelQuestions.key === item.key ? cal.panelQuestions.read : null;
   let summaryHtml = "";
@@ -1158,7 +1162,8 @@ function renderPanelAthletesHtml(item, cal, roster, { headless = false } = {}) {
       if (parts.length) summaryHtml = `<p class="cc-answers-summary" role="status" aria-label="${escapeAttr(ccAnswersSummarySpoken(summary))}">${parts.map((part) => `<span class="cc-answers-part">${escapeHtml(part)}</span>`).join(` <span aria-hidden="true">·</span> `)}</p>`;
     }
   }
-  return `${head}${summaryHtml}<ul class="cc-athletes" role="list">
+  const followUp = renderRpeFollowUpHtml(item, panel, athletes, entries);
+  return `${head}${summaryHtml}${followUp}<ul class="cc-athletes" role="list">
       ${athletes.map((athlete) => {
         const stateLabel = athleteStateLabel(athlete);
         const answerText = entries ? ccAthleteAnswerText(entries.get(String(athlete.athleteId))) : "";
@@ -1187,6 +1192,28 @@ function renderPanelAthletesHtml(item, cal, roster, { headless = false } = {}) {
           </button></li>`;
       }).join("")}
     </ul>${rosterNote}${centralCalendarChosenAthlete(cal) ? `<p class="cc-panel-note">Showing only the chosen athlete. <button type="button" class="plain-button cc-inline-button" data-action="central-calendar-show-everyone">Show everyone</button></p>` : ""}`;
+}
+
+function renderRpeFollowUpHtml(item, panel, athletes, entries) {
+  const { people, assignmentIds } = ccRpeFollowUp(item, athletes, entries);
+  if (!people.length) return "";
+  const send = item.links?.externalScheduleId && canManageExternalSchedules() && assignmentIds.length;
+  const followUp = panel.rpeFollowUp;
+  const plannedTargets = canManageExternalSchedules() && item.date <= localDateIso() ? ccPlannedReminderTargets(item, people, entries) : [];
+  const plannedByAthlete = new Map(plannedTargets.map(({ person, sessionId }) => [person.athleteId, sessionId]));
+  return `<details class="cc-rpe-follow-up"${followUp ? " open" : ""}>
+    <summary>RPE responses missing (${people.length})</summary>
+    <ul>${people.map((person) => `<li>${plannedByAthlete.has(person.athleteId)
+      ? `<label><input type="checkbox" data-planned-rpe-session="${escapeAttr(plannedByAthlete.get(person.athleteId))}"${!panel.rpeReminderSelection || panel.rpeReminderSelection.has(plannedByAthlete.get(person.athleteId)) ? " checked" : ""}> ${escapeHtml(person.name || "Athlete")}</label>`
+      : escapeHtml(person.name || "Athlete")}${person.rpe === "missed" ? ' <span class="muted">· Window closed</span>' : ""}</li>`).join("")}</ul>
+    ${plannedTargets.length > CC_PLANNED_REMINDER_LIMIT ? `<p class="muted">Select at most ${CC_PLANNED_REMINDER_LIMIT} athletes per send.</p>` : ""}
+    <div class="cc-rpe-follow-up-actions">
+      <button type="button" class="plain-button cc-panel-button" data-action="central-calendar-rpe-copy">Copy names</button>
+      ${send ? `<button type="button" class="plain-button cc-panel-button" data-action="central-calendar-rpe-remind" ${followUp?.sending ? "disabled" : ""}>Send reminder (${assignmentIds.length})</button>` : ""}
+      ${plannedTargets.length ? `<button type="button" class="plain-button cc-panel-button" data-action="central-calendar-rpe-remind-planned" ${followUp?.sending ? "disabled" : ""}>Remind selected athletes</button>` : ""}
+    </div>
+    ${followUp?.feedback ? `<p class="muted" role="status">${escapeHtml(followUp.feedback)}</p>` : ""}
+  </details>`;
 }
 
 function panelItemOf(cal) {

@@ -1086,6 +1086,7 @@ export const emptyTrainingLoadState = (overrides = {}) => ({
     // Week-shaped (7-day) data — always loaded first; drives the summary
     // strip and, when monthMode is false, the agenda below it.
     weekStart: "", selectedDate: "", data: null, loading: false, error: "",
+    rpeOnly: false,
     // Expanded state (item 4): month grid replaces the 7-day strip, but
     // the SAME selectedDate/weekStart stay authoritative — collapsing
     // back to week mode never loses or resets the current selection.

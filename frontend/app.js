@@ -1,3 +1,5 @@
+import { disposeActivityMetricsControls, mountActivityMetricsControls } from "./training-load-calendar-view.js";
+import { disposeDataConfigSearch, mountDataConfigSearch } from "./data-config-home-view.js";
 import { mountReferenceIslands, disposeReferenceIslands } from "./dashboard-references.js";
 import { mountTrainingLoadViewSchedules } from "./training-load-view-schedules.js";
 import { mountDashboardControls, disposeDashboardControls, closeDashboardControlPanel } from "./dashboard-controls.js";
@@ -137,7 +139,7 @@ import { handleUndoReasonInput } from "./gpexe-undo-data.js";
 import { handleTimezoneInput } from "./gpexe-timezone-data.js";
 import { activityRosterDisclosureToggled, closeActivityRosterOverlay, rosterMayBeLeft } from "./activity-roster-actions.js";
 import { resetActivityRoster } from "./activity-roster-data.js";
-import { bindTrainingLoadAnalysisLayoutInteractions, closeTrainingLoadAnalysisOverlay, confirmLeaveTrainingLoad, discardTrainingLoadLeaveDrafts, handleTrainingLoadAction, handleTrainingLoadBeforeUnload, loadTrainingLoadSectionData, setTrainingLoadAnalysisEditorText, openExternalAssignmentFromNotification, openRpeChangeFormFromRow, openRpeFormOnDate, resetTrainingLoadForWorkspaceChange, setTrainingLoadAnalysisSearch, setTrainingLoadSection, syncDataAnalysisSharedWeek } from "./training-load-actions.js";
+import { bindTrainingLoadAnalysisLayoutInteractions, closeTrainingLoadAnalysisOverlay, confirmLeaveTrainingLoad, discardTrainingLoadLeaveDrafts, handleTrainingLoadAction, handleTrainingLoadBeforeUnload, loadTrainingLoadSectionData, setTrainingLoadAnalysisEditorText, openExternalAssignmentFromNotification, openPlannedRpeFromNotification, openRpeChangeFormFromRow, openRpeFormOnDate, resetTrainingLoadForWorkspaceChange, setTrainingLoadAnalysisSearch, setTrainingLoadSection, syncDataAnalysisSharedWeek } from "./training-load-actions.js";
 import { loadPlannedRpeSetting, loadTrainingLoadAthleteHomeWeek, loadTrainingLoadAthleteToday, loadTrainingLoadWeekly } from "./training-load-data.js";
 import { renderTrainingLoadAthleteOverlaysHtml, renderTrainingLoadCoachHtml } from "./training-load-view.js";
 import "./training-load-analysis-echarts.js";
@@ -2187,7 +2189,7 @@ async function handleGlobalClick(event) {
   if (await handleWorkspaceAction(action, { onWorkspaceChanged, beforeSwitch: boardBeforeSwitch, afterSwitchFailed: boardSwitchFailed, confirmLeave: (leave) => askLeaveTrainingLoad() && centralCalendarMayBeLeft({ final: leave?.reload ? "switch" : false }) && calendarSettingsMayBeLeft({ final: "switch" }) && rolesMayBeLeft({ final: "switch" }) })) {
     return;
   }
-  if (await handleNotificationAction(action, { openProgramRequests: notInViewWorkspace(openProgramRequests), openTestAssignment: notInViewWorkspace(openTestAssignment), openTestsToday: notInViewWorkspace(openTestsToday), openTestsResults: notInViewWorkspace(openTestsResults), openTrainingLoadAssignment: notInViewWorkspace(openTrainingLoadAssignment), openTrainingLoadResults: notInViewWorkspace(openTrainingLoadResults), openCalendarQuestion: notInViewWorkspace((questionId) => openCalendarQuestion(questionId, athleteQuestionHandlers())), openWeeklyPlanFromNotification: notInViewWorkspace(openWeeklyPlanOnDate), openSpecificProgramFromNotification: notInViewWorkspace(openSpecificProgramFromNotification), confirmLeave: askLeaveTrainingLoad, discardLeave: discardTrainingLoadLeaveDrafts })) {
+  if (await handleNotificationAction(action, { openProgramRequests: notInViewWorkspace(openProgramRequests), openTestAssignment: notInViewWorkspace(openTestAssignment), openTestsToday: notInViewWorkspace(openTestsToday), openTestsResults: notInViewWorkspace(openTestsResults), openTrainingLoadAssignment: notInViewWorkspace(openTrainingLoadAssignment), openPlannedRpe: notInViewWorkspace(openPlannedRpeNotification), openTrainingLoadResults: notInViewWorkspace(openTrainingLoadResults), openCalendarQuestion: notInViewWorkspace((questionId) => openCalendarQuestion(questionId, athleteQuestionHandlers())), openWeeklyPlanFromNotification: notInViewWorkspace(openWeeklyPlanOnDate), openSpecificProgramFromNotification: notInViewWorkspace(openSpecificProgramFromNotification), confirmLeave: askLeaveTrainingLoad, discardLeave: discardTrainingLoadLeaveDrafts })) {
     renderMessages();
     return;
   }
@@ -2489,6 +2491,15 @@ function handleAppBack() {
     return true;
   }
 
+  if (state.activeTab === "training-load" && ["variables", "source-fields", "mappings", "board", "references"].includes(state.trainingLoad.section)) {
+    const back = els.content.querySelector("[data-mb-board-return], .metric-variables-back, .tl-reference-workspace [data-action='training-load-section'][data-section='variables']");
+    if (back) {
+      if (back.disabled) return BACK_STAYED;
+      back.click();
+      return true;
+    }
+  }
+
   if (state.weekSelectorOpen) {
     state.weekSelectorOpen = false;
     renderWeeklyRoot(state.lastWeeklyData);
@@ -2611,7 +2622,7 @@ function viewModuleOfOpener(open) {
   if (open === openTestsToday) return "";
   if (open === openTestAssignment) return "tests";
   if (open === openTestsResults) return "tests_results";
-  if (open === openTrainingLoadAssignment || open === openTrainingLoadResults) return "load_athlete";
+  if (open === openTrainingLoadAssignment || open === openPlannedRpeNotification || open === openTrainingLoadResults) return "load_athlete";
   return "";
 }
 
@@ -3186,6 +3197,8 @@ function renderTrainingLoad() {
   const editorOptionsOpen = editorBefore?.querySelector("[data-editor-data-options]")?.open;
   disposeReferenceIslands();
   disposeDashboardControls();
+  disposeDataConfigSearch();
+  disposeActivityMetricsControls();
   els.content.innerHTML = renderTrainingLoadCoachHtml();
   const editorAfter = els.content.querySelector(".tl-analysis-editor");
   if (editorBefore && editorAfter) {
@@ -3195,6 +3208,8 @@ function renderTrainingLoad() {
   }
   void mountDashboardControls(els.content, renderTrainingLoad);
   void mountReferenceIslands(els.content, renderTrainingLoad);
+  detached(mountDataConfigSearch(els.content), "data_config_search");
+  detached(mountActivityMetricsControls(els.content), "activity_metrics_controls");
   void mountTrainingLoadViewSchedules(els.content);
   renderImportsBackBand();
   if (state.trainingLoad.section === "imports") keepImportsTabRow(importsRowLeft);
@@ -3411,6 +3426,17 @@ async function openTestsResults(scheduleId) {
 // re-fetches Today (and, if not found there, the athlete's own weekly
 // overlay) before opening the form, since a notification click can happen
 // before Home's own data has ever been loaded this session.
+async function openPlannedRpeNotification(logicalSessionId, date) {
+  state.activeTab = "athlete-home";
+  state.navStack = [];
+  await loadAthleteHome({ deepLink: true });
+  const opened = await openPlannedRpeFromNotification(logicalSessionId, date);
+  renderTabs();
+  renderLibraryNav();
+  renderActiveTrainingLoadSurface();
+  if (!opened && state.activeTab === "athlete-home") window.alert("This session cannot be rated right now.");
+}
+
 async function openTrainingLoadAssignment(assignmentId) {
   state.activeTab = "athlete-home";
   state.navStack = [];

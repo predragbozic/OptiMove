@@ -1,10 +1,11 @@
+import { validEstimateMinutes } from "./activity-estimate.js";
 // Imports (Training Load -> Data & Analysis): actions of the Imports view.
 // Called from handleTrainingLoadAction for every "training-load-gpexe-*"
 // action. Controls that only carry a value (the check's dates, the athlete
 // chosen for a link) have no data-action; the button that uses them reads
 // them when it is pressed.
 import { choiceReviewOf, importableAthleteCount, keptLinkPick, leaveOutIds, leaveOutOffered, sessionTypeChoice, stateAthleteIds, useGpexeIds } from "./gpexe-import-view.js";
-import { chooseState, chosenStateCount, prepareStateKeys, retryStates, saveImportStates } from "./gpexe-import-states-data.js";
+import { choiceValue, chooseState, chosenStateCount, prepareStateKeys, retryStates, saveImportStates } from "./gpexe-import-states-data.js";
 import { state } from "./state.js";
 import { groupItems, nextInGroup, reviewMustStay } from "./gpexe-attention-groups.js";
 import { fixMustStay, fixWriteInFlight, newFix, noteFixSteps, skipFixAthlete } from "./gpexe-fix-data.js";
@@ -479,9 +480,76 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     await approveGpexeCandidate({ acceptChanges: Boolean(changes && gx.detail.acceptChanges) }, renderTrainingLoad);
     return true;
   }
+  // Restore the position of the review when staged attendance changes repaint it.
+  const repaintAttendance = () => {
+    const selector = ".gpexe-detail-body";
+    const top = action.closest?.(selector)?.scrollTop;
+    renderTrainingLoad();
+    const pane = globalThis.document?.querySelector?.(selector);
+    if (pane && Number.isFinite(top)) pane.scrollTop = top;
+  };
+  if (["training-load-gpexe-attendance-select", "training-load-gpexe-attendance-all", "training-load-gpexe-attendance-clear", "training-load-gpexe-attendance-bulk"].includes(type)) {
+    const detail = gx.detail;
+    if (!detail) return true;
+    const allowed = new Set(stateAthleteIds(detail.candidate, detail).map(String));
+    const selected = new Set((detail.attendanceSelection || []).filter(id => allowed.has(id)));
+    if (type.endsWith("-all")) {
+      detail.attendanceSelection = [...allowed];
+    } else if (type.endsWith("-clear")) {
+      detail.attendanceSelection = [];
+    } else if (type.endsWith("-select")) {
+      const id = action.dataset.athleteId;
+      if (!allowed.has(id)) return true;
+      if (action.checked) selected.add(id);
+      else selected.delete(id);
+      detail.attendanceSelection = [...selected];
+    } else {
+      if (!action.value || !selected.size) return true;
+      const label = action.selectedOptions?.[0]?.textContent?.trim() || "the selected attendance status";
+      if (!globalThis.window?.confirm?.(`Apply ${label} to ${selected.size} ${selected.size === 1 ? "athlete" : "athletes"}?`)) {
+        action.value = "";
+        return true;
+      }
+      for (const id of selected) {
+        if (chooseState(detail, id, action.value === "clear" ? "" : action.value) && action.value !== "participated_no_values") detail.estimateDrafts?.delete(id);
+      }
+      detail.attendanceSelection = [];
+    }
+    repaintAttendance();
+    return true;
+  }
   // J20-C: an attendance state chosen on a row of the review (kept in the browser until the import).
+  if (type === "training-load-gpexe-start-estimate" || type === "training-load-gpexe-prepare-estimate") {
+    const detail = gx.detail;
+    const athleteId = action.dataset.athleteId;
+    if (!detail || detail.approving || detail.verifying || detail.candidate?.status !== "pending") return true;
+    if (!stateAthleteIds(detail.candidate, detail).map(String).includes(athleteId)) return true;
+    if (type.endsWith("-start-estimate")) {
+      if (choiceValue(detail, athleteId).startsWith("did_not_participate:")
+        || !chooseState(detail, athleteId, "participated_no_values")) return true;
+      detail.estimateEditorAthleteId = athleteId;
+      gx.reviewFilter = "all";
+      repaintAttendance();
+      return true;
+    }
+    if (detail.estimateEditorAthleteId !== athleteId || choiceValue(detail, athleteId) !== "participated_no_values") return true;
+    const minutes = validEstimateMinutes(action.value);
+    if (minutes === null) detail.estimateDrafts?.delete(athleteId);
+    else {
+      detail.estimateDrafts ??= new Map();
+      detail.estimateDrafts.set(athleteId, minutes);
+    }
+    // Both input and change dispatch here. Keep the field and the coach's focus while typing.
+    return true;
+  }
   if (type === "training-load-gpexe-state") {
-    if (chooseState(gx.detail, action.dataset.athleteId, action.value)) renderTrainingLoad();
+    if (chooseState(gx.detail, action.dataset.athleteId, action.value)) {
+      if (action.value !== "participated_no_values") {
+        gx.detail.estimateDrafts?.delete(action.dataset.athleteId);
+        if (gx.detail.estimateEditorAthleteId === action.dataset.athleteId) gx.detail.estimateEditorAthleteId = null;
+      }
+      repaintAttendance();
+    }
     return true;
   }
   // J20-C: Check the result repeats the same requests with the same keys; Save them (again) prepares the not sent and refused ones.

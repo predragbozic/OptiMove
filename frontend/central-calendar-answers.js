@@ -27,6 +27,11 @@ export function ccAnswersReadable(item) {
   return sessions || request;
 }
 
+export function ccExternalFollowUpReadable(item) {
+  return item?.kind === "external" && !item.cancelled && Boolean(item.links?.externalScheduleId)
+    && /^\d{4}-\d{2}-\d{2}$/.test(String(item.date || "")) && cardAthleteIds(item).length > 0;
+}
+
 export function ccMondayOf(iso) {
   const d = new Date(`${iso}T00:00:00Z`);
   const back = (d.getUTCDay() + 6) % 7;
@@ -90,6 +95,10 @@ function entryOf(row, kind, nowMs) {
   }
   return {
     kind,
+    reminderSessionId: kind === "session" && row.canSendPlannedRpeReminder === true && asked && !rated && row.actionable === true ? row.sessionId || "" : "",
+    reminderAssignmentId: kind === "request" && row.actionable === true && !rated
+      && Date.parse(row.opensAt) <= nowMs && Date.parse(row.closesAt) > nowMs
+      ? row.externalAssignmentId || "" : "",
     label: kind === "session" ? String(row.sessionName || "").trim() || "Session" : "Request",
     asked,
     state,
@@ -116,7 +125,7 @@ export function ccAnswerEntries(item, weekly, { now = Date.now() } = {}) {
   const day = weekly.days.find((d) => d && d.date === item.date);
   if (!day || !Array.isArray(day.sessions)) return out;
   const sessionIds = new Set((item.links?.logicalSessionIds || []).map(String));
-  const scheduleId = item.scheduleFold?.external === "folded" && item.links?.externalScheduleId ? String(item.links.externalScheduleId) : "";
+  const scheduleId = (item.kind === "external" || item.scheduleFold?.external === "folded") ? String(item.links?.externalScheduleId || "") : "";
   for (const row of day.sessions) {
     if (!row || !row.athleteId) continue;
     let kind = "";
@@ -133,6 +142,30 @@ export function ccAnswerEntries(item, weekly, { now = Date.now() } = {}) {
 
 // The athletes the summary counts (section 3): the card's targets whose state
 // is asked, each once.
+export function ccRpeFollowUp(item, athletes, entries) {
+  const external = item?.kind === "external";
+  if (item?.cancelled || (!external && !ccAnswersWanted(item))) return { people: [], assignmentIds: [] };
+  const unanswered = (athletes || []).filter((athlete) =>
+    athlete.targeted !== false && ["missing", "missed"].includes(athlete.rpe) && athlete.athleteId);
+  const people = [...new Map(unanswered.map((athlete) => [String(athlete.athleteId), athlete])).values()]
+    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+  const assignmentIds = people.flatMap((athlete) => {
+    if (athlete.rpe !== "missing") return [];
+    return (entries?.get(String(athlete.athleteId)) || []).map((entry) => entry.reminderAssignmentId);
+  });
+  return { people, assignmentIds: [...new Set(assignmentIds.filter(Boolean))] };
+}
+
+export const CC_PLANNED_REMINDER_LIMIT = 100;
+
+export function ccPlannedReminderTargets(item, people, entries) {
+  if (item?.kind !== "event" || item.canManage !== true || item.cancelled) return [];
+  return people.flatMap((person) => {
+    const entry = (entries?.get(String(person.athleteId)) || []).find((row) => row.reminderSessionId);
+    return entry && person.rpe === "missing" ? [{ person, sessionId: entry.reminderSessionId }] : [];
+  });
+}
+
 export const ccCountedAthlete = (athlete) => athlete?.targeted !== false && athlete?.rpe != null && athlete.rpe !== "not_asked";
 
 // One decimal, rounded half up on the value x 10 (6.75 -> 6.8, 6.85 -> 6.9).

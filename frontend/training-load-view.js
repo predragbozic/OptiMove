@@ -1,3 +1,4 @@
+import { calendarRpeMissing, calendarRpeOccurrence } from "./training-load-calendar-data.js";
 import { canManageExternalSchedules } from "./permission-nav.js";
 import { state } from "./state.js";
 import { addDaysIso, escapeAttr, escapeHtml, formatDate, formatDayMonth, formatWeekday, initialsFor, localDateIso, localDateIsoInTimeZone, localMonthIsoInTimeZone, monthMatrixIso } from "./utils.js";
@@ -1324,15 +1325,27 @@ export function renderExternalScheduleDetailHtml() {
   const { schedule, targets } = detail;
   if (!schedule) return "";
   const canManage = canManageExternalSchedules();
+  const fromActivities = detail.fromActivities === true;
+  const missing = fromActivities ? calendarRpeMissing(calendarRpeOccurrence(state.trainingLoad.calendar, schedule.id)) : [];
+  const remindable = missing.filter((entry) => entry.assignmentId).length;
   return `
     <section class="panel training-load-schedule-detail">
-      <button type="button" class="plain-button compact-button" data-action="training-load-close-external-schedule">&larr; Back to schedule</button>
+      <button type="button" class="plain-button compact-button" data-action="training-load-close-external-schedule">&larr; ${fromActivities ? "Back to activities" : "Back to schedule"}</button>
       <h3>${escapeHtml(schedule.eventName)}${renderOutsidePlanBadgeHtml()}</h3>
       <p class="muted">${schedule.eventType ? `${escapeHtml(externalEventTypeLabel(schedule.eventType))} · ` : ""}${schedule.scheduleKind === "recurring" ? "Daily" : schedule.scheduleKind === "dates" ? `Dates (${(schedule.dates || []).length})` : "One-time"}</p>
       <p class="muted">${escapeHtml((schedule.opensTime || "").slice(0, 5))}&ndash;${escapeHtml((schedule.closesTime || "").slice(0, 5))} (fallback timezone: ${escapeHtml(schedule.timezone)})</p>
       ${schedule.scheduleKind === "dates" && (schedule.dates || []).length ? `<p class="muted">Dates: ${schedule.dates.map((d) => escapeHtml(d)).join(", ")}</p>` : ""}
       ${schedule.eventNote ? `<p>${escapeHtml(schedule.eventNote)}</p>` : ""}
       <p>Targets: ${targets.map((t) => escapeHtml(t.name || t.athleteId || t.teamId || t.clubId)).join(", ") || "none"}</p>
+      ${missing.length ? `<details class="cc-rpe-follow-up"${detail.followUp ? " open" : ""}>
+        <summary>RPE responses missing (${missing.length})</summary>
+        <ul>${missing.map((entry) => `<li>${escapeHtml(entry.name)}${entry.closed ? " · Window closed" : ""}</li>`).join("")}</ul>
+        <div class="cc-rpe-follow-up-actions">
+          <button type="button" class="plain-button" data-action="training-load-calendar-rpe-copy">Copy names</button>
+          ${canManage && remindable ? `<button type="button" class="plain-button" data-action="training-load-calendar-rpe-remind"${detail.followUp?.sending ? " disabled" : ""}>Send reminder (${remindable})</button>` : ""}
+        </div>
+        ${detail.followUp?.feedback ? `<p role="status">${escapeHtml(detail.followUp.feedback)}</p>` : ""}
+      </details>` : ""}
       ${schedule.status === "cancelled"
         ? `
         <p class="muted">Cancelled - read-only. Historical results, if any, remain available in Athletes.</p>
@@ -1682,7 +1695,7 @@ export function renderTrainingLoadCoachHtml() {
     <div class="training-load-root">
       <div class="training-load-toolbar">
         <div class="training-load-tabs" role="tablist" aria-label="Training Load spaces">
-          ${!viewOnly || viewSections.includes("schedule") ? `<button type="button" class="training-load-tab ${space === "schedule" ? "is-active" : ""}" role="tab" aria-selected="${space === "schedule" ? "true" : "false"}" data-action="training-load-section" data-section="schedule">${renderTrainingLoadTabIcon("schedule")}<span>${viewOnly ? "External schedules" : "Schedule"}</span></button>` : ""}
+          ${(viewOnly && viewSections.includes("schedule")) || (!viewOnly && section === "schedule") ? `<button type="button" class="training-load-tab ${space === "schedule" ? "is-active" : ""}" role="tab" aria-selected="${space === "schedule" ? "true" : "false"}" data-action="training-load-section" data-section="schedule">${renderTrainingLoadTabIcon("schedule")}<span>${viewOnly ? "External schedules" : "RPE schedules"}</span></button>` : ""}
           ${!viewOnly || viewAnalysisSections.length ? dataAnalysisTab : ""}
           ${variablesContext()
             // C80: an administrator's item in the platform or a club workspace;
@@ -1699,7 +1712,8 @@ export function renderTrainingLoadCoachHtml() {
 
       ${space === "dataAnalysis" ? renderDataAnalysisSubNavHtml(section, viewAnalysisSections) : ""}
       ${section === "overview" ? renderTrainingLoadOverviewHtml() : ""}
-      ${section === "today" ? renderTrainingLoadCalendarHtml() : ""}
+      ${section === "today" ? (!viewOnly && state.trainingLoad.scheduleForm?.fromActivities && canManageExternalSchedules() ? renderExternalScheduleFormHtml()
+        : !viewOnly && state.trainingLoad.scheduleDetail?.fromActivities ? renderExternalScheduleDetailHtml() : renderTrainingLoadCalendarHtml()) : ""}
       ${section === "schedule" ? (viewOnly ? '<section data-training-load-view-schedules></section>' : renderTrainingLoadScheduleHtml()) : ""}
       ${section === "results" ? renderTrainingLoadResultsHtml() : ""}
       ${section === "analysis" ? renderTrainingLoadAnalysisHtml() : ""}

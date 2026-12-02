@@ -8,6 +8,7 @@ const athleteRpePromptTypes = [
   "training_load_external_invitation",
   "training_load_external_reminder",
   "training_load_manual_reminder",
+  "training_load_planned_reminder",
 ];
 
 const router = Router();

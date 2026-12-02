@@ -1286,7 +1286,8 @@ router.get("/weekly", loadAthleteViewGate, async (req, res, next) => {
               -- ownership row (backfill + routes/builder.js both
               -- guarantee it), but a missing row is treated the same as
               -- 'unresolved' rather than crashing this query.
-              coalesce(o.owner_scope, 'unresolved') as plan_owner_scope
+              coalesce(o.owner_scope, 'unresolved') as plan_owner_scope,
+              o.owner_scope, o.owner_user_id, o.owner_club_id, o.owner_team_id
        from plans.plan_sessions ps
        join plans.plan_days pd on pd.id = ps.plan_day_id
        join plans.plans p on p.id = pd.plan_id
@@ -1416,6 +1417,7 @@ router.get("/weekly", loadAthleteViewGate, async (req, res, next) => {
         rated: row.feedback_id != null,
         feedback: formatFeedback(row),
         historical: false,
+        ...(resolutionScope ? { canSendPlannedRpeReminder: canManagePlanTrainingLoadInScope(resolutionScope, row) } : {}),
         // rpe_enabled defaults to true for any pre-v3 row read through a
         // driver/pool that hasn't picked up the column yet - never really
         // reachable in practice (the column is NOT NULL DEFAULT true), but
@@ -1687,6 +1689,7 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
          coalesce(pc.participant_count, 0) as participant_count,
          coalesce(rc.requested, 0) as rpe_requested, coalesce(rc.rated, 0) as rpe_rated,
          coalesce(mc.total, 0) as metrics_total, coalesce(mc.with_data, 0) as metrics_with_data,
+         coalesce(mc.has_gps, false) as has_gps,
          coalesce(cc.conflict_count, 0) as conflict_count,
          coalesce(sc.open_suggestions, 0) as open_suggestion_count${isAthlete ? ", rb.device as recorded_device, rb.any as recorded_any" : ""}
        from training.activities a
@@ -1707,13 +1710,17 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
          where ap.activity_id = a.id and ap.merge_status = 'canonical' ${isAthlete ? "and ap.athlete_id = $3" : ""}
        ) rc on true
        left join lateral (
-         select count(distinct ap.id) as total, count(distinct ap.id) filter (where v.id is not null) as with_data
+         select count(distinct ap.id) as total, count(distinct ap.id) filter (where v.id is not null) as with_data,
+           bool_or(v.id is not null and not v.is_derived and o.entry_method = 'api_import'
+             and connection.source_system = 'gpexe') as has_gps
          from training.activity_participants ap
          join training.activity_participant_metric_participant_links mpl on mpl.activity_participant_id = ap.id and mpl.link_status = 'confirmed'
          left join training_load.metric_measurement_occasions o on o.event_participant_id = mpl.metric_event_participant_id
            and o.superseded_by_occasion_id is null and o.import_conflict_status is null
            and (o.source_identity_id is null or exists (select 1 from training_load.metric_source_identities si where si.id = o.source_identity_id and si.current_occasion_id = o.id))
          left join training_load.metric_values v on v.occasion_id = o.id
+         left join training_load.metric_source_identities identity on identity.id = o.source_identity_id
+         left join training_load.metric_source_connections connection on connection.id = identity.source_connection_id
          where ap.activity_id = a.id and ap.merge_status = 'canonical'
        ) mc on true
        left join lateral (
@@ -1813,6 +1820,7 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
         startedAt: row.started_at,
         timezoneSnapshot: row.timezone_snapshot,
         origin: row.origin,
+        hasGps: row.has_gps === true,
         lifecycleState: row.lifecycle_state,
         // Every count below comes back from Postgres as a bigint — the
         // pg driver returns those as STRINGS (never a plain number,
@@ -3046,6 +3054,98 @@ router.post("/external-schedules/:scheduleId/remind", closedTrainingLoadViewGate
     notifiedCount: results.filter((r) => r.outcome === "notified").length,
     noUserCount: results.filter((r) => r.outcome === "skippedNoUser").length,
   });
+});
+
+// Planned-session reminders use the same write-scope guard as the RPE controls.
+router.post("/sessions/remind", closedTrainingLoadViewGate, trainingLoadCoachGate, async (req, res, next) => {
+  const ids = req.body?.sessionIds;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 100
+      || ids.some((id) => typeof id !== "string" || !UUID_PATTERN.test(id))) {
+    return res.status(400).json({ error: "Provide between 1 and 100 valid session IDs." });
+  }
+  const sessionIds = [...new Set(ids.map((id) => id.toLowerCase()))];
+  const scope = await requireExternalScheduleWriteWorkspace(req, res);
+  if (!scope) return;
+  const client = await pool.connect();
+  const sent = [];
+  try {
+    if (!await beginExternalScheduleWrite(client, req, res, scope)) return;
+    const { rows } = await client.query(
+      `select ps.id, ps.logical_session_id, ps.name, ps.rpe_enabled, ps.training_load_enabled,
+              pd.date::text as session_date, p.id as plan_id, p.athlete_id,
+              a.user_id, a.is_active as athlete_active,
+              (now() at time zone coalesce(a.device_timezone, 'UTC'))::date::text as athlete_today,
+              o.owner_scope, o.owner_user_id, o.owner_club_id, o.owner_team_id
+       from plans.plan_sessions ps
+       join plans.plan_days pd on pd.id = ps.plan_day_id
+       join plans.plans p on p.id = pd.plan_id
+       join public.athletes a on a.id = p.athlete_id
+       left join training_load.plan_workspace_ownership o on o.plan_id = p.id
+       where ps.id = any($1::uuid[]) and ${WEEKLY_PLAN_SESSION_FILTER_SQL}
+       order by ps.id for update of ps`,
+      [sessionIds],
+    );
+    if (rows.length !== sessionIds.length || rows.some((row) => !canManagePlanTrainingLoadInScope(scope, row))) {
+      await client.query("rollback");
+      return res.status(404).json({ error: "Training sessions not found." });
+    }
+    // Match the athlete submission path: a workspace switch-off serializes against this check.
+    await client.query(
+      `select distinct_settings.id
+       from training_load.planned_rpe_workspace_settings distinct_settings
+       where exists (
+         select 1 from training_load.plan_workspace_ownership o
+         where o.plan_id = any($1::uuid[]) and o.owner_scope = distinct_settings.owner_scope
+           and o.owner_user_id is not distinct from distinct_settings.owner_user_id
+           and o.owner_club_id is not distinct from distinct_settings.owner_club_id
+           and o.owner_team_id is not distinct from distinct_settings.owner_team_id
+       )
+       order by distinct_settings.id for update`,
+      [rows.map((row) => row.plan_id)],
+    );
+    const contacted = new Set();
+    for (const row of rows) {
+      if (!row.athlete_active || !row.user_id || !row.rpe_enabled || !row.training_load_enabled
+          || !row.logical_session_id || row.session_date > row.athlete_today || contacted.has(row.user_id)
+          || !(await athleteTrainingLoadAllowed(row.athlete_id, client.query.bind(client)))) continue;
+      const { rows: [eligible] } = await client.query(
+        `select training_load.planned_rpe_effective_for_plan($1, $2::date)
+           and not exists (
+             select 1 from training_load.session_feedback where logical_session_id = $3 and athlete_id = $4
+           )
+           and not exists (
+             select 1 from plans.plans where edit_source_plan_id = $1 and is_edit_draft and legacy_pre_migration_draft
+           )
+           and not exists (
+             select 1 from public.app_notifications
+             where recipient_user_id = $5 and entity_type = 'training_load_planned_session' and entity_id = $3
+               and type = 'training_load_planned_reminder' and created_at > now() - ($6 * interval '1 millisecond')
+           ) as allowed`,
+        [row.plan_id, row.session_date, row.logical_session_id, row.athlete_id, row.user_id, MANUAL_REMINDER_COOLDOWN_MS],
+      );
+      if (!eligible.allowed) continue;
+      const { rows: [notification] } = await client.query(
+        `insert into public.app_notifications (recipient_user_id, actor_user_id, type, title, body, entity_type, entity_id, metadata, dedupe_key)
+         values ($1, $2, 'training_load_planned_reminder', 'RPE reminder', $3, 'training_load_planned_session', $4, $5::jsonb, $6)
+         returning id`,
+        [row.user_id, req.user.id, `Please log your RPE for "${row.name || "Training session"}".`,
+          row.logical_session_id, JSON.stringify({ sessionId: row.id, sessionDate: row.session_date }),
+          `planned_rpe_reminder:v1:${row.logical_session_id}:${crypto.randomUUID()}`],
+      );
+      contacted.add(row.user_id);
+      sent.push({ userId: row.user_id, notificationId: notification.id });
+    }
+    await client.query("commit");
+  } catch (error) {
+    await client.query("rollback").catch(() => {});
+    return next(error);
+  } finally {
+    client.release();
+  }
+  for (const entry of sent) {
+    emitRealtimeEvent(entry.userId, "notifications_changed", { notificationId: entry.notificationId, type: "training_load_planned_reminder" });
+  }
+  return res.json({ notifiedCount: sent.length });
 });
 
 export default router;

@@ -60,10 +60,13 @@ test("2. Training Load in a view workspace: only the Data configuration space, n
   assert.deepEqual(tabs, ["Data configuration"]);
   assert.equal(box.querySelector('[data-section="schedule"]'), null);
   assert.equal(box.querySelector('[data-action="training-load-filter-open"]'), null);
-  // A coach workspace keeps every space.
+  // A coach workspace retains Data & Analysis and accesses RPE schedules through Activities.
   as({ type: "club", scopeId: CLUB, label: "Test Club" }, ["variables.view"]);
   box.innerHTML = renderTrainingLoadCoachHtml();
-  assert.deepEqual([...box.querySelectorAll(".training-load-tab")].map((b) => b.textContent.trim()), ["Schedule", "Data & Analysis", "Data configuration"]);
+  assert.deepEqual([...box.querySelectorAll(".training-load-tab")].map((b) => b.textContent.trim()), ["Data & Analysis", "Data configuration"]);
+  state.trainingLoad.section = "schedule";
+  box.innerHTML = renderTrainingLoadCoachHtml();
+  assert.equal(box.querySelector('.training-load-tab[data-section="schedule"]')?.textContent.trim(), "RPE schedules");
 });
 
 test("3. the Variables list of a view workspace offers no New variable and says it only reads", () => {
