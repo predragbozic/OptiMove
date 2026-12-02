@@ -255,7 +255,7 @@ import {
   closeProgramPushAlerts,
   handleNotificationAction,
   loadNotifications,
-  offerProgramPushOnFirstSignIn,
+  offerPhoneOnboarding,
   openProgramPushNotice,
   renderNotifications,
   resetProgramPushSession,
@@ -456,7 +456,7 @@ async function init() {
   }, refreshExerciseLibraryAccess);
   startInboxPolling();
   const noticeId = new URLSearchParams(window.location.search).get("notification");
-  if (!noticeId) void offerProgramPushOnFirstSignIn();
+  if (!noticeId) void offerPhoneOnboarding();
   await loadAthletes();
   if (noticeId && /^[0-9a-f-]{36}$/i.test(noticeId)) await openProgramPushNotice(noticeId);
 }
@@ -1121,7 +1121,7 @@ async function handleContentSubmit(event) {
       }
       applyDefaultInitialTab();
       ensureBackGuard();
-      void offerProgramPushOnFirstSignIn();
+      void offerPhoneOnboarding();
       await loadAthletes();
     } catch (loginError) {
       if (error) error.textContent = loginError.message || "Login failed.";
