@@ -14,7 +14,7 @@ for (const [role, width] of [["platform_admin", 1280], ["club_admin", 390]]) {
     try {
       await openSettings(page);
       await openSettingsSection(page, "presets");
-      const cards = page.locator('[data-taxonomy-category="builder"] > .tag-chip-section');
+      const cards = page.locator('[data-taxonomy-category="builder"]:visible > .tag-chip-section:visible');
       await cards.nth(1).waitFor();
       const [firstCard, secondCard] = await cards.evaluateAll(items => items.slice(0, 2).map(item => item.getBoundingClientRect().top));
       assert.equal(firstCard === secondCard, width === 1280, "preset cards use columns only where they fit");
@@ -29,6 +29,38 @@ for (const [role, width] of [["platform_admin", 1280], ["club_admin", 390]]) {
         await page.keyboard.press("Escape");
         await dialog.waitFor({ state: "hidden" });
         assert.equal(await opener.evaluate(button => button === document.activeElement), true);
+        if (category === "builder" && role === "platform_admin") {
+          await opener.click();
+          await dialog.getByRole("textbox", { name: "Name" }).fill("Handball warm-up");
+          const imageLink = dialog.getByText("Use an image URL", { exact: true });
+          const url = dialog.getByRole("textbox", { name: "Icon URL (optional)", exact: true });
+          await imageLink.click();
+          await url.fill("not a url");
+          await imageLink.click();
+          await dialog.getByRole("button", { name: "Add", exact: true }).click();
+          await url.waitFor();
+          await url.clear();
+          await dialog.getByRole("button", { name: "Choose icon" }).click();
+          await dialog.getByRole("searchbox", { name: "Search icons" }).fill("rukomet");
+          await dialog.getByRole("button", { name: "handball", exact: true }).click();
+          const receipt = page.waitForResponse(response => response.url().endsWith("/api/taxonomy/node-presets") && response.request().method() === "POST");
+          await dialog.getByRole("button", { name: "Add", exact: true }).click();
+          const result = await receipt;
+          assert.equal(result.ok(), true, await result.text());
+          assert.equal(result.request().postDataJSON().iconUrl, "icon:handball");
+          const saved = cards.first().locator(".tag-chip").filter({ hasText: "Handball warm-up" });
+          await saved.locator("svg.taxonomy-icon").waitFor();
+        }
+        if (category === "builder" && role === "club_admin") {
+          await opener.click();
+          await dialog.getByRole("button", { name: "Choose icon" }).click();
+          await dialog.getByLabel("Icon category").selectOption("effort");
+          await dialog.getByRole("searchbox", { name: "Search icons" }).fill("napor");
+          await dialog.getByRole("button", { name: "interval effort", exact: true }).click();
+          await dialog.getByRole("button", { name: "Remove icon" }).click();
+          await page.keyboard.press("Escape");
+          await dialog.waitFor({ state: "hidden" });
+        }
       }
       await openSettingsSection(page, "users");
       await page.locator(".settings-user-directory-tools").waitFor();

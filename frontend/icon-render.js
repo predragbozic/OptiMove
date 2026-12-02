@@ -58,7 +58,7 @@ export function renderMetricIconHtml(iconUrl, { className = "", fallback = "" } 
 // The icons a search shows: every word of the query must start a word of the
 // icon's key, search words or category name; an empty query shows them all.
 export function searchIcons({ query = "", category = "" } = {}) {
-  const words = String(query || "").toLowerCase().split(/[\s,]+/).filter(Boolean);
+  const words = String(query || "").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").split(/[\s,]+/).filter(Boolean);
   return ICONS.filter((icon) => {
     if (category && icon.category !== category) return false;
     if (!words.length) return true;

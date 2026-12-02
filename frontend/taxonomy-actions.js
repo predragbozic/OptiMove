@@ -2,6 +2,7 @@ import { api } from "./api.js";
 import { captureChangedFields } from "./form-keep.js";
 import { validateFilterableSelects } from "./organization-select.js";
 import { state } from "./state.js";
+import { isLibraryKey, storedIconValue } from "./icon-render.js";
 
 export const LIBRARY_FILTER_KINDS = ["domain", "category", "section", "tag", "attractor"];
 
@@ -39,6 +40,9 @@ export async function submitTaxonomyForm(form, { renderOrganizationPanel }) {
   if (cancel) cancel.disabled = true;
   const formData = new FormData(form);
   const payload = Object.fromEntries(formData.entries());
+  if (type === "node-preset" && isLibraryKey(taxonomy.draftIconKey)) {
+    payload.iconUrl = storedIconValue(taxonomy.draftIconKey);
+  }
   const endpoint = resolveTaxonomyEndpoint(type);
   taxonomy.addSaving = true;
   try {
@@ -46,6 +50,7 @@ export async function submitTaxonomyForm(form, { renderOrganizationPanel }) {
     if (state.taxonomy !== taxonomy) return;
     taxonomy.addOpenKind = "";
     taxonomy.draftColor = "";
+    taxonomy.draftIconKey = "";
     await loadTaxonomyData({ force: true });
     if (state.activeTab === "organization") {
       await renderOrganizationPanel({ refresh: false });
@@ -78,17 +83,42 @@ export function openTaxonomyDialog(root, renderOrganizationPanel) {
     event.preventDefault();
     closeTaxonomyDialog(root, renderOrganizationPanel);
   });
+  dialog.addEventListener("invalid", event => {
+    if (event.target.name !== "iconUrl") return;
+    const disclosure = event.target.closest(".preset-icon-link");
+    if (disclosure) disclosure.open = true;
+  }, true);
   dialog.showModal();
+  const host = dialog.querySelector("[data-preset-icon-choice]");
+  if (host) {
+    const taxonomy = state.taxonomy;
+    void import("./react-build/islands.js").then(({ mountIsland, PresetIconChoice }) => {
+      if (!host.isConnected || !dialog.open || state.taxonomy !== taxonomy) return;
+      mountIsland(host, PresetIconChoice, {
+        initialKey: taxonomy.draftIconKey,
+        onChange(key) {
+          if (state.taxonomy !== taxonomy || !dialog.open) return;
+          taxonomy.draftIconKey = key;
+          const link = dialog.querySelector("input[name='iconUrl']");
+          if (link) {
+            link.disabled = Boolean(key);
+            link.closest("details").hidden = Boolean(key);
+          }
+        },
+      }, { name: "preset-icon-choice" });
+    });
+  }
 }
 
 export function closeTaxonomyDialog(root, renderOrganizationPanel) {
   const dialog = root.querySelector("[data-taxonomy-dialog][open]");
   if (!dialog) return null;
   if (state.taxonomy.addSaving ||
-      ((state.taxonomy.draftColor || captureChangedFields(dialog).length) && !window.confirm("Discard these unsaved changes?"))) return false;
+      ((state.taxonomy.draftColor || state.taxonomy.draftIconKey || captureChangedFields(dialog).length) && !window.confirm("Discard these unsaved changes?"))) return false;
   const kind = state.taxonomy.addOpenKind;
   state.taxonomy.addOpenKind = "";
   state.taxonomy.draftColor = "";
+  state.taxonomy.draftIconKey = "";
   dialog.close();
   void Promise.resolve(renderOrganizationPanel({ refresh: false })).then(() => focusTaxonomyAdd(kind));
   return true;
@@ -116,10 +146,11 @@ export async function handleTaxonomyAction(action, { renderOrganizationPanel }) 
       return true;
     }
     if (taxonomy.addOpenKind &&
-        (taxonomy.draftColor || captureChangedFields(action.closest?.(".taxonomy-panel")).some(field => field.form.includes("data-taxonomy-form="))) &&
+        (taxonomy.draftColor || taxonomy.draftIconKey || captureChangedFields(action.closest?.(".taxonomy-panel")).some(field => field.form.includes("data-taxonomy-form="))) &&
         !window.confirm("Discard these unsaved changes?")) return true;
     taxonomy.addOpenKind = taxonomy.addOpenKind === kind ? "" : kind;
     taxonomy.draftColor = "";
+    taxonomy.draftIconKey = "";
     await renderOrganizationPanel({ refresh: false });
     if (!taxonomy.addOpenKind) focusTaxonomyAdd(kind);
     return true;

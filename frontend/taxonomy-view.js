@@ -1,4 +1,4 @@
-import { builderIconGlyph } from "./builder-helpers.js";
+import { renderStoredIconHtml } from "./icon-render.js";
 import { renderImage } from "./media.js";
 import { renderFilterableSelect } from "./organization-select.js";
 import { renderPositionsSectionHtml } from "./positions-view.js";
@@ -241,7 +241,10 @@ function renderNodePresetAddForm(type, data) {
       <input type="hidden" name="nodeType" value="${escapeAttr(type)}">
       <div class="tag-chip-add-row">
         <label class="search-field"><span>Name</span><input name="name" placeholder="e.g. ${escapeAttr(NODE_TYPE_LABELS[type])}" required autofocus></label>
-        <label class="search-field"><span>Icon URL (optional)</span><input name="iconUrl" type="url"></label>
+        <div data-preset-icon-choice></div>
+        <details class="preset-icon-link"${state.taxonomy.draftIconKey ? " hidden" : ""}><summary>Use an image URL</summary>
+          <label class="search-field"><span>Icon URL (optional)</span><input name="iconUrl" type="url"${state.taxonomy.draftIconKey ? " disabled" : ""}></label>
+        </details>
         <label class="search-field"><span>Available to</span><select name="scope" aria-label="Available to" data-taxonomy-scope-select>${scopeOptions.map(([value, label], index) => `<option value="${value}"${index === 0 ? " selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select></label>
         ${teamOptions.length ? renderFilterableSelect({ name: "teamId", label: "Team", options: teamOptions, value: teamOptions.length === 1 ? teamOptions[0].value : "", placeholder: "Type team name" }) : ""}
         ${clubOptions.length ? renderFilterableSelect({ name: "clubId", label: "Club", options: clubOptions, value: clubOptions.length === 1 ? clubOptions[0].value : "", placeholder: "Type club name" }) : ""}
@@ -264,16 +267,11 @@ function renderNodePresetAddForm(type, data) {
 //    chain the existing global image-error handler (app.js) walks through
 //    on load failure. A plain <img src="..."> here (the previous version)
 //    never got any of that conversion.
-// 2. Presets set via the Builder's older icon:<name> glyph codes
-//    (icon:target, icon:bolt, etc. - builderIconOptions() in builder-
-//    helpers.js) are not real image URLs at all - the Builder's own
-//    rendering (renderPresetPickerIcon/renderBuilderNodeIcon, builder-
-//    structure.js) falls back to builderIconGlyph() for these; this screen
-//    returned nothing for them too.
+// 2. Built-in icons and older aliases share the same renderer as the Builder.
 function renderTaxonomyIcon(iconUrl) {
   if (!iconUrl) return "";
   if (/^https?:\/\//i.test(iconUrl)) return renderImage(iconUrl, "taxonomy-icon");
-  return `<span class="taxonomy-icon taxonomy-icon-glyph">${escapeHtml(builderIconGlyph(iconUrl))}</span>`;
+  return renderStoredIconHtml(iconUrl, { size: 18, className: "taxonomy-icon" });
 }
 
 function renderScopeOptions(data) {

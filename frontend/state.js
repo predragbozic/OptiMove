@@ -1376,5 +1376,6 @@ export function emptyTaxonomyState() {
     libraryRows: { domain: [], category: [], section: [], tag: [], attractor: [] },
     addOpenKind: "",
     draftColor: "",
+    draftIconKey: "",
   };
 }

@@ -26,6 +26,8 @@
     { "key": "trekking", "source": "trekking", "category": "movement", "words": ["hiking", "outdoor", "walk"] },
     { "key": "karate", "source": "karate", "category": "movement", "words": ["martial arts", "kick", "combat"] },
     { "key": "ski-jump", "source": "ski-jumping", "category": "movement", "words": ["ski", "jump", "winter"] },
+    { "key": "roller-skating", "source": "roller-skating", "category": "movement", "words": ["skating", "roleri", "balance"] },
+    { "key": "skateboarding", "source": "skateboarding", "category": "movement", "words": ["skating", "skejtbord", "balance"] },
 
     { "key": "football", "source": "ball-football", "category": "sport", "words": ["soccer", "ball", "match"] },
     { "key": "basketball", "source": "ball-basketball", "category": "sport", "words": ["ball", "court", "hoop"] },
@@ -45,6 +47,11 @@
     { "key": "pitch", "source": "soccer-field", "category": "sport", "words": ["field", "football", "ground"] },
     { "key": "cone", "source": "traffic-cone", "category": "sport", "words": ["drill", "marker", "training"] },
     { "key": "stadium", "source": "building-stadium", "category": "sport", "words": ["arena", "venue", "match"] },
+    { "key": "water-polo", "source": "waterpolo", "category": "sport", "words": ["water polo", "vaterpolo", "plivanje"] },
+    { "key": "volleyball-drill", "source": "play-volleyball", "category": "sport", "words": ["volleyball", "odbojka", "spike"] },
+    { "key": "basketball-drill", "source": "play-basketball", "category": "sport", "words": ["basketball", "kosarka", "dribling"] },
+    { "key": "football-drill", "source": "play-football", "category": "sport", "words": ["football", "fudbal", "kicking", "dribling"] },
+    { "key": "handball", "source": "play-handball", "category": "sport", "words": ["handball", "rukomet", "bacanje"] },
 
     { "key": "heart", "source": "heart", "category": "body", "words": ["cardio", "love", "health"] },
     { "key": "heart-rate", "source": "heart-rate-monitor", "category": "body", "words": ["pulse", "bpm", "monitor"] },
@@ -75,6 +82,9 @@
     { "key": "rocket", "source": "rocket", "category": "effort", "words": ["acceleration", "explosive", "launch"] },
     { "key": "wind", "source": "wind", "category": "effort", "words": ["air", "breath", "conditions"] },
     { "key": "feather", "source": "feather", "category": "effort", "words": ["light", "easy", "low load"] },
+    { "key": "high-energy", "source": "olympic-torch", "category": "effort", "words": ["energy", "competition", "visok intenzitet", "napor"] },
+    { "key": "interval-effort", "source": "wave-square", "category": "effort", "words": ["intervals", "repeat", "intervalni napor", "ponavljanje"] },
+    { "key": "peak-effort", "source": "arrow-bar-to-up", "category": "effort", "words": ["peak load", "maximal effort", "maksimalni napor", "intenzitet"] },
 
     { "key": "stopwatch", "source": "stopwatch", "category": "time", "words": ["time", "duration", "timer"] },
     { "key": "clock", "source": "clock", "category": "time", "words": ["time", "minutes", "hour"] },

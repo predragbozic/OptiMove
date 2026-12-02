@@ -1,4 +1,5 @@
 import { builderIconGlyph, sessionLabel } from "./builder-helpers.js";
+import { renderStoredIconHtml } from "./icon-render.js";
 import { athleteFilterAttrs, matchingAthletes, renderAthleteFilter, sortAthletes } from "./athlete-list-tools.js";
 import { ICON_CHECK, ICON_X } from "./builder-structure.js";
 import { renderImage } from "./media.js";
@@ -194,7 +195,7 @@ function pickerSessionLabel(session) {
 
 function renderPickerNodeIcon(iconUrl) {
   if (iconUrl && /^https?:\/\//i.test(iconUrl)) return `<img class="builder-node-icon-image" src="${escapeAttr(iconUrl)}" alt="" ${NO_REFERRER}>`;
-  return builderIconGlyph(iconUrl);
+  return renderStoredIconHtml(iconUrl, { size: 18 }) || builderIconGlyph(iconUrl);
 }
 
 // Read-only, recursive - deliberately NOT reusing renderBuilderNodeTree

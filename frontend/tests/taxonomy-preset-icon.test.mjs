@@ -23,6 +23,7 @@ import assert from "node:assert/strict";
 
 const { renderTaxonomyPanelHtml, selectTaxonomyCategory } = await import("../taxonomy-view.js");
 const { state } = await import("../state.js");
+const { renderCalendarEventHtml, renderNodeButtonHtml } = await import("../program-view.js");
 
 function emptyOrgData() {
   return { clubs: [], teams: [], canCreateClub: false };
@@ -101,13 +102,13 @@ test("a preset with a Google Drive share link renders through the same Drive-awa
   assert.match(html, /data-fallbacks="[^"]*lh3\.googleusercontent\.com/, "the same multi-source fallback chain used everywhere else (media.js) must carry over here too, for when the primary thumbnail URL fails");
 });
 
-test("a preset with an icon:<name> glyph code (the Builder's older icon picker values) now falls back to the same glyph the Builder itself shows, instead of rendering nothing", () => {
+test("a preset with an older strength alias renders the shared library icon", () => {
   state.taxonomy.nodePresets = [{ id: "p2", node_type: "domain", name: "Strength", color: "#C2F0E6", icon_url: "icon:dumbbell" }];
 
   const html = renderTaxonomyPanelHtml(emptyOrgData());
 
-  assert.match(html, /<span class="taxonomy-icon taxonomy-icon-glyph">\[\]<\/span>/, "icon:dumbbell must render its real glyph ('[]'), not be silently dropped");
-  assert.doesNotMatch(html, /<img class="taxonomy-icon"/, "a glyph code must never be treated as an image src");
+  assert.match(html, /<svg class="om-icon taxonomy-icon"/);
+  assert.doesNotMatch(html, /<img class="taxonomy-icon"/);
 });
 
 test("a preset with no icon_url at all renders no icon markup (not an empty glyph box)", () => {
@@ -119,17 +120,24 @@ test("a preset with no icon_url at all renders no icon markup (not an empty glyp
   assert.doesNotMatch(html, /<img class="taxonomy-icon"/);
 });
 
-test("every known glyph code from builderIconOptions() renders its own distinct glyph in the Settings preset list", () => {
+test("existing Builder icon keys and new sport icons render as distinct library icons", () => {
   state.taxonomy.nodePresets = [
     { id: "a", node_type: "category", name: "Target preset", color: "#FFD3D3", icon_url: "icon:target" },
     { id: "b", node_type: "category", name: "Bolt preset", color: "#FFE3C2", icon_url: "icon:bolt" },
     { id: "c", node_type: "category", name: "Calendar preset", color: "#FFF3B0", icon_url: "icon:calendar" },
     { id: "d", node_type: "category", name: "Heart preset", color: "#E2F3C2", icon_url: "icon:heart" },
+    { id: "e", node_type: "category", name: "Handball preset", color: "#E2F3C2", icon_url: "icon:handball" },
   ];
 
   const html = renderTaxonomyPanelHtml(emptyOrgData());
 
-  for (const glyph of ["o", "\\*", "#", "\\+"]) {
-    assert.match(html, new RegExp(`<span class="taxonomy-icon taxonomy-icon-glyph">${glyph}</span>`));
-  }
+  const icons = [...html.matchAll(/<svg class="om-icon taxonomy-icon"[^>]*>(.*?)<\/svg>/g)];
+  assert.equal(icons.length, 5);
+  assert.equal(new Set(icons.map(icon => icon[1])).size, 5);
+});
+
+test("a saved preset icon renders as SVG in both published program layouts", () => {
+  const node = { id: "n1", icon: "icon:handball", label: "Handball", items: [{}] };
+  assert.match(renderCalendarEventHtml(node), /<svg class="om-icon calendar-event-icon"/);
+  assert.match(renderNodeButtonHtml(node), /<svg class="om-icon node-icon"/);
 });

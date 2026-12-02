@@ -1,4 +1,5 @@
 import { builderIconGlyph } from "./builder-helpers.js";
+import { renderStoredIconHtml } from "./icon-render.js";
 import { renderExerciseThumb } from "./exercise-view-modes.js";
 import { planItemText } from "./exercise-text.js";
 import { renderPastelSwatches } from "./taxonomy-view.js";
@@ -235,7 +236,7 @@ function renderBuilderNodeIcon(iconUrl, context) {
   if (iconUrl && /^https?:\/\//i.test(iconUrl)) {
     return `<img class="builder-node-icon-image" src="${escapeAttr(iconUrl)}" alt="" ${NO_REFERRER}>`;
   }
-  return context.builderIconGlyph(iconUrl);
+  return renderStoredIconHtml(iconUrl, { size: 18 }) || context.builderIconGlyph(iconUrl);
 }
 
 // Replaces the plain-text <datalist> presets used to have (no way to show an
@@ -253,7 +254,7 @@ function renderPresetPickerIcon(iconUrl) {
   if (iconUrl && /^https?:\/\//i.test(iconUrl)) {
     return `<img class="builder-node-icon-image" src="${escapeAttr(iconUrl)}" alt="" ${NO_REFERRER}>`;
   }
-  return builderIconGlyph(iconUrl);
+  return renderStoredIconHtml(iconUrl, { size: 18 }) || builderIconGlyph(iconUrl);
 }
 
 // data-preset-name-lower powers filterBuilderPresetPicker (app.js) - typing
