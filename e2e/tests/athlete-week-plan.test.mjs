@@ -103,6 +103,52 @@ for (const width of [360, 390]) {
       const margin = await planned.page.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".calendar-day")).scrollMarginTop));
       assert.ok(margin >= 61 + 12, `scroll margin ${margin}px`);
       assert.equal(await planned.overflow(), 0);
+      const controls = planned.page.getByRole("group", { name: "Weekly plan layout" });
+      const horizontal = controls.getByRole("button", { name: "Horizontal" });
+      const vertical = controls.getByRole("button", { name: "Vertical" });
+      await vertical.waitFor();
+      assert.equal(await vertical.getAttribute("aria-pressed"), "true");
+      assert.deepEqual(await planned.under44(".weekly-layout-controls button"), []);
+      const requests = [];
+      planned.page.on("request", (r) => {
+        if (["fetch", "xhr"].includes(r.resourceType())) requests.push(new URL(r.url()).pathname);
+      });
+      await planned.page.evaluate(() => {
+        document.querySelector(".calendar-grid").dataset.layoutTestMarker = "original";
+        document.querySelector(".calendar-day").dataset.layoutTestMarker = "original";
+        document.querySelector(".weekly-layout-controls").addEventListener("click", () => {
+          performance.mark("weekly-layout-click");
+        }, { capture: true });
+      });
+      await horizontal.click();
+      assert.equal(await horizontal.getAttribute("aria-pressed"), "true");
+      const horizontalState = await planned.page.evaluate(async () => {
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const grid = document.querySelector(".calendar-grid");
+        const days = [...grid.querySelectorAll(".calendar-day")];
+        const firstTop = days[0].getBoundingClientRect().top;
+        return {
+          oneRow: days.length === 7 && days.every((day) => day.getBoundingClientRect().top === firstTop),
+          sideways: grid.scrollWidth > grid.clientWidth + 1,
+          sameDom: grid.dataset.layoutTestMarker === "original" && days[0].dataset.layoutTestMarker === "original",
+          pageOverflow: document.documentElement.scrollWidth - innerWidth,
+          millisecondsToPaint: Math.round(performance.measure("weekly-layout-paint", "weekly-layout-click").duration),
+        };
+      });
+      assert.ok(horizontalState.oneRow && horizontalState.sideways && horizontalState.sameDom, JSON.stringify(horizontalState));
+      assert.equal(horizontalState.pageOverflow, 0);
+      await vertical.click();
+      assert.equal(await vertical.getAttribute("aria-pressed"), "true");
+      assert.equal(await planned.page.locator(".calendar-grid").getAttribute("data-weekly-layout"), "vertical");
+      assert.deepEqual(requests.filter((path) => path.includes("program-data")), [], "layout toggle does not reload the plan");
+      console.log(`# Weekly layout ${width}px: ${horizontalState.millisecondsToPaint} ms until two animation frames after the click, 0 plan requests, original grid and cards retained`);
+      await horizontal.click();
+      await planned.page.reload();
+      await planned.weeklyPlan();
+      await horizontal.waitFor();
+      assert.equal(await horizontal.getAttribute("aria-pressed"), "true", "remember the athlete's layout on reload");
+      assert.equal(await planned.page.locator(".calendar-grid").getAttribute("data-weekly-layout"), "horizontal");
+
       assert.deepEqual(planned.pageErrors, []);
     } finally { await planned.context.close(); }
 

@@ -151,6 +151,24 @@ for (const [scope, width] of [["club", WIDTHS.desktop], ["club", WIDTHS.phone], 
       await navTo(page, "#athletesToggle");
       await page.locator("#athleteList button.athlete-button").first().waitFor();
       await page.locator("#athleteList button.athlete-button", { hasText: "ID 1" }).first().click();
+      const layoutControls = page.getByRole("group", { name: "Weekly plan layout" });
+      await layoutControls.waitFor();
+      const horizontal = layoutControls.getByRole("button", { name: "Horizontal" });
+      const vertical = layoutControls.getByRole("button", { name: "Vertical" });
+      await vertical.click();
+      assert.equal(await vertical.getAttribute("aria-pressed"), "true");
+      assert.equal(await page.locator(".calendar-grid").getAttribute("data-weekly-layout"), "vertical");
+      const verticalDays = await page.locator(".calendar-day").evaluateAll((days) =>
+        days.map((day) => day.getBoundingClientRect().top));
+      assert.equal(verticalDays.length, 7);
+      assert.ok(verticalDays.every((top, index) => index === 0 || top > verticalDays[index - 1]));
+      await horizontal.click();
+      assert.equal(await horizontal.getAttribute("aria-pressed"), "true");
+      const horizontalDays = await page.locator(".calendar-day").evaluateAll((days) =>
+        days.map((day) => day.getBoundingClientRect().top));
+      assert.equal(new Set(horizontalDays).size, 1);
+      assert.deepEqual(await visibleWrites(page), [], "layout is available without a write control");
+      assert.equal(await noSideScroll(page), true, "horizontal layout scrolls within the week only");
       await page.locator('[data-tab="programs"]').first().click();
       await page.getByText("Vseven Strength Block").first().waitFor();
       assert.equal(await page.getByText("Vseven Hidden Draft").count(), 0, "never a draft");

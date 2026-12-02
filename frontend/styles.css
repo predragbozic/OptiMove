@@ -32715,3 +32715,54 @@ body:not(.athlete-mode):not(.login-mode).rail-expanded .club-module-lock {
 }
 .om-bottom-sheet-item:disabled { cursor: default; opacity: 1; }
 .club-module-mobile-note { display: block; color: var(--muted); margin-top: 2px; }
+
+
+/* Weekly plan layout is a display preference shared by all week viewers. */
+.weekly-layout-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--om-space-2);
+  padding: var(--om-space-2);
+}
+
+.weekly-layout-controls .layout-chip {
+  min-height: var(--om-tap-target, 44px);
+}
+
+body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="horizontal"] {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(min(76vw, 170px), 1fr));
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+}
+
+body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertical"] {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-x: visible;
+  scroll-snap-type: none;
+  padding-right: 0 !important;
+}
+
+body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertical"] .calendar-day {
+  min-width: 0;
+  min-height: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="horizontal"] {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(min(76vw, 270px), 1fr));
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+  }
+}
+
+@media (min-width: 1180px) {
+  body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="horizontal"] {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    overflow-x: visible;
+    scroll-snap-type: none;
+    padding-right: 0 !important;
+  }
+}
