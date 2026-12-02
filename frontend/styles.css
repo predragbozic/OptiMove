@@ -32812,3 +32812,34 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
   margin-top: .45rem;
   font-size: .875rem;
 }
+.install-app-toggle {
+  flex: none;
+  min-height: 44px;
+  padding: .3rem .55rem;
+  font-size: .78rem;
+  white-space: nowrap;
+}
+.install-app-toggle[hidden] { display: none; }
+.install-app-toggle > span:first-child { margin-right: .25rem; font-weight: 700; }
+.install-app-dialog {
+  width: min(35rem, calc(100% - 1.5rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 1rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+.install-app-dialog::backdrop { background: #14223580; }
+@media (max-width: 760px) {
+  .install-app-toggle { width: var(--om-tap-target, 44px); padding: 0; }
+  .install-app-toggle > span:first-child { display: inline; margin: 0; font-size: 1.25rem; }
+  .install-app-toggle > span:last-child { display: none; }
+  body:not(.athlete-mode):not(.login-mode) .topbar-actions:has(.install-app-toggle:not([hidden])) {
+    grid-template-columns: var(--om-tap-target) minmax(0, 1fr) repeat(4, var(--om-tap-target));
+  }
+  body:not(.athlete-mode):not(.login-mode):not(.bottom-nav-unavailable) .topbar-actions:has(.install-app-toggle:not([hidden])) {
+    grid-template-columns: minmax(72px, 1fr) repeat(4, var(--om-tap-target));
+  }
+  body:not(.athlete-mode):not(.login-mode) .topbar-actions:has(.install-app-toggle:not([hidden])) > .workspace-menu { min-width: 0; }
+}

@@ -1,3 +1,4 @@
+import { isInstalledDisplay, phoneInstallBrowser } from "./phone-install-guide.js";
 import { api } from "./api.js";
 import { els } from "./dom.js";
 import { openMessageConversation } from "./messages.js";
@@ -14,6 +15,66 @@ let pushStatus = "";
 const shownPushInvites = new Set();
 let dismissPushInvite;
 let pushSession = 0;
+let browserInstallPrompt;
+let installedThisPage = false;
+
+function renderInstallButton() {
+  if (!els.installAppToggle) return;
+  els.installAppToggle.hidden = !state.currentUser || installedThisPage || isInstalledDisplay()
+    || !(browserInstallPrompt || phoneInstallBrowser(navigator.userAgent));
+}
+
+window.addEventListener?.("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  browserInstallPrompt = event;
+  renderInstallButton();
+});
+window.addEventListener?.("appinstalled", () => {
+  installedThisPage = true;
+  browserInstallPrompt = undefined;
+  dismissPushInvite?.();
+  renderInstallButton();
+});
+window.matchMedia?.("(display-mode: standalone)").addEventListener?.("change", renderInstallButton);
+
+async function openInstallGuide() {
+  if (!state.currentUser || installedThisPage || isInstalledDisplay()) return;
+  const account = state.currentUser.id;
+  const session = pushSession;
+  const prompt = browserInstallPrompt;
+  if (prompt) {
+    browserInstallPrompt = undefined;
+    try {
+      await prompt.prompt();
+      renderInstallButton();
+      return;
+    } catch {
+      renderInstallButton();
+    }
+  }
+  const browser = phoneInstallBrowser(navigator.userAgent);
+  if (!browser) return;
+  const { mountIsland, unmountIsland, ProgramPushInvite } = await import("./react-build/islands.js");
+  if (pushSession !== session || state.currentUser?.id !== account || installedThisPage || isInstalledDisplay()) return;
+  shownPushInvites.add(account);
+  dismissPushInvite?.();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const dismiss = () => {
+    if (dismissPushInvite === dismiss) dismissPushInvite = undefined;
+    unmountIsland(host);
+    host.remove();
+  };
+  dismissPushInvite = dismiss;
+  mountIsland(host, ProgramPushInvite, {
+    installBrowser: browser,
+    manualInstall: true,
+    onDismiss: () => {
+      dismiss();
+      if (!els.installAppToggle?.hidden) els.installAppToggle?.focus();
+    },
+  }, { name: "install-optimove-guide", onError: dismiss });
+}
 
 export async function closeProgramPushAlerts() {
   const registration = await navigator.serviceWorker?.getRegistration("/");
@@ -53,15 +114,9 @@ export async function offerPhoneOnboarding() {
   const isCurrent = () => session === pushSession && state.currentUser?.id === account;
   if (!account || shownPushInvites.has(account)) return;
   const userAgent = navigator.userAgent;
-  const ios = /iPhone|iPad|iPod/i.test(userAgent);
-  const android = /Android/i.test(userAgent);
-  const samsung = android && /SamsungBrowser/i.test(userAgent);
-  const chrome = android && /Chrome/i.test(userAgent) && !/; wv|FBAN|FBAV|Instagram|EdgA|OPR/i.test(userAgent);
-  const safari = ios && /Safari/i.test(userAgent) && !/CriOS|FxiOS|EdgiOS|OPiOS|FBAN|FBAV|Instagram/i.test(userAgent);
-  const browser = safari ? "safari" : samsung ? "samsung" : chrome ? "chrome" : null;
-  if (!ios && !android) return;
-  const standalone = navigator.standalone || window.matchMedia?.("(display-mode: standalone)").matches;
-
+  if (!/iPhone|iPad|iPod|Android/i.test(userAgent)) return;
+  const browser = phoneInstallBrowser(userAgent);
+  const standalone = isInstalledDisplay();
   const key = `optimove:program-push-invite:${account}`;
   const installKey = `optimove:phone-install-guide:${account}`;
   let pushDecided = false;
@@ -72,7 +127,7 @@ export async function offerPhoneOnboarding() {
   } catch {}
 
   const installBrowser = !standalone && !installSeen ? browser : null;
-  const canOfferPush = !installBrowser && (standalone || samsung || chrome);
+  const canOfferPush = !installBrowser && (standalone || browser === "samsung" || browser === "chrome");
   try {
     if (canOfferPush && !pushDecided) await loadProgramPushControl().catch(() => {});
     const offerPush = Boolean(canOfferPush && !pushDecided && pushKey && !pushEnabled && window.Notification?.permission !== "denied");
@@ -201,6 +256,7 @@ export async function loadNotifications({ silent = false } = {}) {
 }
 
 export function renderNotifications() {
+  renderInstallButton();
   if (!els.notificationToggle || !els.notificationPanel) return;
   const isSignedIn = Boolean(state.currentUser);
   els.notificationToggle.hidden = !isSignedIn;
@@ -235,6 +291,10 @@ const NAVIGATING_NOTIFICATION_ACTIONS = new Set([
 
 export async function handleNotificationAction(action, handlers = {}) {
   const type = action?.dataset?.action || "";
+  if (type === "install-app") {
+    await openInstallGuide();
+    return true;
+  }
   if (type === "program-push-toggle") {
     await toggleProgramPush();
     return true;

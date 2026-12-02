@@ -54,3 +54,15 @@ export function renderAccountGuidesHtml() {
     </section>
   `;
 }
+
+export function phoneInstallBrowser(userAgent) {
+  if (/iPhone|iPad|iPod/i.test(userAgent) && /Safari/i.test(userAgent)
+      && !/CriOS|FxiOS|EdgiOS|OPiOS|FBAN|FBAV|Instagram/i.test(userAgent)) return "safari";
+  if (!/Android/i.test(userAgent)) return null;
+  if (/SamsungBrowser/i.test(userAgent)) return "samsung";
+  return /Chrome/i.test(userAgent) && !/; wv|FBAN|FBAV|Instagram|EdgA|OPR/i.test(userAgent) ? "chrome" : null;
+}
+
+export function isInstalledDisplay(browserWindow = window, browserNavigator = navigator) {
+  return Boolean(browserNavigator.standalone || browserWindow.matchMedia?.("(display-mode: standalone)").matches);
+}
