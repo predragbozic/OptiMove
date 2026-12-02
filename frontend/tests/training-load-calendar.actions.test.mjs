@@ -1301,3 +1301,87 @@ test("a calculated variable's column says it is OptiMove's and from when; its em
   assert.ok(!plain.includes("calculated by OptiMove"));
   assert.ok(!plain.includes("Not calculated"));
 });
+
+test("the Activities week names the first activity and counts the remaining items", () => {
+  resetState();
+  const cal = state.trainingLoad.calendar;
+  cal.weekStart = "2026-09-07";
+  cal.selectedDate = "2026-09-07";
+  cal.data = calendarPayload("2026-09-07", {
+    "2026-09-09": [
+      activityItem({ activityId: "act-1", name: "Warm-up & skills" }),
+      activityItem({ activityId: "act-2", name: "Second activity" }),
+    ],
+  });
+  const html = renderTrainingLoadCalendarHtml();
+  assert.match(html, /tl-activity-week-preview[^>]*>\s*<svg[\s\S]*?Warm-up &amp; skills/);
+  assert.match(html, /training-load-weekly-day-count" aria-hidden="true">\+1</);
+  assert.doesNotMatch(html, /Second activity/);
+});
+
+test("Activities groups RPE recipients into one calendar item and opens the existing schedule controls on that day", async () => {
+  resetState();
+  state.trainingLoad.section = "today";
+  state.currentUser.permissions = ["load.view.team", "load.schedule.manage"];
+  const cal = state.trainingLoad.calendar;
+  cal.weekStart = "2026-09-07";
+  cal.selectedDate = "2026-09-09";
+  const late = { scheduleId: "schedule-1", eventName: "Camp RPE", opensAt: "2000-01-01T00:00:00Z", closesAt: "2999-01-01T00:00:00Z" };
+  cal.data = calendarPayload(cal.weekStart, { [cal.selectedDate]: [
+    activityItem({ rpe: null, name: "Gym session" }),
+    externalItem({ ...late, externalAssignmentId: "ext-1", athleteName: "Responded Athlete", assignmentStatus: "completed" }),
+    externalItem({ ...late, externalAssignmentId: "ext-2", athleteName: "Pending Athlete" }),
+  ] });
+  const schedule = { id: "schedule-1", eventName: "Camp RPE", status: "active", timezone: "UTC" };
+  installFetchMock(rulesResponder([["/api/training-load/external-schedules/schedule-1", { schedule, targets: [] }]]));
+  const { renderTrainingLoadCoachHtml } = await import("../training-load-view.js");
+  const calendar = () => renderTrainingLoadCoachHtml();
+  assert.equal((calendar().match(/data-from-activities="true" data-schedule-id="schedule-1"/g) || []).length, 1);
+  assert.match(calendar(), /1\/2 answered/);
+  await handleTrainingLoadAction(fakeAction({ action: "training-load-calendar-rpe-filter" }), { renderTrainingLoad });
+  assert.doesNotMatch(calendar(), /Gym session/);
+  await handleTrainingLoadAction(fakeAction({ action: "training-load-open-external-schedule", fromActivities: "true", scheduleId: "schedule-1" }), { renderTrainingLoad });
+  assert.match(calendar(), /Back to activities/);
+  assert.match(calendar(), /RPE responses missing \(1\)/);
+  assert.match(calendar(), /Pending Athlete/);
+  assert.doesNotMatch(calendar(), /Responded Athlete/);
+  assert.match(calendar(), /Send reminder \(1\)/);
+  assert.match(calendar(), /data-status="pause"/);
+  assert.match(calendar(), /data-status="cancel"/);
+  await handleTrainingLoadAction(fakeAction({ action: "training-load-close-external-schedule" }), { renderTrainingLoad });
+  assert.match(calendar(), /data-action="training-load-calendar-rpe-filter" aria-pressed="true"/);
+  await handleTrainingLoadAction(fakeAction({ action: "training-load-open-schedule-form", fromActivities: "true" }), { renderTrainingLoad });
+  assert.equal(state.trainingLoad.scheduleForm.startDate, "2026-09-09");
+  assert.match(calendar(), /New RPE session/);
+});
+
+test("choose metrics controls whole-session built-ins and the activity table opens athlete detail", async () => {
+  resetState();
+  const cal = state.trainingLoad.calendar;
+  const id = "ath-1";
+  withActivitySelected(cal, { detail: activityDetailPayload({
+    athleteNamesById: { [id]: "Example Athlete" }, facts: [rpeFact(id), metricValueFact(id)],
+  }) });
+  cal.metricPicker.open = true;
+  await handleTrainingLoadAction(fakeAction({ action: "training-load-calendar-builtin-metric-toggle", metricId: "rpe" }), { renderTrainingLoad });
+  const html = renderTrainingLoadCalendarHtml();
+  assert.doesNotMatch(html, /data-column="rpe">RPE/);
+  assert.match(html, /data-column="srpe">sRPE/);
+  assert.match(html, /data-action="training-load-calendar-select-athlete" data-athlete-id="ath-1"/);
+  await handleTrainingLoadAction(fakeAction({ action: "training-load-calendar-select-athlete", athleteId: id }), { renderTrainingLoad });
+  assert.match(renderTrainingLoadCalendarHtml(), /aria-label="Athlete details"/);
+});
+
+test("GPS markers appear on the selected week's and month's calendar days only where confirmed", () => {
+  resetState();
+  const cal = state.trainingLoad.calendar;
+  cal.weekStart = "2026-09-07";
+  cal.selectedDate = "2026-09-09";
+  const items = { "2026-09-09": [activityItem({ hasGps: true })], "2026-09-10": [activityItem({ hasGps: false })] };
+  cal.data = calendarPayload(cal.weekStart, items);
+  assert.equal((renderTrainingLoadCalendarHtml().match(/aria-label="GPS data recorded"/g) || []).length, 1);
+  cal.monthMode = true;
+  cal.monthCursor = "2026-09-01";
+  cal.monthData = monthGridPayload("2026-08-31", "2026-10-04", items);
+  assert.equal((renderTrainingLoadCalendarHtml().match(/aria-label="GPS data recorded"/g) || []).length, 1);
+});

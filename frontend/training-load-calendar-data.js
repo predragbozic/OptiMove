@@ -454,3 +454,24 @@ export function invalidateAllTrainingLoadCalendarGenerations() {
 export function invalidateActivityDetail() {
   invalidateCacheNamespace(ACTIVITY_DETAIL_NAMESPACE);
 }
+
+
+export function calendarRpeOccurrence(nav, scheduleId) {
+  return (nav.data?.days.find((day) => day.date === nav.selectedDate)?.items || [])
+    .filter((item) => item.kind === "external" && item.scheduleId === scheduleId);
+}
+
+export function calendarRpeMissing(items, now = Date.now()) {
+  return items.filter((item) => ["pending", "open", "in_progress", "missed"].includes(item.assignmentStatus))
+    .map((item) => {
+      const closes = Date.parse(item.closesAt);
+      const closed = item.assignmentStatus === "missed" || closes <= now;
+      return {
+        name: item.athleteName || "Athlete",
+        closed,
+        assignmentId: !closed && item.scheduleStatus === "active" && Date.parse(item.opensAt) <= now
+          && closes > now ? item.externalAssignmentId : null,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}

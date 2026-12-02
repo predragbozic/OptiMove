@@ -110,15 +110,15 @@ test("phone defaults to Needs a state, filtering repaints without a request, and
   assert.deepEqual(roster.openDisclosures, ["outside"]);
 });
 
-test("a roster with blocking rows automatically opens once, but a tab explicitly chosen while loading wins", async () => {
+test("blocking roster rows stay in the activity overview and an explicit tab stays selected", async () => {
   resetState();
   const cal = state.trainingLoad.calendar;
   cal.selectedActivityId = "act-1";
   resetActivityRoster("act-1");
   installFetch(async () => ({ status: 200, body: rosterPayload({ activity: { id: "act-1" }, canonicalActivityId: "act-1" }) }));
   await loadRosterForOpenActivity("act-1", () => {});
-  assert.equal(cal.activityDetailTab, "roster");
-  assert.equal(cal.roster.autoTabFor, "act-1");
+  assert.equal(cal.activityDetailTab, "overview");
+  assert.equal(cal.roster.data.athletes.length > 0, true);
 
   cal.activityDetailTab = "overview";
   resetActivityRoster("act-2");

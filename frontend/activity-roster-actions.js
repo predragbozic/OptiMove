@@ -42,17 +42,8 @@ function plural(n, one, many) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-function maybeOpenRoster(activityId) {
-  const roster = rosterState();
-  if (roster.activityId !== activityId || !roster.data || roster.userPickedTab) return;
-  if (Number(roster.data.counts?.needsState || 0) <= 0) return;
-  state.trainingLoad.calendar.activityDetailTab = "roster";
-  roster.autoTabFor = activityId;
-}
-
 export async function loadRosterForOpenActivity(activityId, render) {
   await loadActivityRoster(activityId, render);
-  maybeOpenRoster(activityId);
   render?.();
   // ST-5: the session types, for the header's chooser and the rows' (read beside the roster; a failure only loses labels).
   if (rosterState().data && rosterState().activityId === activityId) void loadRosterSessionTypes(render ?? (() => {}));

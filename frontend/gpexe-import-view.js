@@ -1,3 +1,4 @@
+import { MAX_ESTIMATE_MINUTES } from "./activity-estimate.js";
 // Imports (Training Load -> Data & Analysis), phase 2 shell: a source-neutral
 // Load -> Data & Analysis. It shows what the F1/F2 API returns and nothing
 // more: the server decides what an import would write, who may approve, and
@@ -2776,7 +2777,7 @@ function reviewRowHtml(r, c, choices, lo = { offered: false, chosen: new Set() }
   const link = r.status === "needs_link" ? renderLinkHtml(r.a, c, choices, { compact: !!c?.helperValues }) : "";
   return `
     <tr class="gpexe-review-row is-${r.status}" role="row">
-      <th scope="row" data-label="Athlete" role="rowheader">${escapeHtml(r.name)}</th>
+      <th scope="row" data-label="Athlete" role="rowheader">${attendancePickHtml(r, lo)}${escapeHtml(r.name)}</th>
       <td data-label="Status" role="cell"><span class="gpexe-badge ${badge}">${escapeHtml(r.label)}</span>${r.short ? ` <span class="gpexe-badge is-check">Check</span>` : ""}${r.changes ? ` <span class="gpexe-badge is-unknown">${escapeHtml(`Changes ${plural(r.changes, "imported result", "imported results")}`)}</span>` : ""}${trackChoiceLabel(r.a) ? ` <span class="gpexe-badge is-track-choice">${escapeHtml(trackChoiceLabel(r.a))}</span>` : ""}</td>
       ${cells}
       <td data-label="What happens" role="cell">${escapeHtml(lo.states && r.status === "no_record" ? "No GPS record in this session. You can set their attendance here; it is saved after the import." : r.note)}${escapeHtml(shortNote)}${r.changes ? ` ${escapeHtml("The change must be accepted before the import.")}` : ""}${TRACK_CHOICE_NOTE[trackChoiceLabel(r.a)] ? ` ${escapeHtml(TRACK_CHOICE_NOTE[trackChoiceLabel(r.a)])}` : ""}${chooseRecordingHtml(r, c)}${lo.states ? stateChooserHtml(r, lo) : ""}</td>
@@ -2805,14 +2806,38 @@ export function statesOffered(c, detail = state.trainingLoad.gpexe.detail) {
 }
 
 // "Attendance" under the row's note: saved right after the import (optional).
+function attendanceOptions(reasons = [], selected = "") {
+  const option = (value, label) => `<option value="${escapeAttr(value)}"${selected === value ? " selected" : ""}>${escapeHtml(label)}</option>`;
+  return [
+    option("participated_no_values", "Participated · no device data"),
+    ...reasons.map(reason => option(`did_not_participate:${reason.key}`, `Did not participate · ${reason.label}`)),
+  ].join("");
+}
+
 function stateChooserHtml(r, lo) {
   const athleteId = stateAthleteOf(r, lo);
   if (!athleteId) return "";
   const value = choiceValue(lo.detail, athleteId);
-  const reasons = lo.reasons || [];
-  const options = [`<option value="">Not set</option>`, `<option value="participated_no_values"${value === "participated_no_values" ? " selected" : ""}>Participated · no device data</option>`]
-    .concat(reasons.map((x) => `<option value="${escapeAttr(`did_not_participate:${x.key}`)}"${value === `did_not_participate:${x.key}` ? " selected" : ""}>${escapeHtml(`Did not participate · ${x.label}`)}</option>`));
-  return `<label class="gpexe-state-choice"><span>Attendance</span><select class="gpexe-select gpexe-state-select" data-action="training-load-gpexe-state" data-athlete-id="${escapeAttr(athleteId)}" aria-label="${escapeAttr(`Attendance for ${r.name}`)}" ${lo.statesLocked ? "disabled" : ""}>${options.join("")}</select></label>`;
+  const options = attendanceOptions(lo.reasons, value);
+  const draft = lo.detail.estimateDrafts?.get(athleteId);
+  const preparing = lo.detail.estimateEditorAthleteId === athleteId;
+  const canPrepare = !lo.statesLocked && lo.detail.candidate?.status === "pending" && !value.startsWith("did_not_participate:");
+  const estimate = canPrepare && preparing ? `
+    <label class="gpexe-prepare-estimate">Minutes for estimate
+      <input type="number" inputmode="decimal" min="0.01" max="${MAX_ESTIMATE_MINUTES}" step="any"
+        value="${escapeAttr(draft ?? "")}" data-action="training-load-gpexe-prepare-estimate" data-athlete-id="${escapeAttr(athleteId)}"
+        aria-label="Minutes for estimate, ${escapeAttr(r.name)}">
+    </label>
+    <small class="muted">Review and save the estimate after import.</small>
+  ` : canPrepare ? `<button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-start-estimate" data-athlete-id="${escapeAttr(athleteId)}">${draft === undefined ? "Prepare estimate" : "Edit estimate draft"}</button>` : "";
+  return `<label class="gpexe-state-choice"><span>Attendance</span><select class="gpexe-select gpexe-state-select" data-action="training-load-gpexe-state" data-athlete-id="${escapeAttr(athleteId)}" aria-label="${escapeAttr(`Attendance for ${r.name}`)}" ${lo.statesLocked ? "disabled" : ""}><option value="">Not set</option>${options}</select></label>${estimate}`;
+}
+
+function attendancePickHtml(r, lo) {
+  const athleteId = stateAthleteOf(r, lo);
+  if (!lo.states || !athleteId) return "";
+  const checked = (lo.detail?.attendanceSelection || []).includes(athleteId);
+  return `<label class="gpexe-attendance-select"><input type="checkbox" data-action="training-load-gpexe-attendance-select" data-athlete-id="${escapeAttr(athleteId)}" ${checked ? "checked" : ""} ${lo.statesLocked ? "disabled" : ""} aria-label="Select ${escapeAttr(r.name)}"></label>`;
 }
 
 // Whether this row can be left out: a row the import would write, of an athlete whose results are all new. An athlete whose
@@ -2837,7 +2862,7 @@ function reviewTableOf(rows, c, choices, lo = { offered: false, chosen: new Set(
   </table></div>`;
 }
 
-const REVIEW_CHIPS = [["needs", "Needs you"], ["not_linked", "Not linked"], ["short", "Short recording"], ["no_data", "No GPS"], ["review", "Needs review"], ["all", "All"]];
+const REVIEW_CHIPS = [["needs", "Needs you"], ["not_linked", "Not linked"], ["short", "Short recording"], ["no_data", "No GPS"], ["review", "Needs review"], ["all", "All athletes"]];
 // The chip a row belongs to: its problem, or "short" for a row the import would write whose time is short (6a).
 // A flagged row the coach ticked to leave out loses its flag but stays shown until its attendance is chosen (the note's second step).
 const rowKind = (r) => PROBLEM_KIND[r.status] || (r.short || r.awaitingState ? "short" : null);
@@ -2871,12 +2896,17 @@ function renderReviewTableHtml(preview, c, detail = state.trainingLoad.gpexe.det
   const partOnly = rows.filter((r) => r.status === "participation").length;
   const needLink = counts.not_linked;
   const chips = REVIEW_CHIPS.filter(([k]) => k === "all" || counts[k] > 0).map(([k, label]) => `<button type="button" class="gpexe-chip${filter === k ? " is-active" : ""}" data-action="training-load-gpexe-review-filter" data-filter="${k}" aria-pressed="${filter === k}">${escapeHtml(label)} <span class="gpexe-chip-count">${counts[k]}</span></button>`).join("");
+  const eligible = new Set(stateAthleteIds(c, detail).map(String));
+  const selectedCount = new Set((detail.attendanceSelection || []).filter(id => eligible.has(id))).size;
+  const bulk = lo.states && eligible.size ? `<div class="gpexe-attendance-bulk"><button type="button" class="plain-button compact-button" data-action="training-load-gpexe-attendance-all" ${lo.statesLocked || selectedCount === eligible.size ? "disabled" : ""}>Select all eligible</button><button type="button" class="plain-button compact-button" data-action="training-load-gpexe-attendance-clear" ${lo.statesLocked || !selectedCount ? "disabled" : ""}>Clear selection</button><span role="status">${selectedCount} selected</span>
+    <label>Attendance for selected <select class="gpexe-select" data-action="training-load-gpexe-attendance-bulk" ${!selectedCount || lo.statesLocked ? "disabled" : ""}>
+    <option value="">Choose status</option><option value="clear">Not set</option>${attendanceOptions(lo.reasons)}</select></label></div>` : "";
   const updating = detail?.updating ? `<p class="muted" role="status">Updating the review...</p>` : "";
   const updateError = detail?.updateError && gx.status?.viewer?.canCheck !== false ? `
       <div class="gpexe-warning" role="alert"><p>${escapeHtml(detail.updateError.status === 429 || detail.updateError.code === "try_again" ? "The review could not be updated right now. Try again in a moment." : "The link was made, but the review could not be updated.")}</p>
         <button type="button" class="primary-button gpexe-button" data-action="training-load-gpexe-review-update" ${detail.updating ? "disabled" : ""}>Update the review</button></div>` : "";
   return `
-    <section class="gpexe-review-table" aria-label="Session review">
+    <section class="gpexe-review-table${filter === "all" ? " is-all-athletes" : ""}" aria-label="Session review">
       <h4>Session review (${plural(rows.length, "athlete", "athletes")})</h4>
       <p class="muted">${n ? `${plural(n - Math.min(n, leaveOutIds(c, detail).length), "athlete is", "athletes are")} ready to import${partOnly ? ` (${partOnly} participation only)` : ""}${leaveOutIds(c, detail).length ? `, ${leaveOutIds(c, detail).length} left out` : ""}.` : "No athlete can be imported yet."}${needLink ? ` ${plural(needLink, "athlete needs", "athletes need")} a link first.` : ""}</p>
       ${manualValueAthletes(c).length && c?.status === "pending" && renderApproveHtml(c, detail, state.trainingLoad.gpexe.status).includes('id="gpexe-manual-choice"') ? manualSummaryHtml(c) : ""}
@@ -2885,8 +2915,9 @@ function renderReviewTableHtml(preview, c, detail = state.trainingLoad.gpexe.det
       ${lo.states && stateAthleteIds(c, detail).length ? `<p class="muted">Attendance you choose on a row is optional. It is saved right after the import, and you can change it later in the Roster tab.</p>` : ""}
       ${needLink ? `<p class="muted gpexe-review-howto">Link each GPEXE athlete to the right athlete of your team.${c?.helperValues ? " The values on the row help you find them in GPEXE; if you are not sure, check there first." : ""}</p>` : ""}
       <div class="gpexe-chips" role="group" aria-label="Show">${chips}</div>
-      ${shown.length ? reviewTableOf(shown, c, choices, lo) : ""}
-      ${fine.length ? `<details class="gpexe-fine"${filter === "all" || !shown.length ? " open" : ""}><summary>${escapeHtml(plural(fine.length, "athlete is fine", "athletes are fine"))}</summary>${reviewTableOf(fine, c, choices, lo)}</details>` : ""}
+      ${bulk}
+      ${filter === "all" ? reviewTableOf([...problem, ...fine], c, choices, lo) : shown.length ? reviewTableOf(shown, c, choices, lo) : ""}
+      ${filter !== "all" && fine.length ? `<details class="gpexe-fine"${filter === "all" || !shown.length ? " open" : ""}><summary>${escapeHtml(plural(fine.length, "athlete is fine", "athletes are fine"))}</summary>${reviewTableOf(fine, c, choices, lo)}</details>` : ""}
     </section>
   `;
 }

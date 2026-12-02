@@ -12,7 +12,13 @@ import { escapeAttr, escapeHtml } from "./utils.js";
 // The owner's quality order (J20, rule 2): own average, position average, team average, another athlete's values.
 export const ESTIMATE_METHODS = ["proportional", "position_average", "team_average", "copy_athlete", "scale_recording"];
 const MAX_NOTE = 500;
-const MAX_MINUTES = 600;
+export const MAX_ESTIMATE_MINUTES = 600;
+const MAX_MINUTES = MAX_ESTIMATE_MINUTES;
+
+export function validEstimateMinutes(value) {
+  const minutes = Number(value);
+  return Number.isFinite(minutes) && minutes >= 0.01 && minutes <= MAX_ESTIMATE_MINUTES ? minutes : null;
+}
 
 const METHOD_TITLES = {
   proportional: "Own average, scaled to minutes",
@@ -222,7 +228,8 @@ export async function handleEstimateAction(action, { render }) {
     const athleteId = action.dataset.athleteId;
     const athlete = (r.data?.athletes || []).find((a) => a.athleteId === athleteId);
     if (!athlete || !estimateOffered(r.data, athlete)) return true;
-    r.estimate = { athleteId, proposal: null, loading: false, error: null, method: null, minutesInput: "", sourceAthleteId: null, note: "", sending: false, requestKey: null, refusal: null, unconfirmed: null };
+    const preparedMinutes = validEstimateMinutes(action.dataset.preparedMinutes);
+    r.estimate = { athleteId, proposal: null, loading: false, error: null, method: preparedMinutes === null ? null : "proportional", minutesInput: preparedMinutes === null ? "" : String(preparedMinutes), sourceAthleteId: null, note: "", sending: false, requestKey: null, refusal: null, unconfirmed: null };
     await readProposal(render);
     return true;
   }

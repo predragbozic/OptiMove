@@ -285,6 +285,9 @@ test("check: candidates and a preview are saved while the import switch is off, 
 
 test("preview: per athlete and per value, participation and GPS apart, every left-out value with its reason", async () => {
   const team = await setupTeam();
+  // The old profile still has an active team membership, but must not be
+  // offered in a new import preview.
+  await admin.query("update public.athletes set is_active = false where id = $1", [team.ids.d]);
   // Drill 1's details were not fetched: one non-empty drill answer of two
   // (the fake source answers drill 1 with an empty players map, so the stored
   // bundle holds no athlete's details for it).
@@ -333,7 +336,8 @@ test("preview: per athlete and per value, participation and GPS apart, every lef
 
   // Team athletes with no GPEXE row: participation unknown, no GPS record, no reason invented.
   const without = new Map(preview.teamAthletesWithoutGpexeRecord.map((x) => [x.athleteId, x]));
-  assert.deepEqual([...without.keys()].sort(), [team.ids.d, team.ids.e].sort());
+  assert.deepEqual([...without.keys()], [team.ids.e]);
+  assert.equal(detail.athletes[team.ids.d], undefined);
   assert.deepEqual(without.get(team.ids.e), { athleteId: team.ids.e, participation: { status: "unknown" }, gps: { status: "no_record", reason: null } });
   assert.equal(detail.athletes[team.ids.e].name, "E");
 

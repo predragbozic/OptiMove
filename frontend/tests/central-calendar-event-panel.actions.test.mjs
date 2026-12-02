@@ -105,7 +105,7 @@ function rangeAnswer(url, items) {
 
 // `weekly`: the /weekly answer (an object, or a function of the call that may
 // return a promise); `questions`: the questions read's list, or a status.
-function server({ items, weekly = weeklyOf({}), questions = null } = {}) {
+function server({ items, weekly = weeklyOf({}), questions = null, remind } = {}) {
   return (call) => {
     const path = call.url.split("?")[0];
     if (path === "/api/calendar" && call.method === "GET") return { status: 200, body: rangeAnswer(call.url, items()) };
@@ -116,6 +116,7 @@ function server({ items, weekly = weeklyOf({}), questions = null } = {}) {
     }
     if (/^\/api\/calendar\/events\/[^/]+$/.test(path)) return { status: 404, body: { error: "notFound" } };
     if (path === "/api/training-load/weekly") return typeof weekly === "function" ? weekly(call) : { status: 200, body: weekly };
+    if (path.endsWith("/remind") && call.method === "POST" && remind) return remind(call);
     return { status: 404, body: { error: "unexpected", message: call.url } };
   };
 }
@@ -148,7 +149,7 @@ beforeEach(() => {
   rendered = "";
 });
 
-async function openPanel(options, key = `event:${E1}:${EV_DAY}`) {
+async function openPanel(options, key = `event:${E1}:${EV_DAY}`, date = EV_DAY) {
   // A fresh calendar each time (a second open of the open item would fold it).
   clearAllViewCache();
   resetCentralCalendarForWorkspaceChange();
@@ -156,7 +157,7 @@ async function openPanel(options, key = `event:${E1}:${EV_DAY}`) {
   const calls = installFetchMock(server({ ...options, items: () => holder.items }));
   await loadCentralCalendar({ render });
   await tick();
-  await act({ action: "central-calendar-open-item", key, date: EV_DAY });
+  await act({ action: "central-calendar-open-item", key, date });
   await tick();
   return { calls, holder };
 }
@@ -500,4 +501,111 @@ test("P8. no weekly read and no values outside a manager's event panel: a reader
   assert.equal(summary(), null);
   assert.equal(valuesOf("Ben Example"), "RPE entered");
   assert.equal(dom().querySelector(".cc-athlete-go"), null, "no Weekly plan › outside a manager's event");
+});
+
+test("RPE follow-up copies only missing names, and sends only eligible open assignments after confirmation", async () => {
+  state.currentUser.permissions = ["load.view.team", "load.schedule.manage"];
+  const roster = [
+    card(ANA, "submitted"), card(BEN, "missing"), card(CYRA, "missed"),
+    card(DORA, "missing", { targeted: false }), card(ELI, "missing"),
+  ];
+  const makeOpen = (athleteId) => ({
+    ...requestRow(athleteId, S1), actionable: true, opensAt: "2000-01-01T00:00:00Z",
+  });
+  const { calls } = await openPanel({
+    items: [eventItem(E1, { athletes: roster, scheduleFold: { external: "folded", test: null },
+      links: { eventId: E1, logicalSessionIds: [], activityIds: [], externalScheduleId: S1 } })],
+    weekly: weeklyOf({ [EV_DAY]: [
+      requestRow(ANA.athleteId, S1, { rpe: 5 }), makeOpen(BEN.athleteId), makeOpen(DORA.athleteId),
+      { ...makeOpen(ELI.athleteId), opensAt: "2998-01-01T00:00:00Z" },
+      requestRow(CYRA.athleteId, S1, { closesAt: "2001-01-01T00:00:00Z" }),
+    ] }),
+    remind: () => ({ status: 200, body: { notifiedCount: 1 } }),
+  });
+  const followUp = dom().querySelector(".cc-rpe-follow-up");
+  assert.match(followUp.textContent, /responses missing \(3\)/);
+  assert.doesNotMatch(followUp.textContent, /Ana Example|Dora Example/);
+  assert.match(followUp.textContent, /Send reminder \(1\)/);
+
+  let copied;
+  const clipboardDescriptor = Object.getOwnPropertyDescriptor(globalThis.navigator, "clipboard");
+  Object.defineProperty(globalThis.navigator, "clipboard", {
+    configurable: true, value: { writeText: async (value) => { copied = value; } },
+  });
+  const priorConfirm = window.confirm;
+  try {
+    await act({ action: "central-calendar-rpe-copy" });
+    assert.equal(copied, "Ben Example\nCyra Example\nEli Example");
+    window.confirm = () => false;
+    await act({ action: "central-calendar-rpe-remind" });
+    assert.equal(calls.filter((call) => call.url.endsWith("/remind")).length, 0);
+    window.confirm = () => true;
+    await act({ action: "central-calendar-rpe-remind" });
+    const sent = calls.filter((call) => call.url.endsWith("/remind"));
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].body, { assignmentIds: ["x-" + BEN.athleteId] });
+    assert.match(rendered, /Reminders sent: 1/);
+  } finally {
+    if (clipboardDescriptor) Object.defineProperty(globalThis.navigator, "clipboard", clipboardDescriptor);
+    else delete globalThis.navigator.clipboard;
+    window.confirm = priorConfirm;
+  }
+});
+
+test("standalone calendar requests use only their own open assignments, and planned RPE has a copy list", () => {
+  const people = [card(ANA, "missing"), card(BEN, "missing")];
+  const request = { kind: "external", date: EV_DAY, athleteIds: people.map(person => person.athleteId), links: { externalScheduleId: S1 } };
+  const row = {
+    ...requestRow(ANA.athleteId, S1),
+    opensAt: "2000-01-01T00:00:00Z",
+    actionable: true,
+  };
+  const read = weeklyOf({ [EV_DAY]: [row, { ...row, athleteId: BEN.athleteId, scheduleId: E2 }] });
+  const entries = answers.ccAnswerEntries(request, read);
+  assert.equal(answers.ccExternalFollowUpReadable(request), true);
+  assert.deepEqual(answers.ccRpeFollowUp(request, people, entries).assignmentIds, [row.externalAssignmentId]);
+  const planned = eventItem(E1, { athletes: people });
+  assert.deepEqual(answers.ccRpeFollowUp(planned, people, null), { people, assignmentIds: [] });
+  assert.deepEqual(answers.ccRpeFollowUp({ ...planned, canManage: false }, people, null), { people: [], assignmentIds: [] });
+  assert.deepEqual(answers.ccRpeFollowUp({ ...request, cancelled: true }, people, entries), { people: [], assignmentIds: [] });
+});
+
+test("planned reminder includes only a missing athlete with an unanswered actionable linked session", () => {
+  const athletes = [card(ANA, "submitted"), card(BEN, "missing"), card(CYRA, "missing"), card(DORA, "missing", { targeted: false })];
+  const item = eventItem(E1, { athletes });
+  const weekly = weeklyOf({ [EV_DAY]: [
+    plannedRow(ANA.athleteId, L1, { rpe: 5 }),
+    plannedRow(BEN.athleteId, L1),
+    plannedRow(CYRA.athleteId, L1, { ws: false }),
+    plannedRow(DORA.athleteId, L1),
+  ] });
+  const entries = answers.ccAnswerEntries(item, weekly);
+  const followUp = answers.ccRpeFollowUp(item, athletes, entries);
+  assert.deepEqual(answers.ccPlannedReminderTargets(item, followUp.people, entries).map(({ person }) => person.name), [BEN.name]);
+});
+
+test("planned reminder sends only checked recipients after the coach confirms", async () => {
+  state.currentUser.permissions = ["load.view.team", "load.schedule.manage"];
+  const key = `event:${E1}:${MONDAY}`;
+  const { calls } = await openPanel({
+    items: [eventItem(E1, { key, date: MONDAY, athletes: [card(ANA,"missing"), card(BEN,"missing")] })],
+    weekly: weeklyOf({ [MONDAY]: [plannedRow(ANA.athleteId,L1), plannedRow(BEN.athleteId,L1)] }),
+    remind: () => ({ status:200, body:{ notifiedCount:1 } }),
+  }, key, MONDAY);
+  const followUp = dom().querySelector(".cc-rpe-follow-up");
+  assert.equal(followUp.querySelectorAll("[data-planned-rpe-session]:checked").length, 2);
+  const inputs = [...followUp.querySelectorAll("[data-planned-rpe-session]")];
+  inputs[0].checked = false;
+  const action = followUp.querySelector('[data-action="central-calendar-rpe-remind-planned"]');
+  const previous = window.confirm;
+  try {
+    window.confirm = () => false;
+    await handleCentralCalendarAction(action, { render });
+    assert.equal(calls.filter((call) => call.url.endsWith("/sessions/remind")).length, 0);
+    const name = inputs[1].parentElement.textContent.trim();
+    window.confirm = (text) => text.includes(name) && !text.includes(inputs[0].parentElement.textContent.trim());
+    await handleCentralCalendarAction(action, { render });
+    const sent = calls.filter((call) => call.url.endsWith("/sessions/remind"));
+    assert.deepEqual(sent.map((call) => call.body), [{ sessionIds: [inputs[1].dataset.plannedRpeSession] }]);
+  } finally { window.confirm = previous; }
 });

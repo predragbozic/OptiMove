@@ -17,3 +17,5 @@ export { ReferenceWorkspace, ReferenceEntry, ReferenceBindingEditor, ReferenceCh
 export { TrainingLoadViewSchedules } from "./training-load-view-schedules.jsx";
 export { ScopedMessagesPanel, ScopedMessageStart } from "./scoped-messages-panel.jsx";
 export { ProgramPushInvite } from "./program-push-invite.jsx";
+export { DataConfigSearch } from "./data-config-search.jsx";
+export { ActivityMetricsControls } from "./activity-metrics-controls.jsx";

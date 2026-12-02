@@ -427,3 +427,11 @@ test("Estimate panel polish: a variable's name is never a key, and Own average n
   assert.equal(ownAverageBasisText({ sessionDays: [], comparesWith: { key: "match", label: "Match" } }), "Compares with: Match");
   assert.equal(ownAverageBasisText(undefined), "");
 });
+
+test("prepared minutes are passed to the first proposal and saving remains explicit", async () => {
+  const roster = await openRoster(server({ proposal: (url) => propProposal(url, { requiredWhenNoMinutes: true }) }));
+  await act("training-load-roster-estimate-open", { athleteId: "ath-8", preparedMinutes: 25.5 });
+  assert.equal(roster.estimate.method, "proportional");
+  assert.equal(roster.estimate.proposal.minutes.used, 25.5);
+  assert.equal(posts().length, 0);
+});

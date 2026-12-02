@@ -564,3 +564,54 @@ test("25. (INFO 2) leaving between two groups does not send the next one: the re
     assert.equal(statesCalls().length, 1, `${leave}: the second group is never sent after leaving`);
   }
 });
+
+test("bulk attendance stages one choice per selected athlete and preserves review scroll", async () => {
+  await openReview();
+  const oldPane = { scrollTop: 260 };
+  const newPane = { scrollTop: 0 };
+  const doc = globalThis.document;
+  const query = doc.querySelector;
+  doc.querySelector = selector => selector === ".gpexe-detail-body" ? newPane : query?.call(doc, selector);
+  const closest = selector => selector === ".gpexe-detail-body" ? oldPane : null;
+  try {
+    await act("training-load-gpexe-attendance-select", { athleteId: NOREC1 }, { checked: true, closest });
+    await act("training-load-gpexe-attendance-select", { athleteId: NOREC2 }, { checked: true, closest });
+    assert.match(html(), /2 selected/);
+    await act("training-load-gpexe-attendance-bulk", {}, { value: "participated_no_values", closest });
+    assert.equal(newPane.scrollTop, 260);
+    assert.equal(statesCalls().length, 0);
+    assert.match(html(), /0 selected/);
+    assert.equal(gx().detail.attendanceSelection.length, 0);
+    await act("training-load-gpexe-approve");
+    assert.deepEqual(statesCalls().flatMap(call => call.body.athletes.map(row => row.athleteId)).sort(), [NOREC1, NOREC2].sort());
+  } finally { doc.querySelector = query; }
+});
+
+test("select all eligible and cancel bulk attendance keep the staged review unchanged", async () => {
+  await openReview();
+  await act("training-load-gpexe-attendance-all");
+  assert.deepEqual(gx().detail.attendanceSelection.slice().sort(), [NOREC1, NOREC2].sort());
+  confirmAnswer = false;
+  await act("training-load-gpexe-attendance-bulk", {}, { value: "participated_no_values" });
+  assert.match(html(), /2 selected/);
+  assert.equal(statesCalls().length, 0);
+  await act("training-load-gpexe-attendance-clear");
+  assert.deepEqual(gx().detail.attendanceSelection, []);
+});
+
+test("GPEXE review prepares minutes locally for a participant without GPS", async () => {
+  await openReview();
+  const prepare = value => act("training-load-gpexe-prepare-estimate", { athleteId: NOREC1 }, { value });
+  await prepare("25");
+  assert.equal(gx().detail.estimateDrafts, undefined, "requires participated without GPS");
+  await act("training-load-gpexe-start-estimate", { athleteId: NOREC1 });
+  assert.match(html(), /Minutes for estimate/);
+  await prepare("25.5");
+  assert.equal(gx().detail.estimateDrafts.get(NOREC1), 25.5);
+  assert.equal(fetchCalls.filter(c => c.method === "POST").length, 0);
+  await prepare("601");
+  assert.equal(gx().detail.estimateDrafts.has(NOREC1), false);
+  await prepare("25");
+  await choose(NOREC1, "did_not_participate:illness");
+  assert.equal(gx().detail.estimateDrafts.has(NOREC1), false, "changing attendance removes the draft");
+});

@@ -982,3 +982,21 @@ export function renderActivityRosterHtml(roster = state.trainingLoad.calendar.ro
     </section>
   `;
 }
+
+
+export function renderActivityAttendanceCell(roster, athlete) {
+  const canDecide = viewerCanDecide(roster.data) && !roster.writeLock;
+  const canUseEditors = Boolean(roster.data?.viewer?.basis) && !roster.writeLock;
+  const reasons = roster.data?.reasons ?? [];
+  return `<div data-roster-row="${escapeAttr(athlete.athleteId)}">
+    <span class="tl-roster-state">${escapeHtml(stateLabel(athlete))}</span>
+    ${canUseEditors ? rowActionsHtml(roster, athlete, canDecide) : ""}
+    ${noticeHtml(roster.notices?.rows?.[athlete.athleteId], { cls: "tl-roster-row-notice", roster })}
+    ${canDecide ? confirmHtml(roster, athlete) + rowPickerHtml(roster, athlete, reasons) : ""}
+    ${canUseEditors ? renderEstimatePanelHtml(roster, athlete) + renderManualPanelHtml(roster, athlete) : ""}
+  </div>`;
+}
+
+export function renderActivityAttendanceFeedback(roster) {
+  return topNoticesHtml(roster) + (viewerCanDecide(roster.data) ? pickerSheetHtml(roster, roster.data?.reasons ?? []) : "");
+}

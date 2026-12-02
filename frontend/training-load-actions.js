@@ -1,3 +1,4 @@
+import { calendarRpeMissing, calendarRpeOccurrence } from "./training-load-calendar-data.js";
 import {GALLERY_CHOICES} from './training-load-gallery-editor.js';
 import { defaultTableDescriptions, tableDescriptionChoices, tablePresentationDefaults, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
 import { canManageExternalSchedules } from "./permission-nav.js";
@@ -2363,6 +2364,16 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   // Item 4: expanding/collapsing the calendar NEVER changes the current
   // selection — only the presentation (7-day strip vs. full month grid)
   // toggles; selectedDate/selectedActivityId are left completely alone.
+  if (type === "training-load-calendar-rpe-filter") {
+    const cal = state.trainingLoad.calendar;
+    if (state.trainingLoad.section !== "today" || !rosterMayBeLeft() || sessionUndoSending()) return true;
+    cal.rpeOnly = !cal.rpeOnly;
+    cal.selectedActivityId = null;
+    cal.selectedComponentId = null;
+    resetActivityRoster(null);
+    renderTrainingLoad();
+    return true;
+  }
   if (type === "training-load-calendar-toggle-month") {
     const cal = state.trainingLoad.calendar;
     cal.monthMode = !cal.monthMode;
@@ -2475,7 +2486,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   }
   if (type === "training-load-calendar-select-component") {
     const cal = state.trainingLoad.calendar;
-    cal.selectedComponentId = action.dataset.componentId || null;
+    cal.selectedComponentId = (action.dataset.componentId ?? action.value) || null;
     cal.resultsSort = { column: "athlete", direction: "asc" };
     renderTrainingLoad();
     return true;
@@ -2522,6 +2533,15 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   }
   if (type === "training-load-calendar-metric-picker-close") {
     state.trainingLoad.calendar.metricPicker.open = false;
+    renderTrainingLoad();
+    return true;
+  }
+  if (type === "training-load-calendar-builtin-metric-toggle") {
+    const picker = state.trainingLoad.calendar.metricPicker;
+    const key = action.dataset.metricId;
+    if (!picker.open || !["rpe", "srpe", "duration"].includes(key)) return true;
+    picker.hiddenBuiltIns = (picker.hiddenBuiltIns || []).includes(key)
+      ? picker.hiddenBuiltIns.filter((id) => id !== key) : [...(picker.hiddenBuiltIns || []), key];
     renderTrainingLoad();
     return true;
   }
@@ -2683,11 +2703,15 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   if (type === "training-load-open-schedule-form") {
     if (!canManageExternalSchedules()) return true;
     const defaultTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const fromActivities = action.dataset.fromActivities === "true" && state.trainingLoad.section === "today";
+    const startDate = (fromActivities && state.trainingLoad.calendar.selectedDate)
+      || localDateIsoInTimeZone(defaultTimezone);
     state.trainingLoad.scheduleForm = emptyExternalScheduleForm({
       timezone: defaultTimezone,
-      startDate: localDateIsoInTimeZone(defaultTimezone),
-      calendarMonth: localMonthIsoInTimeZone(defaultTimezone),
+      startDate,
+      calendarMonth: monthStartIso(startDate),
     });
+    state.trainingLoad.scheduleForm.fromActivities = fromActivities;
     state.trainingLoad.scheduleDetail = null;
     renderTrainingLoad();
     void loadTrainingLoadOrgPickerData().then(renderTrainingLoad).catch(() => {});
@@ -2913,8 +2937,47 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
 
   // -------------------- Schedule tab: external schedule detail/lifecycle --------------------
 
+  if (type === "training-load-calendar-rpe-copy" || type === "training-load-calendar-rpe-remind") {
+    const load = state.trainingLoad;
+    const detail = load.section === "today" && !load.scheduleForm && load.scheduleDetail?.fromActivities ? load.scheduleDetail : null;
+    if (!detail?.schedule || detail.followUp?.sending) return true;
+    const missing = calendarRpeMissing(calendarRpeOccurrence(load.calendar, detail.schedule.id));
+    if (!missing.length) return true;
+    const feedback = (message) => {
+      if (state.trainingLoad !== load || load.scheduleDetail !== detail) return;
+      detail.followUp = { feedback: message };
+      renderTrainingLoad();
+    };
+    if (type === "training-load-calendar-rpe-copy") {
+      try {
+        await navigator.clipboard.writeText(missing.map((entry) => entry.name).join("\n"));
+        feedback("Names copied.");
+      } catch {
+        feedback("Could not copy. You can select the names in the list.");
+      }
+      return true;
+    }
+    const assignmentIds = [...new Set(missing.map((entry) => entry.assignmentId).filter(Boolean))];
+    if (!canManageExternalSchedules() || !assignmentIds.length) return true;
+    if (!window.confirm(`Send an in-app RPE reminder to ${assignmentIds.length} ${assignmentIds.length === 1 ? "athlete" : "athletes"}?`)) return true;
+    detail.followUp = { sending: true, feedback: "Sending reminders…" };
+    renderTrainingLoad();
+    try {
+      const result = await api(`/api/training-load/external-schedules/${encodeURIComponent(detail.schedule.id)}/remind`, {
+        method: "POST", body: JSON.stringify({ assignmentIds }),
+      });
+      const count = result.notifiedCount ?? 0;
+      const skipped = assignmentIds.length - count;
+      feedback(`Reminders sent: ${count}.${skipped ? ` Skipped: ${skipped}.` : ""}`);
+    } catch {
+      feedback("Reminders could not be confirmed. Check the list before trying again.");
+    }
+    return true;
+  }
   if (type === "training-load-open-external-schedule") {
-    await openExternalScheduleDetail(action.dataset.scheduleId, renderTrainingLoad);
+    const fromActivities = action.dataset.fromActivities === "true" && state.trainingLoad.section === "today";
+    if (fromActivities && !calendarRpeOccurrence(state.trainingLoad.calendar, action.dataset.scheduleId).length) return true;
+    await openExternalScheduleDetail(action.dataset.scheduleId, renderTrainingLoad, fromActivities);
     return true;
   }
   if (type === "training-load-close-external-schedule") {
@@ -2935,6 +2998,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   if (type === "training-load-set-external-schedule-status") {
     if (!canManageExternalSchedules()) return true;
     const scheduleId = action.dataset.scheduleId;
+    const fromActivities = state.trainingLoad.scheduleDetail?.fromActivities === true;
     const statusAction = action.dataset.status; // "pause" | "resume" | "cancel"
     if (statusAction === "cancel" && !window.confirm("Cancel this RPE session? It can no longer be edited or reactivated - existing results stay available in Athletes.")) {
       return true;
@@ -2959,8 +3023,8 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     invalidateAllTrainingLoadWeeklyGenerations();
     invalidateAllTrainingLoadCalendarGenerations();
     await Promise.all([
-      openExternalScheduleDetail(scheduleId, renderTrainingLoad),
-      loadTrainingLoadWeekly(state.trainingLoad.section, renderTrainingLoad),
+      openExternalScheduleDetail(scheduleId, renderTrainingLoad, fromActivities),
+      refreshExternalScheduleCalendar(renderTrainingLoad, fromActivities),
     ]);
     return true;
   }
@@ -3006,6 +3070,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
       resetActivityRoster(t.activityId);
       cal0.selectedActivityId = null;
     }
+    const preparedMinutes = detail.estimateDrafts?.get(athleteId);
     const refresh = closeGpexeCandidate();
     if (gx.undo && gx.undo.step !== "unknown") gx.undo = null;
     if (refresh) void reloadGpexeCandidates(renderTrainingLoad);
@@ -3015,7 +3080,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     if (cal.selectedActivityId !== t.activityId || !cal.roster?.data) return true;
     cal.activityDetailTab = "roster";
     cal.roster.userPickedTab = true;
-    await handleActivityRosterAction({ dataset: { action: "training-load-roster-estimate-open", athleteId } }, { render: renderTrainingLoad });
+    await handleActivityRosterAction({ dataset: { action: "training-load-roster-estimate-open", athleteId, preparedMinutes } }, { render: renderTrainingLoad });
     renderTrainingLoad();
     return true;
   }
@@ -3149,7 +3214,7 @@ async function submitExternalScheduleForm(renderTrainingLoad) {
     // section immediately for instant feedback.
     invalidateAllTrainingLoadWeeklyGenerations();
     invalidateAllTrainingLoadCalendarGenerations();
-    await loadTrainingLoadWeekly(state.trainingLoad.section, renderTrainingLoad);
+    await refreshExternalScheduleCalendar(renderTrainingLoad, form.fromActivities);
   } catch (error) {
     form.submitting = false;
     form.error = error?.data?.error === "schedule_managed_by_calendar" ? "This RPE request belongs to a calendar event. Change it on the event." : error.message || "Could not save this RPE session.";
@@ -3159,14 +3224,26 @@ async function submitExternalScheduleForm(renderTrainingLoad) {
   renderTrainingLoad();
 }
 
-async function openExternalScheduleDetail(scheduleId, renderTrainingLoad) {
-  state.trainingLoad.scheduleDetail = emptyExternalScheduleDetail({ scheduleId, loading: true });
+function refreshExternalScheduleCalendar(render, fromActivities) {
+  if (!fromActivities || state.trainingLoad.section !== "today") return loadTrainingLoadWeekly(state.trainingLoad.section, render);
+  return Promise.all([
+    loadTrainingLoadCalendarWeek(render),
+    state.trainingLoad.calendar.monthMode ? loadTrainingLoadCalendarMonth(render) : null,
+  ]);
+}
+
+async function openExternalScheduleDetail(scheduleId, renderTrainingLoad, fromActivities = false) {
+  const load = state.trainingLoad;
+  const pending = { ...emptyExternalScheduleDetail({ scheduleId, loading: true }), fromActivities };
+  load.scheduleDetail = pending;
   renderTrainingLoad();
   try {
     const data = await loadExternalScheduleDetail(scheduleId);
-    state.trainingLoad.scheduleDetail = { scheduleId, schedule: data.schedule, targets: data.targets, loading: false, error: "" };
+    if (state.trainingLoad !== load || load.scheduleDetail !== pending) return;
+    load.scheduleDetail = { scheduleId, fromActivities, schedule: data.schedule, targets: data.targets, loading: false, error: "" };
   } catch (error) {
-    state.trainingLoad.scheduleDetail = emptyExternalScheduleDetail({ scheduleId, loading: false, error: error.message || "Could not load this schedule." });
+    if (state.trainingLoad !== load || load.scheduleDetail !== pending) return;
+    load.scheduleDetail = { ...emptyExternalScheduleDetail({ scheduleId, loading: false, error: error.message || "Could not load this schedule." }), fromActivities };
   }
   renderTrainingLoad();
 }
@@ -3203,6 +3280,7 @@ async function openEditExternalSchedule(scheduleId, renderTrainingLoad) {
     notificationRules: notificationRulesFromApi(data.notificationRules),
   });
   applyTargetsToForm(form, targets);
+  form.fromActivities = state.trainingLoad.scheduleDetail?.fromActivities === true;
   state.trainingLoad.scheduleForm = form;
   state.trainingLoad.scheduleDetail = null;
   renderTrainingLoad();
@@ -3237,6 +3315,7 @@ async function openExternalScheduleAgain(scheduleId, renderTrainingLoad) {
   // targets still go through the same re-validation as any other change
   // once submitted (see the backend route) - this only pre-fills the form.
   applyTargetsToForm(form, targets);
+  form.fromActivities = state.trainingLoad.scheduleDetail?.fromActivities === true;
   state.trainingLoad.scheduleForm = form;
   state.trainingLoad.scheduleDetail = null;
   renderTrainingLoad();
@@ -3344,6 +3423,27 @@ export async function openExternalAssignmentFromNotification(assignmentId) {
 // K4a (contract 2.3, Q4): the RPE form for a session or an RPE request of a known day. The athlete's Calendar shows any
 // week, so the lookup reads that day's week; the weekly overlay's own week (shared state) is put back afterwards. True
 // only when the form now open is the one asked for (a form left from elsewhere does not count).
+export async function openPlannedRpeFromNotification(logicalSessionId, date) {
+  if (!logicalSessionId || !/^\d{4}-\d{2}-\d{2}$/.test(date || "")) return false;
+  const load = state.trainingLoad;
+  const nav = load.athleteWeekly;
+  const kept = { weekStart: nav.weekStart, selectedDate: nav.selectedDate, data: nav.data };
+  const weekStart = weekMondayIso(date);
+  const moved = nav.weekStart !== weekStart;
+  if (moved) Object.assign(nav, { weekStart, selectedDate: date, data: null });
+  try {
+    await loadTrainingLoadAthleteWeekly();
+    if (state.trainingLoad !== load || nav.weekStart !== weekStart) return false;
+    const match = nav.data?.days.flatMap((day) => day.sessions).find((session) =>
+      session.source === "planned" && session.logicalSessionId === logicalSessionId && session.actionable === true && !session.rated);
+    if (!match?.sessionId) return false;
+    openRpeFormForSessionId(match.sessionId);
+    return load.rpeForm?.sessionId === match.sessionId;
+  } finally {
+    if (moved && state.trainingLoad === load && nav.weekStart === weekStart) Object.assign(nav, kept);
+  }
+}
+
 export async function openRpeFormOnDate(id, date) {
   const nav = state.trainingLoad.athleteWeekly;
   const kept = { weekStart: nav.weekStart, selectedDate: nav.selectedDate, data: nav.data };
