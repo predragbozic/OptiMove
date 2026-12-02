@@ -7156,6 +7156,10 @@ body:has(#workspacePanel:not([hidden])) .app-update-banner {
   display: none;
 }
 
+body:has(#app-update-banner) .program-push-invite {
+  display: none;
+}
+
 .app-update-busy {
   flex-basis: 100%;
   margin: 0;
