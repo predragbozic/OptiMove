@@ -1,29 +1,55 @@
-export function phoneInstallSteps(userAgent, standalone) {
-  if (standalone) return null;
-  if (/iPhone|iPad|iPod/i.test(userAgent)) {
-    return "Open OptiMove in Safari. Tap Share, then Add to Home Screen. If offered, turn on Open as Web App, then tap Add. Open OptiMove from its new icon to enable alerts.";
-  }
-  if (!/Android/i.test(userAgent)) return null;
-  if (/SamsungBrowser/i.test(userAgent)) {
-    return "Open the Samsung Internet menu, tap Add page to, then Home screen.";
-  }
-  if (/Chrome/i.test(userAgent) && !/; wv|FBAN|FBAV|Instagram|EdgA|OPR/i.test(userAgent)) {
-    return "Open the Chrome menu, tap Add to Home screen, then Install if offered.";
-  }
-  return "Open OptiMove in Chrome, then use the browser menu to add it to your Home screen.";
+const guides = {
+  safari: {
+    title: "Safari on iPhone",
+    steps: [
+      "Tap Share, or open the page menu and tap Share.",
+      "Choose Add to Home Screen.",
+      "Turn on Open as Web App if offered. Tap Add and open the OptiMove icon.",
+    ],
+  },
+  chrome: {
+    title: "Chrome on Android",
+    steps: [
+      "Tap the three dots at the top right.",
+      "Choose Install and create shortcut.",
+      "Choose the first option, Install page as app or Install.",
+      "Confirm with Install, then open the OptiMove icon.",
+    ],
+  },
+  samsung: {
+    title: "Samsung Internet",
+    steps: [
+      "Tap the three dots at the far right of the bottom toolbar.",
+      "Tap Add page to in the menu on the right.",
+      "Tap Home screen. If asked, confirm to add the OptiMove icon.",
+    ],
+  },
+};
+
+export function renderPhoneInstallGuideHtml(browser) {
+  const { steps } = guides[browser];
+  return `<ol class="phone-install-steps phone-install-steps--${browser}">${steps.map((label, index) => `
+    <li>
+      <div class="phone-install-illustration" aria-hidden="true" style="--guide-position: ${index / (steps.length - 1) * 100}%"></div>
+      <span>${label}</span>
+    </li>
+  `).join("")}</ol>`;
 }
 
 export function renderAccountGuidesHtml() {
   return `
-    <section class="panel athlete-settings-card">
+    <section class="panel athlete-settings-card account-install-guides">
       <h3>Guides</h3>
       <details>
         <summary>Install OptiMove on your phone</summary>
-        <ul>
-          <li><strong>iPhone and iPad.</strong> ${phoneInstallSteps("iPhone", false)}</li>
-          <li><strong>Android with Chrome.</strong> ${phoneInstallSteps("Android Chrome", false)}</li>
-          <li><strong>Samsung Internet.</strong> ${phoneInstallSteps("Android SamsungBrowser", false)}</li>
-        </ul>
+        <div class="account-install-browsers">
+          ${Object.entries(guides).map(([browser, { title }]) => `
+            <details name="optimove-install-browser">
+              <summary>${title}</summary>
+              ${renderPhoneInstallGuideHtml(browser)}
+            </details>
+          `).join("")}
+        </div>
       </details>
     </section>
   `;

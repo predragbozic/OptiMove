@@ -1,4 +1,3 @@
-import { phoneInstallSteps } from "./phone-install-guide.js";
 import { api } from "./api.js";
 import { els } from "./dom.js";
 import { openMessageConversation } from "./messages.js";
@@ -48,11 +47,21 @@ async function loadProgramPushControl() {
   renderNotifications();
 }
 
-export async function offerProgramPushOnFirstSignIn() {
+export async function offerPhoneOnboarding() {
   const account = state.currentUser?.id;
   const session = pushSession;
   const isCurrent = () => session === pushSession && state.currentUser?.id === account;
   if (!account || shownPushInvites.has(account)) return;
+  const userAgent = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/i.test(userAgent);
+  const android = /Android/i.test(userAgent);
+  const samsung = android && /SamsungBrowser/i.test(userAgent);
+  const chrome = android && /Chrome/i.test(userAgent) && !/; wv|FBAN|FBAV|Instagram|EdgA|OPR/i.test(userAgent);
+  const safari = ios && /Safari/i.test(userAgent) && !/CriOS|FxiOS|EdgiOS|OPiOS|FBAN|FBAV|Instagram/i.test(userAgent);
+  const browser = safari ? "safari" : samsung ? "samsung" : chrome ? "chrome" : null;
+  if (!ios && !android) return;
+  const standalone = navigator.standalone || window.matchMedia?.("(display-mode: standalone)").matches;
+
   const key = `optimove:program-push-invite:${account}`;
   const installKey = `optimove:phone-install-guide:${account}`;
   let pushDecided = false;
@@ -62,12 +71,12 @@ export async function offerProgramPushOnFirstSignIn() {
     installSeen = Boolean(window.localStorage.getItem(installKey));
   } catch {}
 
-  const standalone = navigator.standalone || window.matchMedia?.("(display-mode: standalone)").matches;
-  const installSteps = installSeen ? null : phoneInstallSteps(navigator.userAgent, standalone);
+  const installBrowser = !standalone && !installSeen ? browser : null;
+  const canOfferPush = !installBrowser && (standalone || samsung || chrome);
   try {
-    await loadProgramPushControl().catch(() => {});
-    const offerPush = Boolean(!pushDecided && pushKey && !pushEnabled && window.Notification?.permission !== "denied");
-    if (!isCurrent() || (!installSteps && !offerPush)) return;
+    if (canOfferPush && !pushDecided) await loadProgramPushControl().catch(() => {});
+    const offerPush = Boolean(canOfferPush && !pushDecided && pushKey && !pushEnabled && window.Notification?.permission !== "denied");
+    if (!isCurrent() || (!installBrowser && !offerPush)) return;
     const { mountIsland, unmountIsland, ProgramPushInvite } = await import("./react-build/islands.js");
     if (!isCurrent() || shownPushInvites.has(account)) return;
     const host = document.createElement("div");
@@ -80,12 +89,12 @@ export async function offerProgramPushOnFirstSignIn() {
     dismissPushInvite?.();
     dismissPushInvite = dismiss;
     mountIsland(host, ProgramPushInvite, {
-      installSteps,
+      installBrowser,
       offerPush: offerPush && !pushEnabled,
       onDismiss: () => {
         if (isCurrent()) {
           try {
-            if (installSteps) window.localStorage.setItem(installKey, "1");
+            if (installBrowser) window.localStorage.setItem(installKey, "1");
             if (offerPush) window.localStorage.setItem(key, "1");
           } catch {}
         }

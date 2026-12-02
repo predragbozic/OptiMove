@@ -32770,3 +32770,45 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
     padding-right: 0 !important;
   }
 }
+
+.phone-install-steps {
+  display: grid;
+  grid-template-columns: repeat(var(--guide-steps, 3), minmax(0, 1fr));
+  gap: 1rem;
+  margin: .8rem 0;
+  padding: 0;
+  list-style: none;
+}
+.phone-install-steps--safari { --guide-image: url("/install-guides/safari.png"); }
+.phone-install-steps--chrome { --guide-image: url("/install-guides/chrome.png"); --guide-steps: 4; }
+.phone-install-steps--samsung { --guide-image: url("/install-guides/samsung.png"); }
+.phone-install-steps li {
+  min-width: 0;
+  font-size: .875rem;
+  line-height: 1.35;
+  text-align: center;
+}
+.phone-install-illustration {
+  aspect-ratio: 2 / var(--guide-steps, 3);
+  width: min(100%, 13rem);
+  margin: 0 auto .5rem;
+  border-radius: .45rem;
+  background: white var(--guide-image) var(--guide-position) center / calc(var(--guide-steps, 3) * 100%) 100% no-repeat;
+}
+.account-install-browsers { display: grid; gap: .6rem; margin-top: .6rem; }
+.account-install-guides summary { cursor: pointer; }
+.program-push-invite:has(.phone-install-steps) {
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top, 0px));
+  overflow-y: auto;
+}
+@media (max-width: 600px) {
+  .phone-install-steps { grid-template-columns: minmax(0, 1fr); }
+}
+.phone-install-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .45rem;
+  margin-top: .45rem;
+  font-size: .875rem;
+}
