@@ -73,7 +73,7 @@ function plannedRow(athleteId, logicalSessionId, { name = "Training", order = 1,
     sessionId: `s-${logicalSessionId}-${athleteId}`, logicalSessionId, sessionOrder: order, sessionName: name, amPm, bta, sessionTime: "",
     planId: "p1", planName: "Week", athleteId, athleteName: "", rated: rpe != null,
     feedback: rpe != null ? { rpe, durationMinutes: minutes, srpe: minutes != null ? rpe * minutes : null, note: null, submittedAt: "2026-01-01T00:00:00Z" } : null,
-    historical: false, rpeEnabled, trainingLoadEnabled: true, workspacePlannedRpeEnabled: ws, actionable: true, status: "tracked_rpe_on",
+    historical: false, rpeEnabled, trainingLoadEnabled: true, workspacePlannedRpeEnabled: ws, actionable: true, canSendPlannedRpeReminder: true, status: "tracked_rpe_on",
     ownershipUnresolved: false, canResolveOwnership: false, source: "planned", externalAssignmentId: null, scheduleId: null,
   };
 }
@@ -571,13 +571,14 @@ test("standalone calendar requests use only their own open assignments, and plan
 });
 
 test("planned reminder includes only a missing athlete with an unanswered actionable linked session", () => {
-  const athletes = [card(ANA, "submitted"), card(BEN, "missing"), card(CYRA, "missing"), card(DORA, "missing", { targeted: false })];
+  const athletes = [card(ANA, "submitted"), card(BEN, "missing"), card(CYRA, "missing"), card(DORA, "missing", { targeted: false }), card(ELI,"missing")];
   const item = eventItem(E1, { athletes });
   const weekly = weeklyOf({ [EV_DAY]: [
     plannedRow(ANA.athleteId, L1, { rpe: 5 }),
     plannedRow(BEN.athleteId, L1),
     plannedRow(CYRA.athleteId, L1, { ws: false }),
     plannedRow(DORA.athleteId, L1),
+    { ...plannedRow(ELI.athleteId,L1), canSendPlannedRpeReminder:false },
   ] });
   const entries = answers.ccAnswerEntries(item, weekly);
   const followUp = answers.ccRpeFollowUp(item, athletes, entries);
@@ -608,4 +609,30 @@ test("planned reminder sends only checked recipients after the coach confirms", 
     const sent = calls.filter((call) => call.url.endsWith("/sessions/remind"));
     assert.deepEqual(sent.map((call) => call.body), [{ sessionIds: [inputs[1].dataset.plannedRpeSession] }]);
   } finally { window.confirm = previous; }
+});
+
+test("planned reminders show the 100-athlete cap and block any partial send for 101 selected", async () => {
+  state.currentUser.permissions = ["load.view.team", "load.schedule.manage"];
+  const key = `event:${E1}:${MONDAY}`;
+  const roster = Array.from({length:101}, (_, i) => card({ athleteId:`a0000000-0000-4000-8000-${String(i+1000).padStart(12,"0")}`,name:`Athlete ${i+1000}` }, "missing"));
+  const { calls } = await openPanel({
+    items: [eventItem(E1, { key, date:MONDAY, athletes:roster })],
+    weekly: weeklyOf({ [MONDAY]: roster.map((person) => plannedRow(person.athleteId,L1)) }),
+    remind: () => ({ status:200, body:{ notifiedCount:100 } }),
+  },key,MONDAY);
+  const followUp = dom().querySelector(".cc-rpe-follow-up");
+  assert.match(followUp.textContent,/Select at most 100 athletes/);
+  const action = followUp.querySelector('[data-action="central-calendar-rpe-remind-planned"]');
+  const previous = window.confirm;
+  try {
+    window.confirm = () => true;
+    await handleCentralCalendarAction(action,{render});
+    assert.equal(calls.filter((call)=>call.url.endsWith("/sessions/remind")).length,0);
+    assert.match(rendered,/No reminders were sent/);
+    followUp.querySelector("[data-planned-rpe-session]").checked=false;
+    await handleCentralCalendarAction(action,{render});
+    const sent = calls.filter((call)=>call.url.endsWith("/sessions/remind"));
+    assert.equal(sent.length,1);
+    assert.equal(sent[0].body.sessionIds.length,100);
+  } finally {window.confirm=previous;}
 });

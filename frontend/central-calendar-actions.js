@@ -32,7 +32,7 @@ import {
   toggleCentralCalendarStripHidden,
 } from "./central-calendar-switcher.js";
 import { k3SheetAction, k3StartFromPanel } from "./central-calendar-k3-actions.js";
-import { ccAnswerEntries, ccAnswersPaths, ccAnswersReadable, ccExternalFollowUpReadable, ccMergeWeekly, ccPlannedReminderTargets, ccRpeFollowUp } from "./central-calendar-answers.js";
+import { CC_PLANNED_REMINDER_LIMIT, ccAnswerEntries, ccAnswersPaths, ccAnswersReadable, ccExternalFollowUpReadable, ccMergeWeekly, ccPlannedReminderTargets, ccRpeFollowUp } from "./central-calendar-answers.js";
 import { ensureGpsReview, gpsReviewMark } from "./central-calendar-gps-review.js";
 import { state } from "./state.js";
 import { addDaysIso, addMonthsIso, localDateIso } from "./utils.js";
@@ -2675,6 +2675,10 @@ export async function handleCentralCalendarAction(action, { render, openWeeklyPl
       (input) => input.dataset.plannedRpeSession));
     const targets = planned && canManageExternalSchedules() && item.date <= today ? ccPlannedReminderTargets(item, people, entries).filter(({ sessionId }) => selected.has(sessionId)) : [];
     if (planned) panel.rpeReminderSelection = selected;
+    if (planned && targets.length > CC_PLANNED_REMINDER_LIMIT) {
+      showFeedback(`Select at most ${CC_PLANNED_REMINDER_LIMIT} athletes per send. No reminders were sent.`);
+      return true;
+    }
     if (planned && !targets.length) {
       showFeedback("Select at least one athlete.");
       return true;

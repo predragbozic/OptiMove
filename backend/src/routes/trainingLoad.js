@@ -1286,7 +1286,8 @@ router.get("/weekly", loadAthleteViewGate, async (req, res, next) => {
               -- ownership row (backfill + routes/builder.js both
               -- guarantee it), but a missing row is treated the same as
               -- 'unresolved' rather than crashing this query.
-              coalesce(o.owner_scope, 'unresolved') as plan_owner_scope
+              coalesce(o.owner_scope, 'unresolved') as plan_owner_scope,
+              o.owner_scope, o.owner_user_id, o.owner_club_id, o.owner_team_id
        from plans.plan_sessions ps
        join plans.plan_days pd on pd.id = ps.plan_day_id
        join plans.plans p on p.id = pd.plan_id
@@ -1416,6 +1417,7 @@ router.get("/weekly", loadAthleteViewGate, async (req, res, next) => {
         rated: row.feedback_id != null,
         feedback: formatFeedback(row),
         historical: false,
+        ...(resolutionScope ? { canSendPlannedRpeReminder: canManagePlanTrainingLoadInScope(resolutionScope, row) } : {}),
         // rpe_enabled defaults to true for any pre-v3 row read through a
         // driver/pool that hasn't picked up the column yet - never really
         // reachable in practice (the column is NOT NULL DEFAULT true), but

@@ -95,7 +95,7 @@ function entryOf(row, kind, nowMs) {
   }
   return {
     kind,
-    reminderSessionId: kind === "session" && asked && !rated && row.actionable === true ? row.sessionId || "" : "",
+    reminderSessionId: kind === "session" && row.canSendPlannedRpeReminder === true && asked && !rated && row.actionable === true ? row.sessionId || "" : "",
     reminderAssignmentId: kind === "request" && row.actionable === true && !rated
       && Date.parse(row.opensAt) <= nowMs && Date.parse(row.closesAt) > nowMs
       ? row.externalAssignmentId || "" : "",
@@ -155,6 +155,8 @@ export function ccRpeFollowUp(item, athletes, entries) {
   });
   return { people, assignmentIds: [...new Set(assignmentIds.filter(Boolean))] };
 }
+
+export const CC_PLANNED_REMINDER_LIMIT = 100;
 
 export function ccPlannedReminderTargets(item, people, entries) {
   if (item?.kind !== "event" || item.canManage !== true || item.cancelled) return [];

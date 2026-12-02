@@ -37,6 +37,7 @@ import {
 import { CC_WAITING_SENTENCE, ccPanelAskOffered, ccPanelQuestionList, ccPanelQuestionsWaiting, renderCentralCalendarQuestionsHtml } from "./central-calendar-questions.js";
 import { centralCalendarGridHours, centralCalendarMinutesOf, centralCalendarTimeLayout } from "./central-calendar-timegrid.js";
 import {
+  CC_PLANNED_REMINDER_LIMIT,
   ccAnswerEntries,
   ccAnswersReadable,
   ccAnswersSummary,
@@ -1205,6 +1206,7 @@ function renderRpeFollowUpHtml(item, panel, athletes, entries) {
     <ul>${people.map((person) => `<li>${plannedByAthlete.has(person.athleteId)
       ? `<label><input type="checkbox" data-planned-rpe-session="${escapeAttr(plannedByAthlete.get(person.athleteId))}"${!panel.rpeReminderSelection || panel.rpeReminderSelection.has(plannedByAthlete.get(person.athleteId)) ? " checked" : ""}> ${escapeHtml(person.name || "Athlete")}</label>`
       : escapeHtml(person.name || "Athlete")}${person.rpe === "missed" ? ' <span class="muted">· Window closed</span>' : ""}</li>`).join("")}</ul>
+    ${plannedTargets.length > CC_PLANNED_REMINDER_LIMIT ? `<p class="muted">Select at most ${CC_PLANNED_REMINDER_LIMIT} athletes per send.</p>` : ""}
     <div class="cc-rpe-follow-up-actions">
       <button type="button" class="plain-button cc-panel-button" data-action="central-calendar-rpe-copy">Copy names</button>
       ${send ? `<button type="button" class="plain-button cc-panel-button" data-action="central-calendar-rpe-remind" ${followUp?.sending ? "disabled" : ""}>Send reminder (${assignmentIds.length})</button>` : ""}
