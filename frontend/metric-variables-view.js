@@ -2,7 +2,7 @@
 // came from the server or the coach is escaped; ids live only in data-
 // attributes and under Technical details.
 import {
-  AGGREGATIONS, CALCULATED_TEXT, CALCULATION_MAX, CALCULATION_MIN, CHANGE_MODES, CONDITION_KINDS, LEVELS, LIMITS, OPERATORS, UNIT_SUGGESTIONS,
+  AGGREGATIONS, CALCULATED_TEXT, CALCULATION_MAX, CALCULATION_MIN, CHANGE_MODES, CONDITION_KINDS, LEVELS, LIMITS, OPERATORS, UNIT_SUGGESTIONS, displayVariableUnit,
   aggregationLabel, conditionNoteFor, conditionSummary, inputCandidates, levelLabel, rangeSummary, readinessText, variablesContext, variablesState,
 } from "./metric-variables-data.js";
 import { escapeAttr, escapeHtml } from "./utils.js";
@@ -108,7 +108,7 @@ function emptyListText(s, ctx, canCreate) {
 function renderListItemHtml(item, ctx) {
   const current = item.currentVersion || {};
   const facts = [
-    current.unit ? escapeHtml(current.unit) : "",
+    current.unit ? escapeHtml(displayVariableUnit(current.unit)) : "",
     (item.levels || []).map(levelLabel).map(escapeHtml).join(" and "),
     current.calculation ? escapeHtml(calculationText(current.calculation)) : current.dailyAggregationMethod ? `per day: ${escapeHtml(aggregationLabel(current.dailyAggregationMethod))}` : "",
     current.condition ? escapeHtml(conditionSummary(current.condition)) + (conditionNoteFor(current) ? " (stated, not checked)" : "") : "",
@@ -166,7 +166,7 @@ function renderDetailHtml(s, ctx) {
     ${item.description ? `<p>${escapeHtml(item.description)}</p>` : ""}
     ${reduced ? `${renderVariableClassificationHtml(item, ctx, s.classification)}${renderReducedTechHtml(item)}` : `
     <dl class="metric-variables-facts">
-      <div><dt>Unit</dt><dd>${escapeHtml(current.unit || "")}</dd></div>
+      <div><dt>Unit</dt><dd>${escapeHtml(displayVariableUnit(current.unit) || "")}</dd></div>
       <div><dt>Recorded for</dt><dd>${(item.levels || []).map(levelLabel).map(escapeHtml).join(" and ")}</dd></div>
       ${current.calculation ? `
       <div><dt>Calculated</dt><dd>${escapeHtml(capitalized(calculationText(current.calculation)))}.<br><span class="muted">${escapeHtml(CALCULATED_TEXT.fromNow)} ${escapeHtml(CALCULATED_TEXT.perTeam)} ${escapeHtml(CALCULATED_TEXT.athletes)}</span></dd></div>` : `
@@ -240,7 +240,7 @@ function renderVersionHtml(version) {
     <li class="metric-variables-version">
       <p><strong>Version ${escapeHtml(String(version.versionNumber))}</strong>${version.current ? ` <span class="item-badge">Current</span>` : ""} <span class="muted">${escapeHtml(fmtDate(version.createdAt))}</span></p>
       <p class="muted">${[
-        escapeHtml(version.unit || ""),
+        escapeHtml(displayVariableUnit(version.unit) || ""),
         version.calculation ? escapeHtml(calculationText(version.calculation)) : version.dailyAggregationMethod ? `per day: ${escapeHtml(aggregationLabel(version.dailyAggregationMethod))}` : "",
         version.calculation ? "" : escapeHtml(rangeSummary(version)),
         version.condition ? escapeHtml(conditionSummary(version.condition)) : "",
@@ -271,7 +271,7 @@ function textInput(form, field, label, { max, required = false, hint = "", note 
   const locked = form.busy || form.unconfirmed;
   return `
     <label class="search-field${wide ? " metric-variables-wide" : ""}"><span>${escapeHtml(label)}${required ? "" : ` <span class="muted">(optional)</span>`}</span>
-      <input type="text" data-mv-field="${field}" value="${escapeAttr(form.draft[field] ?? "")}" ${max ? `maxlength="${max}"` : ""} ${list ? `list="${list}"` : ""} autocomplete="off"${token ? TOKEN_ATTRS : ""} ${locked ? "disabled" : ""}${described(form, field, hint, note)}${invalid(form, field)}>
+      <input type="text" data-mv-field="${field}" value="${escapeAttr((list === "mv-unit-suggestions" ? displayVariableUnit(form.draft[field]) : form.draft[field]) ?? "")}" ${max ? `maxlength="${max}"` : ""} ${list ? `list="${list}"` : ""} autocomplete="off"${token ? TOKEN_ATTRS : ""} ${locked ? "disabled" : ""}${described(form, field, hint, note)}${invalid(form, field)}>
       ${note ? `<span class="metric-variables-field-note" id="mv-note-${field}">${escapeHtml(note)}</span>` : ""}
       ${hint ? `<span class="muted" id="mv-hint-${field}">${escapeHtml(hint)}</span>` : ""}
       ${fieldError(form, field)}
@@ -341,7 +341,7 @@ function renderConditionHtml(form) {
     if (event) parts.push(decimalInput(form, "conditionDuration", "For at least (seconds)", { required: true, unsigned: true }));
   }
   if (["zone_between", "zone_one_sided", "event_threshold"].includes(d.conditionKind)) {
-    parts.push(textInput(form, "conditionUnit", event ? "Unit of the threshold" : "Unit of the levels", { max: LIMITS.unit, required: true, list: "mv-unit-suggestions", token: true, hint: event ? "Usually not the variable's unit: m/s2 for a count of accelerations." : "Usually not the variable's unit: km/h for a distance zone measured in m." }));
+    parts.push(textInput(form, "conditionUnit", event ? "Unit of the threshold" : "Unit of the levels", { max: LIMITS.unit, required: true, list: "mv-unit-suggestions", token: true, hint: event ? "Usually not the variable's unit: m/s² for a count of accelerations." : "Usually not the variable's unit: km/h for a distance zone measured in m." }));
   }
   return `<fieldset class="metric-variables-fieldset"><legend>Condition</legend><p class="muted">Optional: a zone the value is measured in, or an effort the variable counts.${d.kind === "calculated" ? " Usually none for a calculated variable." : ""}</p><div class="metric-variables-grid">${parts.join("")}</div></fieldset>`;
 }
@@ -379,7 +379,7 @@ function renderInputsHtml(form) {
     const { available, unavailable } = inputCandidates(form);
     const chosen = form.draft.inputs || [];
     const order = (id) => chosen.indexOf(id) + 1;
-    const row = (a) => `<label class="checkbox-row"><input type="checkbox" data-mv-input="${escapeAttr(a.id)}" ${chosen.includes(a.id) ? "checked" : ""} ${locked ? "disabled" : ""}> ${escapeHtml(a.label)} <span class="muted">${escapeHtml(a.unit)}${a.ownerScope === "system" && form.candidates.rows.some((r) => r.ownerScope === "club") ? " · OptiMove" : ""}</span>${chosen.includes(a.id) ? ` <span class="item-badge">${order(a.id)}</span>` : ""}</label>`;
+    const row = (a) => `<label class="checkbox-row"><input type="checkbox" data-mv-input="${escapeAttr(a.id)}" ${chosen.includes(a.id) ? "checked" : ""} ${locked ? "disabled" : ""}> ${escapeHtml(a.label)} <span class="muted">${escapeHtml(displayVariableUnit(a.unit))}${a.ownerScope === "system" && form.candidates.rows.some((r) => r.ownerScope === "club") ? " · OptiMove" : ""}</span>${chosen.includes(a.id) ? ` <span class="item-badge">${order(a.id)}</span>` : ""}</label>`;
     const stale = chosen.filter((id) => !available.some((a) => a.id === id));
     body = `
       ${available.length ? `<div class="metric-variables-inputs" role="group" aria-labelledby="mv-inputs-label"${form.errors.inputs ? ` aria-describedby="mv-err-inputs"` : ""}>${available.map(row).join("")}</div>`
@@ -413,7 +413,7 @@ function renderFormHtml(s, ctx) {
       <h2 id="metric-variables-title">${title}</h2>
       ${create ? "" : `<p class="muted">A new version replaces how the variable is measured from now on; earlier values keep the version they were recorded with. Every field below is saved as shown. The name and Recorded for stay as they are.</p>`}
       <p class="muted">Do not enter athlete names, ids, dates of birth or measured values.</p>
-      <datalist id="mv-unit-suggestions">${UNIT_SUGGESTIONS.map((unit) => `<option value="${escapeAttr(unit)}"${unit === "m/s2" ? ' label="m/s²"' : ""}></option>`).join("")}</datalist>
+      <datalist id="mv-unit-suggestions">${UNIT_SUGGESTIONS.map((unit) => `<option value="${escapeAttr(unit)}"></option>`).join("")}</datalist>
       ${create ? `
         <fieldset class="metric-variables-fieldset"><legend>Name</legend><div class="metric-variables-grid">
           ${textInput(form, "label", "Name", { max: LIMITS.label, required: true })}
@@ -423,7 +423,7 @@ function renderFormHtml(s, ctx) {
         ${renderIconFieldHtml(form)}
         ${renderKindHtml(form)}` : ""}
       <fieldset class="metric-variables-fieldset"><legend>Measurement</legend><div class="metric-variables-grid">
-        ${textInput(form, "unit", "Unit", { max: LIMITS.unit, required: true, list: "mv-unit-suggestions", token: true, hint: calculated ? "The unit of every variable it adds up, for example m." : "A short unit without spaces, for example m, km/h, m/s2 or count." })}
+        ${textInput(form, "unit", "Unit", { max: LIMITS.unit, required: true, list: "mv-unit-suggestions", token: true, hint: calculated ? "The unit of every variable it adds up, for example m." : "A short unit without spaces, for example m, km/h, m/s² or count." })}
         ${calculated ? "" : `
         ${selectInput(form, "dailyAggregationMethod", "Combine a day's values", AGGREGATIONS, { placeholder: "Choose...", hint: "When an athlete has several values on one day: Use Highest for top speed and Lowest for the strongest deceleration recorded as a negative value." })}
         ${decimalInput(form, "minValue", "Lowest allowed value")}

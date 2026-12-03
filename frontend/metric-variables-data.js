@@ -15,7 +15,15 @@ import { viewModuleOpen } from "./view-modules.js";
 const BASE = "/api/training-load/sources/metrics/variables";
 
 // The unit tokens the screen suggests (C85); any unit token is accepted.
-export const UNIT_SUGGESTIONS = Object.freeze(["s", "min", "m", "km", "m/s", "km/h", "m/s2", "count", "W/kg"]);
+export const UNIT_SUGGESTIONS = Object.freeze(["s", "min", "m", "km", "m/s", "km/h", "m/s²", "count", "W/kg"]);
+export const displayVariableUnit = (unit) => unit === "m/s2" ? "m/s²" : unit;
+
+function unitToken(value, savedValue) {
+  const unit = String(value ?? "").trim();
+  if (unit === "m/s²" || unit === "m/s2") return savedValue === "m/s²" ? savedValue : "m/s2";
+  return unit;
+}
+
 export const AGGREGATIONS = Object.freeze([
   { value: "sum", label: "Sum" },
   { value: "avg", label: "Average" },
@@ -316,7 +324,7 @@ const NOT_AN_AMOUNT = {
 };
 export function inputCandidates(form) {
   const d = form.draft;
-  const unit = String(d.unit ?? "").trim();
+  const unit = unitToken(d.unit, form.savedUnit);
   const rows = form.candidates?.rows || [];
   const available = [];
   const unavailable = [];
@@ -442,6 +450,8 @@ export function openForm(mode, { variable = null } = {}) {
     variableId: variable?.id || null,
     variableLabel: variable?.label || "",
     expectedCurrentVersionId: current?.id || null,
+    savedUnit: current?.unit ?? null,
+    savedConditionUnit: current?.condition?.unit ?? null,
     labelsToken: change ? variable?.labelsToken || null : null,
     // The icon the coach saw (a library key, or null): the server refuses the
     // change when another one is saved meanwhile (J3b.11).
@@ -596,7 +606,7 @@ export function buildRequest(form) {
   const shortLabel = oneLine(d.shortLabel);
   const description = oneLine(d.description);
   const key = String(d.key ?? "").trim();
-  const unit = String(d.unit ?? "").trim();
+  const unit = unitToken(d.unit, form.savedUnit);
   const minValue = decimalText(d.minValue);
   const maxValue = decimalText(d.maxValue);
   const reason = oneLine(d.reason);
@@ -633,7 +643,7 @@ export function buildRequest(form) {
   }
 
   let condition = null;
-  const cUnit = String(d.conditionUnit ?? "").trim();
+  const cUnit = unitToken(d.conditionUnit, form.savedConditionUnit);
   const need = (field, value) => {
     const message = value ? decimalError(value) : "Required.";
     if (message) errors[field] = message;
