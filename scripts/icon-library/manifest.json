@@ -155,7 +155,16 @@
     { "key": "info", "source": "info-circle", "category": "general", "words": ["information", "help", "about"] },
     { "key": "puzzle", "source": "puzzle", "category": "general", "words": ["piece", "component", "part"] },
     { "key": "stack", "source": "stack-2", "category": "general", "words": ["layers", "domain", "group"] },
-    { "key": "folder", "source": "folder", "category": "general", "words": ["category", "collection", "group"] }
+    { "key": "folder", "source": "folder", "category": "general", "words": ["category", "collection", "group"] },
+    {"key": "running-motion", "category": "movement", "words": ["running", "trcanje", "motion", "tempo"], "paths": ["M8 6a2 2 0 1 0 0 -4a2 2 0 0 0 0 4", "M5 11l3 -3l4 1l2 3", "M9 8l-1 7l5 3l2 4", "M8 15l-2 4l-4 2", "M16 3q-2 3 0 6t0 6m4 -10q-2 3 0 6t0 6"]},
+    {"key": "pedal-press", "category": "movement", "words": ["pedal", "press", "pedala", "pritisak", "foot"], "paths": ["M4 3l5 -1l3 7l-4 2", "M8 11l3 -1l3 2l5 -1q3 1 1 3l-10 4q-2 0 -3 -3z", "M15 19l6 -3m-2 2l1 3M4 22h18"]},
+    {"key": "sprint-start", "category": "movement", "words": ["sprint", "acceleration", "ubrzanje", "start"], "paths": ["M17 6a2 2 0 1 0 0 -4a2 2 0 0 0 0 4", "M6 8l4 -3l4 2l-4 7l6 2l-4 5", "M14 7l2 4l4 -2", "M10 14l-4 4l-4 2"]},
+    {"key": "speed-dial", "category": "effort", "words": ["speedometer", "speed", "pace", "brzina", "tempo"], "paths": ["M3 15a9 9 0 0 1 18 0", "M5.5 8.5l2 2m4.5 -4.5v3m4.5 1.5l2 -2", "M12 15l4 -3", "M4 18l2 2l-2 2m6 -4l2 2l-2 2m6 -4l2 2l-2 2"]},
+    {"key": "explosive-burst", "category": "effort", "words": ["explosion", "power", "burst", "eksplozivnost", "snaga"], "paths": ["M13 2l2 6l7 -2l-5 6l4 5l-7 -1l-3 6l-2 -7l-7 2l5 -6l-4 -5l7 2z"]},
+    {"key": "max-intensity-dial", "category": "effort", "words": ["intensity", "napor", "intenzitet", "maksimum", "opterecenje"], "paths": ["M5 19a9 9 0 1 1 14 0", "M4 13h2m2 -7l1 2m3 -4v2m4 2l1 -2m1 7h2", "M12 14l6 -5", "M11 14a1 1 0 1 0 2 0a1 1 0 0 0 -2 0", "M9 20h6"]},
+    {"key": "fast-stopwatch", "category": "time", "words": ["stopwatch", "timer", "stoperica", "vreme", "speed"], "paths": ["M7 14a7 7 0 1 0 14 0a7 7 0 0 0 -14 0", "M13 4h2m-1 0v3m0 3v4h3M2 10h3m-4 4h4m-3 4h3"]},
+    {"key": "sand-timer", "category": "time", "words": ["hourglass", "countdown", "pescanik", "trajanje", "odmor"], "paths": ["M5 3h14M5 21h14M6 3v2q0 4 6 7q6 3 6 7v2M18 3v2q0 4 -6 7q-6 3 -6 7v2", "M9 8h6m-6 11l3 -3l3 3z"]},
+    {"key": "u-turn", "category": "movement", "words": ["agility", "direction", "okret", "promena pravca", "180"], "paths": ["M4 20V9a6 6 0 0 1 12 0v10m-4 -4l4 5l4 -5"]}
   ],
   "aliases": { "dumbbell": "barbell" }
 }
