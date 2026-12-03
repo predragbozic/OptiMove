@@ -607,7 +607,7 @@ test("13. a Save racing an athlete's RPE submit on a session the edit removes, b
 
 test("14. reopening a member during a Save of its batch waits and copies what the Save wrote; both orders, and the recorded lock order (condition 10.2.3)", async () => {
   const s = await squad("reopen");
-  const [a, b] = await publishedBatch(s);
+  const [a, b, c] = await publishedBatch(s);
   const draft = await reopen(s.coach.cookie, a);
   const item = nodesOf(sessionsOf(draft).find((x) => x.name === "Main")).flatMap((n) => n.items || [])[0];
   ok(await api(`/api/builder/items/${item.id}`, { method: "PATCH", cookie: s.coach.cookie, body: { sets: "7", reps: "7", load: "new" } }));
