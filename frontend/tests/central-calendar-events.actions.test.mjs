@@ -255,6 +255,7 @@ test("1a. an event card: its type's icon, its type (Event · type as the tooltip
 test("1b. a multi-day event says which day of the span each card is; a cancelled one is struck with its pill", async () => {
   installFetchMock(server());
   await loadCentralCalendar({ render });
+  await act({ action: "central-calendar-toggle-cancelled" });
   const doc = dom();
   assert.equal(doc.querySelector(`.cc-card[data-key="event:${E_CAMP}:${DAY(3)}"] .cc-card-span`).textContent, "Day 2 of 3");
   assert.equal(doc.querySelector(`.cc-card[data-key="event:${E_CAMP}:${DAY(4)}"] .cc-card-span`).textContent, "Day 3 of 3");
@@ -338,14 +339,14 @@ test("2b. All groups and the All pill count every card; Show only names Events a
   await loadCentralCalendar({ render });
   let doc = dom();
   const count = (selector) => doc.querySelector(`${selector} .cc-chip-count`).textContent;
-  assert.equal(count('[data-action="central-calendar-all-groups"]'), String(ITEMS.length));
+  assert.equal(count('[data-action="central-calendar-all-groups"]'), String(ITEMS.length - 1));
   const all = '.cc-showonly [data-kind=""]';
-  assert.equal(count(all), String(ITEMS.length));
+  assert.equal(count(all), String(ITEMS.length - 1));
   assert.equal(doc.querySelector(".cc-showonly").getAttribute("role"), "radiogroup");
   assert.equal(doc.querySelector(all).getAttribute("role"), "radio");
   assert.equal(doc.querySelector(all).getAttribute("aria-checked"), "true");
   assert.equal(doc.querySelector('[data-action="central-calendar-all-groups"]').getAttribute("aria-pressed"), "true");
-  assert.equal(count('.cc-showonly [data-kind="event"]'), "5");
+  assert.equal(count('.cc-showonly [data-kind="event"]'), "4");
   assert.deepEqual([...doc.querySelectorAll(".cc-showonly .cc-chip-label")].map((node) => node.textContent),
     ["All", "Events", "Planned training", "GPS imports", "Other activities", "RPE requests", "Scheduled tests"], "the pills in the contract's order");
   assert.ok(doc.querySelector('.cc-showonly [data-kind="event"] svg.cc-chip-icon'), "a pill carries its icon");
@@ -364,7 +365,7 @@ test("2b. All groups and the All pill count every card; Show only names Events a
   assert.match(line.textContent, /Showing only Events · 3 this week/, "Events narrowed to Camp counts the camp's three cards on screen");
   assert.equal(line.querySelector("strong").textContent, "Events");
   await act({ action: line.querySelector("button").dataset.action });
-  assert.deepEqual(state.centralCalendar.filters, { teamIds: [], kinds: [], eventKinds: [] });
+  assert.deepEqual(state.centralCalendar.filters, { teamIds: [], kinds: [], eventKinds: [], showCancelled: false });
   assert.equal(dom().querySelector(".cc-showonly-line"), null);
 });
 
@@ -373,7 +374,7 @@ test("2c. the Event types chips: one per kind on the displayed days with its ico
   await loadCentralCalendar({ render });
   let doc = dom();
   const chips = [...doc.querySelectorAll('[data-action="central-calendar-toggle-event-kind"]')];
-  assert.deepEqual(chips.map((chip) => chip.dataset.eventKind), ["match", "meeting", "camp"], "the kinds present, in D2's order");
+  assert.deepEqual(chips.map((chip) => chip.dataset.eventKind), ["match", "camp"], "the kinds present, in D2's order");
   assert.equal(doc.querySelector('[data-event-kind="camp"] .cc-chip-count').textContent, "3");
   assert.equal(doc.querySelector('[data-event-kind="match"] .cc-chip-label').textContent, "Match");
   assert.ok(doc.querySelector('[data-event-kind="match"] svg.cc-chip-icon'));
@@ -420,18 +421,18 @@ test("3a. a phone's day: the per-team row (every team, 0 included), the timed ca
   await loadCentralCalendar({ render });
   const doc = dom();
   const row = [...doc.querySelectorAll(".cc-day-teams .cc-team-pill-name")].map((node) => node.textContent);
-  assert.deepEqual(row, ["U19 · 3 items", "U17 · 0 items", "U13 · 0 items"]);
+  assert.deepEqual(row, ["U19 · 2 items", "U17 · 0 items", "U13 · 0 items"]);
   assert.ok(doc.querySelector(".cc-day-teams .cc-team-pill.is-empty"));
   const list = doc.querySelector(".cc-day-list");
   const order = [...list.querySelectorAll(".cc-card, .cc-daychip, .cc-day-section")].map((node) => (node.classList.contains("cc-day-section") ? `[${node.textContent}]` : node.dataset.key));
-  // K5-2 (E4): the "No time" split is the cards'; the day's chips (the activity) follow them all.
-  assert.deepEqual(order, ["planned:batch-1", "[No time]", `event:${E_MEETING}:${DAY(0)}`, "activity:act-1"], "a slot counts as a time; the untimed keep their order");
+  // With the cancelled untimed event hidden, the activity chip follows the remaining card.
+  assert.deepEqual(order, ["planned:batch-1", "activity:act-1"], "a slot counts as a time; the untimed keep their order");
   assert.ok(list.querySelector('.cc-daychip[data-key="activity:act-1"]'), "the activity is a chip after the cards");
   // K6 (Q1): a Groups chip is ONE team now, and one team alone only repeats the day's count, so the row is gone.
   await act({ action: "central-calendar-toggle-team", teamId: U17 });
   assert.equal(dom().querySelector(".cc-day-teams"), null);
   await act({ action: "central-calendar-toggle-team", teamId: U17 });
-  assert.equal(dom().querySelector(".cc-day-teams .cc-team-pill-name").textContent, "U19 · 3 items", "All groups again: the row is back");
+  assert.equal(dom().querySelector(".cc-day-teams .cc-team-pill-name").textContent, "U19 · 2 items", "All groups again: the row is back");
 });
 
 test("3b. the strip: one team-colour dot per team with a visible card that day, named in the day's label", async () => {

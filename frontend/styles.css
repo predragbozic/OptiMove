@@ -23113,6 +23113,8 @@ div.metric-mappings-flow:not(.metric-variables-head) {
   gap: 8px;
 }
 
+.cc-show-cancelled { justify-self: start; min-height: 44px; }
+.cc-show-cancelled[aria-pressed="true"] { border-color: currentColor; background: var(--bg); font-weight: 700; }
 .cc-filters-body[hidden] {
   display: none;
 }

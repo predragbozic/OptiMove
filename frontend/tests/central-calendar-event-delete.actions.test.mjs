@@ -125,6 +125,21 @@ beforeEach(() => {
   rendered = "";
 });
 
+test("cancelled events start hidden and can be shown and cleared", async () => {
+  await start({ items: [eventItem(E1, { cancelled: true, status: "cancelled" })] });
+  const card = () => dom().querySelector('[data-action="central-calendar-open-item"]');
+  const toggle = () => dom().querySelector('[data-action="central-calendar-toggle-cancelled"]');
+  assert.equal(card(), null);
+  assert.equal(toggle().getAttribute("aria-pressed"), "false");
+  await act({ action: "central-calendar-toggle-filters" });
+  await press(toggle());
+  assert.ok(card());
+  assert.equal(toggle().getAttribute("aria-pressed"), "true");
+  await act({ action: "central-calendar-clear-filters" });
+  assert.equal(card(), null);
+  assert.equal(toggle().getAttribute("aria-pressed"), "false");
+});
+
 test("1. an empty event: Delete opens a step naming the event (nothing sent); Keep closes it; Delete event sends one POST and the panel closes with Deleted", async () => {
   const { calls, fake } = await start();
   await open();

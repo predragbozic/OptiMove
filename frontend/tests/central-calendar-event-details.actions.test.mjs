@@ -714,6 +714,7 @@ test("D18d (MEDIUM-B). a cancelled event: its card, mini card and panel carry is
   installFetchMock(server({ items: [cancelled] }));
   await loadCentralCalendar({ render });
   await tick();
+  await act({ action: "central-calendar-toggle-cancelled" });
   const card = dom().querySelector(`.cc-card[data-key="${cancelled.key}"]`);
   assert.ok(card.classList.contains("is-cancelled"));
   assert.ok(card.querySelector("svg.cc-card-icon.has-type-color"), "the icon under is-cancelled");

@@ -2482,9 +2482,15 @@ export async function handleCentralCalendarAction(action, { render, openWeeklyPl
     render?.();
     return true;
   }
+  if (type === "central-calendar-toggle-cancelled") {
+    cal.filters.showCancelled = !cal.filters.showCancelled;
+    render?.();
+    globalThis.document?.querySelector?.('[data-action="central-calendar-toggle-cancelled"]')?.focus();
+    return true;
+  }
   if (type === "central-calendar-clear-filters") {
     const hadAthlete = Boolean(cal.switcher.athleteKey);
-    cal.filters = { teamIds: [], kinds: [], eventKinds: [] };
+    cal.filters = { teamIds: [], kinds: [], eventKinds: [], showCancelled: false };
     // K6: Clear filters clears the athlete too.
     if (hadAthlete) await clearAthlete(cal, render);
     else render?.();
