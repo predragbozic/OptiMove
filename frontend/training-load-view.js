@@ -781,7 +781,7 @@ export function renderTrainingLoadScheduleHtml() {
   return `
     ${!overlayOpen ? renderPlannedRpeMasterToggleHtml() : ""}
     ${!overlayOpen ? renderScheduleCollectionStatusHtml() : ""}
-    ${canManage && !overlayOpen ? `<div class="training-load-schedule-toolbar">
+    ${canManage ? `<div class="training-load-schedule-toolbar">
       <button type="button" class="plain-button" data-action="training-load-open-schedule-form">New RPE session</button>
     </div>` : ""}
     ${formOpen ? renderExternalScheduleFormHtml() : ""}
