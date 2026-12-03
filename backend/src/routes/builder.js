@@ -946,6 +946,7 @@ router.post("/plans/:planId/submit", withBatchReuseGuard(async (req, res, next) 
       await lockWeeklyGroupPublication(client, plan);
       await assertCalendarCanLinkBuilderBatch(client, req, plan);
       await assertNoPendingBuilderGroupChanges(client, plan.builder_batch_id);
+      await assertNoPendingWeeklyItemPatches(client, plan);
       const updated = await client.query(
         `update plans.plans set status = 'active', updated_at = now()
          where id = $1 and status = 'draft'
@@ -3165,10 +3166,18 @@ router.patch("/items/:itemId", withBatchReuseGuard(async (req, res, next) => {
     let itemPatch;
     const updated = await withProgramChildEdit(req, item, getEditableItem, async (client, current) => {
       if (wantsBatchSync(req, current.plan) && await isAdditiveWeeklyBatch(client, current.plan)) {
+        await lockWeeklyGroupPublication(client, current.plan);
         const { rows: [before] } = await client.query("select sets,reps,load,description from plans.plan_items where id=$1", [current.id]);
         const values = { ...dose, description: nullableText(req.body?.description) };
         const fields = Object.fromEntries(Object.entries(values).filter(([key, value]) => Object.hasOwn(req.body || {}, key) && before[key] !== value));
-        itemPatch = { id: current.id, fields };
+        itemPatch = current.id;
+        if (Object.keys(fields).length) {
+          await client.query(
+            `insert into plans.builder_pending_weekly_item_patches as pending (item_id,fields)
+             select item_id,$2::jsonb from plans.builder_weekly_group_items where item_id=$1
+             on conflict (item_id) do update set fields=pending.fields || excluded.fields`, [current.id, fields],
+          );
+        }
         for (const field of Object.keys(dose)) {
           if (!Object.hasOwn(req.body || {}, field)) dose[field] = before[field];
         }
@@ -3727,6 +3736,21 @@ async function lockWeeklyGroupPublication(client, plan) {
   await client.query("select pg_advisory_xact_lock(hashtextextended('builder-weekly-publication:' || $1::text, 0))", [plan.builder_batch_id]);
 }
 
+async function assertNoPendingWeeklyItemPatches(client, plan) {
+  if (plan.plan_type !== "weekly" || !plan.builder_batch_id) return;
+  const pending = await client.query(
+    `select 1 from plans.builder_pending_weekly_item_patches q
+     join plans.plan_items i on i.id=q.item_id
+     join plans.plan_sessions s on s.id=i.plan_session_id
+     join plans.plan_days d on d.id=s.plan_day_id
+     join plans.plans p on p.id=d.plan_id
+     where p.builder_batch_id=$1 and p.status='draft' limit 1`, [plan.builder_batch_id],
+  );
+  if (pending.rowCount) throw Object.assign(new Error("Retry the pending group exercise edit before publishing."), {
+    status: 409, code: "builder_batch_exercise_conflict",
+  });
+}
+
 async function assertNoPendingBuilderGroupChanges(client, batchId) {
   if (!batchId) return;
   const pending = await client.query(
@@ -3786,8 +3810,12 @@ async function syncBatchFromPlan(sourcePlan, req, guard = null, weeklySessionId 
       let copied;
       if (addedNodeId) copied = await appendWeeklyGroupNode(client, sourceRow.id, targetIds, addedNodeId);
       else if (addedItemId) copied = await appendWeeklyGroupExercise(client, sourceRow.id, targetIds, addedItemId, getNodeAncestryMeta);
-      else copied = await patchWeeklyGroupExercise(client, sourceRow.id, targetIds, itemPatch);
+      else {
+        const { rows: [intent] } = await client.query("select fields from plans.builder_pending_weekly_item_patches where item_id=$1", [itemPatch]);
+        copied = await patchWeeklyGroupExercise(client, sourceRow.id, targetIds, { id: itemPatch, fields: intent?.fields ?? {} });
+      }
       if (copied) {
+        if (itemPatch) await client.query("delete from plans.builder_pending_weekly_item_patches where item_id=$1", [itemPatch]);
         if (addedItemId && targetIds.length) await assertExerciseReuseAllowed(client, sourceRow.created_by_user_id, { planIds: targetIds, guard });
         await recordProgramEditUse(client, siblingRows.length > 0 && writer.checked);
         await client.query("commit");
@@ -3946,6 +3974,7 @@ async function syncAndActivateBatchWithClient(client, sourcePlan, req, guard = n
   const { sourceRow, siblingRows } = await lockBatchPlansForUpdate(client, sourcePlan.id, req.user);
   if (!sourceRow) return { activatedPlans: [] };
   const additive = await isAdditiveWeeklyBatch(client, sourceRow);
+  if (additive) await assertNoPendingWeeklyItemPatches(client, sourceRow);
   if (additive && req.body?.calendarLink === true && !Array.isArray(req.body?.calendarGroupSessionIds)) {
     await assertCalendarCanLinkBuilderBatch(client, req, sourceRow);
   }
