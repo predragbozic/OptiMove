@@ -495,14 +495,14 @@ test("K5-1. Open the RPE request: Training Load's guard first; a guard that says
   assert.deepEqual([h.appState.activeTab, h.appState.trainingLoad.weekly.schedule.selectedDate], ["training-load", "2026-11-19"]);
 });
 
-test("K5-1. Open in Training Load: the guards come before the push; the Roster option sets the Roster tab as the coach's own pick", async () => {
+test("K5-1. Open in Training Load: the guards come before the push; the attendance shortcut opens the unified session view", async () => {
   const stay = openerHarness({ rosterLeave: false });
   await stay.openTrainingLoadFromCalendar({ activityId: "act-gps", date: "2026-11-19", tab: "roster" });
   assert.deepEqual(stay.calls, ["confirmLeave:training-load", "rosterMayBeLeft"], "a roster that says stay: nothing pushed");
   const h = openerHarness();
   await h.openTrainingLoadFromCalendar({ activityId: "act-gps", date: "2026-11-19", tab: "roster" });
   assert.ok(h.calls.indexOf("pushAppHistory@central-calendar") > h.calls.indexOf("rosterMayBeLeft"));
-  assert.equal(h.appState.trainingLoad.calendar.activityDetailTab, "roster");
+  assert.equal(h.appState.trainingLoad.calendar.activityDetailTab, "overview");
   assert.equal(h.appState.trainingLoad.calendar.roster.userPickedTab, true);
   const plain = openerHarness();
   await plain.openTrainingLoadFromCalendar({ activityId: "act-gps", date: "2026-11-19" });
