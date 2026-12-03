@@ -33019,41 +33019,41 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
 }
 
 @media (max-width: 760px) {
-  .is-all-athletes .gpexe-values-wrap {
+  .gpexe-review-table .gpexe-values-wrap {
     overflow-x: auto;
   }
-  .is-all-athletes .gpexe-review-rows {
+  .gpexe-review-table .gpexe-review-rows {
     display: table;
     width: 100%;
     min-width: 690px;
   }
-  .is-all-athletes .gpexe-review-rows thead {
+  .gpexe-review-table .gpexe-review-rows thead {
     display: table-header-group;
     position: static;
     width: auto;
     height: auto;
     clip: auto;
   }
-  .is-all-athletes .gpexe-review-rows tbody {
+  .gpexe-review-table .gpexe-review-rows tbody {
     display: table-row-group;
     width: auto;
   }
-  .is-all-athletes .gpexe-review-rows tr {
+  .gpexe-review-table .gpexe-review-rows tr {
     display: table-row;
     width: auto;
   }
-  .is-all-athletes .gpexe-review-rows th,
-  .is-all-athletes .gpexe-review-rows td {
+  .gpexe-review-table .gpexe-review-rows th,
+  .gpexe-review-table .gpexe-review-rows td {
     display: table-cell;
     width: auto;
     padding: 8px;
     border-bottom: 1px solid var(--line);
     overflow-wrap: normal;
   }
-  .is-all-athletes .gpexe-review-rows td[data-label]::before {
+  .gpexe-review-table .gpexe-review-rows td[data-label]::before {
     content: none;
   }
-  .is-all-athletes .gpexe-review-rows th:first-child {
+  .gpexe-review-table .gpexe-review-rows th:first-child {
     position: sticky;
     left: 0;
     z-index: 1;
@@ -33089,4 +33089,262 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
   width: 16px;
   height: 16px;
   accent-color: var(--accent);
+}
+
+.tl-session-summary,
+.tl-inline-attendance-tools > details {
+  margin-block: 6px;
+}
+.tl-session-summary > summary,
+.tl-inline-attendance-tools summary,
+.tl-inline-attendance-details summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--text);
+  font-size: .875rem;
+  font-weight: 600;
+}
+.tl-session-summary > summary::before,
+.tl-inline-attendance-tools summary::before,
+.tl-inline-attendance-details summary::before {
+  content: "›";
+}
+.tl-session-summary[open] > summary::before,
+.tl-inline-attendance-tools details[open] > summary::before,
+.tl-inline-attendance-details[open] > summary::before {
+  transform: rotate(90deg);
+}
+.tl-inline-attendance-state {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.tl-inline-attendance .tl-roster-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tl-inline-attendance .tl-roster-row-actions > .tl-roster-button {
+  width: auto;
+  min-height: 44px;
+  white-space: normal;
+}
+.tl-inline-attendance .tl-roster-pick input {
+  width: 16px;
+  min-width: 16px;
+  height: 16px;
+  min-height: 16px;
+  accent-color: var(--accent);
+}
+.tl-metric-picker {
+  box-sizing: border-box;
+  min-width: 0;
+  width: min(100%, 480px);
+}
+.tl-metric-picker .tl-metric-picker-body {
+  display: block;
+  min-width: 0;
+  overflow-x: hidden;
+  margin-top: 12px;
+}
+.tl-metric-picker-group + .tl-metric-picker-group {
+  margin-top: 12px;
+}
+.tl-metric-picker .tl-metric-picker-option {
+  display: grid;
+  grid-template-columns: 18px 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  min-width: 0;
+  padding: 6px;
+  border-radius: 6px;
+}
+.tl-metric-picker .tl-metric-picker-option:has(input:checked) {
+  background: var(--surface-soft, #eff6f4);
+}
+.tl-metric-picker .tl-metric-picker-option input[type="checkbox"] {
+  appearance: auto;
+  display: block;
+  width: 16px;
+  min-width: 16px;
+  max-width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.tl-metric-picker-option-label {
+  overflow-wrap: anywhere;
+}
+.tl-metric-picker-search {
+  min-width: 0;
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.tl-activity-week,
+.tl-calendar-month-grid {
+  touch-action: pan-y;
+}
+.tl-results-table .tl-sticky-col {
+  width: 9rem;
+  max-width: 10rem;
+  white-space: normal;
+}
+.tl-results-table .tl-results-athlete-link {
+  padding-inline: 4px;
+  font-size: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+}
+@media (max-width: 600px) {
+  .tl-activity-week {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    overflow-x: visible;
+    gap: 3px;
+  }
+  .tl-activity-week .training-load-weekly-day {
+    padding-inline: 2px;
+  }
+  .tl-activity-week-preview {
+    gap: 2px;
+  }
+  .tl-activity-week-preview svg {
+    width: 10px;
+    height: 10px;
+  }
+  .tl-results-table .tl-sticky-col {
+    min-width: 88px;
+    width: 88px;
+    max-width: 104px;
+    padding-inline: 4px;
+  }
+  .tl-inline-attendance-details {
+    max-width: 14rem;
+  }
+}
+
+.tl-metric-picker .tl-metric-picker-done {
+  min-height: 44px;
+  min-width: 56px;
+  flex: none;
+}
+
+.tl-inline-attendance {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.tl-inline-attendance-details > summary {
+  width: fit-content;
+  padding: 4px 8px;
+  border: 1px solid #cddfdd;
+  border-radius: 8px;
+  color: var(--accent);
+  white-space: normal;
+}
+
+.tl-inline-attendance-details[data-pending="true"] > summary {
+  background: #fff4df;
+  border-color: #eed6a9;
+  color: #704810;
+}
+
+.tl-attendance-options {
+  padding-block-start: 6px;
+  white-space: normal;
+}
+
+.tl-attendance-options[popover] {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  box-sizing: border-box;
+  width: min(224px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  padding: 7px;
+  border: 1px solid #d7e3e2;
+  border-radius: 12px;
+  background: var(--surface, #fff);
+  color: var(--text);
+  box-shadow: 0 8px 24px #18323426;
+}
+
+.tl-attendance-options[popover] .tl-roster-row-actions {
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.tl-attendance-options .tl-roster-row-actions > button {
+  text-align: start;
+}
+
+.tl-attendance-options [data-action="training-load-roster-set"],
+.tl-attendance-options [data-action="training-load-roster-absent"],
+.tl-attendance-options [data-action="training-load-roster-manual-open"],
+.tl-attendance-options [data-action="training-load-roster-estimate-open"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tl-attendance-options .tl-attendance-action small {
+  display: block;
+  color: #52646e;
+}
+
+.tl-attendance-options [data-action="training-load-roster-set"] {
+  --om-attendance-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20H4v-2a4 4 0 0 1 4-4h4M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z'/%3E%3Cpath d='m15 17 2 2 4-5'/%3E%3C/svg%3E");
+  --om-attendance-icon-color: #146956;
+}
+
+.tl-attendance-options [data-action="training-load-roster-absent"] {
+  --om-attendance-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20H4v-2a4 4 0 0 1 4-4h4M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z'/%3E%3Cpath d='m16 15 5 5m0-5-5 5'/%3E%3C/svg%3E");
+  --om-attendance-icon-color: #9b3c48;
+}
+
+.tl-attendance-options [data-action="training-load-roster-manual-open"],
+.tl-attendance-options [data-action="training-load-roster-estimate-open"] {
+  --om-attendance-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 20 4-1L20 7l-4-4L4 15Zm10-15 4 4'/%3E%3C/svg%3E");
+  --om-attendance-icon-color: #216c72;
+}
+
+.tl-attendance-options :is([data-action="training-load-roster-set"], [data-action="training-load-roster-absent"], [data-action="training-load-roster-manual-open"], [data-action="training-load-roster-estimate-open"])::before {
+  content: "";
+  width: 20px;
+  height: 20px;
+  flex: none;
+  background: var(--om-attendance-icon-color);
+  mask: var(--om-attendance-icon) center / contain no-repeat;
+}
+
+.tl-activity-metrics-controls label {
+  color: var(--text-muted, #52646e);
+  font-size: .8125rem;
+  font-weight: 600;
+}
+
+.tl-activity-metrics-controls select {
+  padding: 0 12px;
+  border: 1px solid var(--border, #dce4e8);
+  border-radius: 10px;
+  background: var(--surface, #fff);
+  color: var(--text);
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 500;
+}
+
+.training-load-schedule-detail h3 > .training-load-rpe-state-badge,
+.training-load-schedule-form h3 > .training-load-rpe-state-badge {
+  margin-inline-start: 6px;
 }

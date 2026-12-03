@@ -1,4 +1,3 @@
-import { canManageExternalSchedules } from "./permission-nav.js";
 import { viewTrainingLoadSections } from "./view-modules.js";
 import { estimateLabelText } from "./activity-estimate.js";
 import { state } from "./state.js";
@@ -8,7 +7,7 @@ import { renderIconSvg, renderMetricIconHtml } from "./icon-render.js";
 import { renderOpenInCalendarHtml } from "./open-in-calendar.js";
 import { buildWeeklyCalendarMonth } from "./weekly-plan.js";
 import { formatSrpe } from "./training-load-view.js";
-import { renderActivityAttendanceCell, renderActivityAttendanceFeedback, renderActivityRosterHtml, rosterTabLabel } from "./activity-roster-view.js";
+import { renderActivityAttendanceCell, renderActivityAttendanceFeedback, renderActivityAttendanceTools } from "./activity-roster-view.js";
 import { pickable, pickerName } from "./metric-picker-visibility.js";
 import { renderSessionImportUndoHtml } from "./training-load-import-undo.js";
 import { CALCULATED_TEXT, isCalculatedFact } from "./calculated-text.js";
@@ -413,36 +412,14 @@ function renderSourcesTabHtml(detail) {
   `;
 }
 
-const ACTIVITY_DETAIL_TABS = [
-  { id: "overview", label: "Overview" },
-  { id: "athletes", label: "Athletes" },
-  { id: "components", label: "Components" },
-  { id: "sources", label: "Sources" },
-];
-
-function renderActivityDetailTabsHtml(nav) {
-  const roster = nav.roster;
-  const rosterVisible = roster?.activityId === nav.selectedActivityId
-    && (roster.applicable === true || roster.error);
-  const detailTabs = [ACTIVITY_DETAIL_TABS[0]];
-  const workspace = state.currentUser?.activeWorkspace?.type;
-  if (workspace === "platform") detailTabs.push(ACTIVITY_DETAIL_TABS.find((tab) => tab.id === "sources"));
-  if (rosterVisible) detailTabs.splice(1, 0, { id: "roster", label: rosterTabLabel(roster) });
-  const tabs = detailTabs;
-  return `
-    <div class="tl-activity-detail-tabs" role="tablist" aria-label="Activity detail view">
-      ${tabs.map((t) => `
-        <button type="button" class="tl-activity-detail-tab ${nav.activityDetailTab === t.id ? "is-active" : ""}" role="tab" aria-selected="${nav.activityDetailTab === t.id ? "true" : "false"}" ${t.id === "roster" ? `aria-label="${escapeAttr(rosterTabLabel(roster, { accessible: true }))}"` : ""} data-action="training-load-calendar-select-detail-tab" data-tl-calendar-detail-tab="${t.id}">${escapeHtml(t.label)}</button>
-      `).join("")}
-    </div>
-  `;
-}
-
-// ------------------------------------------------------------
 // Results table (item 8) — desktop/tablet: rows = athletes, columns =
 // RPE/sRPE/duration + picked metrics; sticky athlete column; conflict
 // never silently collapsed to one value.
 // ------------------------------------------------------------
+
+function rpeFeedbackKey({ sessionFeedbackId, rpe, durationMinutes, srpe }) {
+  return sessionFeedbackId ?? JSON.stringify([rpe, durationMinutes, srpe]);
+}
 
 function collectResultsRows(detail, nav) {
   const facts = detail.facts.filter((f) => {
@@ -466,9 +443,12 @@ function collectResultsRows(detail, nav) {
     if (!byAthlete.has(id)) byAthlete.set(id, { athleteId: id, rpe: null, srpe: null, duration: null, metrics: new Map() });
     const row = byAthlete.get(id);
     if (f.factKind === "rpe") {
-      row.rpe = f.detail.rpe;
-      row.srpe = f.detail.srpe;
-      row.duration = f.detail.durationMinutes;
+      const key = rpeFeedbackKey(f.detail);
+      if (row.feedbackKey != null && row.feedbackKey !== key) row.rpeConflict = true;
+      row.feedbackKey = key;
+      row.rpe = row.rpeConflict ? null : f.detail.rpe;
+      row.srpe = row.rpeConflict ? null : f.detail.srpe;
+      row.duration = row.rpeConflict ? null : f.detail.durationMinutes;
     } else if (f.factKind === "metric_value") {
       const key = f.detail.metricDefinitionId;
       if (!row.metrics.has(key)) row.metrics.set(key, []);
@@ -596,21 +576,24 @@ function renderPartValuesHintHtml(nav, detail) {
   if (!parts.length) return "";
   return `
     <p class="muted tl-results-parts-hint">
-      ${parts.length === 1 ? "1 part of this session has its own values" : `${parts.length} parts of this session have their own values`} (${escapeHtml(parts.map((c) => c.name || "Component").join(", "))}). Choose one in Components to see them; they are not included here.
+      ${parts.length === 1 ? "1 part of this session has its own values" : `${parts.length} parts of this session have their own values`} (${escapeHtml(parts.map((c) => c.name || "Component").join(", "))}). Choose one under Session part to see them; they are not included here.
     </p>
   `;
 }
 
 function renderResultsTableHtml(nav, detail, athleteNamesById) {
   const rowsMap = collectResultsRows(detail, nav);
-  const attendance = nav.roster?.activityId === nav.selectedActivityId && nav.roster.applicable === true
+  const sameRoster = nav.roster?.activityId === nav.selectedActivityId && nav.roster.applicable === true;
+  const attendance = sameRoster
     ? new Map((nav.roster.data?.athletes || []).filter((person) => person?.athleteId).map((person) => [person.athleteId, person])) : new Map();
+  const attendanceFeedback = sameRoster ? renderActivityAttendanceFeedback(nav.roster) : "";
   for (const athleteId of attendance.keys()) {
     if (!rowsMap.has(athleteId)) rowsMap.set(athleteId, { athleteId, rpe: null, srpe: null, duration: null, metrics: new Map() });
   }
   if (!rowsMap.size) {
     return `
       <p class="muted training-load-empty">No ${nav.selectedComponentId ? "values recorded yet for this part of the session" : "whole-session values recorded yet"}.</p>
+      ${attendanceFeedback}
       ${renderPartValuesHintHtml(nav, detail)}
     `;
   }
@@ -627,9 +610,9 @@ function renderResultsTableHtml(nav, detail, athleteNamesById) {
           <tr>
             <th class="tl-sticky-col" scope="col"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="athlete">Athlete${sortIndicator(nav, "athlete")}</button></th>
             ${attendance.size ? '<th scope="col">Attendance</th>' : ""}
-            ${showRpe("rpe") ? `<th scope="col"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="rpe">RPE${sortIndicator(nav, "rpe")}</button></th>` : ""}
-            ${showRpe("srpe") ? `<th scope="col"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="srpe">sRPE${sortIndicator(nav, "srpe")}</button></th>` : ""}
-            ${showRpe("duration") ? `<th scope="col"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="duration">Duration${sortIndicator(nav, "duration")}</button></th>` : ""}
+            ${showRpe("rpe") ? `<th scope="col"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="rpe" title="Athlete-reported effort, 0 to 10">RPE${sortIndicator(nav, "rpe")}</button></th>` : ""}
+            ${showRpe("srpe") ? `<th scope="col"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="srpe" title="RPE multiplied by reported minutes">sRPE${sortIndicator(nav, "srpe")}</button></th>` : ""}
+            ${showRpe("duration") ? `<th scope="col"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="duration">RPE duration${sortIndicator(nav, "duration")}</button></th>` : ""}
             ${columns.map((c) => `<th scope="col"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="${escapeAttr(c.id)}">${renderMetricIconHtml(c.iconUrl, { className: "tl-metric-icon" })}${escapeHtml(c.shortLabel || c.label)}${c.unit ? ` <span class="tl-col-unit">(${escapeHtml(c.unit)})</span>` : ""}${sortIndicator(nav, c.id)}</button></th>`).join("")}
           </tr>
         </thead>
@@ -638,16 +621,17 @@ function renderResultsTableHtml(nav, detail, athleteNamesById) {
             <tr>
               <th class="tl-sticky-col" scope="row"><button type="button" class="plain-button tl-results-athlete-link" data-action="training-load-calendar-select-athlete" data-athlete-id="${escapeAttr(row.athleteId)}">${escapeHtml(athleteNamesById.get(row.athleteId) || attendance.get(row.athleteId)?.name || "Athlete")}</button></th>
               ${attendance.size ? `<td class="tl-results-attendance">${attendance.has(row.athleteId) ? renderActivityAttendanceCell(nav.roster, attendance.get(row.athleteId)) : "—"}</td>` : ""}
-              ${showRpe("rpe") ? `<td>${row.rpe != null ? row.rpe : `<span class="tl-cell-empty" aria-label="No data">&ndash;</span>`}</td>` : ""}
-              ${showRpe("srpe") ? `<td>${row.srpe != null ? escapeHtml(formatSrpe(row.srpe)) : `<span class="tl-cell-empty" aria-label="No data">&ndash;</span>`}</td>` : ""}
-              ${showRpe("duration") ? `<td>${row.duration != null ? `${row.duration} min` : `<span class="tl-cell-empty" aria-label="No data">&ndash;</span>`}</td>` : ""}
+              ${showRpe("rpe") ? `<td>${row.rpeConflict ? `<span class="tl-cell-empty" title="More than one RPE response">Multiple</span>` : row.rpe != null ? row.rpe : `<span class="tl-cell-empty" aria-label="No RPE response">&ndash;</span>`}</td>` : ""}
+              ${showRpe("srpe") ? `<td>${!row.rpeConflict && row.srpe != null ? escapeHtml(formatSrpe(row.srpe)) : `<span class="tl-cell-empty" aria-label="No data">&ndash;</span>`}</td>` : ""}
+              ${showRpe("duration") ? `<td>${!row.rpeConflict && row.duration != null ? `${row.duration} min` : `<span class="tl-cell-empty" aria-label="No data">&ndash;</span>`}</td>` : ""}
               ${columns.map((c) => `<td>${formatMetricCell(row.metrics.get(c.id), { calculated: calculatedIds.has(c.id) })}</td>`).join("")}
             </tr>
           `).join("")}
         </tbody>
       </table>
     </div>
-    ${attendance.size ? renderActivityAttendanceFeedback(nav.roster) : ""}
+    ${attendanceFeedback}
+    ${["rpe", "srpe", "duration"].some(showRpe) && rows.some((row) => row.feedbackKey != null) ? '<p class="muted tl-calculated-note">RPE is the athlete’s reported effort. sRPE uses the duration reported with that response.</p>' : ""}
     ${calculatedShown.length ? `<p class="muted tl-calculated-note">${escapeHtml(calculatedShown.map((c) => c.shortLabel || c.label).join(", "))} ${calculatedShown.length === 1 ? "is" : "are"} calculated by OptiMove from other variables. ${escapeHtml(CALCULATED_TEXT.fromNow)} An empty cell means the session was imported before it was made and not corrected or imported again since, or one of the variables it adds up has no value or is not switched on for this team.</p>` : ""}
     ${renderPartValuesHintHtml(nav, detail)}
   `;
@@ -669,10 +653,8 @@ function groupDefinitions(definitions, search) {
   return groups;
 }
 
-function renderMetricPickerHtml(nav, detail) {
+function metricPickerModel(nav, detail) {
   const picker = nav.metricPicker;
-  if (!picker.open) return "";
-  const selected = new Set(picker.selectedIds || []);
   // The results keep every name (resultDefinitionList); the picker leaves out
   // what the club hides, unless it is checked (so it can still be unchecked).
   const all = resultDefinitionList(picker.definitions, detail);
@@ -680,22 +662,31 @@ function renderMetricPickerHtml(nav, detail) {
   const shownIds = new Set();
   if (picker.selectedIds === null && detail) for (const f of detail.facts || []) if (f.factKind === "metric_value") shownIds.add(f.detail.metricDefinitionId);
   const shownByDefault = shownIds.size <= 4 ? [...shownIds] : [];
-  const definitions = pickable(all, { chosen: [...selected, ...shownByDefault] });
+  const selected = new Set(picker.selectedIds ?? shownByDefault);
+  const definitions = pickable(all, { chosen: [...selected] });
   const groups = groupDefinitions(definitions, picker.search);
-  const builtIns = nav.selectedComponentId ? [] : [["rpe", "RPE"], ["srpe", "sRPE"], ["duration", "Duration"]]
+  const builtIns = nav.selectedComponentId ? [] : [["rpe", "RPE"], ["srpe", "sRPE"], ["duration", "RPE duration"]]
     .filter(([, label]) => label.toLowerCase().includes(picker.search.trim().toLowerCase()));
+  return { selected, all, definitions, groups, builtIns };
+}
+
+function renderMetricPickerHtml(nav, detail) {
+  const picker = nav.metricPicker;
+  if (!picker.open) return "";
+  const { selected, all, definitions, groups, builtIns } = metricPickerModel(nav, detail);
   return `
     <div class="builder-athlete-overlay tl-metric-picker-overlay">
       <button class="builder-athlete-backdrop" type="button" data-action="training-load-calendar-metric-picker-close" aria-label="Close metric picker"></button>
       <section class="panel builder-athlete-picker tl-metric-picker" role="dialog" aria-modal="true" aria-label="Choose metrics">
         <div class="tl-metric-picker-header">
           <input type="text" class="tl-metric-picker-search" placeholder="Search metrics&hellip;" value="${escapeAttr(picker.search)}" data-tl-calendar-metric-search aria-label="Search metrics">
-          <button type="button" class="plain-button icon-button builder-athlete-picker-continue" data-action="training-load-calendar-metric-picker-close" aria-label="Done" title="Done">&#10003;</button>
+          <button type="button" class="plain-button compact-button tl-metric-picker-done" data-action="training-load-calendar-metric-picker-close" aria-label="Done" title="Done">Done</button>
         </div>
         <div class="tl-metric-picker-body">
           ${picker.loading ? `<p class="muted tl-calendar-loading" aria-live="polite">Loading metrics&hellip;</p>` : ""}
-          ${builtIns.length ? `<div class="tl-metric-picker-group"><h4 class="tl-metric-picker-group-label">Session</h4>${builtIns.map(([id, label]) => `<label class="tl-metric-picker-option"><input type="checkbox" data-action="training-load-calendar-builtin-metric-toggle" data-metric-id="${id}" ${(picker.hiddenBuiltIns || []).includes(id) ? "" : "checked"}><span></span><span class="tl-metric-picker-option-label">${label}</span></label>`).join("")}</div>` : ""}
           ${!picker.loading && !definitions.length && !builtIns.length ? `<p class="muted">No metrics available.</p>` : ""}
+          <div data-activity-metric-choices>
+          ${builtIns.length ? `<div class="tl-metric-picker-group"><h4 class="tl-metric-picker-group-label">Session</h4>${builtIns.map(([id, label]) => `<label class="tl-metric-picker-option"><input type="checkbox" data-action="training-load-calendar-builtin-metric-toggle" data-metric-id="${id}" ${(picker.hiddenBuiltIns || []).includes(id) ? "" : "checked"}><span></span><span class="tl-metric-picker-option-label">${label}</span></label>`).join("")}</div>` : ""}
           ${[...groups.entries()].map(([group, defs]) => `
             <div class="tl-metric-picker-group">
               <h4 class="tl-metric-picker-group-label">${escapeHtml(group)}</h4>
@@ -709,6 +700,7 @@ function renderMetricPickerHtml(nav, detail) {
               `).join("")}
             </div>
           `).join("")}
+          </div>
         </div>
       </section>
     </div>
@@ -798,7 +790,8 @@ function renderAthleteDrawerHtml(nav, detail, athleteNamesById) {
   const athleteId = nav.selectedResultsAthleteId;
   if (!athleteId || !detail) return "";
   const facts = detail.facts.filter((f) => f.athleteId === athleteId);
-  const rpe = facts.find((f) => f.factKind === "rpe");
+  const feedback = new Map(facts.filter((f) => f.factKind === "rpe").map((f) => [rpeFeedbackKey(f.detail), f]));
+  const rpe = feedback.values().next().value;
   const metrics = facts.filter((f) => f.factKind === "metric_value");
   const allGroups = athleteMetricGroups(detail, metrics, resultDefinitionList(nav.metricPicker.definitions, detail));
   const part = findComponentById(detail, nav.selectedComponentId);
@@ -811,7 +804,7 @@ function renderAthleteDrawerHtml(nav, detail, athleteNamesById) {
           <strong>${escapeHtml(athleteNamesById.get(athleteId) || "Athlete")}</strong>
           <button class="plain-button icon-button builder-athlete-picker-cancel" type="button" data-action="training-load-calendar-close-athlete" aria-label="Close" title="Close">&times;</button>
         </div>
-        ${part ? "" : rpe ? `<p>RPE ${rpe.detail.rpe} &middot; sRPE ${escapeHtml(formatSrpe(rpe.detail.srpe))} &middot; ${rpe.detail.durationMinutes} min</p>` : `<p class="muted">No RPE recorded.</p>`}
+        ${part ? "" : feedback.size > 1 ? `<p class="muted">Multiple RPE responses recorded.</p>` : rpe ? `<p>RPE ${rpe.detail.rpe} &middot; sRPE ${escapeHtml(formatSrpe(rpe.detail.srpe))} &middot; ${rpe.detail.durationMinutes} reported min</p>` : `<p class="muted">No RPE recorded.</p>`}
         ${groups.length ? groups.map((g) => `
           <div class="tl-athlete-drawer-group">
             <h5 class="tl-athlete-drawer-group-label">${escapeHtml(g.label)}</h5>
@@ -859,8 +852,6 @@ export function renderTrainingLoadCalendarHtml() {
       ${renderCalendarNavHeaderHtml(nav)}
       ${viewTrainingLoadSections() === null && !state.trainingLoad.analysis.pickingActivity ? `<div class="tl-rpe-calendar-controls">
         <button type="button" class="plain-button compact-button" data-action="training-load-calendar-rpe-filter" aria-pressed="${nav.rpeOnly}">RPE requests</button>
-        ${canManageExternalSchedules() ? '<button type="button" class="plain-button compact-button" data-action="training-load-open-schedule-form" data-from-activities="true">+ Schedule RPE</button>' : ""}
-        <button type="button" class="plain-button compact-button" data-action="training-load-section" data-section="schedule">RPE settings &amp; schedules</button>
       </div>` : ""}
       ${nav.monthMode ? renderCalendarMonthGridHtml(nav) : renderCalendarStripHtml(nav)}
       ${nav.monthMode && nav.monthLoading ? `<p class="muted training-load-stale-banner tl-calendar-loading" role="status">Loading month&hellip;</p>` : ""}
@@ -906,10 +897,16 @@ function recordedMetricsScopeLabel(nav, detail) {
 
 let activityControlsHost;
 let activityControlsIsland;
+let activityMetricChoicesHost;
+let attendanceHosts = [];
 
 export function disposeActivityMetricsControls() {
+  for (const host of attendanceHosts) activityControlsIsland.unmountIsland(host);
+  attendanceHosts = [];
   if (activityControlsHost && activityControlsIsland) activityControlsIsland.unmountIsland(activityControlsHost);
+  if (activityMetricChoicesHost && activityControlsIsland) activityControlsIsland.unmountIsland(activityMetricChoicesHost);
   activityControlsHost = null;
+  activityMetricChoicesHost = null;
 }
 
 export async function mountActivityMetricsControls(container) {
@@ -925,6 +922,31 @@ export async function mountActivityMetricsControls(container) {
   activityControlsIsland.mountIsland(host, activityControlsIsland.ActivityMetricsControls, {
     parts, selectedPart: nav.selectedComponentId || "",
   }, { name: "activity_metrics_controls" });
+
+  attendanceHosts = [...container.querySelectorAll("[data-activity-attendance-control]")];
+  for (const attendanceHost of attendanceHosts) {
+    const details = attendanceHost.firstElementChild;
+    activityControlsIsland.mountIsland(attendanceHost, activityControlsIsland.ActivityAttendanceControl, {
+      label: details.querySelector("summary").textContent,
+      pending: details.dataset.pending === "true",
+      open: details.open,
+      optionsHtml: details.querySelector(".tl-attendance-options").innerHTML,
+    }, { name: "activity_attendance_control" });
+  }
+
+  const choicesHost = container.querySelector("[data-activity-metric-choices]");
+  if (!choicesHost) return;
+  const { selected, all, groups, builtIns } = metricPickerModel(nav, detail);
+  const options = [];
+  if (builtIns.length) options.push({ title: "Session", options: builtIns.map(([id, name]) => ({
+    id, name, icon: "", action: "training-load-calendar-builtin-metric-toggle", checked: !(nav.metricPicker.hiddenBuiltIns || []).includes(id),
+  })) });
+  for (const [title, definitions] of groups) options.push({ title, options: definitions.map((d) => ({
+    id: d.id, name: pickerName(d, all), unit: d.unit, checked: selected.has(d.id),
+    icon: renderMetricIconHtml(d.iconUrl, { className: "tl-metric-icon", fallback: '<span class="tl-metric-icon-fallback" aria-hidden="true">●</span>' }), action: "training-load-calendar-metric-toggle",
+  })) });
+  activityMetricChoicesHost = choicesHost;
+  activityControlsIsland.mountIsland(choicesHost, activityControlsIsland.ActivityMetricChoices, { groups: options }, { name: "activity_metric_choices" });
 }
 
 function renderActivitySectionHtml(nav, detail, athleteNamesById) {
@@ -934,16 +956,12 @@ function renderActivitySectionHtml(nav, detail, athleteNamesById) {
   const activitySummary = findActivitySummary(nav) || { origin: "manual", lifecycleState: "confirmed", participantCount: 0, activityTypeKey: "", occurredLocalDate: nav.selectedDate, startedAt: null, rpe: null, metrics: null, openSuggestionCount: 0 };
   return `
     <div class="tl-activity-detail">
-      <p class="eyebrow">Activity data</p>
-      ${renderActivityDetailTabsHtml(nav)}
-      <div class="tl-activity-detail-panel">
-        ${nav.activityDetailTab === "overview" ? renderOverviewTabHtml(nav, activitySummary, detail) : ""}
-        ${nav.activityDetailTab === "roster" ? renderActivityRosterHtml(nav.roster, activitySummary) : ""}
-        ${nav.activityDetailTab === "athletes" ? renderAthletesTabHtml(detail, athleteNamesById) : ""}
-        ${nav.activityDetailTab === "components" ? renderComponentsTabHtml(nav, detail) : ""}
-        ${nav.activityDetailTab === "sources" ? renderSourcesTabHtml(detail) : ""}
-      </div>
-      ${nav.activityDetailTab === "roster" ? "" : `<div class="tl-results-section">
+      <details class="tl-session-summary">
+        <summary>Session details</summary>
+        ${renderOverviewTabHtml(nav, activitySummary, detail)}
+        ${state.currentUser?.activeWorkspace?.type === "platform" ? renderSourcesTabHtml(detail) : ""}
+      </details>
+      <div class="tl-results-section">
         <div class="tl-results-header">
           <h4>Recorded metrics <span class="muted">&middot; ${escapeHtml(recordedMetricsScopeLabel(nav, detail))}</span></h4>
           <div data-activity-metrics-controls>
@@ -951,8 +969,9 @@ function renderActivitySectionHtml(nav, detail, athleteNamesById) {
             <button type="button" class="plain-button compact-button" data-action="training-load-calendar-metric-picker-open">Choose metrics</button>
           </div>
         </div>
+        ${renderActivityAttendanceTools(nav.roster, activitySummary)}
         ${renderResultsTableHtml(nav, detail, athleteNamesById)}
-      </div>`}
+      </div>
       ${renderSessionImportUndoHtml(nav.selectedActivityId)}
     </div>
   `;
@@ -961,4 +980,27 @@ function renderActivitySectionHtml(nav, detail, athleteNamesById) {
 function findActivitySummary(nav) {
   const bucket = nav.data?.days.find((d) => d.date === nav.selectedDate);
   return bucket?.items.find((i) => i.kind === "activity" && i.activityId === nav.selectedActivityId) || null;
+}
+
+export function bindActivityCalendarSwipe(container) {
+  const calendar = container.querySelector(".tl-calendar");
+  const grid = calendar?.querySelector(".tl-activity-week, .tl-calendar-month-grid");
+  if (!grid) return;
+  let start;
+  grid.addEventListener("touchstart", (event) => {
+    start = event.touches.length === 1 ? event.touches[0] : null;
+  }, { passive: true });
+  grid.addEventListener("touchcancel", () => { start = null; });
+  grid.addEventListener("touchend", (event) => {
+    const initial = start;
+    start = null;
+    const touch = event.changedTouches[0];
+    if (!initial || !touch || event.touches.length) return;
+    const dx = touch.clientX - initial.clientX;
+    const dy = touch.clientY - initial.clientY;
+    if (Math.abs(dx) < 48 || Math.abs(dx) < 1.5 * Math.abs(dy)) return;
+    if (event.cancelable) event.preventDefault();
+    event.stopPropagation();
+    calendar.querySelector(dx < 0 ? '[data-action="training-load-calendar-next"]' : '[data-action="training-load-calendar-prev"]')?.click();
+  }, { passive: false });
 }

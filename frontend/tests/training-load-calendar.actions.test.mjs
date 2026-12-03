@@ -341,7 +341,7 @@ test("select-detail-tab reads its OWN dataset key (tlCalendarDetailTab), not the
   assert.equal(cal.activityDetailTab, "components");
   const html = renderTrainingLoadCalendarHtml();
   assert.ok(!html.includes('data-tab='), "must never emit a bare data-tab attribute anywhere in the calendar markup — see project_reserved_data_tab_attribute");
-  assert.ok(html.includes("data-tl-calendar-detail-tab"));
+  assert.doesNotMatch(html, /data-tl-calendar-detail-tab/);
 });
 
 // ------------------------------------------------------------
@@ -1123,13 +1123,14 @@ test("the Activities view identifies itself as showing canonical activities, dis
   assert.match(html, /Training sessions recorded each day/);
 });
 
-test("the activity-detail Overview/Athletes/Components/Sources switcher carries a distinguishing aria-label and is never confused with the two Data & Analysis nav levels above it", () => {
+test("activity detail has one results table and places extra session information in a collapsed disclosure", () => {
   resetState();
   const cal = state.trainingLoad.calendar;
   withActivitySelected(cal);
   const html = renderTrainingLoadCalendarHtml();
-  assert.match(html, /class="tl-activity-detail-tabs" role="tablist" aria-label="Activity detail view"/, "own aria-label, not left to clash with the outer Schedule/Data & Analysis or Activities/Athletes/Dashboards tablists");
-  assert.match(html, /<p class="eyebrow">Activity data<\/p>/, "the whole detail area is labeled as this activity's own data, not generic 'Results'");
+  assert.doesNotMatch(html, /class="tl-activity-detail-tabs"/);
+  assert.match(html, /<details class="tl-session-summary">\s*<summary>Session details<\/summary>/);
+  assert.equal((html.match(/class="tl-results-section"/g) || []).length, 1);
 });
 
 test("a loading activity shows a real loading-state marker, and an error is announced via role=alert", () => {
@@ -1344,7 +1345,7 @@ test("Activities groups RPE recipients into one calendar item and opens the exis
   assert.match(calendar(), /Back to activities/);
   assert.match(calendar(), /RPE responses missing \(1\)/);
   assert.match(calendar(), /Pending Athlete/);
-  assert.doesNotMatch(calendar(), /Responded Athlete/);
+  assert.match(calendar(), /RPE responses received \(1\)[\s\S]*Responded Athlete/);
   assert.match(calendar(), /Send reminder \(1\)/);
   assert.match(calendar(), /data-status="pause"/);
   assert.match(calendar(), /data-status="cancel"/);
@@ -1365,8 +1366,8 @@ test("choose metrics controls whole-session built-ins and the activity table ope
   cal.metricPicker.open = true;
   await handleTrainingLoadAction(fakeAction({ action: "training-load-calendar-builtin-metric-toggle", metricId: "rpe" }), { renderTrainingLoad });
   const html = renderTrainingLoadCalendarHtml();
-  assert.doesNotMatch(html, /data-column="rpe">RPE/);
-  assert.match(html, /data-column="srpe">sRPE/);
+  assert.doesNotMatch(html, /data-column="rpe"[^>]*>RPE/);
+  assert.match(html, /data-column="srpe"[^>]*>sRPE/);
   assert.match(html, /data-action="training-load-calendar-select-athlete" data-athlete-id="ath-1"/);
   await handleTrainingLoadAction(fakeAction({ action: "training-load-calendar-select-athlete", athleteId: id }), { renderTrainingLoad });
   assert.match(renderTrainingLoadCalendarHtml(), /aria-label="Athlete details"/);
@@ -1384,4 +1385,20 @@ test("GPS markers appear on the selected week's and month's calendar days only w
   cal.monthCursor = "2026-09-01";
   cal.monthData = monthGridPayload("2026-08-31", "2026-10-04", items);
   assert.equal((renderTrainingLoadCalendarHtml().match(/aria-label="GPS data recorded"/g) || []).length, 1);
+});
+
+test("Activities distinguishes repeated links from multiple RPE responses", () => {
+  resetState();
+  const cal = state.trainingLoad.calendar;
+  const id = "ath-1";
+  const first = rpeFact(id);
+  first.detail.sessionFeedbackId = "feedback-1";
+  withActivitySelected(cal, { detail: activityDetailPayload({ facts: [first, first] }) });
+  assert.match(renderTrainingLoadCalendarHtml(), /<td>420 AU<\/td>/);
+  const second = rpeFact(id);
+  second.detail.sessionFeedbackId = "feedback-2";
+  withActivitySelected(cal, { detail: activityDetailPayload({ facts: [first, second] }) });
+  const html = renderTrainingLoadCalendarHtml();
+  assert.match(html, /More than one RPE response/);
+  assert.doesNotMatch(html, /<td>420 AU<\/td>/);
 });

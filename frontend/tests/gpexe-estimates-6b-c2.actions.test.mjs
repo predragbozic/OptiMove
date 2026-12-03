@@ -248,7 +248,7 @@ test("5. the link closes the review and opens the estimate panel independently o
   assert.equal(gx().detail, null, "the review is closed");
   const cal = state.trainingLoad.calendar;
   assert.equal(cal.selectedActivityId, ACT);
-  assert.equal(cal.activityDetailTab, "roster");
+  assert.equal(cal.activityDetailTab, "overview");
   assert.equal(cal.roster.estimate?.athleteId, "ath-1", "the estimate panel is open for the athlete");
   assert.ok(fetchCalls.some((c) => c.url.startsWith(`/api/training-activity/${ACT}/estimates/proposal`)), "the proposal was read");
   assert.equal(fetchCalls.filter((c) => c.method !== "GET").length, 0, "nothing is written by following the link");

@@ -323,17 +323,14 @@ test("resetTrainingLoadForWorkspaceChange clears the overviewCoverage nav slot t
 
 // -------------------- Tab order --------------------
 
-test("Overview is the FIRST Data & Analysis sub-nav tab, before Activities/Athletes/Dashboards", async () => {
+test("Overview remains available internally while Data & Analysis navigation starts with Activities", async () => {
   resetState();
   installFetchMock(async () => ({ status: 200, body: weekPayload("2026-09-07", {}) }));
   const { renderTrainingLoadCoachHtml } = await import("../training-load-view.js");
   state.trainingLoad.section = "overview";
   const html = renderTrainingLoadCoachHtml();
-  const overviewIndex = html.indexOf(">Overview<");
-  const activitiesIndex = html.indexOf(">Activities<");
-  const athletesIndex = html.indexOf(">Athletes<");
-  const dashboardsIndex = html.indexOf(">Dashboards<");
-  assert.ok(overviewIndex >= 0 && overviewIndex < activitiesIndex && activitiesIndex < athletesIndex && athletesIndex < dashboardsIndex);
+  const labels = [...html.matchAll(/class="training-load-subnav-tab[^"]*"[^>]*>([^<]+)<\/button>/g)].map((match) => match[1]);
+  assert.deepEqual(labels, ["Activities", "Dashboards", "Imports"]);
 });
 
 // -------------------- No new API contracts --------------------

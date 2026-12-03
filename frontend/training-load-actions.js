@@ -3078,7 +3078,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const cal = state.trainingLoad.calendar;
     // Another session's roster with a write in flight may have kept the coach there (its own question).
     if (cal.selectedActivityId !== t.activityId || !cal.roster?.data) return true;
-    cal.activityDetailTab = "roster";
+    cal.activityDetailTab = "overview";
     cal.roster.userPickedTab = true;
     await handleActivityRosterAction({ dataset: { action: "training-load-roster-estimate-open", athleteId, preparedMinutes } }, { render: renderTrainingLoad });
     renderTrainingLoad();

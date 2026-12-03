@@ -223,7 +223,7 @@ test("an outside group auto-opens once on an empty roster but stays closed after
   assert.doesNotMatch(renderActivityRosterHtml(roster), /class="tl-roster-outside"[^>]* open/);
 });
 
-test("calendar shows Roster after Overview only when applicable and hides the separate metrics table on that tab", () => {
+test("calendar keeps metrics and attendance together even when opened through a legacy roster link", () => {
   resetState();
   const cal = state.trainingLoad.calendar;
   cal.weekStart = "2026-09-14";
@@ -234,9 +234,11 @@ test("calendar shows Roster after Overview only when applicable and hides the se
   cal.roster = { ...cal.roster, activityId: "act-1", data: rosterPayload(), applicable: true };
   cal.activityDetailTab = "roster";
   const html = renderTrainingLoadCalendarHtml();
-  assert.ok(html.indexOf(">Overview<") < html.indexOf(">Roster · 1 needs a state<"));
-  assert.match(html, /aria-label="Activity roster"/);
-  assert.ok(!html.includes("Choose metrics"));
+  assert.doesNotMatch(html, /aria-label="Activity roster"|data-tl-calendar-detail-tab/);
+  assert.match(html, /<th scope="col">Attendance<\/th>/);
+  assert.match(html, /data-activity-attendance-control[\s\S]*Set status/);
+  assert.match(html, /Recorded, but not on this session.*roster[\s\S]*Petar Kuni/);
+  assert.match(html, /Choose metrics/);
   assert.equal(rosterTabLabel(cal.roster), "Roster · 1 needs a state");
 });
 

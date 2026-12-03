@@ -1,4 +1,4 @@
-import { disposeActivityMetricsControls, mountActivityMetricsControls } from "./training-load-calendar-view.js";
+import { bindActivityCalendarSwipe, disposeActivityMetricsControls, mountActivityMetricsControls } from "./training-load-calendar-view.js";
 import { disposeDataConfigSearch, mountDataConfigSearch } from "./data-config-home-view.js";
 import { mountReferenceIslands, disposeReferenceIslands } from "./dashboard-references.js";
 import { mountTrainingLoadViewSchedules } from "./training-load-view-schedules.js";
@@ -2789,7 +2789,7 @@ async function openTrainingLoadFromCalendar({ activityId, date, tab = "" }) {
     const tlCal = state.trainingLoad.calendar;
     // The coach may have left meanwhile, or another roster's own question kept Training Load where it was.
     if (tab === "roster" && state.activeTab === "training-load" && tlCal.selectedActivityId === activityId && tlCal.roster) {
-      tlCal.activityDetailTab = "roster";
+      tlCal.activityDetailTab = "overview";
       tlCal.roster.userPickedTab = true;
       renderTrainingLoad();
     }
@@ -3192,6 +3192,7 @@ function renderTrainingLoad() {
   // IMP1: a search repaints Imports every 2 s; the tab row keeps where the person scrolled it, and the active tab is
   // brought into view only when it is not.
   const importsRowLeft = state.trainingLoad.section === "imports" ? els.content.querySelector(".imports-tabs")?.scrollLeft || 0 : 0;
+  const pickerScroll = els.content.querySelector(".tl-metric-picker-body")?.scrollTop;
   const editorBefore = els.content.querySelector(".tl-analysis-editor");
   const editorScrollTop = editorBefore?.scrollTop ?? 0;
   const editorOptionsOpen = editorBefore?.querySelector("[data-editor-data-options]")?.open;
@@ -3209,7 +3210,13 @@ function renderTrainingLoad() {
   void mountDashboardControls(els.content, renderTrainingLoad);
   void mountReferenceIslands(els.content, renderTrainingLoad);
   detached(mountDataConfigSearch(els.content), "data_config_search");
-  detached(mountActivityMetricsControls(els.content), "activity_metrics_controls");
+  const restoreMetricScroll = () => {
+    const picker = els.content.querySelector(".tl-metric-picker-body");
+    if (picker && Number.isFinite(pickerScroll)) picker.scrollTop = pickerScroll;
+  };
+  restoreMetricScroll();
+  detached(mountActivityMetricsControls(els.content).then(restoreMetricScroll), "activity_metrics_controls");
+  bindActivityCalendarSwipe(els.content);
   void mountTrainingLoadViewSchedules(els.content);
   renderImportsBackBand();
   if (state.trainingLoad.section === "imports") keepImportsTabRow(importsRowLeft);

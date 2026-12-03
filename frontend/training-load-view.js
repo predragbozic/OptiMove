@@ -1326,7 +1326,9 @@ export function renderExternalScheduleDetailHtml() {
   if (!schedule) return "";
   const canManage = canManageExternalSchedules();
   const fromActivities = detail.fromActivities === true;
-  const missing = fromActivities ? calendarRpeMissing(calendarRpeOccurrence(state.trainingLoad.calendar, schedule.id)) : [];
+  const occurrence = fromActivities ? calendarRpeOccurrence(state.trainingLoad.calendar, schedule.id) : [];
+  const answered = occurrence.filter((entry) => entry.assignmentStatus === "completed");
+  const missing = calendarRpeMissing(occurrence);
   const remindable = missing.filter((entry) => entry.assignmentId).length;
   return `
     <section class="panel training-load-schedule-detail">
@@ -1337,6 +1339,10 @@ export function renderExternalScheduleDetailHtml() {
       ${schedule.scheduleKind === "dates" && (schedule.dates || []).length ? `<p class="muted">Dates: ${schedule.dates.map((d) => escapeHtml(d)).join(", ")}</p>` : ""}
       ${schedule.eventNote ? `<p>${escapeHtml(schedule.eventNote)}</p>` : ""}
       <p>Targets: ${targets.map((t) => escapeHtml(t.name || t.athleteId || t.teamId || t.clubId)).join(", ") || "none"}</p>
+      ${answered.length ? `<details class="cc-rpe-follow-up">
+        <summary>RPE responses received (${answered.length})</summary>
+        <ul>${answered.map((entry) => `<li>${escapeHtml(entry.athleteName || "Athlete")}</li>`).join("")}</ul>
+      </details>` : ""}
       ${missing.length ? `<details class="cc-rpe-follow-up"${detail.followUp ? " open" : ""}>
         <summary>RPE responses missing (${missing.length})</summary>
         <ul>${missing.map((entry) => `<li>${escapeHtml(entry.name)}${entry.closed ? " · Window closed" : ""}</li>`).join("")}</ul>
@@ -1655,9 +1661,7 @@ export function renderTrainingLoadOverviewHtml() {
 }
 
 const DATA_ANALYSIS_SUBVIEWS = [
-  { section: "overview", label: "Overview" },
   { section: "today", label: "Activities" },
-  { section: "results", label: "Athletes" },
   { section: "analysis", label: "Dashboards" },
   { section: "imports", label: "Imports" },
 ];
@@ -1689,13 +1693,13 @@ export function renderTrainingLoadCoachHtml() {
   const viewAnalysisSections = viewOnly ? DATA_ANALYSIS_SUBVIEWS.map((v) => v.section).filter((s) => viewSections.includes(s)) : null;
   const dataAnalysisTargetSection = viewOnly
     ? (viewAnalysisSections.includes(state.trainingLoad.lastDataAnalysisSection) ? state.trainingLoad.lastDataAnalysisSection : viewAnalysisSections[0])
-    : (state.trainingLoad.lastDataAnalysisSection || "today");
+    : (DATA_ANALYSIS_SUBVIEWS.some((view) => view.section === state.trainingLoad.lastDataAnalysisSection) ? state.trainingLoad.lastDataAnalysisSection : "today");
   const dataAnalysisTab = `<button type="button" class="training-load-tab ${space === "dataAnalysis" ? "is-active" : ""}" role="tab" aria-selected="${space === "dataAnalysis" ? "true" : "false"}" data-action="training-load-section" data-section="${dataAnalysisTargetSection}">${renderTrainingLoadTabIcon("analysis")}<span>Data &amp; Analysis</span></button>`;
   return `
     <div class="training-load-root">
       <div class="training-load-toolbar">
         <div class="training-load-tabs" role="tablist" aria-label="Training Load spaces">
-          ${(viewOnly && viewSections.includes("schedule")) || (!viewOnly && section === "schedule") ? `<button type="button" class="training-load-tab ${space === "schedule" ? "is-active" : ""}" role="tab" aria-selected="${space === "schedule" ? "true" : "false"}" data-action="training-load-section" data-section="schedule">${renderTrainingLoadTabIcon("schedule")}<span>${viewOnly ? "External schedules" : "RPE schedules"}</span></button>` : ""}
+          ${!viewOnly || viewSections.includes("schedule") ? `<button type="button" class="training-load-tab ${space === "schedule" ? "is-active" : ""}" role="tab" aria-selected="${space === "schedule" ? "true" : "false"}" data-action="training-load-section" data-section="schedule">${renderTrainingLoadTabIcon("schedule")}<span>${viewOnly ? "External schedules" : "Schedule RPE"}</span></button>` : ""}
           ${!viewOnly || viewAnalysisSections.length ? dataAnalysisTab : ""}
           ${variablesContext()
             // C80: an administrator's item in the platform or a club workspace;
