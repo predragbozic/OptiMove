@@ -243,6 +243,27 @@ export async function listBuilderRpeExplicitSessions(client, planId) {
   return new Set(rows.map(row => row.session_id));
 }
 
+export async function listBuilderRpeBatchEffects(client, planIds) {
+  const { rows } = await client.query(
+    `select e.plan_id, e.session_id
+     from training_load.builder_rpe_session_effects e
+     join plans.plan_sessions s on s.id=e.session_id
+     join plans.plan_days d on d.id=s.plan_day_id and d.plan_id=e.plan_id
+     where e.plan_id=any($1::uuid[])
+     union all
+     select plan_id, null::uuid
+     from training_load.builder_rpe_plan_effects
+     where plan_id=any($1::uuid[])`, [planIds],
+  );
+  const planEffects = new Set();
+  const sessionEffects = new Map(planIds.map(id => [id, new Set()]));
+  for (const row of rows) {
+    if (row.session_id === null) planEffects.add(row.plan_id);
+    else sessionEffects.get(row.plan_id).add(row.session_id);
+  }
+  return { planEffects, sessionEffects };
+}
+
 export async function listBuilderRpeSiblingLineage(client, sourcePlanId, targetPlanId, sourceIds, targetIds) {
   const { rows } = await client.query(
     `with recursive current_sessions as (
@@ -395,6 +416,21 @@ export async function assertBuilderRpeReplacementProvenance(client, targetId, re
   const target = await readBuilderRpeState(client, targetId);
   const replacement = await readBuilderRpeState(client, replacementId);
   if (!edit && (replacement.plan.status !== "active" || replacement.plan.is_edit_draft)) assertBuilderRpeStateProven(replacement);
+  return assertReplacementRpeState(client, targetId, replacementId, target, replacement, edit);
+}
+
+// Caller holds source, target and session locks for the entire batch.
+export async function assertBuilderRpeBatchReplacementProvenance(client, sourceId, siblingIds, { activatingDraft = false } = {}) {
+  if (!activatingDraft && !siblingIds.length) return;
+  const source = await readBuilderRpeState(client, sourceId);
+  if (activatingDraft || source.plan.status !== "active" || source.plan.is_edit_draft) assertBuilderRpeStateProven(source);
+  for (const targetId of siblingIds) {
+    const target = await readBuilderRpeState(client, targetId);
+    await assertReplacementRpeState(client, targetId, sourceId, target, source, false);
+  }
+}
+
+async function assertReplacementRpeState(client, targetId, replacementId, target, replacement, edit) {
   if (!sameRpe(target.plan, replacement.plan) && (!provesRpeChange(target.plan, replacement.plan) || (!edit && !matchesRecordedRpe(target.plan)))) {
     throw recoveryRequired();
   }

@@ -91,24 +91,32 @@ export async function copyBuilderSessionContents(client, sessionMap, copyLegacyS
 // Same child-before-parent delete order, in four queries for the whole plan.
 // Caller owns the transaction and authorization; the plan row is retained.
 export async function deleteBuilderPlanContent(client, planId) {
-  const sessions = "select ps.id from plans.plan_sessions ps join plans.plan_days pd on pd.id = ps.plan_day_id where pd.plan_id = $1";
+  const condition = Array.isArray(planId) ? "= any($1::uuid[])" : "= $1";
+  const days = `select id from plans.plan_days where plan_id ${condition}`;
+  const sessions = `select ps.id from plans.plan_sessions ps join plans.plan_days pd on pd.id = ps.plan_day_id where pd.plan_id ${condition}`;
   await client.query(`delete from plans.plan_items where plan_session_id in (${sessions})`, [planId]);
   await client.query(`delete from plans.plan_nodes where plan_session_id in (${sessions})`, [planId]);
-  await client.query("delete from plans.plan_sessions where plan_day_id in (select id from plans.plan_days where plan_id = $1)", [planId]);
-  await client.query("delete from plans.plan_days where plan_id = $1", [planId]);
+  await client.query(`delete from plans.plan_sessions where plan_day_id in (${days})`, [planId]);
+  await client.query(`delete from plans.plan_days where plan_id ${condition}`, [planId]);
 }
 
-export async function copyBuilderDaySessions(client, dayMap, { preserveLogicalId = false } = {}) {
-  if (!dayMap.size) return new Map();
-  const sessions = await client.query(
+export async function loadBuilderDaySessions(client, dayIds) {
+  if (!dayIds.length) return [];
+  const { rows } = await client.query(
     "select * from plans.plan_sessions where plan_day_id = any($1::uuid[]) order by plan_day_id, session_order",
-    [[...dayMap.keys()]],
+    [dayIds],
   );
+  return rows;
+}
+
+export async function copyBuilderDaySessions(client, dayMap, { preserveLogicalId = false, sourceSessions = null } = {}) {
+  if (!dayMap.size) return new Map();
+  const sessions = sourceSessions ?? await loadBuilderDaySessions(client, [...dayMap.keys()]);
   const fields = ["am_pm", "bta", "session_time", "session_order", "name", "rpe_enabled", "training_load_enabled"];
   if (preserveLogicalId) fields.push("logical_session_id");
-  const copies = new Map(sessions.rows.map(session => [session.id, randomUUID()]));
+  const copies = new Map(sessions.map(session => [session.id, randomUUID()]));
   await insertRows(client, "plan_sessions", `id, plan_day_id, ${fields.join(", ")}`,
-    sessions.rows.map(session => [copies.get(session.id), dayMap.get(session.plan_day_id), ...fields.map(field => session[field])]));
+    sessions.map(session => [copies.get(session.id), dayMap.get(session.plan_day_id), ...fields.map(field => session[field])]));
   return copies;
 }
 
