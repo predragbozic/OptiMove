@@ -13,7 +13,7 @@ globalThis.document = dom.window.document;
 globalThis.window = dom.window;
 globalThis.requestAnimationFrame = (callback) => callback();
 const { state, emptyBuilderState } = await import("../state.js");
-const { handleBuilderDraftAction, handleBuilderItemAction } = await import("../builder-actions.js");
+const { handleBuilderDraftAction, handleBuilderItemAction, queuedBuilderApi, setBuilderDraft, submitBuilderPlanForK3 } = await import("../builder-actions.js");
 const { renderBuilder, renderBuilderBatchSwitcher } = await import("../builder-view.js");
 
 const plans = [
@@ -249,3 +249,85 @@ test("edit drafts that are not in a group say nothing about groups", () => {
   renderBuilder();
   assert.equal(content().querySelector("[data-builder-batch-edit]"), null);
 });
+
+function pendingExerciseDraft() {
+  return { ...freshDraft(), batchExercisePreview: true, batchSyncPending: true, batchSyncPendingToken: "pending-token" };
+}
+
+const okJson = (data) => ({ ok: true, json: async () => data });
+const waitForExerciseTimer = () => new Promise(resolve => setTimeout(resolve, 550));
+
+test("keeping an exercise local cancels the scheduled group write before queued saves settle", async () => {
+  let unblock;
+  const held = new Promise(resolve => { unblock = resolve; });
+  let started;
+  const writeStarted = new Promise(resolve => { started = resolve; });
+  answer = (url) => {
+    if (url !== '/hold') return okJson(freshDraft());
+    started();
+    return held;
+  };
+  setBuilderDraft(pendingExerciseDraft());
+  const write = queuedBuilderApi("/hold", { method: "PATCH" });
+  await writeStarted;
+  const keep = handleBuilderDraftAction(button("builder-keep-exercise-changes-local"), handlers);
+  await waitForExerciseTimer();
+  assert.deepEqual(posts(), []);
+  unblock(okJson({}));
+  await write;
+  await keep;
+  assert.deepEqual(posts().map(({ body }) => body), [{ keepExerciseChangesLocal: true, pendingToken: "pending-token" }]);
+  assert.equal(state.builder.batchSync, false);
+});
+
+test("keeping an exercise local waits for an in-flight group write and reports if it already finished", async () => {
+  let finish;
+  const inFlight = new Promise(resolve => { finish = resolve; });
+  const errors = [];
+  answer = (url, options) => JSON.parse(options.body).exercisePreviewOnly ? inFlight : ({
+    ok: false, status: 409, json: async () => ({ error: "The group update has already finished." }),
+  });
+  setBuilderDraft(pendingExerciseDraft());
+  await waitForExerciseTimer();
+  const keep = handleBuilderDraftAction(button("builder-keep-exercise-changes-local"), {
+    ...handlers, renderBuilderError(error) { errors.push(error.message); },
+  });
+  await Promise.resolve();
+  assert.deepEqual(posts().map(({ body }) => body), [{ exercisePreviewOnly: true }]);
+  finish(okJson(freshDraft()));
+  await keep;
+  assert.deepEqual(posts().map(({ body }) => body), [
+    { exercisePreviewOnly: true }, { keepExerciseChangesLocal: true, pendingToken: "pending-token" },
+  ]);
+  assert.deepEqual(errors, ["The group update has already finished."]);
+  assert.equal(state.builder.batchSync, true);
+});
+
+for (const calendar of [false, true]) {
+  test(`a ${calendar ? "Calendar" : "Builder"} submit checks for Keep again after autosave`, async () => {
+    let autosaveDone;
+    let keepDone;
+    let keepStarted;
+    const autosave = new Promise(resolve => { autosaveDone = resolve; });
+    const keepResponse = new Promise(resolve => { keepDone = resolve; });
+    const keepRequest = new Promise(resolve => { keepStarted = resolve; });
+    const errors = [];
+    const waitingHandlers = {
+      ...handlers, flushBuilderAutosaves: () => autosave,
+      renderBuilderError(error) { errors.push(error.message); },
+    };
+    answer = () => { keepStarted(); return keepResponse; };
+    setBuilderDraft(pendingExerciseDraft());
+    const submit = calendar
+      ? submitBuilderPlanForK3(waitingHandlers).catch(error => errors.push(error.message))
+      : handleBuilderDraftAction(button("builder-submit-plan"), waitingHandlers);
+    const keep = handleBuilderDraftAction(button("builder-keep-exercise-changes-local"), handlers);
+    await keepRequest;
+    autosaveDone();
+    await submit;
+    assert.deepEqual(posts().map(({ body }) => body), [{ keepExerciseChangesLocal: true, pendingToken: "pending-token" }]);
+    assert.deepEqual(errors, ["Wait for the group update to be resolved."]);
+    keepDone(okJson(freshDraft()));
+    await keep;
+  });
+}
