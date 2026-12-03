@@ -461,6 +461,19 @@ export function calendarRpeOccurrence(nav, scheduleId) {
     .filter((item) => item.kind === "external" && item.scheduleId === scheduleId);
 }
 
+export function scheduleRpeFollowUpOccurrence(load, detail) {
+  const scheduleId = detail.schedule.id;
+  if (detail.fromActivities) return calendarRpeOccurrence(load.calendar, scheduleId);
+  const nav = load.weekly.schedule;
+  const date = nav.selectedDate;
+  const days = nav.month
+    ? nav.month.weeks?.get(weekMondayIso(date))
+    : (nav.data?.weekStart === nav.weekStart ? nav.data.days : null);
+  return (days?.find((day) => day.date === date)?.sessions || [])
+    .filter((session) => session.source === "scheduled_external" && session.scheduleId === scheduleId)
+    .map((session) => session.rated ? { ...session, assignmentStatus: "completed" } : session);
+}
+
 export function calendarRpeMissing(items, now = Date.now()) {
   return items.filter((item) => ["pending", "open", "in_progress", "missed"].includes(item.assignmentStatus))
     .map((item) => {

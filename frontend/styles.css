@@ -13785,8 +13785,13 @@ button.tests-assignment-card {
   background: var(--surface);
 }
 
+.training-load-schedule-form {
+  max-inline-size: 60rem;
+}
+
 .training-load-calendar {
   display: grid;
+  max-inline-size: 44rem;
   gap: 8px;
   padding: 10px;
   border: 1px solid var(--line);
@@ -13806,28 +13811,9 @@ button.tests-assignment-card {
   gap: 8px;
 }
 
-.training-load-calendar-weekdays {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  font-size: 11px;
-  color: var(--muted);
-  text-align: center;
-}
-
-.training-load-calendar-grid {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 2px;
-}
-
-.training-load-calendar-day {
-  aspect-ratio: 1;
-  border: 1px solid transparent;
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text);
-  font-size: 12px;
-  cursor: pointer;
+.training-load-calendar .training-load-calendar-day {
+  min-height: 44px;
+  align-content: start;
 }
 
 .training-load-calendar-day:disabled {
@@ -13835,13 +13821,6 @@ button.tests-assignment-card {
   cursor: default;
   opacity: 0.5;
 }
-
-.training-load-calendar-day.is-selected {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-}
-
 .training-load-calendar-day-blank {
   visibility: hidden;
 }

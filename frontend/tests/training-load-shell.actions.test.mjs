@@ -65,25 +65,25 @@ test("trainingLoadTopLevelSpace: only 'schedule' is its own space, every other s
 
 // -------------------- Top-level space rendering --------------------
 
-test("Schedule space: Schedule tab active, no Data & Analysis sub-nav, existing Schedule content renders unchanged", () => {
+test("Schedule RPE is active within Data & Analysis and renders the schedule controls", () => {
   resetState();
   state.trainingLoad.section = "schedule";
   const html = renderTrainingLoadCoachHtml();
-  const scheduleButton = html.split("</button>").find((b) => b.includes('data-section="schedule"'));
+  const scheduleButton = html.split("</button>").find((b) => b.includes('training-load-subnav-tab') && b.includes('data-section="schedule"'));
   assert.ok(scheduleButton, "could not find the Schedule space tab");
   assert.match(scheduleButton, /is-active/, "Schedule tab carries is-active in its own button markup");
-  assert.doesNotMatch(html, /training-load-subnav/, "Schedule space must never show the Data & Analysis sub-nav");
+  assert.match(html, /training-load-subnav/, "Schedule RPE stays within Data & Analysis");
   assert.match(html, /training-load-schedule-toolbar/, "existing Schedule toolbar (New RPE session) still renders");
   assert.match(html, />New RPE session</);
   assert.doesNotMatch(html, /tl-analysis-topbar/, "Dashboards content must not leak into the Schedule space");
 });
 
-test("Data & Analysis space: space tab active, sub-nav present with exactly three views", () => {
+test("Data & Analysis space: space tab active, sub-nav includes both ways of collecting data", () => {
   resetState();
   state.trainingLoad.section = "today";
   const html = renderTrainingLoadCoachHtml();
   assert.match(html, /training-load-subnav/, "Data & Analysis space renders its own sub-nav");
-  assert.match(html, /data-section="schedule"[^>]*>[\s\S]*?<span>Schedule RPE<\/span>/);
+  assert.match(html, /data-section="schedule">Schedule RPE<\/button>/);
   assert.match(html, />Activities</);
   assert.match(html, />Imports</);
   assert.match(html, />Dashboards</);
@@ -130,7 +130,7 @@ test("each Data & Analysis sub-nav button carries is-active only for the current
 
 // -------------------- Preserving the sub-view across space switches --------------------
 
-test("switching Data & Analysis -> Schedule -> Data & Analysis restores the sub-view that was active before leaving, not Activities by default", async () => {
+test("Schedule RPE stays active inside Data & Analysis and Dashboards is reachable from its tab", async () => {
   resetState();
   installFetchMock(async (call) => {
     if (call.url.startsWith("/api/training-load/dashboards")) return { status: 200, body: { dashboards: [] } };
@@ -148,20 +148,13 @@ test("switching Data & Analysis -> Schedule -> Data & Analysis restores the sub-
   // lastDataAnalysisSection must survive a trip through Schedule untouched.
   assert.equal(state.trainingLoad.lastDataAnalysisSection, "analysis");
 
-  // The rendered "Data & Analysis" space tab's own data-section must now
-  // target "analysis" (Dashboards), not fall back to "today" (Activities).
-  // Split on </button> first so the two top-level tabs (Schedule and Data &
-  // Analysis) can never be confused with each other by a regex scanning
-  // across button boundaries.
   const htmlOnSchedule = renderTrainingLoadCoachHtml();
   const dataAnalysisButton = htmlOnSchedule.split("</button>").find((b) => b.includes("Data &amp; Analysis"));
-  assert.ok(dataAnalysisButton, "could not find the Data & Analysis space tab");
-  const sectionMatch = dataAnalysisButton.match(/data-section="([^"]+)"/);
-  assert.ok(sectionMatch, "the Data & Analysis tab must carry its own data-section attribute");
-  assert.equal(sectionMatch[1], "analysis", "the Data & Analysis tab must remember Dashboards was last active, not reset to Activities");
+  assert.match(dataAnalysisButton, /aria-selected="true"[^>]*data-section="schedule"/);
+  assert.match(htmlOnSchedule, /data-section="analysis">Dashboards<\/button>/);
 
-  await handleTrainingLoadAction(fakeAction({ action: "training-load-section", section: sectionMatch[1] }), { renderTrainingLoad });
-  assert.equal(state.trainingLoad.section, "analysis", "clicking the restored Data & Analysis tab lands back on Dashboards");
+  await handleTrainingLoadAction(fakeAction({ action: "training-load-section", section: "analysis" }), { renderTrainingLoad });
+  assert.equal(state.trainingLoad.section, "analysis");
 });
 
 test("a fresh session defaults lastDataAnalysisSection to Activities (today), matching the pre-existing default section", () => {

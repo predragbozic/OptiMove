@@ -1,7 +1,7 @@
 import { api } from "./api.js";
 import { currentUserWorkspaceContextParts } from "./access.js";
 import { state } from "./state.js";
-import { localDateIsoInTimeZone, weekMondayIso } from "./utils.js";
+import { addDaysIso, addMonthsIso, localDateIsoInTimeZone, weekMondayIso } from "./utils.js";
 import { buildContextKey, invalidateCacheEntriesWithPrefix, invalidateCacheEntry, invalidateCacheNamespace, loadCachedView } from "./view-cache.js";
 
 // Training load (RPE/sRPE), first complete phase. Deliberately its own
@@ -232,7 +232,10 @@ async function loadTrainingLoadWeeklyInto(nav, generationKey, extraQuery, onPain
     applyData: (data) => {
       if (generation !== weeklyRequestGeneration[generationKey]) return; // stale - a newer request (a nav change, a filter confirm, or a workspace switch) already started, drop this response entirely
       nav.data = data;
-      nav.selectedDate = clampSelectedDateToWeek(nav.selectedDate, data);
+      const selectedInWeek = nav.selectedDate >= data.weekStart && nav.selectedDate <= data.weekEnd;
+      if (generationKey !== "schedule" || (!nav.month && !selectedInWeek)) {
+        nav.selectedDate = clampSelectedDateToWeek(nav.selectedDate, data);
+      }
       nav.loading = false;
       onPainted?.();
     },
@@ -296,7 +299,39 @@ async function loadTrainingLoadWeeklyInto(nav, generationKey, extraQuery, onPain
 // + the caller's current workspace (see trainingLoad.js's own coach-side
 // scoping). `onPainted` - see loadTrainingLoadWeeklyInto's own header.
 export async function loadTrainingLoadWeekly(section, onPainted) {
-  return loadTrainingLoadWeeklyInto(state.trainingLoad.weekly[section], section, trainingLoadFilterQuery(), onPainted);
+  const nav = state.trainingLoad.weekly[section];
+  const query = trainingLoadFilterQuery();
+  if (section === "schedule" && nav.month) return loadScheduleMonth(nav, query, onPainted);
+  return loadTrainingLoadWeeklyInto(nav, section, query, onPainted);
+}
+
+async function loadScheduleMonth(nav, extraQuery, onPainted) {
+  const cursor = nav.month.cursor;
+  const context = trainingLoadWeeklyContextKey(cursor, extraQuery);
+  const month = { cursor, weeks: new Map(), loading: true };
+  nav.month = month;
+  const isCurrent = () => state.trainingLoad.weekly.schedule === nav && nav.month === month
+    && trainingLoadWeeklyContextKey(cursor, trainingLoadFilterQuery()) === context;
+  onPainted?.();
+  const weeks = [];
+  for (let start = weekMondayIso(cursor); start < addMonthsIso(cursor, 1); start = addDaysIso(start, 7)) weeks.push(start);
+  await Promise.all(weeks.map(async (start) => {
+    const contextKey = trainingLoadWeeklyContextKey(start, extraQuery);
+    const result = await loadCachedView({
+      namespace: TRAINING_LOAD_WEEKLY_CACHE_NAMESPACE,
+      contextKey,
+      fetcher: () => api(`/api/training-load/weekly?weekStart=${encodeURIComponent(start)}${extraQuery}`),
+      applyData: (data) => {
+        if (isCurrent()) month.weeks.set(start, data.days || []);
+      },
+      getCurrentContextKey: () => isCurrent() ? contextKey : null,
+    });
+    if (isCurrent() && ["invalidated-stale", "background-refresh-failed"].includes(result?.outcome)) month.weeks.delete(start);
+  }));
+  if (!isCurrent()) return;
+  month.loading = false;
+  month.incomplete = month.weeks.size !== weeks.length;
+  onPainted?.();
 }
 
 // The athlete's own weekly training-load overlay (item 4 correction) -
