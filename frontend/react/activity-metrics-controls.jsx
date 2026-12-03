@@ -1,6 +1,9 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 
 export function ActivityAttendanceControl({ label, pending, open, optionsHtml }) {
+  const placementListeners = useRef(null);
+  useEffect(() => () => placementListeners.current?.abort(), []);
+
   function toggleOptions(event) {
     const trigger = event.currentTarget;
     const details = trigger.parentElement;
@@ -13,6 +16,16 @@ export function ActivityAttendanceControl({ label, pending, open, optionsHtml })
     }
     details.open = true;
     panel.showPopover({ source: trigger });
+    placementListeners.current?.abort();
+    const listeners = new AbortController();
+    placementListeners.current = listeners;
+    const closeIfMoved = (scrollEvent) => {
+      if (!panel.matches(":popover-open")) return;
+      if (scrollEvent.type === "scroll" && scrollEvent.target instanceof Node && panel.contains(scrollEvent.target)) return;
+      panel.hidePopover();
+    };
+    window.addEventListener("scroll", closeIfMoved, { capture: true, passive: true, signal: listeners.signal });
+    window.addEventListener("resize", closeIfMoved, { passive: true, signal: listeners.signal });
     const anchor = trigger.getBoundingClientRect();
     const { width, height } = panel.getBoundingClientRect();
     const gap = 8;
@@ -30,7 +43,10 @@ export function ActivityAttendanceControl({ label, pending, open, optionsHtml })
       <summary onClick={toggleOptions}>{label}</summary>
       <div className="tl-attendance-options" popover={open ? undefined : "auto"}
         onToggle={(event) => {
-          if (event.nativeEvent.newState === "closed") event.currentTarget.parentElement.open = false;
+          if (event.nativeEvent.newState === "closed") {
+            placementListeners.current?.abort();
+            event.currentTarget.parentElement.open = false;
+          }
         }}
         dangerouslySetInnerHTML={{ __html: optionsHtml }} />
     </details>

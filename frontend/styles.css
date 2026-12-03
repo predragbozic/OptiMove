@@ -33303,19 +33303,19 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
 }
 
 .tl-attendance-options [data-action="training-load-roster-set"] {
-  --attendance-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20H4v-2a4 4 0 0 1 4-4h4M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z'/%3E%3Cpath d='m15 17 2 2 4-5'/%3E%3C/svg%3E");
-  --attendance-icon-color: #146956;
+  --om-attendance-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20H4v-2a4 4 0 0 1 4-4h4M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z'/%3E%3Cpath d='m15 17 2 2 4-5'/%3E%3C/svg%3E");
+  --om-attendance-icon-color: #146956;
 }
 
 .tl-attendance-options [data-action="training-load-roster-absent"] {
-  --attendance-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20H4v-2a4 4 0 0 1 4-4h4M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z'/%3E%3Cpath d='m16 15 5 5m0-5-5 5'/%3E%3C/svg%3E");
-  --attendance-icon-color: #9b3c48;
+  --om-attendance-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20H4v-2a4 4 0 0 1 4-4h4M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z'/%3E%3Cpath d='m16 15 5 5m0-5-5 5'/%3E%3C/svg%3E");
+  --om-attendance-icon-color: #9b3c48;
 }
 
 .tl-attendance-options [data-action="training-load-roster-manual-open"],
 .tl-attendance-options [data-action="training-load-roster-estimate-open"] {
-  --attendance-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 20 4-1L20 7l-4-4L4 15Zm10-15 4 4'/%3E%3C/svg%3E");
-  --attendance-icon-color: #216c72;
+  --om-attendance-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 20 4-1L20 7l-4-4L4 15Zm10-15 4 4'/%3E%3C/svg%3E");
+  --om-attendance-icon-color: #216c72;
 }
 
 .tl-attendance-options :is([data-action="training-load-roster-set"], [data-action="training-load-roster-absent"], [data-action="training-load-roster-manual-open"], [data-action="training-load-roster-estimate-open"])::before {
@@ -33323,8 +33323,8 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
   width: 20px;
   height: 20px;
   flex: none;
-  background: var(--attendance-icon-color);
-  mask: var(--attendance-icon) center / contain no-repeat;
+  background: var(--om-attendance-icon-color);
+  mask: var(--om-attendance-icon) center / contain no-repeat;
 }
 
 .tl-activity-metrics-controls label {
