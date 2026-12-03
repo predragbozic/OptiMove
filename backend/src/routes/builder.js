@@ -3355,16 +3355,13 @@ async function lockBatchPlansForUpdate(client, sourcePlanId, user, { members = "
   );
   const ids = candidates.rows.map((row) => String(row.id)).sort();
   if (!ids.length) return { sourceRow: null, siblingRows: [] };
-  const rowsById = new Map();
-  for (const id of ids) {
-    const result = await client.query(
-      `select id, builder_batch_id, created_by_user_id, athlete_id, plan_type, week_start, name, note, icon_url, color,
-              start_date, duration_days, status, track_training_load_default, request_rpe_default
-       from plans.plans where id = $1 for update`,
-      [id],
-    );
-    if (result.rows[0]) rowsById.set(id, result.rows[0]);
-  }
+  const locked = await client.query(
+    `select id, builder_batch_id, created_by_user_id, athlete_id, plan_type, week_start, name, note, icon_url, color,
+            start_date, duration_days, status, track_training_load_default, request_rpe_default
+       from plans.plans where id = any($1::uuid[]) order by id for update`,
+    [ids],
+  );
+  const rowsById = new Map(locked.rows.map(row => [String(row.id), row]));
   const sourceRow = rowsById.get(String(sourcePlanId)) || null;
   if (!sourceRow?.builder_batch_id) return { sourceRow, siblingRows: [] };
   // Matches syncBatchFromPlan's own original filter exactly: only a
@@ -3403,6 +3400,7 @@ async function lockBatchPlansForUpdate(client, sourcePlanId, user, { members = "
 // copy logic is ever written, never duplicated between them.
 async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard = null, provenance = null) {
   await lockExerciseReuse(client, guard);
+  if (!siblingRows.length) return;
   for (const sibling of siblingRows) {
     let copies;
     if (sourceRow.plan_type === "weekly") {
@@ -3417,9 +3415,13 @@ async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard 
       if (lineage?.length) await recordBuilderRpeSyncedCopy(client, { ...copy, lineage });
       else await recordBuilderRpeCopyIfTracked(client, copy);
     }
-    await assertExerciseReuseAllowed(client, sourceRow.created_by_user_id, { planIds: [sibling.id], guard });
-    await client.query(
-      `update plans.plans
+  }
+  const planIds = siblingRows.map(sibling => sibling.id);
+  // Every copied item must pass the same reuse policy. A single group check
+  // still rejects the entire transaction if any copied exercise is forbidden.
+  await assertExerciseReuseAllowed(client, sourceRow.created_by_user_id, { planIds, guard });
+  await client.query(
+    `update plans.plans
        set name = $2,
            note = $3,
            icon_url = $4,
@@ -3429,9 +3431,10 @@ async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard 
            track_training_load_default = $8,
            request_rpe_default = $9,
            updated_at = now()
-       where id = $1`,
-      [sibling.id, sourceRow.name, sourceRow.note, sourceRow.icon_url, sourceRow.color, sourceRow.start_date, sourceRow.duration_days, Boolean(sourceRow.track_training_load_default), Boolean(sourceRow.request_rpe_default)],
-    );
+       where id = any($1::uuid[])`,
+    [planIds, sourceRow.name, sourceRow.note, sourceRow.icon_url, sourceRow.color, sourceRow.start_date, sourceRow.duration_days, Boolean(sourceRow.track_training_load_default), Boolean(sourceRow.request_rpe_default)],
+  );
+  for (const sibling of siblingRows) {
     if (provenance?.planEffects?.has(sibling.id)) {
       await recordBuilderRpePlanEffect(client, sibling, {
         trackingEnabled: Boolean(sourceRow.track_training_load_default), rpeEnabled: Boolean(sourceRow.request_rpe_default),
