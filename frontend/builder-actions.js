@@ -70,13 +70,15 @@ function getBuilderBatchId(draft = state.builder.draft) {
   );
 }
 
-function shouldSyncBuilderBatch() {
+function shouldSyncBuilderBatch({ onSave = false } = {}) {
   // A reopened, published plan (an edit draft) is applied to this athlete only:
   // the server never syncs an edit draft's batch (wantsBatchSync and
   // syncBatchFromPlan in backend/src/routes/builder.js), so the request must
   // not claim to. A new batch draft keeps the coach's "Apply changes to all
   // athletes" choice.
   if (state.builder.draft?.plan?.isEditDraft) return false;
+  if (state.builder.draft?.weeklyWorkingDraftUnavailable && !state.builder.k3) return false;
+  if (!onSave && state.builder.draft?.weeklyWorkingDraft && !state.builder.k3) return false;
   const batchPlans = state.builder.draft?.batch?.plans || [];
   return Boolean(state.builder.batchSync && (batchPlans.length > 1 || getBuilderBatchId()));
 }
@@ -159,7 +161,15 @@ let exerciseSyncTimer;
 const exerciseSyncs = new Map();
 const localExerciseResolutions = new Set();
 
+function workingAdditionPayload(payload) {
+  return state.builder.draft?.weeklyWorkingDraftItemPatches && !state.builder.k3 && shouldSyncBuilderBatch({ onSave: true })
+    ? { ...payload, deferWeeklyWorkingAddition: true }
+    : null;
+}
+
 function exerciseAddPayload(payload) {
+  const working = workingAdditionPayload(payload);
+  if (working) return working;
   const batch = withBatchSyncPayload(payload);
   return batch.syncBatch && state.builder.draft?.batchExercisePreview
     ? { ...batch, deferBatchExercise: true }
@@ -169,14 +179,14 @@ function exerciseAddPayload(payload) {
 const builderAddRetries = new Map();
 
 async function addBuilderItemWithRetry(url, kind, requestField, targetId, payload) {
-  const { deferBatchExercise, deferBatchSession, syncBatch, ...fields } = payload;
+  const { deferBatchExercise, deferBatchSession, deferWeeklyWorkingAddition, syncBatch, ...fields } = payload;
   const canonical = JSON.stringify([targetId, Object.keys(fields).sort().map(key => [key, fields[key]])]);
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
   const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
   const storageKey = `optimove.builder.${kind}.${digest}`;
   let requestId = builderAddRetries.get(storageKey);
   try { requestId ||= window.sessionStorage.getItem(storageKey); } catch {}
-  if (!requestId && !deferBatchExercise && !deferBatchSession) {
+  if (!requestId && !deferBatchExercise && !deferBatchSession && !deferWeeklyWorkingAddition) {
     return queuedBuilderApi(url, { method: "POST", body: JSON.stringify(payload) });
   }
   requestId ||= crypto.randomUUID();
@@ -193,6 +203,17 @@ async function addBuilderItemWithRetry(url, kind, requestField, targetId, payloa
 function addCustomBuilderExercise(nodeId, payload) {
   return addBuilderItemWithRetry(`/api/builder/nodes/${encodeURIComponent(nodeId)}/custom-exercise`,
     "custom-exercise", "customExerciseRequestId", nodeId, payload);
+}
+
+function addBuilderWorkingStructure(url, kind, targetId, payload) {
+  const prefix = `optimove.builder.${kind}.`;
+  let pending = [...builderAddRetries.keys()].some(key => key.startsWith(prefix));
+  try {
+    const storage = window.sessionStorage;
+    for (let index = 0; !pending && index < storage.length; index++) pending = storage.key(index)?.startsWith(prefix);
+  } catch {}
+  if (payload.deferWeeklyWorkingAddition || pending) return addBuilderItemWithRetry(url, kind, "weeklyWorkingAdditionRequestId", targetId, payload);
+  return queuedBuilderApi(url, { method: "POST", body: JSON.stringify(payload) });
 }
 
 function scheduleBuilderExerciseSync(planId) {
@@ -244,7 +265,7 @@ export function queuedBuilderApi(url, options) {
     }
     if (state.builder.draft?.batchSyncPending && options?.method) {
       const body = typeof options.body === "string" && options.body.startsWith("{") ? JSON.parse(options.body) : {};
-      if (!body.deferBatchExercise && !body.deferBatchSession && (body.syncBatch || /[?&]syncBatch=1(?:&|$)/.test(url))) {
+      if (!body.deferBatchExercise && !body.deferBatchSession && (body.syncBatch || body.deferWeeklyWorkingAddition || /[?&]syncBatch=1(?:&|$)/.test(url))) {
         await flushBuilderExerciseSync();
       }
     }
@@ -752,15 +773,13 @@ export async function moveBuilderItemTo(itemId, targetIndex, handlers) {
 // typed above the library (Sets / Reps / Load), and shows it.
 async function addExerciseToSection(section, exerciseId, panel, handlers) {
   const doseInput = (name) => panel?.querySelector(`[data-builder-new-dose][name="${name}"]`);
-  setBuilderDraft(await queuedBuilderApi(`/api/builder/nodes/${encodeURIComponent(section.id)}/exercises`, {
-    method: "POST",
-    body: JSON.stringify(exerciseAddPayload({
+  setBuilderDraft(await addBuilderWorkingStructure(`/api/builder/nodes/${encodeURIComponent(section.id)}/exercises`, "weekly-library-exercise", section.id,
+    exerciseAddPayload({
       exerciseId,
       sets: doseInput("sets")?.value || "",
       reps: doseInput("reps")?.value || "",
       load: doseInput("load")?.value || "",
-    })),
-  }));
+    })));
   handlersForConfirmationTimeout = handlers;
   markExerciseJustAdded(section.id);
   // Deliberately NOT renderBuilder() (full re-render) here - that would
@@ -1734,6 +1753,9 @@ export async function handleBuilderDraftAction(action, handlers) {
       await builderMutationQueue;
       const currentDraft = state.builder.draft || draft;
       if (localExerciseResolutions.has(currentDraft.plan.id)) throw new Error("Wait for the group update to be resolved.");
+      if (currentDraft.weeklyWorkingDraftUnavailable && !state.builder.k3 && state.builder.batchSync) {
+        throw new Error("Another athlete's plan already has its own changes. Uncheck Apply changes to all athletes to save only this draft.");
+      }
       if (confirming && (!matchesBuilderRpeReview(review.context) || review.expires <= Date.now())) {
         closeBuilderRpeReview(review);
         handlers.renderBuilder();
@@ -1741,7 +1763,11 @@ export async function handleBuilderDraftAction(action, handlers) {
         return true;
       }
       context = builderRpeReviewContext();
-      payload = confirming ? review.payload : withBatchSyncPayload({ responseMode: "summary", ...(batchExtra || {}) });
+      const isWorkingGroupSave = !confirming && !batchExtra && (currentDraft.weeklyWorkingDraft || currentDraft.weeklyWorkingDraftItemPatches)
+        && !state.builder.k3 && shouldSyncBuilderBatch({ onSave: true });
+      payload = confirming ? review.payload : isWorkingGroupSave
+        ? { responseMode: "summary", syncBatch: true, weeklyWorkingDraft: true }
+        : withBatchSyncPayload({ responseMode: "summary", ...(batchExtra || {}) });
       const result = await api(`/api/builder/plans/${encodeURIComponent(currentDraft.plan.id)}/submit`, {
         method: "POST",
         body: JSON.stringify(confirming ? { ...payload, rpeReviewToken: review.token } : payload),
@@ -2160,7 +2186,7 @@ export async function submitBuilderForm(form, handlers) {
     setBuilderDraft(await queuedBuilderApi(`/api/builder/sessions/${encodeURIComponent(form.dataset.sessionId)}`, { method: "PATCH", body: JSON.stringify(withBatchSyncPayload(data)) }));
   }
   if (mode === "add-node") {
-    setBuilderDraft(await queuedBuilderApi(`/api/builder/sessions/${encodeURIComponent(form.dataset.sessionId)}/nodes`, { method: "POST", body: JSON.stringify(withBatchSyncPayload(data)) }));
+    setBuilderDraft(await addBuilderWorkingStructure(`/api/builder/sessions/${encodeURIComponent(form.dataset.sessionId)}/nodes`, "weekly-node", form.dataset.sessionId, workingAdditionPayload(data) || withBatchSyncPayload(data)));
     const session = findBuilderSession(state.builder.draft, form.dataset.sessionId);
     const added = session?.nodes.at(-1);
     state.builder.selectedSessionId = form.dataset.sessionId;
@@ -2172,7 +2198,7 @@ export async function submitBuilderForm(form, handlers) {
   }
   if (mode === "add-exercise") {
     if (!data.exerciseId) return;
-    setBuilderDraft(await queuedBuilderApi(`/api/builder/nodes/${encodeURIComponent(form.dataset.nodeId)}/exercises`, { method: "POST", body: JSON.stringify(exerciseAddPayload(data)) }));
+    setBuilderDraft(await addBuilderWorkingStructure(`/api/builder/nodes/${encodeURIComponent(form.dataset.nodeId)}/exercises`, "weekly-library-exercise", form.dataset.nodeId, exerciseAddPayload(data)));
     handlersForConfirmationTimeout = handlers;
     markExerciseJustAdded(form.dataset.nodeId);
   }
@@ -2186,7 +2212,9 @@ export async function submitBuilderForm(form, handlers) {
     const edit = pendingBuilderItemEdit(form.dataset.itemId);
     const payload = withoutUntouchedText(form.dataset.itemId, edit?.data || data);
     noteBuilderItemTextSent(form.dataset.itemId, payload);
-    const result = await queuedBuilderApi(`/api/builder/items/${encodeURIComponent(form.dataset.itemId)}`, { method: "PATCH", body: JSON.stringify(withBatchSyncPayload({ ...payload, responseMode: "item" })) });
+    const deferredGroupPatch = draft.weeklyWorkingDraftItemPatches && !state.builder.k3 && shouldSyncBuilderBatch({ onSave: true });
+    const itemPayload = deferredGroupPatch ? { ...payload, deferWeeklyWorkingItemPatch: true } : withBatchSyncPayload({ ...payload, responseMode: "item" });
+    const result = await queuedBuilderApi(`/api/builder/items/${encodeURIComponent(form.dataset.itemId)}`, { method: "PATCH", body: JSON.stringify(itemPayload) });
     acknowledgeBuilderItemEdit(form.dataset.itemId, edit);
     if (result.item) {
       if (result.planId !== state.builder.draft?.plan.id) return;
@@ -2202,7 +2230,7 @@ export async function submitBuilderForm(form, handlers) {
     } else {
       setBuilderDraft(result);
     }
-    if (handlers.renderBuilderSectionItems?.()) return;
+    if (!deferredGroupPatch && handlers.renderBuilderSectionItems?.()) return;
   }
   handlers.renderBuilder();
   // A new section opens its editor at once: its library as well.
