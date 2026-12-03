@@ -1611,7 +1611,8 @@ async function handleContentChange(event) {
   if (selectTaxonomyCategory(event.target)) return;
   if (event.target.matches("[data-taxonomy-dialog] input[name='color']")) {
     const color = event.target.value;
-    state.taxonomy.draftColor = color.toLowerCase() === PASTEL_COLORS[0].toLowerCase() ? "" : color;
+    const original = state.taxonomy.editPreset?.color || PASTEL_COLORS[0];
+    state.taxonomy.draftColor = color.toLowerCase() === original.toLowerCase() ? "" : color;
     return;
   }
   // Exercise media (FE-2): the editor's hidden file input chose a file.

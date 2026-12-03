@@ -90,7 +90,8 @@ router.patch("/node-presets/:presetId", async (req, res, next) => {
        set name = $2, slug = $3, color = $4, icon_url = $5, updated_at = now()
        where id = $1
        returning *`,
-      [preset.id, name, slugify(name), clean(req.body?.color) || preset.color, clean(req.body?.iconUrl) || preset.icon_url],
+      [preset.id, name, slugify(name), clean(req.body?.color) || preset.color,
+        Object.hasOwn(req.body || {}, "iconUrl") ? clean(req.body.iconUrl) || null : preset.icon_url],
     );
     res.json({ preset: result.rows[0] });
   } catch (error) {
