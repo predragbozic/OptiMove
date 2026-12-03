@@ -293,11 +293,11 @@ test("keeping an exercise local waits for an in-flight group write and reports i
     ...handlers, renderBuilderError(error) { errors.push(error.message); },
   });
   await Promise.resolve();
-  assert.deepEqual(posts().map(({ body }) => body), [{ exercisePreviewOnly: true }]);
+  assert.deepEqual(posts().map(({ body }) => body), [{ exercisePreviewOnly: true, syncBatch: true }]);
   finish(okJson(freshDraft()));
   await keep;
   assert.deepEqual(posts().map(({ body }) => body), [
-    { exercisePreviewOnly: true }, { keepExerciseChangesLocal: true, pendingToken: "pending-token" },
+    { exercisePreviewOnly: true, syncBatch: true }, { keepExerciseChangesLocal: true, pendingToken: "pending-token" },
   ]);
   assert.deepEqual(errors, ["The group update has already finished."]);
   assert.equal(state.builder.batchSync, true);

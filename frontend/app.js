@@ -5117,7 +5117,7 @@ async function handleBuilderK3Action(action) {
     // A save not confirmed is not sent again by itself: Try again starts over.
     if (context.saved) return true;
     context.outcome = null;
-    await k3SaveAndLink({ submit: (calendarSelection) => submitBuilderPlanForK3({ flushBuilderAutosaves, calendarSelection }), render: renderBuilder });
+    await k3SaveAndLink({ submit: (calendarSelection, calendarGroupSessionIds) => submitBuilderPlanForK3({ flushBuilderAutosaves, calendarSelection, calendarGroupSessionIds }), render: renderBuilder });
     document.querySelector(".k3-outcome")?.focus?.({ preventScroll: false });
     return true;
   }
@@ -5243,7 +5243,7 @@ async function handleBuilderEventsAction(action) {
   }
   if (type === "builder-events-save-first") {
     await answerSaveFirst(action.dataset.answer === "yes", {
-      submit: () => submitBuilderPlanForK3({ flushBuilderAutosaves }),
+      submit: (calendarSelection, calendarGroupSessionIds) => submitBuilderPlanForK3({ flushBuilderAutosaves, calendarSelection, calendarGroupSessionIds }),
       reopen: reopenSavedPlanInBuilder,
     });
     return true;

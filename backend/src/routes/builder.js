@@ -1,4 +1,4 @@
-import { appendBuilderBatchExercises, appendWeeklyBatchSession } from "../builderBatchAppend.js";
+import { appendBuilderBatchExercises, appendWeeklyBatchSession, appendWeeklyGroupExercise, appendWeeklyGroupNode, patchWeeklyGroupExercise } from "../builderBatchAppend.js";
 import { bindExerciseMedia, decorateMediaRows, snapshotExerciseMedia, mediaSelections } from '../exerciseMedia.js';
 import { createProgramCoverStore, MAX_PROGRAM_COVER_BYTES, normalizeProgramCover } from "../programCoverStorage.js";
 import { programCoverPath } from "./programCovers.js";
@@ -54,6 +54,12 @@ function withBatchReuseGuard(handler, { measureTiming = false } = {}) {
       else if (req.params.nodeId) context = (await getEditableNode(req, req.params.nodeId))?.plan;
       else if (req.params.itemId) context = (await getEditableItem(req, req.params.itemId))?.plan;
       if (!context?.builder_batch_id || !wantsBatchSync(req, context)) return await handle();
+      if (req.route.path === "/blocks/:blockId/sessions" && canDeferWeeklySession(req, context)) {
+        // The source writes an empty session and a durable request only.
+        // The normal exercise-reuse guard runs when the group is synchronized.
+        req.weeklySessionDeferred = true;
+        return await handle();
+      }
       const capacity = Math.floor((pool.options.max - 1) / 2);
       if (activeBatchGuards >= capacity) {
         const error = new Error("builderBusy");
@@ -700,17 +706,26 @@ router.post("/plans/:planId/sync-batch", withBatchReuseGuard(async (req, res, ne
     if (!plan) return;
     if (req.body?.keepExerciseChangesLocal === true) {
       await withProgramPlanEdit(req, plan.id, async (client, current) => {
-        if (current.status !== "draft" || plan.plan_type !== "program" || plan.is_edit_draft) throw refuseProgramEdit(404, "Draft program not found");
-        const cleared = await client.query(
-          "delete from plans.builder_pending_batch_exercises where plan_id=$1 and md5(array_to_string(item_ids, ','))=$2 returning plan_id",
-          [plan.id, req.body?.pendingToken ?? ""],
-        );
-        if (!cleared.rowCount) {
-          throw Object.assign(new Error("The group update has changed or already finished. Reopen this draft and review it."), {
-            status: 409, code: "builder_batch_exercise_conflict",
-          });
+        if (current.status !== "draft" || plan.is_edit_draft) throw refuseProgramEdit(404, "Draft program not found");
+        const { pendingToken, itemPatchToken } = req.body;
+        const stale = () => Object.assign(new Error("The group update has changed or already finished. Reopen this draft and review it."), {
+          status: 409, code: "builder_batch_exercise_conflict",
+        });
+        if (!pendingToken && !itemPatchToken) throw stale();
+        await lockWeeklyGroupPublication(client, current);
+        if (itemPatchToken) {
+          const saved = await loadWeeklyItemPatchIntent(client.query.bind(client), plan.id);
+          if (!saved?.token || saved.token !== itemPatchToken) throw stale();
+          await client.query("delete from plans.builder_pending_weekly_item_patches where item_id=any($1::uuid[])", [saved.item_ids]);
         }
-        return Boolean(cleared.rowCount);
+        if (pendingToken) {
+          const cleared = await client.query(
+            "delete from plans.builder_pending_batch_exercises where plan_id=$1 and md5(case when cardinality(session_ids)=0 then array_to_string(item_ids, ',') else array_to_string(session_ids, ',') || '|weekly' end)=$2 returning plan_id",
+            [plan.id, pendingToken],
+          );
+          if (!cleared.rowCount) throw stale();
+        }
+        return true;
       });
     } else if (plan.builder_batch_id && !plan.is_edit_draft) {
       await syncBatchFromPlan(plan, req, req.exerciseReuseGuard);
@@ -718,7 +733,7 @@ router.post("/plans/:planId/sync-batch", withBatchReuseGuard(async (req, res, ne
     const freshPlan = await getEditablePlan(req, plan.id);
     res.json(await buildDraft(freshPlan || plan, req));
   } catch (error) {
-    if (["rpe_sibling_unmatched", "rpe_recovery_required"].includes(error?.code)) return res.status(409).json({ error: error.message, code: error.code });
+    if (["rpe_sibling_unmatched", "rpe_recovery_required", "builder_batch_exercise_conflict"].includes(error?.code)) return res.status(409).json({ error: error.message, code: error.code });
     if (error?.code === "program_rpe_scope") return res.status(404).json({ error: "Draft program not found" });
     next(error);
   }
@@ -907,6 +922,7 @@ router.post("/plans/:planId/submit", withBatchReuseGuard(async (req, res, next) 
     // whichever of the two reaches the row first.
     let activatedPlans;
     let activationWriter;
+    let calendarReceipt;
     if (shouldSyncBatch) {
       const result = await timing.measure("batch", () => syncAndActivateBatchWithClient(client, plan, req, req.exerciseReuseGuard));
       if (result.emptyDraftResponse) {
@@ -916,6 +932,7 @@ router.post("/plans/:planId/submit", withBatchReuseGuard(async (req, res, next) 
         return timing.json(result.emptyDraftResponse);
       }
       activationWriter = result.writer;
+      calendarReceipt = result.calendarReceipt;
       if (result.activatedPlans !== null) {
         activatedPlans = result.activatedPlans;
       } else {
@@ -935,6 +952,10 @@ router.post("/plans/:planId/submit", withBatchReuseGuard(async (req, res, next) 
       }
     } else {
       activationWriter = await checkFirstRpeSubmit(client, req, plan.id);
+      await lockWeeklyGroupPublication(client, plan);
+      await assertCalendarCanLinkBuilderBatch(client, req, plan);
+      await assertNoPendingBuilderGroupChanges(client, plan.builder_batch_id);
+      await assertNoPendingWeeklyItemPatches(client, plan);
       const updated = await client.query(
         `update plans.plans set status = 'active', updated_at = now()
          where id = $1 and status = 'draft'
@@ -952,14 +973,17 @@ router.post("/plans/:planId/submit", withBatchReuseGuard(async (req, res, next) 
     // Only after commit - a realtime push implying a notification exists
     // must never fire ahead of the transaction that actually created it.
     emitPlanAssignedRealtime(notifiedUserIds);
-    timing.json(await timing.measure("response", async () => buildSubmitResponse(req, await getEditablePlan(req, plan.id))));
+    timing.json(await timing.measure("response", async () => ({
+      ...await buildSubmitResponse(req, await getEditablePlan(req, plan.id)),
+      ...(calendarReceipt ? { calendarReceipt } : {}),
+    })));
   } catch (error) {
     if (client) {
       try { await client.query("rollback"); } catch {}
       client.release();
     }
     if (error?.code === "program_rpe_scope") return res.status(404).json({ error: "Draft program not found" });
-    if (["rpe_sibling_unmatched", "rpe_recovery_required"].includes(error?.code)) {
+    if (["rpe_sibling_unmatched", "rpe_recovery_required", "builder_batch_exercise_conflict"].includes(error?.code)) {
       return res.status(409).json({ error: error.message, code: error.code, ...(error.review ? { review: error.review } : {}) });
     }
     next(error);
@@ -1892,7 +1916,7 @@ router.delete("/plans/:planId", withBatchReuseGuard(async (req, res, next) => {
         return res.status(409).json({ error: "This plan has sessions that can't be removed.", code: "plan_sessions_locked", sessions: blocked });
       }
     }
-    if (plan.plan_type === "program" && plan.builder_batch_id) {
+    if (plan.builder_batch_id) {
       const pending = await client.query(
         "select 1 from plans.builder_pending_batch_exercises where plan_id=$1", [plan.id],
       );
@@ -2605,6 +2629,16 @@ router.post("/blocks/:blockId/sessions", withBatchReuseGuard(async (req, res, ne
       return res.status(404).json({ error: "Program block not found" });
     }
 
+    const retry = await claimWeeklySessionRequest(client, req, block);
+    if (retry) {
+      await client.query("rollback");
+      client.release();
+      client = null;
+      const fresh = await getEditablePlan(req, block.plan.id);
+      if (!fresh) throw refuseProgramEdit(404, "Draft program not found");
+      return timing.json(await buildDraft(fresh, req));
+    }
+
     const orderResult = await client.query(
       `select coalesce(max(session_order), 0) + 1 as next_value from plans.plan_sessions where plan_day_id = $1`,
       [block.id],
@@ -2629,12 +2663,16 @@ router.post("/blocks/:blockId/sessions", withBatchReuseGuard(async (req, res, ne
       [block.id, phaseValue(req.body?.amPm, ["AM", "PM"]), bta, sessionTimeValue(req.body?.time), order, nullableText(req.body?.name), trackingEnabled, rpeEnabled],
     );
     if (recordRpeOpening) await recordBuilderRpeSessionOpening(client, plan.id, created.id);
+    const deferred = req.weeklySessionDeferred === true;
+    if (deferred && !await queueBuilderBatchChange(client, req, block.plan, created.id, "session")) {
+      throw Object.assign(new Error("This draft is no longer available for group editing."), { status: 409 });
+    }
     await recordProgramEditUse(client, writer.checked);
     await client.query("commit");
     client.release();
     client = null;
     finishWrite();
-    return await respondWithDraft(req, res, req.user, block.plan, { status: 201, timing, weeklySessionId: created.id });
+    return await respondWithDraft(req, res, req.user, block.plan, { status: 201, timing, weeklySessionId: created.id, deferred });
   } catch (error) {
     if (client) { try { await client.query("rollback"); } catch {} client.release(); }
     next(error);
@@ -2783,6 +2821,7 @@ router.post("/sessions/:sessionId/nodes", withBatchReuseGuard(async (req, res, n
     const parentId = nullableText(req.body?.parentId);
     if (!NODE_TYPES.has(nodeType) || !name) return res.status(400).json({ error: "Node type and name are required." });
     let rejection;
+    let addedNodeId;
     await withProgramChildEdit(req, session, getEditableSession, async (client, current) => {
       const runQuery = client.query.bind(client);
       if (parentId && !(await isNodeInSession(parentId, current.id, runQuery))) {
@@ -2794,14 +2833,15 @@ router.post("/sessions/:sessionId/nodes", withBatchReuseGuard(async (req, res, n
         return false;
       }
       const order = await nextNodeOrder(current.id, parentId, runQuery);
-      await client.query(
+      const { rows: [addedNode] } = await client.query(
         `insert into plans.plan_nodes (plan_session_id, parent_id, node_type, name, color, icon_url, short_note, note, node_order)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
         [current.id, parentId, nodeType, name, nullableText(req.body?.color), nullableText(req.body?.iconUrl), nullableText(req.body?.shortNote), nullableText(req.body?.note), order],
       );
+      addedNodeId = addedNode.id;
     });
     if (rejection) return res.status(400).json({ error: rejection });
-    return await respondWithDraft(req, res, req.user, session.plan, { status: 201 });
+    return await respondWithDraft(req, res, req.user, session.plan, { status: 201, addedNodeId });
   } catch (error) { next(error); }
 }));
 
@@ -2967,7 +3007,7 @@ router.post("/nodes/:nodeId/exercises", withBatchReuseGuard(async (req, res, nex
     await runQuery("commit");
     client.release();
     client = null;
-    return await respondWithDraft(req, res, req.user, node.plan, { status: 201, deferred });
+    return await respondWithDraft(req, res, req.user, node.plan, { status: 201, deferred, addedItemId: insertedItem.rows[0].id });
   } catch (error) {
     if (client) { try { await client.query("rollback"); } catch {} }
     next(error);
@@ -3068,7 +3108,7 @@ router.post("/nodes/:nodeId/custom-exercise", withBatchReuseGuard(async (req, re
     await recordExerciseWriterUse(client, actor.workspace);
     await recordProgramEditUse(client, checkedProgramEdit);
     await runQuery('commit');client.release();client=null;
-    return await respondWithDraft(req, res, req.user, node.plan, { status: 201, deferred });
+    return await respondWithDraft(req, res, req.user, node.plan, { status: 201, deferred, addedItemId: insertedItem.rows[0].id });
   } catch (error) { if(client)await client.query('rollback').catch(()=>{});next(error); } finally {client?.release();}
 }));
 
@@ -3132,19 +3172,48 @@ router.patch("/items/:itemId", withBatchReuseGuard(async (req, res, next) => {
     // in English is never written back over the stored text.
     const descriptionSent = Object.hasOwn(req.body || {}, "description");
     const dose = doseFields(req.body);
-    const updated = await withProgramChildEdit(req, item, getEditableItem, (client, current) => client.query(
+    let itemPatch;
+    const updated = await withProgramChildEdit(req, item, getEditableItem, async (client, current) => {
+      if (wantsBatchSync(req, current.plan) && await isAdditiveWeeklyBatch(client, current.plan)) {
+        await lockWeeklyGroupPublication(client, current.plan);
+        const { rows: [before] } = await client.query("select sets,reps,load,description from plans.plan_items where id=$1", [current.id]);
+        const values = { ...dose, description: nullableText(req.body?.description) };
+        const fields = Object.fromEntries(Object.entries(values).filter(([key, value]) => Object.hasOwn(req.body || {}, key) && before[key] !== value));
+        itemPatch = current.id;
+        if (Object.keys(fields).length) {
+          const overlap = await client.query(
+            `select 1 from plans.builder_weekly_group_items source
+             join plans.builder_weekly_group_items sibling on sibling.group_item_id=source.group_item_id and sibling.item_id<>source.item_id
+             join plans.builder_pending_weekly_item_patches pending on pending.item_id=sibling.item_id
+             where source.item_id=$1 and pending.fields ?| $2::text[] limit 1`, [current.id, Object.keys(fields)],
+          );
+          if (overlap.rowCount) throw Object.assign(new Error("Another draft has a pending group edit to this exercise field. Retry it before making this change."), {
+            status: 409, code: "builder_batch_exercise_conflict",
+          });
+          await client.query(
+            `insert into plans.builder_pending_weekly_item_patches as pending (item_id,fields)
+             select item_id,$2::jsonb from plans.builder_weekly_group_items where item_id=$1
+             on conflict (item_id) do update set fields=pending.fields || excluded.fields`, [current.id, fields],
+          );
+        }
+        for (const field of Object.keys(dose)) {
+          if (!Object.hasOwn(req.body || {}, field)) dose[field] = before[field];
+        }
+      }
+      return client.query(
       `update plans.plan_items set sets = $2, reps = $3, load = $4,
          description = case when $6::boolean then $5 else description end, updated_at = now() where id = $1
        returning id, exercise_id, title, sets, reps, load, description`,
       [current.id, dose.sets, dose.reps, dose.load, nullableText(req.body?.description), descriptionSent],
-    ));
+      );
+    });
     if (req.body?.responseMode === "item" && !wantsBatchSync(req, item.plan)) {
       const row = updated.rows[0];
       if (!row) return res.status(404).json({ error: "Program item not found" });
       await decoratePlanItemEnglish([row], query);
       return res.json({ planId: item.plan.id, item: { id: row.id, sets: row.sets || "", reps: row.reps || "", load: row.load || "", description: row.description || "", titleEn: row.title_en, descriptionEn: row.description_en } });
     }
-    return await respondWithDraft(req, res, req.user, item.plan);
+    return await respondWithDraft(req, res, req.user, item.plan, { itemPatch });
   } catch (error) { next(error); }
 }));
 
@@ -3214,11 +3283,12 @@ async function draftRpeSettingsOffered(plan, req) {
 async function buildDraft(plan, req) {
   const result = await query(
     `select pd.id as block_id, pd.block_index, pd.block_name, pd.block_type, pd.date, pd.day_order, pd.day_note,
-            ps.id as session_id, ps.am_pm, ps.bta, ps.session_time, ps.session_order, ps.name as session_name, ps.rpe_enabled, ps.training_load_enabled,
+            ps.id as session_id, gs.group_session_id, ps.am_pm, ps.bta, ps.session_time, ps.session_order, ps.name as session_name, ps.rpe_enabled, ps.training_load_enabled,
             pn.id as node_id, pn.parent_id, pn.node_type, pn.name as node_name, pn.color, pn.icon_url, pn.short_note, pn.note, pn.node_order,
             pi.id as item_id, pi.exercise_id, pi.title, pi.description, pi.image_url, pi.video_url, pi.sets, pi.reps, pi.load, pi.item_order
      from plans.plan_days pd
      left join plans.plan_sessions ps on ps.plan_day_id = pd.id
+     left join plans.builder_weekly_group_sessions gs on gs.session_id = ps.id and gs.plan_id = pd.plan_id
      left join plans.plan_nodes pn on pn.plan_session_id = ps.id
      left join plans.plan_items pi on pi.plan_node_id = pn.id
      where pd.plan_id = $1
@@ -3232,7 +3302,7 @@ async function buildDraft(plan, req) {
     const block = blocks.get(row.block_id);
     if (!row.session_id) return;
     let session = block.sessions.find((value) => value.id === row.session_id);
-    if (!session) { session = { id: row.session_id, amPm: row.am_pm || "", bta: row.bta || "", time: row.session_time ? String(row.session_time).slice(0, 5) : "", name: row.session_name || "", rpeEnabled: row.rpe_enabled !== false, trackingEnabled: row.training_load_enabled === true, nodes: [] }; block.sessions.push(session); }
+    if (!session) { session = { id: row.session_id, ...(row.group_session_id ? { builderGroupSessionId: row.group_session_id } : {}), amPm: row.am_pm || "", bta: row.bta || "", time: row.session_time ? String(row.session_time).slice(0, 5) : "", name: row.session_name || "", rpeEnabled: row.rpe_enabled !== false, trackingEnabled: row.training_load_enabled === true, nodes: [] }; block.sessions.push(session); }
     if (!row.node_id) return;
     let node = session.nodes.find((value) => value.id === row.node_id);
     if (!node) {
@@ -3244,16 +3314,27 @@ async function buildDraft(plan, req) {
   const blockList = [...blocks.values()];
   const isWeeklyTemplate = plan.plan_type === "program" && blockList.length > 0 && blockList.every((block) => block.type === WEEKLY_BLOCK_TYPE);
   const batch = await loadBuilderBatch(plan, req);
-  const hasProgramBatch = plan.plan_type === "program" && plan.status === "draft" && !plan.is_edit_draft && Boolean(batch);
-  const batchExercisePreview = hasProgramBatch && process.env.BUILDER_BATCH_EXERCISE_PREVIEW === "1";
-  const pending = hasProgramBatch ? (await query(
-    `select plan_id=$1 as current_plan, case when plan_id=$1 then md5(array_to_string(item_ids, ',')) end as pending_token
+  let calendarReceipt;
+  if (plan.plan_type === "weekly" && plan.status === "active" && batch) {
+    const { rows: [receipt] } = await query(`select plan_ids as "planIds", group_session_ids as "groupSessionIds"
+      from plans.builder_weekly_calendar_receipts where source_plan_id=$1 and actor_user_id=$2`, [plan.id, req.user.id]);
+    const visibleActivePlans = new Set(batch.plans.filter(member => member.status === "active").map(member => member.id));
+    if (receipt?.planIds.every(id => visibleActivePlans.has(id))) calendarReceipt = receipt;
+  }
+  const hasDraftBatch = plan.status === "draft" && !plan.is_edit_draft && Boolean(batch);
+  const batchExercisePreview = hasDraftBatch && plan.plan_type === "program" && process.env.BUILDER_BATCH_EXERCISE_PREVIEW === "1";
+  const batchWeeklySessionPreview = hasDraftBatch && plan.plan_type === "weekly" && process.env.BUILDER_BATCH_WEEKLY_PREVIEW === "1";
+  const itemPatchIntent = hasDraftBatch && plan.plan_type === "weekly" ? await loadWeeklyItemPatchIntent(query, plan.id) : null;
+  const pending = hasDraftBatch ? (await query(
+    `select plan_id=$1 as current_plan, case when plan_id=$1 then md5(case when cardinality(session_ids)=0 then array_to_string(item_ids, ',') else array_to_string(session_ids, ',') || '|weekly' end) end as pending_token
       from plans.builder_pending_batch_exercises where batch_id=$2 and plan_id=any($3::uuid[])`,
     [plan.id, plan.builder_batch_id, batch.plans.map(member => member.id)],
   )).rows[0] : null;
   return {
-    ...(hasProgramBatch && (batchExercisePreview || pending) ? {
-      batchExercisePreview,
+    ...(calendarReceipt ? { calendarReceipt } : {}),
+    ...(itemPatchIntent?.token ? { batchItemPatchToken: itemPatchIntent.token } : {}),
+    ...(hasDraftBatch && (batchExercisePreview || batchWeeklySessionPreview || pending) ? {
+      batchExercisePreview, batchWeeklySessionPreview,
       batchSyncPending: pending?.current_plan === true,
       batchSyncPendingElsewhere: pending?.current_plan === false,
       ...(pending?.pending_token ? { batchSyncPendingToken: pending.pending_token } : {}),
@@ -3301,22 +3382,70 @@ function wantsBatchSync(req, plan) {
   );
 }
 
+function canDeferWeeklySession(req, plan) {
+  return process.env.BUILDER_BATCH_WEEKLY_PREVIEW === "1" && req.body?.deferBatchSession === true
+    && plan.plan_type === "weekly" && plan.status === "draft" && !plan.is_edit_draft
+    && plan.created_by_user_id === req.user.id;
+}
+
+async function claimWeeklySessionRequest(client, req, block) {
+  const { weeklySessionRequestId: requestId, amPm, bta, time, name } = req.body ?? {};
+  if (requestId === undefined) return false;
+  if (block.plan.plan_type !== "weekly" || typeof requestId !== "string"
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
+    throw Object.assign(new Error("Invalid session request identifier."), { status: 400 });
+  }
+  const hash = createHash("sha256").update(JSON.stringify([block.id, amPm, bta, time, name])).digest("hex");
+  const params = [block.plan.id, req.user.id, requestId];
+  const saved = await client.query(
+    `insert into plans.builder_weekly_session_requests (plan_id, actor_user_id, request_id, payload_hash)
+     values ($1,$2,$3,$4) on conflict do nothing returning request_id`, [...params, hash],
+  );
+  if (saved.rowCount) return false;
+  const { rows: [receipt] } = await client.query(
+    "select payload_hash from plans.builder_weekly_session_requests where plan_id=$1 and actor_user_id=$2 and request_id=$3",
+    params,
+  );
+  if (receipt?.payload_hash === hash) return true;
+  throw Object.assign(new Error("That session request already has different details."), { status: 409 });
+}
+
 async function queueBuilderBatchExercise(client, req, plan, itemId) {
   if (process.env.BUILDER_BATCH_EXERCISE_PREVIEW !== "1" || req.body?.deferBatchExercise !== true
       || !wantsBatchSync(req, plan) || plan.plan_type !== "program" || !plan.builder_batch_id) return false;
+  return queueBuilderBatchChange(client, req, plan, itemId, "item");
+}
+
+async function queueBuilderBatchChange(client, req, plan, id, kind) {
   const { rows: [current] } = await client.query(
     "select builder_batch_id from plans.plans where id=$1 and created_by_user_id=$2 and status='draft'",
     [plan.id, req.user.id],
   );
   if (!current?.builder_batch_id) return false;
+  if (kind === "session") {
+    await lockWeeklyGroupPublication(client, { ...plan, builder_batch_id: current.builder_batch_id });
+    const published = await client.query(
+      `select 1 from plans.plans where builder_batch_id=$1 and status='active'
+         and coalesce(is_active,true) and not coalesce(is_edit_draft,false) limit 1`, [current.builder_batch_id],
+    );
+    if (published.rowCount) {
+      throw Object.assign(new Error("A plan in this group has already been published. This session was not added to the group."), {
+        status: 409, code: "builder_batch_exercise_conflict",
+      });
+    }
+  }
   const saved = await client.query(
-    `insert into plans.builder_pending_batch_exercises as pending (plan_id, batch_id, item_ids)
-     values ($1, $2, array[$3::uuid])
-     on conflict (batch_id) do update set item_ids = pending.item_ids || excluded.item_ids
+    `insert into plans.builder_pending_batch_exercises as pending (plan_id, batch_id, item_ids, session_ids)
+     values ($1, $2, $3::uuid[], $4::uuid[])
+     on conflict (batch_id) do update set item_ids = pending.item_ids || excluded.item_ids,
+       session_ids = pending.session_ids || excluded.session_ids
      where pending.plan_id = excluded.plan_id
-     returning plan_id`, [plan.id, current.builder_batch_id, itemId],
+     returning plan_id`, [plan.id, current.builder_batch_id, kind === "item" ? [id] : [], kind === "session" ? [id] : []],
   );
   if (!saved.rowCount) throw refuseProgramEdit(409, "Another athlete's draft has group changes pending.");
+  if (kind === "session") {
+    await client.query("insert into plans.builder_weekly_additive_batches (batch_id) values ($1) on conflict do nothing", [current.builder_batch_id]);
+  }
   return true;
 }
 
@@ -3334,7 +3463,7 @@ async function respondWithDraft(req, res, user, plan, options = {}) {
   let batchEditRefused = false;
   if (!options.deferred && wantsBatchSync(req, targetPlan)) {
     try {
-      await measure("batch", () => syncBatchFromPlan(targetPlan, req, req.exerciseReuseGuard, options.weeklySessionId, options.timing));
+      await measure("batch", () => syncBatchFromPlan(targetPlan, req, req.exerciseReuseGuard, options.weeklySessionId, options.timing, options));
       freshPlan = await measure("response", () => getEditablePlan(req, targetPlan.id));
     } catch (error) {
       if (["program_edit_scope", "builder_batch_exercise_conflict"].includes(error?.code)) batchEditRefused = true;
@@ -3384,6 +3513,9 @@ async function removeEmptyDraftOnSubmit(user, plan, req) {
         ? await planHasWeeklyTrainingContentWithClient(client, target.id)
         : await planHasBuilderContentWithClient(client, target.id);
       if (hasContent) continue;
+      await lockWeeklyGroupPublication(client, plan);
+      await assertCalendarCanLinkBuilderBatch(client, req, plan);
+      if (!wantsBatchSync(req, plan)) await assertNoPendingBuilderGroupChanges(client, plan.builder_batch_id);
       await assertProgramEditTargets(client, writer, [target]);
       await deletePlanTreeWithClient(client, target.id);
       deletedIds.push(target.id);
@@ -3506,10 +3638,10 @@ async function lockBatchPlansForUpdate(client, sourcePlanId, user, { members = "
 // /sync-batch route, its own transaction) and syncAndActivateBatchWithClient
 // (Submit, the caller's already-open transaction) - the ONE place this
 // copy logic is ever written, never duplicated between them.
-async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard = null, provenance = null, itemIds = null, weeklySessionId = null) {
+async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard = null, provenance = null, itemIds = null, weeklySessionId = null, pendingWeeklyIds = null) {
   await lockExerciseReuse(client, guard);
   if (!siblingRows.length) return;
-  if (sourceRow.plan_type === "program") {
+  if (sourceRow.builder_batch_id) {
     const conflict = await client.query(
       "select 1 from plans.builder_pending_batch_exercises where batch_id=$1 and plan_id<>$2",
       [sourceRow.builder_batch_id, sourceRow.id],
@@ -3526,9 +3658,15 @@ async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard 
   }
   // Reuse the locked source's raw rows. Each sibling still gets its own
   // destination IDs and exercise media checks.
-  const newWeeklyCopies = weeklySessionId && sourceRow.status === "draft" && sourceRow.plan_type === "weekly"
+  const weeklyIds = pendingWeeklyIds ?? (weeklySessionId ? [weeklySessionId] : []);
+  const newWeeklyCopies = weeklyIds.length > 0 && sourceRow.status === "draft" && sourceRow.plan_type === "weekly"
     && !provenance?.sessionLineage?.size && !provenance?.planEffects?.size
-    && await appendWeeklyBatchSession(client, sourceRow.id, siblingRows.map(row => row.id), weeklySessionId);
+    && await appendWeeklyBatchSession(client, sourceRow.id, siblingRows.map(row => row.id), weeklyIds, { preserveIndividual: Boolean(pendingWeeklyIds) });
+  if (pendingWeeklyIds && !newWeeklyCopies) {
+    throw Object.assign(new Error("Group update paused because a draft differs. Your sessions are still saved."), {
+      status: 409, code: "builder_batch_exercise_conflict",
+    });
+  }
   let sourceTree = null;
   if (!appended && !newWeeklyCopies && siblingRows.length > 1) {
     const loadTree = sourceRow.plan_type === "weekly" ? loadWeeklyCopyTree : loadProgramTree;
@@ -3560,6 +3698,7 @@ async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard 
   // Every copied item must pass the same reuse policy. A single group check
   // still rejects the entire transaction if any copied exercise is forbidden.
   await assertExerciseReuseAllowed(client, sourceRow.created_by_user_id, { planIds, guard });
+  if (pendingWeeklyIds) return;
   await client.query(
     `update plans.plans
        set name = $2,
@@ -3611,15 +3750,67 @@ async function checkSyncRpeDefaults(client, rpe, source, siblings, markUse = fal
   if (markUse && ids.length) await recordBuilderRpeUse(client);
 }
 
-async function loadPendingBuilderExercises(client, sourcePlan) {
-  if (sourcePlan.plan_type !== "program") return null;
-  const { rows: [pending] } = await client.query(
-    "select item_ids from plans.builder_pending_batch_exercises where plan_id=$1", [sourcePlan.id],
-  );
-  return pending?.item_ids ?? null;
+// Call after locking the affected plan and before checking group state.
+async function lockWeeklyGroupPublication(client, plan) {
+  if (plan.plan_type !== "weekly" || !plan.builder_batch_id) return;
+  await client.query("select pg_advisory_xact_lock(hashtextextended('builder-weekly-publication:' || $1::text, 0))", [plan.builder_batch_id]);
 }
 
-async function syncBatchFromPlan(sourcePlan, req, guard = null, weeklySessionId = null, timing = null) {
+async function loadWeeklyItemPatchIntent(runQuery, planId) {
+  const { rows: [intent] } = await runQuery(
+    `select array_agg(q.item_id) as item_ids,
+            md5(jsonb_object_agg(q.item_id, jsonb_build_array(q.xmin::text, q.fields))::text) as token
+     from plans.builder_pending_weekly_item_patches q
+     join plans.plan_items i on i.id=q.item_id
+     join plans.plan_sessions s on s.id=i.plan_session_id
+     join plans.plan_days d on d.id=s.plan_day_id
+     where d.plan_id=$1`, [planId],
+  );
+  return intent;
+}
+
+async function assertNoPendingWeeklyItemPatches(client, plan) {
+  if (plan.plan_type !== "weekly" || !plan.builder_batch_id) return;
+  const pending = await client.query(
+    `select 1 from plans.builder_pending_weekly_item_patches q
+     join plans.plan_items i on i.id=q.item_id
+     join plans.plan_sessions s on s.id=i.plan_session_id
+     join plans.plan_days d on d.id=s.plan_day_id
+     join plans.plans p on p.id=d.plan_id
+     where p.builder_batch_id=$1 and p.status='draft' limit 1`, [plan.builder_batch_id],
+  );
+  if (pending.rowCount) throw Object.assign(new Error("Retry the pending group exercise edit before publishing."), {
+    status: 409, code: "builder_batch_exercise_conflict",
+  });
+}
+
+async function assertNoPendingBuilderGroupChanges(client, batchId) {
+  if (!batchId) return;
+  const pending = await client.query(
+    "select 1 from plans.builder_pending_batch_exercises where batch_id=$1", [batchId],
+  );
+  if (pending.rowCount) {
+    throw Object.assign(new Error("Finish or resolve the pending group update before saving an individual draft."), {
+      status: 409, code: "builder_batch_exercise_conflict",
+    });
+  }
+}
+
+async function isAdditiveWeeklyBatch(client, plan) {
+  if (plan.plan_type !== "weekly" || !plan.builder_batch_id) return false;
+  const result = await client.query("select 1 from plans.builder_weekly_additive_batches where batch_id=$1", [plan.builder_batch_id]);
+  return result.rowCount > 0;
+}
+
+async function loadPendingBuilderChanges(client, sourcePlan) {
+  if (!sourcePlan.builder_batch_id) return null;
+  const { rows: [pending] } = await client.query(
+    "select item_ids,session_ids from plans.builder_pending_batch_exercises where plan_id=$1", [sourcePlan.id],
+  );
+  return pending ?? null;
+}
+
+async function syncBatchFromPlan(sourcePlan, req, guard = null, weeklySessionId = null, timing = null, { addedNodeId, addedItemId, itemPatch } = {}) {
   if (!sourcePlan?.id || sourcePlan.is_edit_draft) return;
   const measure = (name, work) => timing ? timing.measure(name, work) : work();
   const client = await measure("group_pool", () => pool.connect());
@@ -3632,12 +3823,6 @@ async function syncBatchFromPlan(sourcePlan, req, guard = null, weeklySessionId 
       await client.query("rollback");
       return;
     }
-    const evidence = await measure("group_rpe_checks", async () => {
-      const effects = checkProvenance ? await checkBatchRpeEffects(client, rpe, sourceRow, siblingRows, false) : null;
-      await checkSyncRpeDefaults(client, rpe, sourceRow, siblingRows, checkProvenance);
-      if (checkProvenance) await assertBuilderRpeBatchProvenance(client, sourceRow, siblingRows, false);
-      return effects;
-    });
     if (siblingRows.length) {
       // Only the siblings change. The source has the existing read boundary.
       if (!await getEditablePlan(writer.sourceActor, sourceRow.id, client.query.bind(client))) {
@@ -3645,14 +3830,45 @@ async function syncBatchFromPlan(sourcePlan, req, guard = null, weeklySessionId 
       }
       await measure("group_target_access", () => assertProgramEditTargets(client, writer, siblingRows));
     }
-    const pending = await loadPendingBuilderExercises(client, sourceRow);
+    const pending = await loadPendingBuilderChanges(client, sourceRow);
+    const additive = await isAdditiveWeeklyBatch(client, sourceRow);
     const exerciseFlush = req.route?.path === "/plans/:planId/sync-batch"
       && req.body?.exercisePreviewOnly === true;
     if (exerciseFlush && !pending) {
       await client.query("rollback");
       return;
     }
-    await measure("group_apply", () => syncBatchContentWithClient(client, sourceRow, siblingRows, guard, evidence, pending, weeklySessionId));
+    if (additive && sourceRow.status === "draft" && (addedNodeId || addedItemId || itemPatch)) {
+      const targetIds = siblingRows.map(row => row.id);
+      let copied;
+      if (addedNodeId) copied = await appendWeeklyGroupNode(client, sourceRow.id, targetIds, addedNodeId);
+      else if (addedItemId) copied = await appendWeeklyGroupExercise(client, sourceRow.id, targetIds, addedItemId, getNodeAncestryMeta);
+      else {
+        const { rows: [intent] } = await client.query("select fields from plans.builder_pending_weekly_item_patches where item_id=$1", [itemPatch]);
+        copied = await patchWeeklyGroupExercise(client, sourceRow.id, targetIds, { id: itemPatch, fields: intent?.fields ?? {} });
+      }
+      if (copied) {
+        if (itemPatch) await client.query("delete from plans.builder_pending_weekly_item_patches where item_id=$1", [itemPatch]);
+        if (addedItemId && targetIds.length) await assertExerciseReuseAllowed(client, sourceRow.created_by_user_id, { planIds: targetIds, guard });
+        await recordProgramEditUse(client, siblingRows.length > 0 && writer.checked);
+        await client.query("commit");
+        return;
+      }
+    }
+    if (additive && (!exerciseFlush || !pending?.session_ids.length)) {
+      throw Object.assign(new Error("This group has individual adjustments. Choose an individual draft for this change."), { status: 409, code: "builder_batch_exercise_conflict" });
+    }
+    const evidence = await measure("group_rpe_checks", async () => {
+      if (additive) {
+        if (checkProvenance) await assertPendingWeeklySessionRpeCopy(client, sourceRow, pending.session_ids);
+        return checkProvenance ? {} : null;
+      }
+      const effects = checkProvenance ? await checkBatchRpeEffects(client, rpe, sourceRow, siblingRows, false) : null;
+      await checkSyncRpeDefaults(client, rpe, sourceRow, siblingRows, checkProvenance);
+      if (checkProvenance) await assertBuilderRpeBatchProvenance(client, sourceRow, siblingRows, false);
+      return effects;
+    });
+    await measure("group_apply", () => syncBatchContentWithClient(client, sourceRow, siblingRows, guard, evidence, pending?.item_ids.length ? pending.item_ids : null, weeklySessionId, pending?.session_ids.length ? pending.session_ids : null));
     if (pending) await client.query("delete from plans.builder_pending_batch_exercises where plan_id=$1", [sourceRow.id]);
     await recordProgramEditUse(client, siblingRows.length > 0 && writer.checked);
     await client.query("commit");
@@ -3740,14 +3956,68 @@ async function prepareRpeBatchSync(client, sourcePlan, req, guard) {
   return { checkProvenance, rpe };
 }
 
+async function assertCalendarCanLinkBuilderBatch(client, req, plan) {
+  if (req.body?.calendarLink === true && await isAdditiveWeeklyBatch(client, plan)) {
+    throw Object.assign(new Error("Calendar linking needs a synchronized group without individual session changes."), {
+      status: 409, code: "builder_batch_exercise_conflict",
+    });
+  }
+}
+
+async function assertPendingWeeklySessionRpeCopy(client, source, sessionIds) {
+  await lockRpeEditSessions(client, [source.id], null);
+  const effects = await listBuilderRpeBatchEffects(client, [source.id]);
+  const explicit = effects.sessionEffects.get(source.id);
+  if (effects.planEffects.has(source.id) || sessionIds.some(id => explicit?.has(id))) {
+    throw Object.assign(new Error("Finish the Training Load changes in the individual draft before applying these sessions to the group."), {
+      status: 409, code: "builder_batch_exercise_conflict",
+    });
+  }
+}
+
+async function saveWeeklyCalendarReceipt(client, req, source, activatedPlans) {
+  const keys = req.body?.calendarGroupSessionIds;
+  const planIds = activatedPlans.map(row => row.id).sort();
+  const reject = () => Object.assign(new Error("The selected Calendar sessions could not be matched to every plan."), {
+    status: 409, code: "builder_batch_exercise_conflict",
+  });
+  if (!Array.isArray(keys) || !keys.length || keys.length > 200 || !planIds.includes(source.id)
+      || keys.some(key => typeof key !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(key))
+      || new Set(keys).size !== keys.length) throw reject();
+  const matches = await client.query(
+    `select s.logical_session_id
+     from plans.builder_weekly_group_sessions gs
+     join plans.plan_sessions s on s.id=gs.session_id and s.logical_session_id is not null
+     join plans.plan_days d on d.id=s.plan_day_id and d.plan_id=gs.plan_id
+     where gs.plan_id=any($1::uuid[]) and gs.group_session_id=any($2::uuid[])`, [planIds, keys],
+  );
+  if (matches.rowCount !== planIds.length * keys.length
+      || new Set(matches.rows.map(row => row.logical_session_id)).size !== matches.rowCount) throw reject();
+  const groupSessionIds = [...keys].sort();
+  await client.query(
+    `insert into plans.builder_weekly_calendar_receipts (source_plan_id, actor_user_id, plan_ids, group_session_ids) values ($1,$2,$3,$4)`,
+    [source.id, req.user.id, planIds, groupSessionIds],
+  );
+  return { planIds, groupSessionIds };
+}
+
 async function syncAndActivateBatchWithClient(client, sourcePlan, req, guard = null) {
   const { checkProvenance, rpe } = await prepareRpeBatchSync(client, sourcePlan, req, guard);
   const writer = await lockProgramEditActor(client, req, { requireEdit: false });
   const { sourceRow, siblingRows } = await lockBatchPlansForUpdate(client, sourcePlan.id, req.user);
   if (!sourceRow) return { activatedPlans: [] };
-  if (checkProvenance) await checkBatchRpeEffects(client, rpe, sourceRow, siblingRows, true);
-  await checkSyncRpeDefaults(client, rpe, sourceRow, siblingRows, checkProvenance);
-  if (checkProvenance) await assertBuilderRpeBatchProvenance(client, sourceRow, siblingRows, true);
+  const additive = await isAdditiveWeeklyBatch(client, sourceRow);
+  if (additive) await assertNoPendingWeeklyItemPatches(client, sourceRow);
+  if (additive && req.body?.calendarLink === true && !Array.isArray(req.body?.calendarGroupSessionIds)) {
+    await assertCalendarCanLinkBuilderBatch(client, req, sourceRow);
+  }
+  const pending = await loadPendingBuilderChanges(client, sourceRow);
+  if (checkProvenance && additive && pending) await assertPendingWeeklySessionRpeCopy(client, sourceRow, pending.session_ids);
+  if (checkProvenance && !additive) await checkBatchRpeEffects(client, rpe, sourceRow, siblingRows, true);
+  if (!additive) {
+    await checkSyncRpeDefaults(client, rpe, sourceRow, siblingRows, checkProvenance);
+    if (checkProvenance) await assertBuilderRpeBatchProvenance(client, sourceRow, siblingRows, true);
+  }
   if (!sourceRow.builder_batch_id) {
     // Not actually part of a batch (or no longer owned/active) - the
     // caller falls back to its own plain single-plan activation using
@@ -3767,9 +4037,21 @@ async function syncAndActivateBatchWithClient(client, sourcePlan, req, guard = n
     await assertProgramPublishTargets(client, writer, draftRows);
   }
   if (siblingRows.length) await assertProgramEditTargets(client, writer, siblingRows);
-  const pending = await loadPendingBuilderExercises(client, sourceRow);
-  await syncBatchContentWithClient(client, sourceRow, siblingRows, guard, checkProvenance ? {} : null, pending);
-  if (pending) await client.query("delete from plans.builder_pending_batch_exercises where plan_id=$1", [sourceRow.id]);
+  if (additive && !pending) await assertNoPendingBuilderGroupChanges(client, sourceRow.builder_batch_id);
+  if (!additive || pending) {
+    await syncBatchContentWithClient(client, sourceRow, siblingRows, guard, checkProvenance ? {} : null, pending?.item_ids.length ? pending.item_ids : null, null, pending?.session_ids.length ? pending.session_ids : null);
+    if (pending) await client.query("delete from plans.builder_pending_batch_exercises where plan_id=$1", [sourceRow.id]);
+  }
+  if (additive && checkProvenance) {
+    const draftIds = draftRows.map(row => row.id).sort();
+    if (draftIds.length) {
+      await lockRpeEditSessions(client, draftIds, null);
+      const effects = await listBuilderRpeBatchEffects(client, draftIds);
+      const affectedIds = draftIds.filter(id => effects.planEffects.has(id) || effects.sessionEffects.get(id)?.size);
+      await assertProgramRpeTargets(client, rpe.actor, rpe.scope, affectedIds);
+      for (const id of draftIds) await assertBuilderRpeActivationProvenance(client, id);
+    }
+  }
 
   const emptinessTargets = sourceRow.status === "draft" ? [sourceRow, ...siblingRows] : siblingRows;
   const deletedIds = [];
@@ -3807,7 +4089,10 @@ async function syncAndActivateBatchWithClient(client, sourcePlan, req, guard = n
      returning id, athlete_id, name, plan_type, week_start`,
     [remainingIds],
   );
-  return { activatedPlans: updated.rows, writer };
+  const calendarReceipt = additive && req.body?.calendarLink === true
+    ? await saveWeeklyCalendarReceipt(client, req, sourceRow, updated.rows)
+    : null;
+  return { activatedPlans: updated.rows, writer, calendarReceipt };
 }
 
 // Under the plan locks of applyEditDraft: classify every other live member
@@ -4946,7 +5231,7 @@ async function deleteNodeTree(nodeId, runQuery = query) {
 async function getEditablePlan(req, planId, runQuery = query) {
   const result = await runQuery(
     `select p.id, p.plan_type, p.week_start, p.name, p.note, p.icon_url, p.color, p.cover_image_url, p.visibility, p.is_template, p.status,
-            p.source_type, p.start_date, p.duration_days, p.athlete_id as athlete_uuid, p.is_edit_draft, p.edit_source_plan_id,
+            p.source_type, p.created_by_user_id, p.start_date, p.duration_days, p.athlete_id as athlete_uuid, p.is_edit_draft, p.edit_source_plan_id,
             p.builder_batch_id, p.track_training_load_default, p.request_rpe_default,
             a.athlete_id, a.source_external_id as athlete_source_external_id,
             coalesce(a.display_name, a.full_name, concat_ws(' ', a.first_name, a.last_name)) as athlete_name

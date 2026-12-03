@@ -49,6 +49,75 @@ after(async () => { await browser?.close(); });
 // A phone lays a page out wider than the screen when something overflows (innerWidth grows with it): the page's
 // layout width must be the device's, and nothing scrolls sideways.
 const overflow = (page, width) => page.evaluate((w) => Math.max(window.innerWidth - w, document.documentElement.scrollWidth - w), width);
+
+for (const width of [1280, 390]) test(`(${width} px) Save and link uses the exact group session when another session occupies the same named slot`, {
+  skip: process.env.BUILDER_BATCH_WEEKLY_PREVIEW !== "1",
+}, async () => {
+  const world = await startWorld();
+  try {
+    const event = await makeEvent(world);
+    const { context, page } = await openAs(browser, world, "team_coach", width);
+    try {
+      await navTo(page, "#calendarToggle");
+      await page.locator(`[data-action="central-calendar-open-item"][data-key^="event:${event.id}"]`).first().click();
+      await page.locator('[data-action="central-calendar-plan-training"]').click();
+      const day = page.locator(".builder-block.is-k3-day");
+      await day.locator('[data-action="builder-toggle-session-quick-add"]').first().click();
+      await day.locator('[data-action="builder-pick-session-bta"][data-value="T"]').click();
+      await day.locator('[data-action="builder-quick-add-session"]').click();
+      await day.locator('[data-action="builder-k3-toggle-session"].is-in').click();
+
+      const groupId = await page.evaluate(async date => {
+        const { state } = await import("/state.js");
+        const { setBuilderDraft } = await import("/builder-actions.js");
+        const add = async (path, body) => {
+          const res = await fetch(`/api/builder/${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+          return res.json();
+        };
+        const draft = state.builder.draft;
+        const block = draft.blocks.find(item => item.date === date);
+        const original = block.sessions[0];
+        const queued = await add(`blocks/${block.id}/sessions`, {
+          name: original.name, amPm: original.amPm, bta: original.bta, time: original.time,
+          syncBatch: true, deferBatchSession: true, weeklySessionRequestId: crypto.randomUUID(),
+        });
+        if (!queued.batchSyncPending) throw new Error("Expected the group session to be queued");
+        const synced = await add(`plans/${draft.plan.id}/sync-batch`, { exercisePreviewOnly: true, syncBatch: true });
+        const exact = synced.blocks.find(item => item.id === block.id).sessions.find(session => session.builderGroupSessionId);
+        const updated = await add(`sessions/${exact.id}/nodes`, { nodeType: "section", name: "Exact warm-up", syncBatch: true });
+        if (updated.batchSyncMessage) throw new Error(updated.batchSyncMessage);
+        setBuilderDraft(updated);
+        return exact.builderGroupSessionId;
+      }, localDay());
+
+      const save = page.waitForResponse(response => /\/submit$/.test(response.url()));
+      const projection = page.waitForResponse(response => /\/api\/calendar\?/.test(response.url()) && new URL(response.url()).searchParams.get("kinds") === "planned");
+      await page.locator('[data-action="builder-k3-save-link"]').click();
+      await page.waitForSelector(".k3-outcome:not(.is-busy)", { timeout: 30_000 });
+      const saved = await (await save).json();
+      assert.equal(saved.calendarReceipt?.planIds.length, 12, JSON.stringify(saved));
+      const projectedResponse = await projection;
+      const projected = await projectedResponse.json();
+      assert.equal(projectedResponse.status(), 200, JSON.stringify(projected));
+      const projectedKeys = JSON.stringify(projected).split(groupId).length - 1;
+      assert.ok(projectedKeys >= 12, `the calendar projection contains only ${projectedKeys} exact keys: ${JSON.stringify(projected.days?.map(day => day.items.map(item => ({ kind: item.kind, count: item.athletes?.length, ids: item.athletes?.slice(0, 1) }))))}`);
+      assert.match(await page.locator(".k3-outcome").textContent(), /Saved\. 1 session for 12 athletes/);
+      const db = new pg.Client({ connectionString: world.databaseUrl });
+      await db.connect();
+      try {
+        const { rows } = await db.query(`select l.logical_session_id_at_link, gs.group_session_id
+          from calendar.event_session_links l
+          join plans.plan_sessions s on s.logical_session_id=l.logical_session_id_at_link
+          left join plans.builder_weekly_group_sessions gs on gs.session_id=s.id and gs.plan_id=l.plan_id
+          where l.event_id=$1`, [event.id]);
+        assert.equal(rows.length, 12);
+        assert.ok(rows.every(row => row.group_session_id === groupId));
+      } finally { await db.end(); }
+    } finally { await context.close(); }
+  } finally { await world.stop(); }
+});
+
 async function shot(page, name) {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true }).catch(() => {});
 }

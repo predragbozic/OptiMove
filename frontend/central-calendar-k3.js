@@ -285,21 +285,46 @@ export function k3InOtherEvent(sessions, planned, placed, planIds) {
 
 // The logical ids to link for the sessions marked in the event (2.5 step 2):
 // the planned cards of the batch's plans whose key is one of `keys`.
+export function k3SessionSelectionKey(date, session) {
+  return session?.builderGroupSessionId ? `group-session:${session.builderGroupSessionId}` : k3SessionKey(date, session);
+}
+
 export function k3LogicalIdsFor(planned, keys, planIds) {
   const plans = new Set((planIds || []).map(String));
   const wanted = new Set(keys || []);
   const ids = [];
   const found = new Set();
+  const exact = new Map();
+  const hasExactKeys = [...wanted].some(key => key.startsWith("group-session:"));
+  if (hasExactKeys && [...wanted].some(key => !key.startsWith("group-session:"))) {
+    return { ids: [], missing: [...wanted] };
+  }
   for (const card of planned || []) {
     if (card?.kind !== "planned") continue;
     const key = k3SessionKey(card.date, { amPm: card.slot?.amPm || "", bta: card.slot?.bta || "", name: card.title });
-    if (!wanted.has(key)) continue;
     for (const a of card.athletes || []) {
-      if (plans.has(String(a.planId)) && a.logicalSessionId) {
+      const planId = String(a.planId);
+      if (!plans.has(planId) || !a.logicalSessionId) continue;
+      if (hasExactKeys && a.builderGroupSessionId) {
+        const identityKey = `group-session:${a.builderGroupSessionId}`;
+        if (!wanted.has(identityKey)) continue;
+        if (!exact.has(identityKey)) exact.set(identityKey, new Map());
+        const byPlan = exact.get(identityKey);
+        if (!byPlan.has(planId)) byPlan.set(planId, new Set());
+        byPlan.get(planId).add(String(a.logicalSessionId));
+      } else if (wanted.has(key)) {
         ids.push(String(a.logicalSessionId));
         found.add(key);
       }
     }
+  }
+  for (const [key, byPlan] of exact) {
+    if (byPlan.size !== plans.size || [...byPlan.values()].some(matches => matches.size !== 1)) continue;
+    for (const matches of byPlan.values()) ids.push(...matches);
+    found.add(key);
+  }
+  if (hasExactKeys && (found.size !== wanted.size || new Set(ids).size !== ids.length)) {
+    return { ids: [], missing: [...wanted] };
   }
   return { ids: [...new Set(ids)], missing: [...wanted].filter((key) => !found.has(key)) };
 }

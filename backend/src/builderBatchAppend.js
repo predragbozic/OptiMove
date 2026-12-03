@@ -38,7 +38,9 @@ function indexTree(days, sessions, nodes, items, omittedItems) {
 
 async function loadBatchTrees(client, planIds) {
   const records = (await client.query(
-    "select id, week_start, builder_cover_key, cover_image_url from plans.plans where id=any($1::uuid[])", [planIds],
+    `select id, week_start, builder_cover_key, cover_image_url,
+            track_training_load_default, request_rpe_default
+     from plans.plans where id=any($1::uuid[])`, [planIds],
   )).rows;
   const byId = new Map(records.map(row => [row.id, { ...row, days: [], sessions: [], nodes: [], items: [] }]));
   const tables = [
@@ -108,30 +110,165 @@ function hasCanonicalWeeklyDays(tree) {
   return true;
 }
 
-export async function appendWeeklyBatchSession(client, sourceId, siblingIds, sessionId) {
+function matchesWeeklyTrainingDefaults(session, plan) {
+  const tracks = session.bta === "T" && plan.track_training_load_default === true;
+  return session.training_load_enabled === tracks && session.rpe_enabled === (tracks && plan.request_rpe_default === true);
+}
+
+export async function appendWeeklyBatchSession(client, sourceId, siblingIds, sessionIds, { preserveIndividual = false } = {}) {
   const trees = await loadBatchTrees(client, [sourceId, ...siblingIds]);
   const source = trees.get(sourceId);
-  const session = source?.sessions.find(row => row.id === sessionId);
-  if (!session || !hasCanonicalWeeklyDays(source) || source.nodes.some(row => row.plan_session_id === sessionId)
-      || source.items.some(row => row.plan_session_id === sessionId)) return null;
-  const base = indexTree(source.days, source.sessions.filter(row => row.id !== sessionId), source.nodes, source.items, new Set());
+  const pending = new Set(sessionIds);
+  const sessions = source?.sessions.filter(row => pending.has(row.id)) ?? [];
+  if (!pending.size || sessions.length !== pending.size || !hasCanonicalWeeklyDays(source)
+      || source.nodes.some(row => pending.has(row.plan_session_id))
+      || source.items.some(row => pending.has(row.plan_session_id))) return null;
+  if (preserveIndividual && sessions.some(session => !matchesWeeklyTrainingDefaults(session, source))) return null;
+  const base = indexTree(source.days, source.sessions.filter(row => !pending.has(row.id)), source.nodes, source.items, new Set());
   const withNew = indexTree(source.days, source.sessions, source.nodes, source.items, new Set());
   if (!base || !withNew) return null;
-  const dayPath = base.ids.get(session.plan_day_id);
   const writes = [];
   const copies = new Map();
   for (const planId of siblingIds) {
     const sibling = trees.get(planId);
     if (!hasCanonicalWeeklyDays(sibling)) return null;
+    if (preserveIndividual && sessions.some(session => !matchesWeeklyTrainingDefaults(session, sibling))) return null;
     const target = indexTree(sibling.days, sibling.sessions, sibling.nodes, sibling.items, new Set());
-    if (target?.result.size !== base.result.size) return null;
-    for (const [path, entry] of base.result) {
-      if (!isDeepStrictEqual(entry.values, target.result.get(path)?.values)) return null;
+    if (!target) return null;
+    if (!preserveIndividual) {
+      if (target.result.size !== base.result.size) return null;
+      for (const [path, entry] of base.result) {
+        if (!isDeepStrictEqual(entry.values, target.result.get(path)?.values)) return null;
+      }
     }
-    const targetId = randomUUID();
-    writes.push([targetId, target.result.get(dayPath).row.id, ...values(session, sessionFields)]);
-    copies.set(planId, new Map([[sessionId, targetId]]));
+    const sessionMap = new Map();
+    const nextOrders = new Map();
+    for (const session of [...sessions].sort((a, b) => Number(a.session_order) - Number(b.session_order))) {
+      const dayPath = base.ids.get(session.plan_day_id);
+      const targetDay = target.result.get(dayPath)?.row;
+      if (!targetDay) return null;
+      const sourceDay = base.result.get(dayPath).row;
+      if (preserveIndividual && sourceDay.date !== targetDay.date) return null;
+      let order = session.session_order;
+      if (preserveIndividual) {
+        if (!nextOrders.has(targetDay.id)) {
+          const orders = sibling.sessions.filter(row => row.plan_day_id === targetDay.id).map(row => Number(row.session_order));
+          if (orders.some(value => !Number.isSafeInteger(value) || value < 1)) return null;
+          nextOrders.set(targetDay.id, Math.max(0, ...orders));
+        }
+        order = nextOrders.get(targetDay.id) + 1;
+        if (!Number.isSafeInteger(order)) return null;
+        nextOrders.set(targetDay.id, order);
+      }
+      const targetId = randomUUID();
+      writes.push([targetId, targetDay.id, ...values({ ...session, session_order: order }, sessionFields)]);
+      sessionMap.set(session.id, targetId);
+    }
+    copies.set(planId, sessionMap);
   }
   await insertRows(client, "plan_sessions", `id, plan_day_id, ${sessionFields.join(", ")}`, writes);
+  if (preserveIndividual) {
+    // The source's UUID identifies this addition across the athlete drafts.
+    // Individual session IDs continue to identify each athlete's own session.
+    const links = sessions.map(session => [sourceId, session.id, session.id]);
+    for (const [planId, sessionMap] of copies) {
+      for (const [sourceSessionId, targetSessionId] of sessionMap) {
+        links.push([planId, targetSessionId, sourceSessionId]);
+      }
+    }
+    await insertRows(client, "builder_weekly_group_sessions", "plan_id, session_id, group_session_id", links);
+  }
   return copies;
+}
+
+export async function appendWeeklyGroupNode(client, sourcePlanId, targetPlanIds, nodeId) {
+  const { rows: [source] } = await client.query(
+    `select n.*, s.group_session_id, p.group_node_id as parent_group_id
+     from plans.plan_nodes n
+     join plans.builder_weekly_group_sessions s on s.session_id=n.plan_session_id and s.plan_id=$1
+     left join plans.builder_weekly_group_nodes p on p.node_id=n.parent_id and p.session_id=s.session_id
+     where n.id=$2`, [sourcePlanId, nodeId],
+  );
+  if (!source || (source.parent_id && !source.parent_group_id)) return false;
+  const { rows: targets } = await client.query(
+    `select s.session_id, p.node_id as parent_id,
+            coalesce(max(n.node_order), 0) + 1 as next_order
+     from plans.builder_weekly_group_sessions s
+     left join plans.builder_weekly_group_nodes p on p.session_id=s.session_id and p.group_node_id=$3
+     left join plans.plan_nodes n on n.plan_session_id=s.session_id and n.parent_id is not distinct from p.node_id
+     where s.plan_id=any($1::uuid[]) and s.group_session_id=$2
+       and ($3::uuid is null or p.node_id is not null)
+     group by s.session_id, p.node_id`, [targetPlanIds, source.group_session_id, source.parent_group_id],
+  );
+  if (targets.length !== targetPlanIds.length) return false;
+  const copies = targets.map(target => ({ ...target, id: randomUUID() }));
+  await insertRows(client, "plan_nodes", `id, plan_session_id, parent_id, ${nodeFields.join(", ")}`,
+    copies.map(copy => [copy.id, copy.session_id, copy.parent_id, ...values({ ...source, node_order: copy.next_order }, nodeFields)]));
+  await insertRows(client, "builder_weekly_group_nodes", "session_id, node_id, group_node_id",
+    [[source.plan_session_id, nodeId, nodeId], ...copies.map(copy => [copy.session_id, copy.id, nodeId])]);
+  return true;
+}
+
+export async function appendWeeklyGroupExercise(client, sourcePlanId, targetPlanIds, itemId, getAncestry) {
+  const { rows: [source] } = await client.query(
+    `select i.*, s.group_session_id, g.group_node_id
+     from plans.plan_items i
+     join plans.builder_weekly_group_sessions s on s.session_id=i.plan_session_id and s.plan_id=$1
+     join plans.builder_weekly_group_nodes g on g.node_id=i.plan_node_id and g.session_id=s.session_id
+     where i.id=$2 and i.item_type='exercise'`, [sourcePlanId, itemId],
+  );
+  if (!source) return false;
+  const { rows: targets } = await client.query(
+    `select n.*, coalesce((select max(i.item_order) from plans.plan_items i where i.plan_session_id=s.session_id), 0) + 1 as next_order
+     from plans.builder_weekly_group_sessions s
+     join plans.builder_weekly_group_nodes g on g.session_id=s.session_id and g.group_node_id=$3
+     join plans.plan_nodes n on n.id=g.node_id and n.node_type='section'
+     where s.plan_id=any($1::uuid[]) and s.group_session_id=$2`, [targetPlanIds, source.group_session_id, source.group_node_id],
+  );
+  if (targets.length !== targetPlanIds.length) return false;
+  const writes = [];
+  const links = [[source.plan_session_id, source.id, source.id]];
+  const runQuery = client.query.bind(client);
+  for (const target of targets) {
+    const ancestry = await getAncestry(target, runQuery);
+    const [item] = await completeCopiedExerciseImages(runQuery, [source], () => target.plan_session_id);
+    const copy = { ...item, item_order: target.next_order, exercise_order: target.next_order };
+    for (const type of ["domain", "category", "section"]) {
+      for (const field of ["name", "color", "icon_url", "short_note", "note"]) {
+        copy[`${type}_${field}`] = ancestry[type]?.[field] ?? null;
+      }
+      copy[`${type}_order`] = ancestry[type]?.node_order ?? null;
+    }
+    const id = randomUUID();
+    writes.push([id, target.plan_session_id, target.id, ...values(copy, ITEM_FIELDS)]);
+    links.push([target.plan_session_id, id, source.id]);
+  }
+  await insertRows(client, "plan_items", `id, plan_session_id, plan_node_id, ${ITEM_FIELDS.join(", ")}`, writes);
+  await insertRows(client, "builder_weekly_group_items", "session_id, item_id, group_item_id", links);
+  return true;
+}
+
+export async function patchWeeklyGroupExercise(client, sourcePlanId, targetPlanIds, { id, fields }) {
+  const { rows: [source] } = await client.query(
+    `select i.*, g.group_item_id, s.group_session_id
+     from plans.builder_weekly_group_items g
+     join plans.plan_items i on i.id=g.item_id and i.plan_session_id=g.session_id
+     join plans.builder_weekly_group_sessions s on s.session_id=g.session_id and s.plan_id=$1
+     where i.id=$2`, [sourcePlanId, id],
+  );
+  if (!source || Object.entries(fields).some(([key, value]) => source[key] !== value)) return false;
+  const { rows: targets } = await client.query(
+    `select g.item_id from plans.builder_weekly_group_sessions s
+     join plans.builder_weekly_group_items g on g.session_id=s.session_id and g.group_item_id=$3
+     join plans.plan_items i on i.id=g.item_id and i.plan_session_id=g.session_id
+     where s.plan_id=any($1::uuid[]) and s.group_session_id=$2`, [targetPlanIds, source.group_session_id, source.group_item_id],
+  );
+  if (targets.length !== targetPlanIds.length) return false;
+  const changed = ["sets", "reps", "load", "description"].filter(field => Object.hasOwn(fields, field));
+  if (changed.length && targets.length) {
+    const columns = changed.map((column, index) => `${column} = $${index + 2}`).join(", ");
+    await client.query(`update plans.plan_items set ${columns}, updated_at=now() where id=any($1::uuid[])`,
+      [targets.map(target => target.item_id), ...changed.map(field => fields[field])]);
+  }
+  return true;
 }
