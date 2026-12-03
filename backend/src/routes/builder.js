@@ -3172,6 +3172,15 @@ router.patch("/items/:itemId", withBatchReuseGuard(async (req, res, next) => {
         const fields = Object.fromEntries(Object.entries(values).filter(([key, value]) => Object.hasOwn(req.body || {}, key) && before[key] !== value));
         itemPatch = current.id;
         if (Object.keys(fields).length) {
+          const overlap = await client.query(
+            `select 1 from plans.builder_weekly_group_items source
+             join plans.builder_weekly_group_items sibling on sibling.group_item_id=source.group_item_id and sibling.item_id<>source.item_id
+             join plans.builder_pending_weekly_item_patches pending on pending.item_id=sibling.item_id
+             where source.item_id=$1 and pending.fields ?| $2::text[] limit 1`, [current.id, Object.keys(fields)],
+          );
+          if (overlap.rowCount) throw Object.assign(new Error("Another draft has a pending group edit to this exercise field. Retry it before making this change."), {
+            status: 409, code: "builder_batch_exercise_conflict",
+          });
           await client.query(
             `insert into plans.builder_pending_weekly_item_patches as pending (item_id,fields)
              select item_id,$2::jsonb from plans.builder_weekly_group_items where item_id=$1
