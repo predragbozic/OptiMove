@@ -368,14 +368,26 @@ test("create: the exact body - texts on one line, decimals as exact text (comma 
 
 test("measured deceleration offers Lowest and the canonical acceleration unit", () => {
   const form = openForm("create");
-  Object.assign(form.draft, { label: "Maximum deceleration", unit: "m/s2", dailyAggregationMethod: "min", minValue: "-12", maxValue: "0" });
+  Object.assign(form.draft, { label: "Maximum deceleration", unit: "m/s²", dailyAggregationMethod: "min", minValue: "-12", maxValue: "0" });
   variablesState().form = form;
   render();
-  assert.equal($('#mv-unit-suggestions option[value="m/s2"]').label, "m/s²");
+  assert.equal(content.querySelectorAll('#mv-unit-suggestions option[value="m/s²"]').length, 1);
+  assert.equal($('#mv-unit-suggestions option[value="m/s2"]'), null);
+  assert.equal($('[data-mv-field="unit"]').value, "m/s²");
   assert.equal($('select option[value="min"]').textContent, "Lowest");
   const { body, errors } = buildRequest(form);
   assert.deepEqual(errors, {});
   assert.deepEqual([body.unit, body.dailyAggregationMethod, body.minValue, body.maxValue], ["m/s2", "min", "-12", "0"]);
+});
+
+test("editing a saved acceleration variable keeps its unit token", () => {
+  for (const savedUnit of ["m/s2", "m/s²"]) {
+    const form = openForm("version", { variable: variable({ currentVersion: version({ unit: savedUnit }) }) });
+    form.draft.unit = "m/s²";
+    const { body, errors } = buildRequest(form);
+    assert.deepEqual(errors, {});
+    assert.equal(body.unit, savedUnit);
+  }
 });
 
 test("create: an event threshold carries its operator and seconds; empty optional fields are left out", () => {
