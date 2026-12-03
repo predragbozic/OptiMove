@@ -204,6 +204,21 @@ test("3b. a live session that is neither a planned card nor in a managed event's
   assert.deepEqual(missing, [k3SessionKey(DAY, sessions[2])]);
 });
 
+test("a grouped selection links exact copies even when another session has the same slot and title", () => {
+  const card = athletes => ({ kind: "planned", date: DAY, title: "Training", slot: { amPm: "AM", bta: "T" }, athletes });
+  const key = "group-session:group-a";
+  const first = { planId: "p1", logicalSessionId: "exact-1", builderGroupSessionId: "group-a" };
+  const second = { planId: "p2", logicalSessionId: "exact-2", builderGroupSessionId: "group-a" };
+  const collisions = card([
+    { planId: "p1", logicalSessionId: "other-1" },
+    { planId: "p2", logicalSessionId: "other-2", builderGroupSessionId: "group-b" },
+    { planId: "p3", logicalSessionId: "outside", builderGroupSessionId: "group-a" },
+  ]);
+  assert.deepEqual(k3LogicalIdsFor([collisions, card([first, second])], [key], ["p1", "p2"]), { ids: ["exact-1", "exact-2"], missing: [] });
+  assert.deepEqual(k3LogicalIdsFor([collisions, card([first])], [key], ["p1", "p2"]), { ids: [], missing: [key] });
+  assert.deepEqual(k3LogicalIdsFor([card([first, second, { ...second, logicalSessionId: "ambiguous" }])], [key], ["p1", "p2"]), { ids: [], missing: [key] });
+});
+
 // ---------------------------------------------------------------------------
 // 4. Save and link
 // ---------------------------------------------------------------------------

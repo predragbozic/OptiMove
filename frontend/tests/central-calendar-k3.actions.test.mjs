@@ -241,6 +241,31 @@ test("4b. RPE expected: the attach aligns (Q4); a session taken out of the event
   assert.equal(context.outcome.state, "linked");
 });
 
+test("grouped Calendar save recovers the committed plan set after a lost response", async () => {
+  k3Builder();
+  state.builder.draft.blocks[0].sessions[0].builderGroupSessionId = "group-a";
+  const copies = planned(["exact1", "exact2"]);
+  copies.athletes.forEach(athlete => { athlete.builderGroupSessionId = "group-a"; });
+  const calls = installFetchMock((call) => {
+    if (eventRead(call)) return eventRead(call);
+    if (call.url === "/api/builder/plans/p1") return { status: 200, body: { plan: { id: "p1", status: "active" }, calendarReceipt: { planIds: ["p1"], groupSessionIds: ["group-a"] } } };
+    if (call.url.startsWith("/api/calendar?")) return { status: 200, body: calendarAnswer([EVENT, planned(["wrong1", "wrong2"]), copies]) };
+    if (call.url === "/api/calendar/events/e1/sessions") return { status: 200, body: { attached: 1 } };
+    return { status: 404, body: {} };
+  });
+  let submits = 0;
+  const submit = async (_selection, ids) => {
+    submits++;
+    assert.deepEqual(ids, ["group-a"]);
+    throw new Error("lost response");
+  };
+  await k3.k3SaveAndLink({ submit, render: () => {} });
+  await k3.k3SaveAndLink({ submit, render: () => {} });
+  assert.equal(submits, 1);
+  const attach = calls.find(call => call.url === "/api/calendar/events/e1/sessions");
+  assert.deepEqual(attach?.body.logicalSessionIds, ["exact1"]);
+});
+
 test("5. a lost attach: not linked, kept in the calendar's memory; Check result sends the same key and body and settles it", async () => {
   const context = k3Builder();
   let lose = true;

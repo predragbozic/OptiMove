@@ -28,13 +28,13 @@ import {
   k3HalfFits,
   k3LinkRun,
   k3LogicalIdsFor,
+  k3SessionSelectionKey,
   k3PartRetriesOnStale,
   k3PlanCase,
   k3PlanCaseSheet,
   k3RetryRun,
   k3SaveAndLinkOutcome,
   k3SessionFit,
-  k3SessionKey,
   k3SessionLabel,
   k3SettlePart,
   k3TimeFits,
@@ -491,7 +491,7 @@ function eventShape(context) {
 // or outside (the other half of the day: never linked, O15).
 export function k3SessionState(context, block, session) {
   if (!k3BlockInEvent(context, block)) return null;
-  const key = k3SessionKey(block.date, session);
+  const key = k3SessionSelectionKey(block.date, session);
   const event = eventShape(context);
   if (!k3HalfFits(session.amPm, k3EventHalf(event, block.date))) return { key, state: "outside", amPm: session.amPm };
   return { key, state: context.outKeys.includes(key) ? "out" : "in" };
@@ -678,8 +678,8 @@ async function linkSaved(context, { keys, outsideNames }) {
     return finish(context, { save: "saved", run: saved.run, sessionCount: 0, athleteCount: context.athleteCount, outsideNames });
   }
   const planned = plannedOf(answer);
-  const { ids } = k3LogicalIdsFor(planned, keys, saved.planIds);
-  if (!ids.length) return finish(context, { save: "saved", notFound: true, sessionCount: keys.length, athleteCount: context.athleteCount, outsideNames });
+  const { ids, missing } = k3LogicalIdsFor(planned, keys, saved.planIds);
+  if (!ids.length || missing.some(key => key.startsWith("group-session:"))) return finish(context, { save: "saved", notFound: true, sessionCount: keys.length, athleteCount: context.athleteCount, outsideNames });
   const run = k3LinkRun(ids, newCentralCalendarRequestKey);
   const athletes = new Set();
   for (const p of planned) for (const a of p.athletes || []) if (ids.includes(String(a.logicalSessionId))) athletes.add(String(a.athleteId));
@@ -709,7 +709,7 @@ async function savedAlready(draft) {
   try {
     const now = await api(`/api/builder/plans/${encodeURIComponent(plan.id)}`);
     if (now?.plan && now.plan.status === "draft") return null;
-    return { plan: { id: String(now?.plan?.id || plan.id) } };
+    return { plan: { id: String(now?.plan?.id || plan.id) }, calendarReceipt: now?.calendarReceipt };
   } catch (error) {
     if (error?.status === 404 && plan.isEditDraft && plan.editSourcePlanId) return { plan: { id: String(plan.editSourcePlanId) } };
     throw Object.assign(new Error("unconfirmed"), { status: 0 });
@@ -723,6 +723,8 @@ export async function k3SaveAndLink({ submit, render }) {
   const draft = state.builder.draft;
   if (!context || !draft || context.saving || context.saved) return;
   const { inKeys, outsideNames, misfits } = plannedSessions(context, draft);
+  const exactPrefix = "group-session:";
+  const groupSessionIds = inKeys.filter(key => key.startsWith(exactPrefix)).map(key => key.slice(exactPrefix.length));
   // The server deletes a weekly draft with no exercise and no named section
   // instead of saving it: said before any request, the draft stays.
   if (!draftHasContent(draft)) {
@@ -737,6 +739,12 @@ export async function k3SaveAndLink({ submit, render }) {
     render?.();
     return;
   }
+  if (!context.calendarSelection && groupSessionIds.length && groupSessionIds.length !== inKeys.length) {
+    context.outcome = finish(context, { save: "not_saved", athleteCount: context.athleteCount });
+    context.outcome.error = "Select sessions from the group update separately from older sessions.";
+    render?.();
+    return;
+  }
   context.blocker = null;
   context.saving = true;
   context.outcome = null;
@@ -746,7 +754,7 @@ export async function k3SaveAndLink({ submit, render }) {
     // After a save whose answer was lost, the plan is read back first: a save
     // that landed is never sent again, nor ever called "not saved" (2.5).
     const landed = context.saveUnknown ? await savedAlready(draft) : null;
-    plan = landed || await submit(context.calendarSelection);
+    plan = landed || await submit(context.calendarSelection, groupSessionIds.length ? groupSessionIds : undefined);
     context.saveUnknown = false;
   } catch (error) {
     context.saving = false;
@@ -769,7 +777,12 @@ export async function k3SaveAndLink({ submit, render }) {
     render?.();
     return;
   }
-  const planIds = draft.plan.isEditDraft && draft.plan.editSourcePlanId
+  const receipt = plan?.calendarReceipt;
+  const receiptMatches = groupSessionIds.length === inKeys.length && receipt?.groupSessionIds?.length === groupSessionIds.length
+    && groupSessionIds.every(id => receipt.groupSessionIds.includes(id));
+  const planIds = groupSessionIds.length
+    ? (receiptMatches ? receipt.planIds : [])
+    : draft.plan.isEditDraft && draft.plan.editSourcePlanId
     ? [String(draft.plan.editSourcePlanId)]
     : livePlanIdsOf(draft, plan?.plan || plan);
   context.saved = { planIds, livePlanId: String((plan?.plan || plan)?.id || planIds[0] || ""), keys: inKeys, outsideNames, run: { parts: [] } };

@@ -161,7 +161,8 @@ export function normalizedSessionName(name) {
 export function plannedGroupKey(row, day) {
   const resolved = row.plan_owner_scope && row.plan_owner_scope !== "unresolved" && row.plan_owner_id;
   const owner = resolved ? `${row.plan_owner_scope}:${row.plan_owner_id}` : `plan:${row.plan_id}`;
-  return `planned:${shortHash(owner)}:${day}:${row.am_pm || ""}:${row.bta || ""}:${shortHash(normalizedSessionName(row.session_name))}`;
+  const identity = row.group_session_id ? `group:${row.group_session_id}` : shortHash(normalizedSessionName(row.session_name));
+  return `planned:${shortHash(owner)}:${day}:${row.am_pm || ""}:${row.bta || ""}:${identity}`;
 }
 // A planned card's title: the spelling most of its sessions carry (trimmed);
 // on a tie the alphabetically first; nothing named → null (the screen's
@@ -200,7 +201,7 @@ async function readPlannedRows(ctx, { from, to, filters, teamIds }) {
   const scope = calendarAthleteScopeSql(ctx, "ath", params, "pd.date");
   const extra = calendarAthleteFilterSql("ath", filters, params, "pd.date");
   const result = await query(
-    `select ps.id as session_id, ps.logical_session_id, ps.name as session_name, ps.session_time, ps.am_pm, ps.bta, ps.session_order,
+    `select ps.id as session_id, ps.logical_session_id, gs.group_session_id, ps.name as session_name, ps.session_time, ps.am_pm, ps.bta, ps.session_order,
             ps.rpe_enabled, ps.training_load_enabled,
             pd.date as day, p.id as plan_id,
             pwo.owner_scope as plan_owner_scope,
@@ -213,6 +214,7 @@ async function readPlannedRows(ctx, { from, to, filters, teamIds }) {
        from plans.plan_sessions ps
        join plans.plan_days pd on pd.id = ps.plan_day_id
        join plans.plans p on p.id = pd.plan_id
+       left join plans.builder_weekly_group_sessions gs on gs.session_id = ps.id and gs.plan_id = p.id
        join public.athletes ath on ath.id = p.athlete_id
        left join training_load.plan_workspace_ownership pwo on pwo.plan_id = p.id
       where ${WEEKLY_PLAN_SESSION_FILTER_SQL}
@@ -1011,6 +1013,7 @@ export async function readCalendar(ctx, { from, to, today, kinds, filters, inclu
       card.athletes.push({
         athleteId: row.athlete_id, name: row.athlete_name, teamIds: teamIdsOfAthlete,
         planId: row.plan_id, sessionId: row.session_id, logicalSessionId: row.logical_session_id,
+        ...(row.group_session_id ? { builderGroupSessionId: row.group_session_id } : {}),
         rpe: row.rpe_expected ? (row.rpe_submitted ? "submitted" : "missing") : "not_asked",
       });
       card.links.planIds.push(row.plan_id);
