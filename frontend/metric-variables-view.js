@@ -413,7 +413,7 @@ function renderFormHtml(s, ctx) {
       <h2 id="metric-variables-title">${title}</h2>
       ${create ? "" : `<p class="muted">A new version replaces how the variable is measured from now on; earlier values keep the version they were recorded with. Every field below is saved as shown. The name and Recorded for stay as they are.</p>`}
       <p class="muted">Do not enter athlete names, ids, dates of birth or measured values.</p>
-      <datalist id="mv-unit-suggestions">${UNIT_SUGGESTIONS.map((unit) => `<option value="${escapeAttr(unit)}"></option>`).join("")}</datalist>
+      <datalist id="mv-unit-suggestions">${UNIT_SUGGESTIONS.map((unit) => `<option value="${escapeAttr(unit)}"${unit === "m/s2" ? ' label="m/s²"' : ""}></option>`).join("")}</datalist>
       ${create ? `
         <fieldset class="metric-variables-fieldset"><legend>Name</legend><div class="metric-variables-grid">
           ${textInput(form, "label", "Name", { max: LIMITS.label, required: true })}
@@ -423,9 +423,9 @@ function renderFormHtml(s, ctx) {
         ${renderIconFieldHtml(form)}
         ${renderKindHtml(form)}` : ""}
       <fieldset class="metric-variables-fieldset"><legend>Measurement</legend><div class="metric-variables-grid">
-        ${textInput(form, "unit", "Unit", { max: LIMITS.unit, required: true, list: "mv-unit-suggestions", token: true, hint: calculated ? "The unit of every variable it adds up, for example m." : "A short unit without spaces, for example m, km/h or count." })}
+        ${textInput(form, "unit", "Unit", { max: LIMITS.unit, required: true, list: "mv-unit-suggestions", token: true, hint: calculated ? "The unit of every variable it adds up, for example m." : "A short unit without spaces, for example m, km/h, m/s2 or count." })}
         ${calculated ? "" : `
-        ${selectInput(form, "dailyAggregationMethod", "Combine a day's values", AGGREGATIONS, { placeholder: "Choose...", hint: "When an athlete has several values on one day: Sum for distance, time and counts; Highest for top speed." })}
+        ${selectInput(form, "dailyAggregationMethod", "Combine a day's values", AGGREGATIONS, { placeholder: "Choose...", hint: "When an athlete has several values on one day: Use Highest for top speed and Lowest for the strongest deceleration recorded as a negative value." })}
         ${decimalInput(form, "minValue", "Lowest allowed value")}
         ${decimalInput(form, "maxValue", "Highest allowed value")}`}
       </div>

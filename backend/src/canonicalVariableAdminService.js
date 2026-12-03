@@ -72,7 +72,7 @@ export const VARIABLE_PAGE_SIZES = Object.freeze({ variables: 100, versions: 50 
 // itself stores any text (v10, no limit); this is the admin API's rule.
 export const KEY_RULE = /^[a-z][a-z0-9_]{0,62}$/;
 const LEVELS = Object.freeze({ session: "session", drill: "component" });
-const AGGREGATIONS = new Set(["sum", "avg", "max", "last", "none"]);
+const AGGREGATIONS = new Set(["sum", "avg", "max", "min", "last", "none"]);
 const ONE_SIDED = new Set([">=", ">", "<=", "<"]);
 // v34's guard on metric_definitions (decision 9), exactly: a new version of a
 // variable whose current version an active mapping version pins.
@@ -143,7 +143,7 @@ const TEXT = {
   calculation_input_not_active: "An input of this calculated variable is archived; restore it first.",
 };
 // The sentence of an input whose day rule is not Sum: it names the variable and why it cannot be added up.
-const NOT_AN_AMOUNT = { avg: "is an average", max: "is a highest value", last: "is a latest value", none: "keeps each value separately" };
+const NOT_AN_AMOUNT = { avg: "is an average", max: "is a highest value", min: "is a lowest value", last: "is a latest value", none: "keeps each value separately" };
 const notAdditiveText = (label, method) => (method === "none"
   ? `${label} keeps each value separately, not as an amount; it cannot be added up.`
   : `${label} ${NOT_AN_AMOUNT[method] ?? "is not an amount"}, not an amount; it cannot be added up.`);
@@ -264,7 +264,7 @@ function aggregationOrRatio(raw) {
 }
 const RATIO_DAY_RULE_TEXT = "A ratio divides the day's totals, so its day rule is Ratio.";
 function aggregationInput(raw) {
-  if (!AGGREGATIONS.has(raw)) throw invalidBody("dailyAggregationMethod is one of sum, avg, max, last, none.");
+  if (!AGGREGATIONS.has(raw)) throw invalidBody("dailyAggregationMethod is one of sum, avg, max, min, last, none.");
   return raw;
 }
 // The semantics of a version (unit, aggregation, bounds, condition) - shared by

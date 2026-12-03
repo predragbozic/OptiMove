@@ -99,6 +99,37 @@ if (needsModuleMocksRelaunch()) {
     }
   });
 
+  test("daily minimum combines signed values before the dashboard sum", async () => {
+    const fixture = createQueryFixture(0);
+    const widget = { id: "deceleration", group_by: "day", series: [{ ...widgets[0].series[0], comparison_period: null, analytical_aggregation: "sum" }] };
+    const [result] = await queryDashboard(workspaceArgs, [widget], period, {
+      queryRunner: async (sql, params) => {
+        const result = await fixture.queryRunner(sql, params);
+        if (sql.includes("from training_load.metric_definition_versions")) {
+          return { rows: result.rows.map((row) => ({ ...row, daily_aggregation_method: "min" })) };
+        }
+        if (sql.includes("select a.id from training.activities")) {
+          return { rows: [0, 1, 2].map((index) => ({ id: `activity-${index}` })) };
+        }
+        if (sql.includes("from training.activity_participants p join")) {
+          return { rows: [0, 1, 2].map((index) => ({ ...result.rows[0], activity_id: `activity-${index}` })) };
+        }
+        if (sql.includes("training.canonical_activity_results")) {
+          return { rows: [-2.1, -5.4, -3.2].map((valueNumeric, index) => ({
+            ...result.rows[0], activity_id: `activity-${index}`, canonical_activity_id: `activity-${index}`,
+            detail: { ...result.rows[0].detail, valueNumeric, unitAtCapture: "m/s2", occasionId: `deceleration-${index}` },
+          })) };
+        }
+        if (sql.includes("from training_load.metric_measurement_occasions")) {
+          return { rows: params[0].map((occasion_id) => ({ ...result.rows[0], occasion_id })) };
+        }
+        return result;
+      },
+    });
+    assert.equal(result.series[0].status, "ok");
+    assert.equal(result.series[0].data.current[0].value, -5.4);
+  });
+
   test("estimated readings are excluded from dashboard values without affecting session counts", async () => {
     const { queryRunner } = createQueryFixture(42, "estimate");
     const result = await queryDashboard(workspaceArgs, widgets, period, { queryRunner });

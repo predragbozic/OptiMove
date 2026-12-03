@@ -66,7 +66,7 @@ before(async () => {
   assert.ok(GPEXE_TEST_MIGRATIONS.includes(V36), "v36 is a test migration");
   [rdb, db] = await Promise.all([
     createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "v36rb", migrations: UP_TO_V35 }),
-    createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "m30", roleRead: true }),
+    createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "m30", roleRead: true, migrations: [...GPEXE_TEST_MIGRATIONS, "202701151216_training_load_variable_daily_minimum.sql"] }),
   ]);
   for (const d of [rdb, db]) assert.match(d.name, DISPOSABLE_DB_NAME_PATTERN, "SAFETY: a disposable database only");
   r = new pg.Client({ connectionString: rdb.url });
@@ -635,6 +635,31 @@ test("6. create: one transaction writes the definition (owner from the workspace
   assert.deepEqual(await one(k, `select owner_club_id, basis from training_load.metric_variable_requests where metric_definition_id = $1`, [ca.id]), { owner_club_id: W.clubA, basis: "club_admin" });
   const pa = await created(W.paA.cookie);
   assert.deepEqual(await one(k, `select owner_club_id, basis from training_load.metric_variable_requests where metric_definition_id = $1`, [pa.id]), { owner_club_id: W.clubA, basis: "platform_admin" });
+});
+
+test("measured deceleration stores the minimum day rule and signed bounds", async () => {
+  const response = await post("/variables", W.pa.cookie, vbody({
+    label: `Maximum deceleration ${uid()}`, unit: "m/s2", levels: ["session"],
+    dailyAggregationMethod: "min", minValue: "-12", maxValue: "0",
+  }));
+  assert.equal(response.status, 201, response.text);
+  const version = response.body.variable.currentVersion;
+  assert.deepEqual([version.unit, version.dailyAggregationMethod, version.minValue, version.maxValue], ["m/s2", "min", "-12", "0"]);
+  const persisted = await one(k, "select unit, daily_aggregation_method from training_load.metric_definition_versions where id = $1", [version.id]);
+  assert.deepEqual(persisted, { unit: "m/s2", daily_aggregation_method: "min" });
+
+  const { createDefinition } = await import("../src/trainingLoadMetricsCatalog.js");
+  for (const valueType of ["text", "boolean"]) {
+    const refused = await createDefinition({}, { key: "invalid_min", label: "Invalid minimum", dailyAggregationMethod: "min", valueType });
+    assert.equal(refused.status, 400);
+    assert.match(refused.error, /requires a numeric value/);
+    await assert.rejects(k.query(
+      `insert into training_load.metric_definition_versions
+         (metric_definition_id, version_number, unit, value_type, daily_aggregation_method, created_by_user_id)
+       values ($1, 2, 'm/s2', $2, 'min', $3)`,
+      [response.body.variable.id, valueType, W.pa.id],
+    ), { code: "23514", constraint: "metric_definition_versions_daily_aggregation_method_check" });
+  }
 });
 
 test("7. atomic: a failure between the definition's insert and the request record writes nothing; key_taken in the owner scope (the same key is free in another scope) writes nothing and consumes no requestKey", async () => {
