@@ -122,6 +122,7 @@ export function setBuilderDraft(nextDraft, options = {}) {
 // the server's answer ({ plan } or { deleted, empty }) and throws its error;
 // it does not leave the Builder.
 export async function submitBuilderPlanForK3(handlers = {}) {
+  if (localExerciseResolutions.has(state.builder.draft?.plan?.id)) throw new Error("Wait for the group update to be resolved.");
   await handlers.flushBuilderAutosaves?.();
   await builderMutationQueue;
   const draft = state.builder.draft;
@@ -153,6 +154,7 @@ function withBatchSyncPayload(payload = {}) {
 
 let exerciseSyncTimer;
 const exerciseSyncs = new Map();
+const localExerciseResolutions = new Set();
 
 function exerciseAddPayload(payload) {
   const batch = withBatchSyncPayload(payload);
@@ -185,6 +187,7 @@ async function addCustomBuilderExercise(nodeId, payload) {
 }
 
 function scheduleBuilderExerciseSync(planId) {
+  if (localExerciseResolutions.has(planId)) return;
   const status = document.querySelector("[data-builder-exercise-sync]");
   if (status) status.textContent = "Updating group…";
   clearTimeout(exerciseSyncTimer);
@@ -198,10 +201,10 @@ function scheduleBuilderExerciseSync(planId) {
 }
 
 async function flushBuilderExerciseSync(planId = state.builder.draft?.plan?.id) {
-  if (!planId) return;
+  if (!planId || localExerciseResolutions.has(planId)) return;
   const previous = exerciseSyncs.get(planId);
   if (previous) await previous;
-  if (state.builder.draft?.plan?.id !== planId || !state.builder.draft.batchSyncPending) return;
+  if (localExerciseResolutions.has(planId) || state.builder.draft?.plan?.id !== planId || !state.builder.draft.batchSyncPending) return;
   clearTimeout(exerciseSyncTimer);
   const draft = state.builder.draft;
   const sync = api(`/api/builder/plans/${encodeURIComponent(planId)}/sync-batch`, { method: "POST", body: JSON.stringify({ exercisePreviewOnly: true }) });
@@ -227,9 +230,12 @@ let builderMutationsPending = 0;
 export function queuedBuilderApi(url, options) {
   builderMutationsPending += 1;
   const result = builderMutationQueue.then(async () => {
+    if (options?.method && localExerciseResolutions.has(state.builder.draft?.plan?.id)) {
+      throw new Error("Wait for the group update to be resolved.");
+    }
     if (state.builder.draft?.batchSyncPending && options?.method) {
       const body = typeof options.body === "string" && options.body.startsWith("{") ? JSON.parse(options.body) : {};
-      if (!body.deferBatchExercise && (body.syncBatch || new URL(url, window.location.origin).searchParams.has("syncBatch"))) {
+      if (!body.deferBatchExercise && (body.syncBatch || /[?&]syncBatch=1(?:&|$)/.test(url))) {
         await flushBuilderExerciseSync();
       }
     }
@@ -1583,22 +1589,28 @@ export async function handleBuilderDraftAction(action, handlers) {
   const requested = action.dataset.action;
   if (requested === "builder-keep-exercise-changes-local") {
     const draft = state.builder.draft;
-    if (!draft?.batchSyncPendingToken || !window.confirm("Keep the changes in this athlete’s draft only? Other athletes’ drafts will stay as they are.")) return true;
+    const planId = draft?.plan?.id;
+    if (!draft?.batchSyncPendingToken || localExerciseResolutions.has(planId)
+        || !window.confirm("Stop the pending group update and keep the changes in this athlete’s draft?")) return true;
+    localExerciseResolutions.add(planId);
+    clearTimeout(exerciseSyncTimer);
     action.disabled = true;
     try {
+      const inFlight = exerciseSyncs.get(planId);
+      if (inFlight) await inFlight.catch(() => {});
       await builderMutationQueue;
       const result = await api(`/api/builder/plans/${encodeURIComponent(draft.plan.id)}/sync-batch`, {
         method: "POST",
         body: JSON.stringify({ keepExerciseChangesLocal: true, pendingToken: draft.batchSyncPendingToken }),
       });
       if (state.builder.draft?.plan?.id !== draft.plan.id) return true;
-      clearTimeout(exerciseSyncTimer);
       state.builder.batchSync = false;
       setBuilderDraft(result);
       handlers.renderBuilder();
     } catch (error) {
       handlers.renderBuilderError(error);
     } finally {
+      localExerciseResolutions.delete(planId);
       action.disabled = false;
     }
     return true;
@@ -1676,7 +1688,7 @@ export async function handleBuilderDraftAction(action, handlers) {
   }
   if (type === "builder-submit-plan") {
     const draft = state.builder.draft;
-    if (!draft) return true;
+    if (!draft || localExerciseResolutions.has(draft.plan?.id)) return true;
     // action.disabled = true happens synchronously, before any await - a
     // real <button> refuses further clicks once disabled, so a rapid
     // double-click can never fire a second, parallel submit for the same
