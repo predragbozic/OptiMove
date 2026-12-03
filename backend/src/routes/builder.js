@@ -2823,9 +2823,11 @@ router.post("/sessions/:sessionId/nodes", withBatchReuseGuard(async (req, res, n
     if (!NODE_TYPES.has(nodeType) || !name) return res.status(400).json({ error: "Node type and name are required." });
     let rejection;
     let addedNodeId;
+    let replayed;
     await withProgramChildEdit(req, session, getEditableSession, async (client, current) => {
       const runQuery = client.query.bind(client);
-      if (await claimWeeklyWorkingAdditionRequest(client, req, current.plan, "node", current.id)) return;
+      replayed = await claimWeeklyWorkingAdditionRequest(client, req, current.plan, "node", current.id);
+      if (replayed) return;
       if (parentId && !(await isNodeInSession(parentId, current.id, runQuery))) {
         rejection = "Parent node is outside this session.";
         return false;
@@ -2844,7 +2846,9 @@ router.post("/sessions/:sessionId/nodes", withBatchReuseGuard(async (req, res, n
       await queueWeeklyWorkingAddition(client, req, current.plan, { sessionId: current.id, parentId, nodeId: addedNodeId });
     });
     if (rejection) return res.status(400).json({ error: rejection });
-    return await respondWithDraft(req, res, req.user, session.plan, { status: 201, addedNodeId, skipGroupSync: req.body?.deferWeeklyWorkingAddition === true });
+    return await respondWithDraft(req, res, req.user, session.plan, {
+      status: replayed ? 200 : 201, addedNodeId, skipGroupSync: replayed || req.body?.deferWeeklyWorkingAddition === true,
+    });
   } catch (error) { next(error); }
 }));
 
@@ -3427,9 +3431,10 @@ async function claimWeeklySessionRequest(client, req, block) {
 }
 
 async function claimWeeklyWorkingAdditionRequest(client, req, plan, kind, targetId) {
-  if (req.body?.deferWeeklyWorkingAddition !== true || !kind) return false;
-  const { weeklyWorkingAdditionRequestId: requestId, deferWeeklyWorkingAddition, syncBatch, ...fields } = req.body;
-  if (typeof requestId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
+  const { weeklyWorkingAdditionRequestId: requestId, deferWeeklyWorkingAddition, syncBatch, ...fields } = req.body ?? {};
+  if (requestId === undefined && deferWeeklyWorkingAddition !== true) return false;
+  if (plan.plan_type !== "weekly" || typeof requestId !== "string"
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
     throw Object.assign(new Error("Invalid group addition request identifier."), { status: 400 });
   }
   const payload = Object.keys(fields).sort().map(key => [key, fields[key]]);

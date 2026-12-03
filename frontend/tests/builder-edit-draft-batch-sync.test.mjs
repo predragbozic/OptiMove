@@ -8,7 +8,7 @@ import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 
-const dom = new JSDOM('<div id="contextLabel"></div><h2 id="screenTitle"></h2><div id="viewToolbar"></div><div id="content"></div>');
+const dom = new JSDOM('<div id="contextLabel"></div><h2 id="screenTitle"></h2><div id="viewToolbar"></div><div id="content"></div>', { url: "http://localhost" });
 globalThis.document = dom.window.document;
 globalThis.window = dom.window;
 globalThis.requestAnimationFrame = (callback) => callback();
@@ -75,6 +75,35 @@ test("a weekly working draft requests group application on Save", async () => {
   state.builder.draft.weeklyWorkingDraft = true;
   await handleBuilderDraftAction(button("builder-submit-plan"), handlers);
   assert.deepEqual(posts().map(call => call.body), [{ responseMode: "summary", syncBatch: true, weeklyWorkingDraft: true }]);
+});
+
+test("working additions reuse the browser receipt ID when reopened in ordinary mode", async () => {
+  const { submitBuilderForm } = await import("../builder-actions.js");
+  const { submitBuilderForm: submitAfterReload } = await import("../builder-actions.js?working-retry-reload");
+  const savedFormData = globalThis.FormData;
+  globalThis.FormData = dom.window.FormData;
+  try {
+    for (const [mode, inputs] of [["add-node", '<input name="name" value="Warm-up"><input name="nodeType" value="section">'], ["add-exercise", '<input name="exerciseId" value="example">']]) {
+      const form = document.createElement("form");
+      form.dataset.builderForm = mode;
+      form.dataset.sessionId = "s1";
+      form.dataset.nodeId = "n1";
+      form.innerHTML = inputs;
+      state.builder.draft = { ...freshDraft(), weeklyWorkingDraftItemPatches: true };
+      answer = () => { throw new TypeError("response lost"); };
+      await assert.rejects(submitBuilderForm(form, handlers));
+      const first = posts().at(-1).body;
+      assert.equal(first.deferWeeklyWorkingAddition, true);
+      assert.ok(first.weeklyWorkingAdditionRequestId);
+
+      state.builder.draft = freshDraft();
+      answer = () => ({ ok: true, status: 200, json: async () => freshDraft() });
+      await submitAfterReload(form, handlers);
+      const replay = posts().at(-1).body;
+      assert.equal(replay.deferWeeklyWorkingAddition, undefined);
+      assert.equal(replay.weeklyWorkingAdditionRequestId, first.weeklyWorkingAdditionRequestId);
+    }
+  } finally { globalThis.FormData = savedFormData; }
 });
 
 test("a reopened weekly member: Save asks first and sends nothing; All athletes sends batchScope all, never syncBatch", async () => {

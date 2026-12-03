@@ -206,7 +206,13 @@ function addCustomBuilderExercise(nodeId, payload) {
 }
 
 function addBuilderWorkingStructure(url, kind, targetId, payload) {
-  if (payload.deferWeeklyWorkingAddition) return addBuilderItemWithRetry(url, kind, "weeklyWorkingAdditionRequestId", targetId, payload);
+  const prefix = `optimove.builder.${kind}.`;
+  let pending = [...builderAddRetries.keys()].some(key => key.startsWith(prefix));
+  try {
+    const storage = window.sessionStorage;
+    for (let index = 0; !pending && index < storage.length; index++) pending = storage.key(index)?.startsWith(prefix);
+  } catch {}
+  if (payload.deferWeeklyWorkingAddition || pending) return addBuilderItemWithRetry(url, kind, "weeklyWorkingAdditionRequestId", targetId, payload);
   return queuedBuilderApi(url, { method: "POST", body: JSON.stringify(payload) });
 }
 
