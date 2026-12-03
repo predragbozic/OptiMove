@@ -1608,7 +1608,7 @@ export async function handleBuilderDraftAction(action, handlers) {
   if (requested === "builder-keep-exercise-changes-local") {
     const draft = state.builder.draft;
     const planId = draft?.plan?.id;
-    if (!draft?.batchSyncPendingToken || localExerciseResolutions.has(planId)
+    if ((!draft?.batchSyncPendingToken && !draft?.batchItemPatchToken) || localExerciseResolutions.has(planId)
         || !window.confirm("Stop the pending group update and keep the changes in this athlete’s draft?")) return true;
     localExerciseResolutions.add(planId);
     clearTimeout(exerciseSyncTimer);
@@ -1619,7 +1619,7 @@ export async function handleBuilderDraftAction(action, handlers) {
       await builderMutationQueue;
       const result = await api(`/api/builder/plans/${encodeURIComponent(draft.plan.id)}/sync-batch`, {
         method: "POST",
-        body: JSON.stringify({ keepExerciseChangesLocal: true, pendingToken: draft.batchSyncPendingToken }),
+        body: JSON.stringify({ keepExerciseChangesLocal: true, pendingToken: draft.batchSyncPendingToken, itemPatchToken: draft.batchItemPatchToken }),
       });
       if (state.builder.draft?.plan?.id !== draft.plan.id) return true;
       state.builder.batchSync = false;

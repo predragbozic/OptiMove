@@ -707,16 +707,25 @@ router.post("/plans/:planId/sync-batch", withBatchReuseGuard(async (req, res, ne
     if (req.body?.keepExerciseChangesLocal === true) {
       await withProgramPlanEdit(req, plan.id, async (client, current) => {
         if (current.status !== "draft" || plan.is_edit_draft) throw refuseProgramEdit(404, "Draft program not found");
-        const cleared = await client.query(
-          "delete from plans.builder_pending_batch_exercises where plan_id=$1 and md5(case when cardinality(session_ids)=0 then array_to_string(item_ids, ',') else array_to_string(session_ids, ',') || '|weekly' end)=$2 returning plan_id",
-          [plan.id, req.body?.pendingToken ?? ""],
-        );
-        if (!cleared.rowCount) {
-          throw Object.assign(new Error("The group update has changed or already finished. Reopen this draft and review it."), {
-            status: 409, code: "builder_batch_exercise_conflict",
-          });
+        const { pendingToken, itemPatchToken } = req.body;
+        const stale = () => Object.assign(new Error("The group update has changed or already finished. Reopen this draft and review it."), {
+          status: 409, code: "builder_batch_exercise_conflict",
+        });
+        if (!pendingToken && !itemPatchToken) throw stale();
+        await lockWeeklyGroupPublication(client, current);
+        if (itemPatchToken) {
+          const saved = await loadWeeklyItemPatchIntent(client.query.bind(client), plan.id);
+          if (!saved?.token || saved.token !== itemPatchToken) throw stale();
+          await client.query("delete from plans.builder_pending_weekly_item_patches where item_id=any($1::uuid[])", [saved.item_ids]);
         }
-        return Boolean(cleared.rowCount);
+        if (pendingToken) {
+          const cleared = await client.query(
+            "delete from plans.builder_pending_batch_exercises where plan_id=$1 and md5(case when cardinality(session_ids)=0 then array_to_string(item_ids, ',') else array_to_string(session_ids, ',') || '|weekly' end)=$2 returning plan_id",
+            [plan.id, pendingToken],
+          );
+          if (!cleared.rowCount) throw stale();
+        }
+        return true;
       });
     } else if (plan.builder_batch_id && !plan.is_edit_draft) {
       await syncBatchFromPlan(plan, req, req.exerciseReuseGuard);
@@ -3315,6 +3324,7 @@ async function buildDraft(plan, req) {
   const hasDraftBatch = plan.status === "draft" && !plan.is_edit_draft && Boolean(batch);
   const batchExercisePreview = hasDraftBatch && plan.plan_type === "program" && process.env.BUILDER_BATCH_EXERCISE_PREVIEW === "1";
   const batchWeeklySessionPreview = hasDraftBatch && plan.plan_type === "weekly" && process.env.BUILDER_BATCH_WEEKLY_PREVIEW === "1";
+  const itemPatchIntent = hasDraftBatch && plan.plan_type === "weekly" ? await loadWeeklyItemPatchIntent(query, plan.id) : null;
   const pending = hasDraftBatch ? (await query(
     `select plan_id=$1 as current_plan, case when plan_id=$1 then md5(case when cardinality(session_ids)=0 then array_to_string(item_ids, ',') else array_to_string(session_ids, ',') || '|weekly' end) end as pending_token
       from plans.builder_pending_batch_exercises where batch_id=$2 and plan_id=any($3::uuid[])`,
@@ -3322,6 +3332,7 @@ async function buildDraft(plan, req) {
   )).rows[0] : null;
   return {
     ...(calendarReceipt ? { calendarReceipt } : {}),
+    ...(itemPatchIntent?.token ? { batchItemPatchToken: itemPatchIntent.token } : {}),
     ...(hasDraftBatch && (batchExercisePreview || batchWeeklySessionPreview || pending) ? {
       batchExercisePreview, batchWeeklySessionPreview,
       batchSyncPending: pending?.current_plan === true,
@@ -3743,6 +3754,19 @@ async function checkSyncRpeDefaults(client, rpe, source, siblings, markUse = fal
 async function lockWeeklyGroupPublication(client, plan) {
   if (plan.plan_type !== "weekly" || !plan.builder_batch_id) return;
   await client.query("select pg_advisory_xact_lock(hashtextextended('builder-weekly-publication:' || $1::text, 0))", [plan.builder_batch_id]);
+}
+
+async function loadWeeklyItemPatchIntent(runQuery, planId) {
+  const { rows: [intent] } = await runQuery(
+    `select array_agg(q.item_id) as item_ids,
+            md5(jsonb_object_agg(q.item_id, jsonb_build_array(q.xmin::text, q.fields))::text) as token
+     from plans.builder_pending_weekly_item_patches q
+     join plans.plan_items i on i.id=q.item_id
+     join plans.plan_sessions s on s.id=i.plan_session_id
+     join plans.plan_days d on d.id=s.plan_day_id
+     where d.plan_id=$1`, [planId],
+  );
+  return intent;
 }
 
 async function assertNoPendingWeeklyItemPatches(client, plan) {
