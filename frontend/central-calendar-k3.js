@@ -289,14 +289,18 @@ export function k3SessionSelectionKey(date, session) {
   return session?.builderGroupSessionId ? `group-session:${session.builderGroupSessionId}` : k3SessionKey(date, session);
 }
 
+export function isK3ExactLinkKey(key) {
+  return key.startsWith("group-session:") || key.startsWith("single-session:");
+}
+
 export function k3LogicalIdsFor(planned, keys, planIds) {
   const plans = new Set((planIds || []).map(String));
   const wanted = new Set(keys || []);
   const ids = [];
   const found = new Set();
   const exact = new Map();
-  const hasExactKeys = [...wanted].some(key => key.startsWith("group-session:"));
-  if (hasExactKeys && [...wanted].some(key => !key.startsWith("group-session:"))) {
+  const hasExactKeys = [...wanted].some(isK3ExactLinkKey);
+  if (hasExactKeys && [...wanted].some(key => !isK3ExactLinkKey(key))) {
     return { ids: [], missing: [...wanted] };
   }
   for (const card of planned || []) {
@@ -305,13 +309,17 @@ export function k3LogicalIdsFor(planned, keys, planIds) {
     for (const a of card.athletes || []) {
       const planId = String(a.planId);
       if (!plans.has(planId) || !a.logicalSessionId) continue;
-      if (hasExactKeys && a.builderGroupSessionId) {
-        const identityKey = `group-session:${a.builderGroupSessionId}`;
-        if (!wanted.has(identityKey)) continue;
-        if (!exact.has(identityKey)) exact.set(identityKey, new Map());
-        const byPlan = exact.get(identityKey);
-        if (!byPlan.has(planId)) byPlan.set(planId, new Set());
-        byPlan.get(planId).add(String(a.logicalSessionId));
+      if (hasExactKeys) {
+        const identityKeys = [];
+        if (a.builderGroupSessionId) identityKeys.push(`group-session:${a.builderGroupSessionId}`);
+        if (a.sessionId) identityKeys.push(`single-session:${a.sessionId}`);
+        for (const identityKey of identityKeys) {
+          if (!wanted.has(identityKey)) continue;
+          if (!exact.has(identityKey)) exact.set(identityKey, new Map());
+          const byPlan = exact.get(identityKey);
+          if (!byPlan.has(planId)) byPlan.set(planId, new Set());
+          byPlan.get(planId).add(String(a.logicalSessionId));
+        }
       } else if (wanted.has(key)) {
         ids.push(String(a.logicalSessionId));
         found.add(key);

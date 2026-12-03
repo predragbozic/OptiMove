@@ -50,7 +50,7 @@ after(async () => { await browser?.close(); });
 // layout width must be the device's, and nothing scrolls sideways.
 const overflow = (page, width) => page.evaluate((w) => Math.max(window.innerWidth - w, document.documentElement.scrollWidth - w), width);
 
-for (const [width, conflict] of [[390, false], [1280, true]]) test(`Calendar working draft copies only on Save and link (${width}px)`, { skip: process.env.BUILDER_CALENDAR_WORKING_DRAFT !== "1" }, async () => {
+for (const [width, conflict, single] of [[390, false, false], [375, false, true], [1280, true, false]]) test(`Calendar working draft copies only on Save and link (${width}px)`, { skip: process.env.BUILDER_CALENDAR_WORKING_DRAFT !== "1" }, async () => {
   const world = await startWorld();
   try {
     const event = await makeEvent(world);
@@ -81,8 +81,13 @@ for (const [width, conflict] of [[390, false], [1280, true]]) test(`Calendar wor
         await day.locator('[data-action="builder-toggle-session-quick-add"]').first().click();
         await day.locator('[data-action="builder-pick-session-bta"][data-value="T"]').click();
         await day.locator('[data-action="builder-quick-add-session"]').click();
+        const scope = page.locator('[data-action="builder-toggle-batch-sync"]');
+        if (!single) await scope.uncheck();
         const included = day.locator('[data-action="builder-k3-toggle-session"].is-in');
         await included.nth(1).click();
+        if (single) await scope.uncheck();
+        else await scope.check();
+        assert.equal(await included.count(), 1, "switching scope keeps the other session excluded");
       }
       if (conflict) {
         const targetDay = siblingBeforeSave.body.blocks.find(block => block.date === localDay());
@@ -100,7 +105,7 @@ for (const [width, conflict] of [[390, false], [1280, true]]) test(`Calendar wor
       const save = await saved;
       const submitted = await save.json();
       assert.equal(save.status(), conflict ? 409 : 200, JSON.stringify(submitted));
-      assert.equal(save.request().postDataJSON().weeklyWorkingDraft, true);
+      assert.equal(save.request().postDataJSON().weeklyWorkingDraft, single ? undefined : true);
       if (conflict) {
         const member = await call(world, "team_coach", "GET", `/api/builder/plans/${sibling.id}`);
         assert.equal(member.body.plan.status, "draft");
@@ -109,20 +114,22 @@ for (const [width, conflict] of [[390, false], [1280, true]]) test(`Calendar wor
         assert.equal((view.body.sessionLinks || view.body.event?.sessionLinks || []).length, 0);
         return;
       }
-      assert.equal(submitted.calendarReceipt.planIds.length, 12);
-      assert.deepEqual(submitted.calendarReceipt.groupSessionIds, [chosenSession.id]);
+      if (!single) {
+        assert.equal(submitted.calendarReceipt.planIds.length, 12);
+        assert.deepEqual(submitted.calendarReceipt.groupSessionIds, [chosenSession.id]);
+      }
       await page.waitForSelector(".k3-outcome.is-ok", { timeout: 30_000 });
       const view = await call(world,"team_coach","GET",`/api/calendar/events/${event.id}`);
       const linked = (view.body.sessionLinks || view.body.event?.sessionLinks || []).filter(link => link.state !== "orphaned");
-      assert.equal(linked.length, 12);
+      assert.equal(linked.length, single ? 1 : 12);
       const db = new pg.Client({ connectionString: world.databaseUrl });
       await db.connect();
       try {
-        const { rows } = await db.query(`select g.group_session_id from calendar.event_session_links l
+        const { rows } = await db.query(`select g.group_session_id, s.id as session_id from calendar.event_session_links l
           join plans.plan_sessions s on s.logical_session_id=l.logical_session_id_at_link
-          join plans.builder_weekly_group_sessions g on g.session_id=s.id and g.plan_id=l.plan_id where l.event_id=$1`, [event.id]);
-        assert.equal(rows.length, 12);
-        assert.ok(rows.every(row => row.group_session_id === chosenSession.id));
+          left join plans.builder_weekly_group_sessions g on g.session_id=s.id and g.plan_id=l.plan_id where l.event_id=$1`, [event.id]);
+        assert.equal(rows.length, single ? 1 : 12);
+        assert.ok(rows.every(row => (single ? row.session_id : row.group_session_id) === chosenSession.id));
       } finally { await db.end(); }
     } finally { await context.close(); }
   } finally { await world.stop(); }
