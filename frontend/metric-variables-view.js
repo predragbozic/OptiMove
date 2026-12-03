@@ -3,7 +3,7 @@
 // attributes and under Technical details.
 import {
   AGGREGATIONS, CALCULATED_TEXT, CALCULATION_MAX, CALCULATION_MIN, CHANGE_MODES, CONDITION_KINDS, LEVELS, LIMITS, OPERATORS, UNIT_SUGGESTIONS, displayVariableUnit,
-  aggregationLabel, conditionNoteFor, conditionSummary, inputCandidates, levelLabel, rangeSummary, readinessText, variablesContext, variablesState,
+  aggregationLabel, CALCULATION_KINDS, conditionNoteFor, conditionSummary, inputCandidates, levelLabel, rangeSummary, ratioUnit, readinessText, variablesContext, variablesState,
 } from "./metric-variables-data.js";
 import { escapeAttr, escapeHtml } from "./utils.js";
 import { isSystemMode } from "./system-variables-data.js";
@@ -364,13 +364,14 @@ function renderKindHtml(form) {
       <span><strong>${label}</strong><br><span class="muted">${hint}</span></span></label>`;
   return `<fieldset class="metric-variables-fieldset metric-variables-kind"><legend>What fills it</legend>
     ${option("measured", "Measured", "A data source or a coach records its values.")}
-    ${option("calculated", "Calculated by OptiMove", "OptiMove adds up other variables of the same unit, for example the distance in three power zones.")}
+    ${option("calculated", "Calculated by OptiMove", "Combine values from other variables.")}
   </fieldset>`;
 }
 
 // The variables a calculated one adds up: those that can be, ticked by name; the rest listed with the reason.
 function renderInputsHtml(form) {
   const locked = form.busy || form.unconfirmed;
+  const kind = form.draft.calculationKind || "sum";
   const c = form.candidates || { state: "idle" };
   let body;
   if (c.state === "loading" || c.state === "idle") body = `<p class="muted" role="status">Reading the variables...</p>`;
@@ -379,21 +380,28 @@ function renderInputsHtml(form) {
     const { available, unavailable } = inputCandidates(form);
     const chosen = form.draft.inputs || [];
     const order = (id) => chosen.indexOf(id) + 1;
-    const row = (a) => `<label class="checkbox-row"><input type="checkbox" data-mv-input="${escapeAttr(a.id)}" ${chosen.includes(a.id) ? "checked" : ""} ${locked ? "disabled" : ""}> ${escapeHtml(a.label)} <span class="muted">${escapeHtml(displayVariableUnit(a.unit))}${a.ownerScope === "system" && form.candidates.rows.some((r) => r.ownerScope === "club") ? " · OptiMove" : ""}</span>${chosen.includes(a.id) ? ` <span class="item-badge">${order(a.id)}</span>` : ""}</label>`;
+    const row = (a) => {
+      const selected = chosen.includes(a.id);
+      const disabled = locked || (!selected && kind !== "sum" && chosen.length >= 2);
+      return `<label class="checkbox-row"><input type="checkbox" data-mv-input="${escapeAttr(a.id)}" ${selected ? "checked" : ""} ${disabled ? "disabled" : ""}> ${escapeHtml(a.label)} <span class="muted">${escapeHtml(displayVariableUnit(a.unit))}${a.ownerScope === "system" && form.candidates.rows.some((r) => r.ownerScope === "club") ? " · OptiMove" : ""}</span>${selected ? ` <span class="item-badge">${order(a.id)}</span>` : ""}</label>`;
+    };
     const stale = chosen.filter((id) => !available.some((a) => a.id === id));
     body = `
       ${available.length ? `<div class="metric-variables-inputs" role="group" aria-labelledby="mv-inputs-label"${form.errors.inputs ? ` aria-describedby="mv-err-inputs"` : ""}>${available.map(row).join("")}</div>`
-        : `<p class="muted">${form.draft.unit ? "No variable can be added up with this unit and these levels yet." : "Enter the unit above: the variables of that unit are offered here."}</p>`}
-      ${stale.length ? `<p class="error">${stale.length === 1 ? "One chosen variable" : `${stale.length} chosen variables`} cannot be added up now (see why below).</p>` : ""}
+        : `<p class="muted">${kind === "ratio" || form.draft.unit ? "No eligible variables for these settings." : "Enter the unit above to see matching variables."}</p>`}
+      ${stale.length ? `<p class="error">Some selected variables are unavailable (see below).</p>` : ""}
       ${fieldError(form, "inputs")}
-      ${unavailable.length ? `<details class="metric-variables-unavailable"><summary>Cannot be added up (${unavailable.length})</summary>
+      ${unavailable.length ? `<details class="metric-variables-unavailable"><summary>Unavailable variables (${unavailable.length})</summary>
         <ul>${unavailable.map((u) => `<li>${escapeHtml(u.label)}${chosen.includes(u.id) ? ` <label class="checkbox-row"><input type="checkbox" data-mv-input="${escapeAttr(u.id)}" checked ${locked ? "disabled" : ""}> chosen</label>` : ""} <span class="muted">${escapeHtml(u.reason)}</span></li>`).join("")}</ul>
       </details>` : ""}`;
   }
-  return `<fieldset class="metric-variables-fieldset"><legend id="mv-inputs-label">Adds up</legend>
-    <p class="muted">Choose ${CALCULATION_MIN} to ${CALCULATION_MAX} variables, by name. ${escapeHtml(CALCULATED_TEXT.missing)}</p>
+  const guidance = kind === "sum" ? `Choose ${CALCULATION_MIN} to ${CALCULATION_MAX} variables.`
+    : kind === "ratio" ? "Select the numerator first, then the denominator (1 ÷ 2)."
+    : "Select the starting value first, then the value to subtract (1 − 2).";
+  return `<fieldset class="metric-variables-fieldset"><legend id="mv-inputs-label">Formula variables</legend>
+    <p class="muted">${guidance} ${escapeHtml(CALCULATED_TEXT.missing)}</p>
     ${body}
-    <p class="muted">${escapeHtml(CALCULATED_TEXT.overlap)}</p>
+    ${kind === "sum" ? `<p class="muted">${escapeHtml(CALCULATED_TEXT.overlap)}</p>` : ""}
   </fieldset>`;
 }
 
@@ -403,6 +411,7 @@ function renderFormHtml(s, ctx) {
   if (CHANGE_MODES.includes(form.mode)) return renderChangeFormHtml(form, ctx);
   const create = form.mode === "create";
   const calculated = form.draft.kind === "calculated";
+  const ratio = calculated && form.draft.calculationKind === "ratio";
   const locked = form.busy || form.unconfirmed;
   const title = create ? (ctx.owner === "system" ? "New system variable" : "New variable for this club") : `New version of ${escapeHtml(form.variableLabel)}`;
   const hint = form.keyHint;
@@ -423,13 +432,17 @@ function renderFormHtml(s, ctx) {
         ${renderIconFieldHtml(form)}
         ${renderKindHtml(form)}` : ""}
       <fieldset class="metric-variables-fieldset"><legend>Measurement</legend><div class="metric-variables-grid">
-        ${textInput(form, "unit", "Unit", { max: LIMITS.unit, required: true, list: "mv-unit-suggestions", token: true, hint: calculated ? "The unit of every variable it adds up, for example m." : "A short unit without spaces, for example m, km/h, m/s² or count." })}
+        ${calculated ? (create ? selectInput(form, "calculationKind", "Operation", CALCULATION_KINDS, { structural: true })
+          : `<div>Operation <output>${escapeHtml(CALCULATION_KINDS.find(option => option.value === form.draft.calculationKind)?.label || "")}</output></div>`) : ""}
+        ${ratio ? `${selectInput(form, "calculationScale", "Show result as", [{ value: "1", label: "Ratio" }, { value: "100", label: "Percentage" }], { structural: true })}
+          <div>Result unit <output>${escapeHtml(displayVariableUnit(ratioUnit(form)) || "—")}</output></div>`
+          : textInput(form, "unit", "Unit", { max: LIMITS.unit, required: true, list: "mv-unit-suggestions", token: true, hint: calculated ? "Use the same unit as both inputs when subtracting, or all inputs when adding." : "A short unit without spaces, for example m, km/h, m/s² or count." })}
         ${calculated ? "" : `
         ${selectInput(form, "dailyAggregationMethod", "Combine a day's values", AGGREGATIONS, { placeholder: "Choose...", hint: "When an athlete has several values on one day: Use Highest for top speed and Lowest for the strongest deceleration recorded as a negative value." })}
         ${decimalInput(form, "minValue", "Lowest allowed value")}
         ${decimalInput(form, "maxValue", "Highest allowed value")}`}
       </div>
-      <p class="muted">${calculated ? escapeHtml(CALCULATED_TEXT.dayRule) : "A value outside the allowed values is refused. Leave them empty for no limit."}</p>
+      <p class="muted">${ratio ? "The day's total for the first variable is divided by the day's total for the second." : calculated ? escapeHtml(CALCULATED_TEXT.dayRule) : "A value outside the allowed values is refused. Leave them empty for no limit."}</p>
       ${create ? `
         <div class="metric-variables-levels" role="group" aria-labelledby="mv-levels-label"${form.errors.levels ? ` aria-describedby="mv-err-levels"` : ""}>
           <span id="mv-levels-label">Recorded for</span>
@@ -448,7 +461,7 @@ function renderFormHtml(s, ctx) {
           ${textInput(form, "key", "Custom key", { max: LIMITS.key, token: true, hint: "Leave empty to use the key made from the name. It cannot be changed later." })}
         </details>` : ""}
       ${create && !form.unconfirmed ? `<p class="muted">After you create it, the name, short name, description, key and Recorded for cannot be changed, and the variable cannot be deleted. ${calculated
-        ? "It stays calculated. The variables it adds up and its condition can be changed later with a new version."
+        ? "The operation stays fixed. The formula variables and its condition can be changed later with a new version."
         : "Unit, how a day's values are combined, allowed values and condition can be changed later with a new version."}</p>` : ""}
       ${form.error ? `<p class="error" role="alert">${escapeHtml(form.error)}</p>` : ""}
       ${form.unconfirmed ? `
