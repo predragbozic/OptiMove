@@ -72,7 +72,7 @@ test("1. Training Load in a view workspace with dashboards.view: the Data & Anal
   as(CLUB_WS, ["dashboards.view", "variables.view"]);
   state.trainingLoad.section = "analysis";
   box = render(renderTrainingLoadCoachHtml);
-  assert.deepEqual([...box.querySelectorAll(".training-load-subnav-tab")].map((b) => b.textContent.trim()), ["Activities", "Dashboards", "Imports"]);
+  assert.deepEqual([...box.querySelectorAll(".training-load-subnav-tab")].map((b) => b.textContent.trim()), ["Activities", "Dashboards", "Imports", "Schedule RPE"]);
 });
 
 test("2. the Dashboards view of a view workspace offers no write: no New dashboard, no template copy, no Add widget, no Rename, Set as active, Edit layout, Archive or Delete; a coach workspace keeps them", () => {

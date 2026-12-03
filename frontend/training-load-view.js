@@ -1,7 +1,8 @@
-import { calendarRpeMissing, calendarRpeOccurrence } from "./training-load-calendar-data.js";
+import { calendarRpeMissing, scheduleRpeFollowUpOccurrence } from "./training-load-calendar-data.js";
 import { canManageExternalSchedules } from "./permission-nav.js";
 import { state } from "./state.js";
-import { addDaysIso, escapeAttr, escapeHtml, formatDate, formatDayMonth, formatWeekday, initialsFor, localDateIso, localDateIsoInTimeZone, localMonthIsoInTimeZone, monthMatrixIso } from "./utils.js";
+import { buildWeeklyCalendarMonth } from "./weekly-plan.js";
+import { addDaysIso, weekMondayIso, escapeAttr, escapeHtml, formatDate, formatDayMonth, formatWeekday, initialsFor, localDateIso, localDateIsoInTimeZone, localMonthIsoInTimeZone, monthMatrixIso } from "./utils.js";
 import { ICON_CHECK, ICON_X } from "./builder-structure.js";
 import { renderTrainingLoadAnalysisHtml } from "./training-load-analysis-view.js";
 import { renderTrainingLoadCalendarHtml } from "./training-load-calendar-view.js";
@@ -496,6 +497,7 @@ function renderTrainingLoadWeekNavHeaderHtml(section, weekStart, weekEnd) {
         <button type="button" class="plain-button compact-button training-load-weekly-today-button" data-action="training-load-weekly-today" data-section="${section}">Today</button>
       </div>
       <button type="button" class="plain-button icon-button training-load-weekly-arrow" data-action="training-load-weekly-next-week" data-section="${section}" aria-label="Next week">&rarr;</button>
+      ${section === "schedule" ? '<button type="button" class="plain-button compact-button" data-action="training-load-schedule-toggle-month">Month view</button>' : ""}
     </div>
   `;
 }
@@ -673,21 +675,65 @@ function renderScheduleSessionRowHtml(session, date, stale = false) {
   `;
 }
 
+function renderScheduleMonthHtml(nav) {
+  const month = nav.month;
+  const grid = buildWeeklyCalendarMonth(month.cursor, new Map());
+  const today = trainingLoadTodayIso();
+  const days = new Map([...month.weeks.values()].flat().map((day) => [day.date, day.sessions]));
+  const date = nav.selectedDate || month.cursor;
+  const sessions = days.get(date) || [];
+  const selectedWeekReady = month.weeks.has(weekMondayIso(date));
+  return `
+    <div class="training-load-weekly">
+      <div class="training-load-weekly-nav tl-calendar-nav">
+        <button type="button" class="plain-button icon-button training-load-weekly-arrow" data-action="training-load-schedule-prev-month" aria-label="Previous month">&larr;</button>
+        <div class="training-load-weekly-range">
+          <strong>${escapeHtml(grid.label)}</strong>
+          <button type="button" class="plain-button compact-button" data-action="training-load-weekly-today" data-section="schedule">Today</button>
+        </div>
+        <button type="button" class="plain-button icon-button training-load-weekly-arrow" data-action="training-load-schedule-next-month" aria-label="Next month">&rarr;</button>
+        <button type="button" class="plain-button compact-button" data-action="training-load-schedule-toggle-month">Week view</button>
+      </div>
+      <div class="tl-calendar-month-grid">
+        <div class="tl-calendar-month-weekday-row" aria-hidden="true">${CALENDAR_WEEKDAY_LABELS.map((day) => `<span>${day}</span>`).join("")}</div>
+        <div class="tl-calendar-month-days" aria-label="Select a day">
+          ${grid.days.map((day) => {
+            const count = days.get(day.date)?.length || 0;
+            return `<button type="button" class="tl-calendar-month-day${day.isOutside ? " is-outside" : ""}${day.date === date ? " is-selected" : ""}${day.date === today ? " is-today" : ""}" data-action="training-load-weekly-select-day" data-section="schedule" data-date="${day.date}" aria-pressed="${day.date === date}" aria-label="${escapeAttr(formatDate(day.date))}${count ? `, ${count} ${count === 1 ? "entry" : "entries"}` : ""}">
+              <span class="tl-calendar-month-day-number">${day.dayNumber}</span>
+              ${count ? `<span class="tl-calendar-month-badge">${count} ${count === 1 ? "entry" : "entries"}</span>` : ""}
+            </button>`;
+          }).join("")}
+        </div>
+      </div>
+      <div class="training-load-weekly-agenda">
+        ${month.loading ? '<p class="muted" role="status">Loading RPE schedule&hellip;</p>' : ""}
+        ${month.incomplete ? '<p role="status">Some dates could not be loaded. <button type="button" class="plain-button compact-button" data-action="training-load-schedule-retry-month">Try again</button></p>' : ""}
+        ${sessions.length ? sessions.map((session) => renderScheduleSessionRowHtml(session, date, month.loading)).join("")
+          : selectedWeekReady ? '<p class="muted training-load-empty">No RPE entries for this day.</p>' : ""}
+      </div>
+    </div>`;
+}
+
 function renderScheduleWeeklyCalendarHtml() {
   const nav = state.trainingLoad.weekly.schedule;
-  if (nav.loading && !nav.data) return `<p class="muted training-load-empty">Loading schedule...</p>`;
-  if (nav.error) return `<p class="builder-error">${escapeHtml(nav.error)}</p>`;
-  if (!nav.data) return "";
+  if (nav.month) return renderScheduleMonthHtml(nav);
+  const weekStart = nav.weekStart || nav.data?.weekStart || weekMondayIso(trainingLoadTodayIso());
+  const weekEnd = addDaysIso(weekStart, 6);
+  const byDate = new Map((nav.data?.days || []).map((day) => [day.date, day]));
+  const days = Array.from({ length: 7 }, (_, index) => {
+    const date = addDaysIso(weekStart, index);
+    return byDate.get(date) || { date, sessions: [] };
+  });
   return renderTrainingLoadWeeklyShellHtml({
     section: "schedule",
-    days: nav.data.days,
-    weekStart: nav.data.weekStart,
-    weekEnd: nav.data.weekEnd,
-    selectedDate: nav.selectedDate,
-    emptyAgendaText: "No training sessions scheduled this day.",
+    days,
+    weekStart,
+    weekEnd,
+    selectedDate: nav.selectedDate || trainingLoadTodayIso(),
+    emptyAgendaText: nav.error || (nav.loading || !nav.data || nav.data.weekStart !== weekStart
+      ? "Loading RPE schedule…" : "No RPE entries for this day."),
     renderSessionRow: renderScheduleSessionRowHtml,
-    // Correction round 3 (gap 4) - see renderTrainingLoadWeeklyShellHtml's
-    // own header for what this means and why.
     stale: Boolean(nav.loading && nav.data),
   });
 }
@@ -768,7 +814,7 @@ export function renderPlannedRpeMasterToggleHtml() {
 // endpoint or a second copy of that math.
 function renderScheduleCollectionStatusHtml() {
   const nav = state.trainingLoad.weekly.schedule;
-  if (!nav.data) return "";
+  if (nav.month || !nav.data || (nav.weekStart && nav.data.weekStart !== nav.weekStart)) return "";
   const agg = computeWeeklyAggregates(nav.data);
   if (!agg.plannedCount) return "";
   return `<p class="training-load-collection-status">${agg.ratedCount}/${agg.plannedCount} <span class="muted">sessions rated this week</span></p>`;
@@ -781,7 +827,7 @@ export function renderTrainingLoadScheduleHtml() {
   return `
     ${!overlayOpen ? renderPlannedRpeMasterToggleHtml() : ""}
     ${!overlayOpen ? renderScheduleCollectionStatusHtml() : ""}
-    ${canManage ? `<div class="training-load-schedule-toolbar">
+    ${canManage && !formOpen ? `<div class="training-load-schedule-toolbar">
       <button type="button" class="plain-button" data-action="training-load-open-schedule-form">New RPE session</button>
     </div>` : ""}
     ${formOpen ? renderExternalScheduleFormHtml() : ""}
@@ -965,14 +1011,14 @@ function renderExternalCalendarHtml(form) {
           <button type="button" class="plain-button icon-button" data-action="training-load-calendar-next-month" aria-label="Next month">&rarr;</button>
         </div>
       </div>
-      <div class="training-load-calendar-weekdays">${CALENDAR_WEEKDAY_LABELS.map((label) => `<span>${label}</span>`).join("")}</div>
-      <div class="training-load-calendar-grid" data-training-load-calendar-grid>
+      <div class="training-load-calendar-weekdays tl-calendar-month-weekday-row" aria-hidden="true">${CALENDAR_WEEKDAY_LABELS.map((label) => `<span>${label}</span>`).join("")}</div>
+      <div class="training-load-calendar-grid tl-calendar-month-days" data-training-load-calendar-grid>
         ${cells.map((iso) => {
-          if (!iso) return `<span class="training-load-calendar-day training-load-calendar-day-blank" aria-hidden="true"></span>`;
+          if (!iso) return `<span class="training-load-calendar-day-blank" aria-hidden="true"></span>`;
           const isPast = iso < todayIso;
           const isSelected = selected.has(iso);
           const dayNumber = Number(iso.slice(8, 10));
-          return `<button type="button" class="training-load-calendar-day ${isSelected ? "is-selected" : ""}" data-action="training-load-calendar-day-click" data-date="${escapeAttr(iso)}" ${isPast ? "disabled" : ""}>${dayNumber}</button>`;
+          return `<button type="button" class="training-load-calendar-day tl-calendar-month-day${isSelected ? " is-selected" : ""}${iso === todayIso ? " is-today" : ""}" data-action="training-load-calendar-day-click" data-date="${escapeAttr(iso)}" aria-label="${escapeAttr(formatDate(iso))}" aria-pressed="${isSelected}"${iso === todayIso ? ' aria-current="date"' : ""}${isPast ? " disabled" : ""}><span class="tl-calendar-month-day-number">${dayNumber}</span></button>`;
         }).join("")}
       </div>
       <div class="training-load-calendar-selected" data-training-load-calendar-selected>
@@ -1326,7 +1372,7 @@ export function renderExternalScheduleDetailHtml() {
   if (!schedule) return "";
   const canManage = canManageExternalSchedules();
   const fromActivities = detail.fromActivities === true;
-  const occurrence = fromActivities ? calendarRpeOccurrence(state.trainingLoad.calendar, schedule.id) : [];
+  const occurrence = scheduleRpeFollowUpOccurrence(state.trainingLoad, detail);
   const answered = occurrence.filter((entry) => entry.assignmentStatus === "completed");
   const missing = calendarRpeMissing(occurrence);
   const remindable = missing.filter((entry) => entry.assignmentId).length;
@@ -1664,6 +1710,7 @@ const DATA_ANALYSIS_SUBVIEWS = [
   { section: "today", label: "Activities" },
   { section: "analysis", label: "Dashboards" },
   { section: "imports", label: "Imports" },
+  { section: "schedule", label: "Schedule RPE" },
 ];
 
 function renderDataAnalysisSubNavHtml(section, viewSections = null) {
@@ -1680,7 +1727,9 @@ function renderDataAnalysisSubNavHtml(section, viewSections = null) {
 
 export function renderTrainingLoadCoachHtml() {
   const section = state.trainingLoad.section;
-  const space = trainingLoadTopLevelSpace(section);
+  const viewSections = viewTrainingLoadSections();
+  const viewOnly = viewSections !== null;
+  const space = section === "schedule" && !viewOnly ? "dataAnalysis" : trainingLoadTopLevelSpace(section);
   const count = trainingLoadFilterCount();
   // Clicking the "Data & Analysis" space tab itself (as opposed to one of
   // its own sub-nav buttons) restores whichever sub-view was last active -
@@ -1688,18 +1737,17 @@ export function renderTrainingLoadCoachHtml() {
   // training-load-actions.js, the only place that value is written.
   // Roles V-1 / V-6: a view workspace shows only the spaces and views of its open modules (Data configuration, and Data
   // & Analysis with Dashboards only); Schedule, the other views and the filter open with their own V steps.
-  const viewSections = viewTrainingLoadSections();
-  const viewOnly = viewSections !== null;
-  const viewAnalysisSections = viewOnly ? DATA_ANALYSIS_SUBVIEWS.map((v) => v.section).filter((s) => viewSections.includes(s)) : null;
+  const viewAnalysisSections = viewOnly ? DATA_ANALYSIS_SUBVIEWS.map((v) => v.section).filter((s) => s !== "schedule" && viewSections.includes(s)) : null;
   const dataAnalysisTargetSection = viewOnly
     ? (viewAnalysisSections.includes(state.trainingLoad.lastDataAnalysisSection) ? state.trainingLoad.lastDataAnalysisSection : viewAnalysisSections[0])
-    : (DATA_ANALYSIS_SUBVIEWS.some((view) => view.section === state.trainingLoad.lastDataAnalysisSection) ? state.trainingLoad.lastDataAnalysisSection : "today");
+    : section === "schedule" ? section
+      : (DATA_ANALYSIS_SUBVIEWS.some((view) => view.section === state.trainingLoad.lastDataAnalysisSection) ? state.trainingLoad.lastDataAnalysisSection : "today");
   const dataAnalysisTab = `<button type="button" class="training-load-tab ${space === "dataAnalysis" ? "is-active" : ""}" role="tab" aria-selected="${space === "dataAnalysis" ? "true" : "false"}" data-action="training-load-section" data-section="${dataAnalysisTargetSection}">${renderTrainingLoadTabIcon("analysis")}<span>Data &amp; Analysis</span></button>`;
   return `
     <div class="training-load-root">
       <div class="training-load-toolbar">
         <div class="training-load-tabs" role="tablist" aria-label="Training Load spaces">
-          ${!viewOnly || viewSections.includes("schedule") ? `<button type="button" class="training-load-tab ${space === "schedule" ? "is-active" : ""}" role="tab" aria-selected="${space === "schedule" ? "true" : "false"}" data-action="training-load-section" data-section="schedule">${renderTrainingLoadTabIcon("schedule")}<span>${viewOnly ? "External schedules" : "Schedule RPE"}</span></button>` : ""}
+          ${viewOnly && viewSections.includes("schedule") ? `<button type="button" class="training-load-tab ${space === "schedule" ? "is-active" : ""}" role="tab" aria-selected="${space === "schedule" ? "true" : "false"}" data-action="training-load-section" data-section="schedule">${renderTrainingLoadTabIcon("schedule")}<span>External schedules</span></button>` : ""}
           ${!viewOnly || viewAnalysisSections.length ? dataAnalysisTab : ""}
           ${variablesContext()
             // C80: an administrator's item in the platform or a club workspace;

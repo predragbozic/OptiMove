@@ -1,4 +1,4 @@
-import { calendarRpeMissing, calendarRpeOccurrence } from "./training-load-calendar-data.js";
+import { calendarRpeMissing, calendarRpeOccurrence, scheduleRpeFollowUpOccurrence } from "./training-load-calendar-data.js";
 import {GALLERY_CHOICES} from './training-load-gallery-editor.js';
 import { defaultTableDescriptions, tableDescriptionChoices, tablePresentationDefaults, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
 import { canManageExternalSchedules } from "./permission-nav.js";
@@ -2255,6 +2255,26 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     return true;
   }
 
+  if (["training-load-schedule-toggle-month", "training-load-schedule-prev-month", "training-load-schedule-next-month", "training-load-schedule-retry-month"].includes(type)) {
+    const nav = state.trainingLoad.weekly.schedule;
+    if (state.trainingLoad.section !== "schedule" || viewTrainingLoadSections() !== null) return true;
+    if (type === "training-load-schedule-toggle-month") {
+      if (nav.month) {
+        nav.month = null;
+        nav.weekStart = weekMondayIso(nav.selectedDate);
+      } else {
+        nav.selectedDate ||= localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+        nav.month = { cursor: monthStartIso(nav.selectedDate) };
+      }
+    } else if (nav.month && type !== "training-load-schedule-retry-month") {
+      const cursor = addMonthsIso(nav.month.cursor, type === "training-load-schedule-prev-month" ? -1 : 1);
+      nav.month = { cursor };
+      nav.selectedDate = cursor;
+    }
+    await loadTrainingLoadWeekly("schedule", renderTrainingLoad);
+    return true;
+  }
+
   if (type === "training-load-weekly-prev-week" || type === "training-load-weekly-next-week") {
     const section = action.dataset.section;
     const nav = state.trainingLoad.weekly[section];
@@ -2296,6 +2316,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const today = localDateIsoInTimeZone(timezone);
     nav.weekStart = weekMondayIso(today);
     nav.selectedDate = today;
+    if (section === "schedule" && nav.month) nav.month = { cursor: monthStartIso(today), weeks: new Map(), loading: true };
     if (section === "results" || section === "overview") syncDataAnalysisSharedWeek(nav.weekStart, section);
     renderTrainingLoad();
     await Promise.all([
@@ -2939,9 +2960,10 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
 
   if (type === "training-load-calendar-rpe-copy" || type === "training-load-calendar-rpe-remind") {
     const load = state.trainingLoad;
-    const detail = load.section === "today" && !load.scheduleForm && load.scheduleDetail?.fromActivities ? load.scheduleDetail : null;
-    if (!detail?.schedule || detail.followUp?.sending) return true;
-    const missing = calendarRpeMissing(calendarRpeOccurrence(load.calendar, detail.schedule.id));
+    const detail = load.scheduleDetail;
+    if (!detail?.schedule || detail.followUp?.sending || load.scheduleForm || viewTrainingLoadSections() !== null
+      || load.section !== (detail.fromActivities ? "today" : "schedule")) return true;
+    const missing = calendarRpeMissing(scheduleRpeFollowUpOccurrence(load, detail));
     if (!missing.length) return true;
     const feedback = (message) => {
       if (state.trainingLoad !== load || load.scheduleDetail !== detail) return;

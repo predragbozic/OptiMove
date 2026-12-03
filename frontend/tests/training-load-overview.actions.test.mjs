@@ -330,7 +330,7 @@ test("Overview remains available internally while Data & Analysis navigation sta
   state.trainingLoad.section = "overview";
   const html = renderTrainingLoadCoachHtml();
   const labels = [...html.matchAll(/class="training-load-subnav-tab[^"]*"[^>]*>([^<]+)<\/button>/g)].map((match) => match[1]);
-  assert.deepEqual(labels, ["Activities", "Dashboards", "Imports"]);
+  assert.deepEqual(labels, ["Activities", "Dashboards", "Imports", "Schedule RPE"]);
 });
 
 // -------------------- No new API contracts --------------------
