@@ -12,7 +12,7 @@ import { athleteAccessPredicate, canAccessAllAthletes, canAccessPlan, programVie
 import { emitRealtimeEvent } from "../realtime.js";
 import { lockExerciseReuse, assertExerciseReuseAllowed } from "../exerciseAccess.js";
 import { exerciseProgramActor, lockExerciseWriter, recordExerciseWriterUse, resolveExerciseWriteWorkspace } from "../exerciseWriteAccess.js";
-import { batchEditTestHooks, blockedPlanSessions, blockedSessionIdsOf, blockedSessionsOf, blockedSourceSessions, choiceTokenOf, loadWeeklyTree, planSiblingChange, readSiblingFacts, writeSiblingChange } from "../builderBatchEdit.js";
+import { batchEditTestHooks, blockedPlanSessions, blockedSessionIdsOf, blockedSessionsOf, blockedSourceSessions, calendarTrainingEdits, choiceTokenOf, loadWeeklyTree, planSiblingChange, readSiblingFacts, writeSiblingChange } from "../builderBatchEdit.js";
 import { completeCopiedExerciseImages, effectiveExerciseMediaSql } from "../exerciseSnapshotMedia.js";
 import { canManagePlanTrainingLoadInScope, externalScheduleScopeForWorkspace, isAthleteInWorkspaceScope, resolveExternalScheduleWorkspaceScope } from "../trainingLoadAccess.js";
 import { lockProgramRpeActor, lockProgramRpeSettingsActor, nativeProgramRpeScope, programRpeSettingsOffered, programRpeSettingsRightsStillHold } from "../programRpeSettingsAccess.js";
@@ -823,6 +823,10 @@ router.post("/plans/:planId/submit", withBatchReuseGuard(async (req, res, next) 
       const updated = await timing.measure("apply", () => applyEditDraft(req, plan, timing));
       if (updated?.alreadyApplied) {
         return res.status(409).json({ error: "This draft was already saved or discarded.", code: "edit_draft_already_applied" });
+      }
+      if (updated?.calendarConflict) {
+        return res.status(409).json({ code: "calendar_training_conflict",
+          error: "Nothing was saved. Edit only sessions linked to this event for everyone selected. An athlete's plan may have changed separately." });
       }
       if (updated?.needsChoice) return res.status(409).json(updated.needsChoice);
       if (updated?.sessionsLocked) {
@@ -3650,9 +3654,25 @@ async function syncAndActivateBatchWithClient(client, sourcePlan, req, guard = n
 // Under the plan locks of applyEditDraft: classify every other live member
 // (docs/ai/builder-batch-edit-plan.md sections 1, 3, 4 and 10). Returns the
 // members to write, or the question to ask; nothing is written here.
-async function prepareBatchEdit(req, client, source, freshDraft, siblingRows) {
+async function prepareBatchEdit(req, client, source, freshDraft, siblingRows, calendarSelection) {
   const before = await loadWeeklyTree(client, source.id);
   const after = await loadWeeklyTree(client, freshDraft.id);
+  if (calendarSelection) {
+    const { eventId, day, planIds } = calendarSelection;
+    const { rows: links } = await client.query(
+      `select l.plan_id, l.day, l.am_pm, l.bta, l.session_order, l.logical_session_id_at_link
+       from calendar.event_session_links l join calendar.events e on e.id = l.event_id
+       join plans.plan_days pd on pd.plan_id = l.plan_id and pd.date = l.day
+       join plans.plan_sessions ps on ps.plan_day_id = pd.id and ps.logical_session_id = l.logical_session_id_at_link
+         and ps.am_pm is not distinct from l.am_pm and ps.bta is not distinct from l.bta and ps.session_order = l.session_order
+       where l.event_id = $1 and l.day = $2 and l.plan_id = any($3::uuid[])
+         and l.ended_at is null and e.status <> 'cancelled'
+       order by l.id for share of l, e`,
+      [eventId, day, planIds],
+    );
+    if (!planIds.every(id => links.some(link => String(link.plan_id) === id))
+        || !calendarTrainingEdits(before, after, links, planIds)) return { calendarConflict: true };
+  }
   // Condition 10.2.1: a member's athlete is named only when the coach already
   // sees that name in the batch switcher - loadBuilderBatch's list, which is
   // filtered by the same predicate (editablePlanAccessSql, #664).
@@ -3699,6 +3719,7 @@ async function prepareBatchEdit(req, client, source, freshDraft, siblingRows) {
   const applyTo = Array.isArray(req.body?.applyTo) ? req.body.applyTo.map(String).sort() : null;
   const accepted = Boolean(applyTo) && req.body?.choiceToken === choiceToken
     && applyTo.length === applyIds.length && applyTo.every((id, i) => id === applyIds[i]);
+  if (calendarSelection && (ask.length || skip.length)) return { calendarConflict: true };
   if ((ask.length && !accepted) || (resent && !accepted)) {
     return {
       needsChoice: {
@@ -3918,6 +3939,21 @@ async function applyEditDraft(req, draftPlan, timing) {
     // source alone first. Otherwise the source alone, as before.
     const wantsAll = req.body?.batchScope === "all" && freshDraft.plan_type === "weekly" && source.builder_batch_id;
     if (req.body?.rpeReviewToken !== undefined && (req.body?.batchScope === "all" || !hasProvenance)) throw refuseBuilderRpeRecovery();
+    const calendarSelection = req.body?.calendarSelection;
+    if (calendarSelection) {
+      const { eventId, day, planIds } = calendarSelection;
+      const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+      if (!wantsAll || typeof eventId !== "string" || !uuid.test(eventId)
+          || typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day)
+          || !Array.isArray(planIds) || planIds.length < 2 || planIds.length > 200
+          || new Set(planIds).size !== planIds.length || !planIds.includes(String(source.id))
+          || !planIds.every(id => typeof id === "string" && uuid.test(id))) {
+        await client.query("rollback");
+        client.release();
+        client = null;
+        return { calendarConflict: true };
+      }
+    }
     let batch = null;
     let rpeSessions;
     if (wantsAll) {
@@ -3944,7 +3980,22 @@ async function applyEditDraft(req, draftPlan, timing) {
         client = null;
         return { sessionsLocked: locks };
       }
-      batch = await prepareBatchEdit(req, client, source, freshDraft, locked.siblingRows);
+      const siblings = calendarSelection
+        ? locked.siblingRows.filter(row => calendarSelection.planIds.includes(String(row.id)))
+        : locked.siblingRows;
+      if (calendarSelection && siblings.length !== calendarSelection.planIds.length - 1) {
+        await client.query("rollback");
+        client.release();
+        client = null;
+        return { calendarConflict: true };
+      }
+      batch = await prepareBatchEdit(req, client, source, freshDraft, siblings, calendarSelection);
+      if (batch.calendarConflict) {
+        await client.query("rollback");
+        client.release();
+        client = null;
+        return { calendarConflict: true };
+      }
       if (batch.needsChoice) {
         await client.query("rollback");
         client.release();

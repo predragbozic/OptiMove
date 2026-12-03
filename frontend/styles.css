@@ -30110,6 +30110,8 @@ body.athlete-mode:not(.login-mode) .brand-mark {
    ============================================================ */
 .cc-panel-k3 { display: grid; gap: 8px; margin: 12px 0; }
 .cc-panel-k3 .cc-panel-note { margin: 0; }
+.k3-panel-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.k3-panel-actions .cc-panel-button { flex: 1 0 auto; justify-content: center; }
 .cc-panel-k3 .k3-plan-button { width: 100%; justify-content: center; }
 .cc-panel-k3 .cc-panel-button { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
 .k3-error { margin: 0; color: #9b2c2c; font-weight: 700; }

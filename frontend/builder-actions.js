@@ -127,7 +127,9 @@ export async function submitBuilderPlanForK3(handlers = {}) {
   if (!draft?.plan?.id) throw Object.assign(new Error("No plan is open."), { status: 400 });
   const result = await api(`/api/builder/plans/${encodeURIComponent(draft.plan.id)}/submit`, {
     method: "POST",
-    body: JSON.stringify(withBatchSyncPayload({ responseMode: "summary" })),
+    body: JSON.stringify(handlers.calendarSelection
+      ? { responseMode: "summary", batchScope: "all", calendarSelection: handlers.calendarSelection }
+      : withBatchSyncPayload({ responseMode: "summary" })),
   });
   // An edit draft's ids are gone with its Save (applyEditDraft): nothing
   // copied from it may be pasted.

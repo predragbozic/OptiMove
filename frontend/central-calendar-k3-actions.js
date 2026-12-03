@@ -97,7 +97,7 @@ function saveK3Memory(context) {
   if (!key || !store) return;
   const entry = {
     eventId: String(context.eventId), eventKey: String(context.eventKey), date: String(context.date),
-    workspace: context.workspace, planIds: [...context.planIds].map(String), outKeys: [...context.outKeys].map(String),
+    workspace: context.workspace, calendarSelection: context.calendarSelection, planIds: [...context.planIds].map(String), outKeys: [...context.outKeys].map(String),
   };
   try {
     store.setItem(key, JSON.stringify(entry));
@@ -264,9 +264,10 @@ async function restoreK3({ key, entry }, draft) {
   };
   const athleteIds = [...new Set((view.targets || []).filter((t) => t.kind === "athlete").map((t) => String(t.id)))];
   const context = contextFromEvent(item, view, { athleteIds });
-  context.athleteCount = Number(view.athleteCount) || athleteIds.length;
+  context.athleteCount = entry.calendarSelection?.planIds?.length || Number(view.athleteCount) || athleteIds.length;
   context.planIds = entry.planIds.map(String);
   context.outKeys = (entry.outKeys || []).map(String);
+  context.calendarSelection = entry.calendarSelection;
   context.anchorPlanId = String(key.split(".").pop());
   setPlans(context, builder.draft);
   builder.k3 = context;
@@ -311,7 +312,7 @@ const OPEN_FAILED = "The Builder couldn't be opened. Nothing was changed. Try ag
 
 // The press: read the athletes' plans of the week, then open (or ask).
 // `handlers.openBuilder(draft, context)` (app.js) enters the Builder.
-export async function k3StartFromPanel(cal, item, handlers, render) {
+export async function k3StartFromPanel(cal, item, handlers, render, { edit = false } = {}) {
   if (!k3Offered(item) || cal.k3?.busy) return;
   cal.k3 = { eventKey: item.key, busy: true, sheet: null, error: "" };
   render?.();
@@ -332,6 +333,26 @@ export async function k3StartFromPanel(cal, item, handlers, render) {
   // cannot name (the Builder takes the roster's ids) is counted as outside.
   const roster = rosterIndex();
   const athletes = answer.athletes.map((a) => (a?.plannable === true && !roster.has(String(a.athleteId)) ? { athleteId: a.athleteId, plannable: false } : a));
+  if (edit) {
+    const linked = (view?.sessionLinks || []).filter(link => link.day === item.date && link.state !== "orphaned");
+    const withPlans = athletes.filter(athlete => athlete.plannable === true
+      && athlete.plan?.editable === true && linked.some(link => String(link.athleteId) === String(athlete.athleteId)
+        && String(link.planId) === String(athlete.plan.planId)))
+      .map(({ athleteId, plan }) => ({
+        athleteId: String(athleteId),
+        name: roster.get(String(athleteId))?.athlete || "",
+        planId: String(plan.planId),
+        openPlanId: String(plan.openDraftId || plan.planId),
+        status: plan.status,
+        batchId: plan.batchId || null,
+      }));
+    const planCase = { withPlans };
+    const target = { item, view, weekStart, planCase };
+    cal.k3 = { eventKey: item.key, busy: false, sheet: { edit: true, choosing: true, planCase }, error: "", target };
+    render?.();
+    globalThis.document?.querySelector?.(".k3-sheet [data-k3-focus]")?.focus?.();
+    return;
+  }
   const planCase = k3PlanCase({ athletes }, { nameOf: (id) => roster.get(String(id))?.athlete || "" });
   const sheet = k3PlanCaseSheet(planCase);
   const target = { item, view, weekStart, planCase };
@@ -355,6 +376,23 @@ export async function k3SheetAction(cal, act, dataset, handlers, render) {
     render?.();
     return;
   }
+  if (act === "edit-selected" && panel.sheet.edit) {
+    const ids = new Set((dataset.selectedPlans || "").split(",").filter(Boolean));
+    const selected = planCase.withPlans.filter(plan => ids.has(plan.planId));
+    const first = selected[0];
+    if (!first || (selected.length > 1 && (!first.batchId || selected.some(plan =>
+      plan.batchId !== first.batchId || plan.status !== "active")))) {
+      panel.error = first ? "Choose athletes from the same published weekly plan." : "Choose at least one athlete.";
+      panel.sheet.selectedPlans = [...ids];
+      render?.();
+      return;
+    }
+    const calendarSelection = selected.length > 1
+      ? { eventId: target.item.eventId, day: target.item.date, planIds: selected.map(plan => plan.planId) }
+      : null;
+    await k3Go(cal, target, { open: first, athleteId: first.athleteId, calendarSelection }, handlers, render);
+    return;
+  }
   if (act === "continue") {
     await k3Go(cal, target, planCase.kind === "new" ? { create: planCase.athleteIds } : { open: planCase }, handlers, render);
     return;
@@ -375,7 +413,7 @@ export async function k3SheetAction(cal, act, dataset, handlers, render) {
   }
   if (act === "open-existing") {
     const chosen = (planCase.withPlans || []).find((p) => p.planId === dataset.planId);
-    if (chosen) await k3Go(cal, target, { open: { openPlanId: chosen.openPlanId, planId: chosen.planId, status: chosen.status } }, handlers, render);
+    if (chosen) await k3Go(cal, target, { open: { openPlanId: chosen.openPlanId, planId: chosen.planId, status: chosen.status }, athleteId: panel.sheet.edit ? chosen.athleteId : null }, handlers, render);
   }
 }
 
@@ -392,7 +430,7 @@ async function k3Go(cal, target, how, handlers, render) {
   cal.k3 = { ...(cal.k3 || {}), eventKey: item.key, busy: true, error: "" };
   render?.();
   let draft;
-  let athleteIds = [...new Set((item.athleteIds || []).map(String))];
+  let athleteIds = how.athleteId ? [how.athleteId] : [...new Set((item.athleteIds || []).map(String))];
   try {
     if (how.create) {
       const roster = rosterIndex();
@@ -425,8 +463,10 @@ async function k3Go(cal, target, how, handlers, render) {
   if (state.centralCalendar !== cal) return;
   cal.k3 = null;
   const context = contextFromEvent(item, view, { athleteIds });
-  context.athleteCount = athleteIds.length;
+  context.calendarSelection = how.calendarSelection || undefined;
+  context.athleteCount = context.calendarSelection?.planIds.length || athleteIds.length;
   setPlans(context, draft);
+  if (context.calendarSelection) context.planIds = [String(draft.plan.id)];
   saveK3Memory(context);
   await handlers.openBuilder?.(draft, context);
 }
@@ -524,7 +564,8 @@ function plannedSessions(context, draft) {
 
 export function k3SaveSummary(context, draft) {
   const { inKeys } = plannedSessions(context, draft);
-  const athletes = context.athleteCount;
+  const athletes = context.calendarSelection?.planIds.length || context.athleteCount;
+  if (context.calendarSelection) return `Apply changes to the linked training for ${athletes} selected athletes.`;
   const sessions = inKeys.length;
   const s = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   return sessions
@@ -691,7 +732,7 @@ export async function k3SaveAndLink({ submit, render }) {
   }
   // O14: a session in the event with its own time outside the window is
   // refused before any request (2.5, 7.1).
-  if (misfits.length) {
+  if (!context.calendarSelection && misfits.length) {
     context.blocker = misfits[0];
     render?.();
     return;
@@ -705,13 +746,14 @@ export async function k3SaveAndLink({ submit, render }) {
     // After a save whose answer was lost, the plan is read back first: a save
     // that landed is never sent again, nor ever called "not saved" (2.5).
     const landed = context.saveUnknown ? await savedAlready(draft) : null;
-    plan = landed || await submit();
+    plan = landed || await submit(context.calendarSelection);
     context.saveUnknown = false;
   } catch (error) {
     context.saving = false;
     const unknown = context.saveUnknown || !error?.status || error.status >= 500;
     context.saveUnknown = unknown;
     context.outcome = finish(context, { save: unknown ? "unconfirmed" : "not_saved", athleteCount: context.athleteCount });
+    if (context.calendarSelection && !unknown) context.outcome.error = error.message;
     render?.();
     return;
   }
@@ -727,7 +769,9 @@ export async function k3SaveAndLink({ submit, render }) {
     render?.();
     return;
   }
-  const planIds = livePlanIdsOf(draft, plan?.plan || plan);
+  const planIds = draft.plan.isEditDraft && draft.plan.editSourcePlanId
+    ? [String(draft.plan.editSourcePlanId)]
+    : livePlanIdsOf(draft, plan?.plan || plan);
   context.saved = { planIds, livePlanId: String((plan?.plan || plan)?.id || planIds[0] || ""), keys: inKeys, outsideNames, run: { parts: [] } };
   // The edit draft is gone with the save: nothing of it may be sent again.
   state.builder.draft = null;
@@ -735,6 +779,17 @@ export async function k3SaveAndLink({ submit, render }) {
   state.builder.selectedNodeId = "";
   context.planIds = [...new Set([...context.planIds, ...planIds])];
   saveK3Memory(context);
+  if (context.calendarSelection) {
+    context.saving = false;
+    const count = plan?.batchEdit?.applied;
+    context.outcome = {
+      tone: count ? "ok" : "warning",
+      text: count ? `Training updated for ${count} athletes.` : "The original plan was saved. The group result could not be confirmed.",
+      actions: ["backToCalendar"],
+    };
+    render?.();
+    return;
+  }
   if (!inKeys.length) {
     context.saving = false;
     context.outcome = finish(context, { save: "nothing_to_link", athleteCount: context.athleteCount, outsideNames });

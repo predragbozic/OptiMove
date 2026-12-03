@@ -1943,10 +1943,22 @@ async function rereadForLinks(cal, render, { panelKey, panelDate }) {
 
 async function linkSettled(cal, spec, data, render) {
   if (spec.act === "delete-event") {
-    // v93: the event is gone; the calendar is read again and the panel closes (its card is no longer there).
+    // A confirmed delete is authoritative even if the next calendar read fails.
+    // Remove every occurrence, including the filtered answers retained during refresh.
+    const answers = [cal, cal.kindsAnswer, cal.switcher?.answer];
+    for (const answer of answers) {
+      if (!answer?.data?.days) continue;
+      answer.data = {
+        ...answer.data,
+        days: answer.data.days.map((day) => ({
+          ...day,
+          items: (day.items || []).filter((item) => item.kind !== "event" || item.eventId !== spec.eventId),
+        })),
+      };
+    }
     cal.deleteStep = null;
-    if (!(await rereadForLinks(cal, render, {}))) return;
     if (cal.panel.open && cal.panel.key === spec.panelKey) cal.panel = closedPanel();
+    if (!(await rereadForLinks(cal, render, {}))) return;
     cal.linkMessage = null;
     cal.notice = centralCalendarDeleteEventDone(spec.eventTitle);
     render?.();
@@ -2269,7 +2281,7 @@ export async function handleCentralCalendarAction(action, { render, openWeeklyPl
   if (type === "central-calendar-plan-training") {
     const item = findItemOnDay(cal, action.dataset.key, action.dataset.date);
     if (!item || cal.form || cal.questionStep || linkLockedFor(cal, item)) return true;
-    await k3StartFromPanel(cal, item, { openBuilder }, render);
+    await k3StartFromPanel(cal, item, { openBuilder }, render, { edit: action.dataset.intent === "edit" });
     return true;
   }
   if (type === "central-calendar-back-to-builder") {
@@ -2277,7 +2289,12 @@ export async function handleCentralCalendarAction(action, { render, openWeeklyPl
     return true;
   }
   if (type === "central-calendar-k3") {
-    await k3SheetAction(cal, action.dataset.k3 || "", action.dataset, { openBuilder }, render);
+    const dataset = { ...action.dataset };
+    if (dataset.k3 === "edit-selected") {
+      dataset.selectedPlans = [...action.closest(".k3-sheet").querySelectorAll("[data-k3-edit-plan]:checked")]
+        .map(input => input.value).join(",");
+    }
+    await k3SheetAction(cal, dataset.k3 || "", dataset, { openBuilder }, render);
     return true;
   }
 

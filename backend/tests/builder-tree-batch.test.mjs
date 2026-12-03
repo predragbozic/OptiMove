@@ -174,7 +174,6 @@ test("Weekly session skeleton needs two queries for 48 sessions and bounds large
       const rows = [];
       for (let offset = 0; offset < params.length; offset += fields.length) {
         const row = Object.fromEntries(fields.map((field, i) => [field, params[offset + i]]));
-        row.id = `target-session-${inserted.length}`;
         rows.push(row);
         inserted.push(row);
       }
@@ -183,6 +182,7 @@ test("Weekly session skeleton needs two queries for 48 sessions and bounds large
     const map = await copyBuilderDaySessions(client, dayMap, { preserveLogicalId: true });
     assert.equal(calls.length, count === 48 ? 2 : 3);
     assert.equal(map.size, count);
+    assert.equal(new Set(inserted.map(row => row.id)).size, count);
     for (const [i, row] of inserted.entries()) {
       assert.equal(row.plan_day_id, dayMap.get(sessions[i].plan_day_id));
       assert.equal(row.logical_session_id, sessions[i].logical_session_id);

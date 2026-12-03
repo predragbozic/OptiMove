@@ -166,6 +166,28 @@ export async function loadWeeklyTree(client, planId) {
   return { plan, days, sessions, ambiguousWeekdays };
 }
 
+export function calendarTrainingEdits(before, after, links, planIds) {
+  const linked = new Map(links.map(link => [String(link.logical_session_id_at_link), link]));
+  if (fieldsChanged(before.plan, after.plan, PLAN_FIELDS).length || before.days.length !== after.days.length
+      || before.sessions.length !== after.sessions.length) return false;
+  const afterDays = new Map(after.days.map(day => [day.weekday, day]));
+  if (before.days.some(day => {
+    const match = afterDays.get(day.weekday);
+    return !match || fieldsChanged(day, match, [...DAY_FIELDS, "date"]).length;
+  })) return false;
+  const afterSessions = new Map(after.sessions.map(session => [String(session.logical_session_id), session]));
+  return before.sessions.every(session => {
+    const next = afterSessions.get(String(session.logical_session_id));
+    if (!next || slotKey(session) !== slotKey(next)) return false;
+    if (session.fingerprint === next.fingerprint && !fieldsChanged(session, next, SESSION_FIELDS).length) return true;
+    const link = linked.get(String(session.logical_session_id));
+    return link && String(link.plan_id) === String(before.plan.id)
+      && planIds.every(planId => links.some(other => String(other.plan_id) === planId
+        && dateString(other.day) === dateString(link.day) && other.am_pm === link.am_pm
+        && other.bta === link.bta && other.session_order === link.session_order));
+  });
+}
+
 function sameField(a, b) {
   return stable(normal(a)) === stable(normal(b));
 }
