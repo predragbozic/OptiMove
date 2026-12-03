@@ -366,6 +366,18 @@ test("create: the exact body - texts on one line, decimals as exact text (comma 
   assert.equal(variablesState().form, null);
 });
 
+test("measured deceleration offers Lowest and the canonical acceleration unit", () => {
+  const form = openForm("create");
+  Object.assign(form.draft, { label: "Maximum deceleration", unit: "m/s2", dailyAggregationMethod: "min", minValue: "-12", maxValue: "0" });
+  variablesState().form = form;
+  render();
+  assert.equal($('#mv-unit-suggestions option[value="m/s2"]').label, "m/s²");
+  assert.equal($('select option[value="min"]').textContent, "Lowest");
+  const { body, errors } = buildRequest(form);
+  assert.deepEqual(errors, {});
+  assert.deepEqual([body.unit, body.dailyAggregationMethod, body.minValue, body.maxValue], ["m/s2", "min", "-12", "0"]);
+});
+
 test("create: an event threshold carries its operator and seconds; empty optional fields are left out", () => {
   const form = openForm("create");
   Object.assign(form.draft, { label: "Accelerations", unit: "count", dailyAggregationMethod: "sum", conditionKind: "event_threshold", conditionOperator: ">", conditionValue: "3", conditionDuration: "0.5", conditionUnit: "m/s2" });

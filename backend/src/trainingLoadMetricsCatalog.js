@@ -128,7 +128,7 @@ export const archiveCategory = (req, id) => archiveNode(req, "metric_categories"
 // ---------------------------------------------------------------
 
 const VALUE_TYPES = new Set(["numeric", "boolean", "text"]);
-const AGGREGATION_METHODS = new Set(["sum", "avg", "max", "last", "none"]);
+const AGGREGATION_METHODS = new Set(["sum", "avg", "max", "min", "last", "none"]);
 const SCOPE_LEVELS = new Set(["session", "component", "day"]);
 
 // scopeCapabilities is the application-level configuration path for
@@ -149,7 +149,8 @@ function validateVersionInput(body) {
   const valueType = body?.valueType;
   if (!VALUE_TYPES.has(valueType)) return { error: "valueType must be one of numeric, boolean, text.", status: 400 };
   const aggregation = body?.dailyAggregationMethod || "sum";
-  if (!AGGREGATION_METHODS.has(aggregation)) return { error: "dailyAggregationMethod must be one of sum, avg, max, last, none.", status: 400 };
+  if (!AGGREGATION_METHODS.has(aggregation)) return { error: "dailyAggregationMethod must be one of sum, avg, max, min, last, none.", status: 400 };
+  if (aggregation === "min" && valueType !== "numeric") return { error: "Minimum daily aggregation requires a numeric value.", status: 400 };
   const minValue = body?.minValue === undefined || body?.minValue === null || body?.minValue === "" ? null : Number(body.minValue);
   const maxValue = body?.maxValue === undefined || body?.maxValue === null || body?.maxValue === "" ? null : Number(body.maxValue);
   if (minValue !== null && !Number.isFinite(minValue)) return { error: "minValue must be a real number.", status: 400 };

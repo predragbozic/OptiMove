@@ -15,11 +15,12 @@ import { viewModuleOpen } from "./view-modules.js";
 const BASE = "/api/training-load/sources/metrics/variables";
 
 // The unit tokens the screen suggests (C85); any unit token is accepted.
-export const UNIT_SUGGESTIONS = Object.freeze(["s", "min", "m", "km", "m/s", "km/h", "count", "W/kg"]);
+export const UNIT_SUGGESTIONS = Object.freeze(["s", "min", "m", "km", "m/s", "km/h", "m/s2", "count", "W/kg"]);
 export const AGGREGATIONS = Object.freeze([
   { value: "sum", label: "Sum" },
   { value: "avg", label: "Average" },
   { value: "max", label: "Highest" },
+  { value: "min", label: "Lowest" },
   { value: "last", label: "Latest" },
   { value: "none", label: "Keep each value (no day value)" },
 ]);
@@ -308,6 +309,7 @@ export { CALCULATED_TEXT } from "./calculated-text.js";
 // (the Rukovodilac, 2026-11-18). The server checks again on Save.
 const NOT_AN_AMOUNT = {
   max: "a highest value, not an amount",
+  min: "a lowest value, not an amount",
   avg: "an average, not an amount",
   last: "the last value, not an amount",
   none: "not combined by day, not an amount",
