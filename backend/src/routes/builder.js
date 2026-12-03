@@ -8,7 +8,7 @@ import { pool, query } from "../db.js";
 import { createBuilderTiming } from "../builderTiming.js";
 import { confirmBuilderRpeRecovery, refuseBuilderRpeRecovery } from "../builderRpeRecovery.js";
 import { assertBuilderRpeActivationProvenance, assertBuilderRpeBatchReplacementProvenance, assertBuilderRpeCopyProvenance, assertBuilderRpeReplacementProvenance, beginBuilderRpeProvenance, hasBuilderRpeSiblingLineage, inspectBuilderRpeSubmitEffects, listBuilderRpeBatchEffects, listBuilderRpeExplicitSessions, listBuilderRpeSiblingLineage, recordBuilderRpeCopyIfTracked, recordBuilderRpeNewLogicalCopies, recordBuilderRpeOpening, recordBuilderRpePlanEffect, recordBuilderRpeSessionEffect, recordBuilderRpeSessionOpening, recordBuilderRpeSyncedCopy, recordBuilderRpeUse } from "../builderRpeProvenance.js";
-import { loadBuilderDaySessions, loadBuilderSessionContents, copyBuilderSessionContents, deleteBuilderPlanContent, copyBuilderDaySessions, updateBuilderWeeklyDays } from "../builderTreeBatch.js";
+import { insertRows, loadBuilderDaySessions, loadBuilderSessionContents, copyBuilderSessionContents, deleteBuilderPlanContent, copyBuilderDaySessions, updateBuilderWeeklyDays } from "../builderTreeBatch.js";
 import { athleteAccessPredicate, canAccessAllAthletes, canAccessPlan, programViewScopes } from "../access.js";
 import { emitRealtimeEvent } from "../realtime.js";
 import { lockExerciseReuse, assertExerciseReuseAllowed } from "../exerciseAccess.js";
@@ -884,6 +884,9 @@ router.post("/plans/:planId/submit", withBatchReuseGuard(async (req, res, next) 
       return timing.json(response);
     }
     const shouldSyncBatch = wantsBatchSync(req, plan);
+    if (req.body?.weeklyWorkingDraft === true && !shouldSyncBatch) {
+      throw Object.assign(new Error("This working draft requires a grouped Save."), { status: 409, code: "builder_batch_exercise_conflict" });
+    }
     if (shouldSyncBatch && req.body?.rpeReviewToken !== undefined) throw refuseBuilderRpeRecovery();
     // Non-batch: the empty-draft check stays its OWN separate, quick
     // transaction (removeEmptyDraftOnSubmit, unchanged) - a single plan
@@ -3360,6 +3363,7 @@ async function buildDraft(plan, req) {
     query, plan, batch.plans.filter(member => member.status === "draft" && member.id !== plan.id).map(member => member.id),
   );
   return {
+    ...(pristineWorkingPreview && process.env.BUILDER_CALENDAR_WORKING_DRAFT === "1" ? { weeklyCalendarWorkingDraft: true } : {}),
     ...(calendarReceipt ? { calendarReceipt } : {}),
     ...(itemPatchIntent?.token ? { batchItemPatchToken: itemPatchIntent.token } : {}),
     ...(workingPreview ? (workingItemPreview ? { weeklyWorkingDraftItemPatches: true }
@@ -3685,7 +3689,7 @@ async function lockBatchPlansForUpdate(client, sourcePlanId, user, { members = "
 // /sync-batch route, its own transaction) and syncAndActivateBatchWithClient
 // (Submit, the caller's already-open transaction) - the ONE place this
 // copy logic is ever written, never duplicated between them.
-async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard = null, provenance = null, itemIds = null, weeklySessionId = null, pendingWeeklyIds = null, { preservePlanSettings = false } = {}) {
+async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard = null, provenance = null, itemIds = null, weeklySessionId = null, pendingWeeklyIds = null, { preservePlanSettings = false, recordCalendarCopies = false } = {}) {
   await lockExerciseReuse(client, guard);
   if (!siblingRows.length) return;
   if (sourceRow.builder_batch_id) {
@@ -3722,6 +3726,8 @@ async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard 
   const weeklyTargets = sourceTree && sourceRow.plan_type === "weekly" && !preservePlanSettings
     ? await prepareWeeklyBatchTargets(client, sourceRow, siblingRows)
     : null;
+  const calendarCopies = [];
+  const calendarSources = new Set();
   for (const sibling of appended ? [] : siblingRows) {
     let copies;
     if (newWeeklyCopies) {
@@ -3734,6 +3740,12 @@ async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard 
       await deleteBuilderPlanContent(client, sibling.id);
       copies = await copyProgramTree(client, sourceRow.id, sibling.id, { sourceTree });
     }
+    if (recordCalendarCopies) {
+      for (const [sourceId, copyId] of copies) {
+        calendarSources.add(sourceId);
+        calendarCopies.push([sibling.id, copyId, sourceId]);
+      }
+    }
     if (provenance) {
       const lineage = provenance.sessionLineage?.get(sibling.id);
       const copy = { planId: sibling.id, sourcePlanId: sourceRow.id, copies, verified: true };
@@ -3742,6 +3754,9 @@ async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard 
     }
   }
   const planIds = siblingRows.map(sibling => sibling.id);
+  if (recordCalendarCopies) await insertRows(client, "builder_weekly_group_sessions", "plan_id, session_id, group_session_id", [
+    ...[...calendarSources].map(id => [sourceRow.id, id, id]), ...calendarCopies,
+  ]);
   // Every copied item must pass the same reuse policy. A single group check
   // still rejects the entire transaction if any copied exercise is forbidden.
   await assertExerciseReuseAllowed(client, sourceRow.created_by_user_id, { planIds, guard });
@@ -4142,8 +4157,10 @@ async function syncAndActivateBatchWithClient(client, sourcePlan, req, guard = n
   if (!sourceRow) return { activatedPlans: [] };
   const additive = await isAdditiveWeeklyBatch(client, sourceRow);
   const workingDraft = req.body?.weeklyWorkingDraft === true;
+  const workingCalendar = workingDraft && req.body?.calendarLink === true && !additive
+    && process.env.BUILDER_CALENDAR_WORKING_DRAFT === "1" && Array.isArray(req.body?.calendarGroupSessionIds);
   if (workingDraft) {
-    if (req.body?.calendarLink || req.body?.calendarSelection) throw Object.assign(new Error("Save this working draft in Builder."), { status: 409, code: "builder_batch_exercise_conflict" });
+    if ((req.body?.calendarLink && !workingCalendar) || req.body?.calendarSelection) throw Object.assign(new Error("Save this working draft in Builder."), { status: 409, code: "builder_batch_exercise_conflict" });
     if (!additive) {
       await assertNoPendingBuilderGroupChanges(client, sourceRow.builder_batch_id);
       if (!await pristineWeeklyWorkingDraftTargets(client.query.bind(client), sourceRow, siblingRows.map(sibling => sibling.id))) {
@@ -4186,7 +4203,7 @@ async function syncAndActivateBatchWithClient(client, sourcePlan, req, guard = n
   if (additive && workingDraft) await applyWeeklyWorkingItemPatches(client, sourceRow, siblingRows);
   if (additive && !pending) await assertNoPendingBuilderGroupChanges(client, sourceRow.builder_batch_id);
   if (!additive || pending) {
-    await syncBatchContentWithClient(client, sourceRow, siblingRows, guard, checkProvenance ? {} : null, pending?.item_ids.length ? pending.item_ids : null, null, pending?.session_ids.length ? pending.session_ids : null, { preservePlanSettings: workingDraft });
+    await syncBatchContentWithClient(client, sourceRow, siblingRows, guard, checkProvenance ? {} : null, pending?.item_ids.length ? pending.item_ids : null, null, pending?.session_ids.length ? pending.session_ids : null, { preservePlanSettings: workingDraft, recordCalendarCopies: workingCalendar });
     if (pending) await client.query("delete from plans.builder_pending_batch_exercises where plan_id=$1", [sourceRow.id]);
   }
   if (additive && checkProvenance) {
@@ -4236,7 +4253,8 @@ async function syncAndActivateBatchWithClient(client, sourcePlan, req, guard = n
      returning id, athlete_id, name, plan_type, week_start`,
     [remainingIds],
   );
-  const calendarReceipt = additive && req.body?.calendarLink === true
+  const needsCalendarReceipt = (additive && req.body?.calendarLink === true) || (workingCalendar && req.body.calendarGroupSessionIds.length > 0);
+  const calendarReceipt = needsCalendarReceipt
     ? await saveWeeklyCalendarReceipt(client, req, sourceRow, updated.rows)
     : null;
   return { activatedPlans: updated.rows, writer, calendarReceipt };

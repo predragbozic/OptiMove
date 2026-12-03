@@ -98,6 +98,7 @@ function saveK3Memory(context) {
   const entry = {
     eventId: String(context.eventId), eventKey: String(context.eventKey), date: String(context.date),
     workspace: context.workspace, calendarSelection: context.calendarSelection, planIds: [...context.planIds].map(String), outKeys: [...context.outKeys].map(String),
+    workingDraftId: context.workingDraftId,
   };
   try {
     store.setItem(key, JSON.stringify(entry));
@@ -201,6 +202,12 @@ function setPlans(context, draft) {
   const ids = new Set([...context.planIds, ...draftPlanIds(draft)]);
   context.planIds = [...ids];
   if (!context.anchorPlanId) context.anchorPlanId = livePlanIdsOf(draft)[0] || draftPlanIds(draft)[0] || "";
+  if (!context.workingDraftId && draft?.weeklyCalendarWorkingDraft) context.workingDraftId = String(draft.plan.id);
+}
+
+export function isK3CalendarWorkingDraft(context, draft) {
+  return Boolean(context && !context.calendarSelection && draft?.plan?.id
+    && (context.workingDraftId === String(draft.plan.id) || (!context.workingDraftId && draft.weeklyCalendarWorkingDraft)));
 }
 
 // Every draft the Builder takes (setBuilderDraft): the band stays with the
@@ -268,6 +275,7 @@ async function restoreK3({ key, entry }, draft) {
   context.planIds = entry.planIds.map(String);
   context.outKeys = (entry.outKeys || []).map(String);
   context.calendarSelection = entry.calendarSelection;
+  context.workingDraftId = entry.workingDraftId;
   context.anchorPlanId = String(key.split(".").pop());
   setPlans(context, builder.draft);
   builder.k3 = context;
@@ -491,7 +499,8 @@ function eventShape(context) {
 // or outside (the other half of the day: never linked, O15).
 export function k3SessionState(context, block, session) {
   if (!k3BlockInEvent(context, block)) return null;
-  const key = k3SessionSelectionKey(block.date, session);
+  const working = state.builder.batchSync && isK3CalendarWorkingDraft(context, state.builder.draft);
+  const key = k3SessionSelectionKey(block.date, working ? { ...session, builderGroupSessionId: session.id } : session);
   const event = eventShape(context);
   if (!k3HalfFits(session.amPm, k3EventHalf(event, block.date))) return { key, state: "outside", amPm: session.amPm };
   return { key, state: context.outKeys.includes(key) ? "out" : "in" };

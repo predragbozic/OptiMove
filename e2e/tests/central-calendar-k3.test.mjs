@@ -50,6 +50,84 @@ after(async () => { await browser?.close(); });
 // layout width must be the device's, and nothing scrolls sideways.
 const overflow = (page, width) => page.evaluate((w) => Math.max(window.innerWidth - w, document.documentElement.scrollWidth - w), width);
 
+for (const [width, conflict] of [[390, false], [1280, true]]) test(`Calendar working draft copies only on Save and link (${width}px)`, { skip: process.env.BUILDER_CALENDAR_WORKING_DRAFT !== "1" }, async () => {
+  const world = await startWorld();
+  try {
+    const event = await makeEvent(world);
+    const { context, page } = await openAs(browser, world, "team_coach", width);
+    try {
+      await navTo(page, "#calendarToggle");
+      await page.locator(`[data-action="central-calendar-open-item"][data-key^="event:${event.id}"]`).first().click();
+      await page.locator('[data-action="central-calendar-plan-training"]').click();
+      const day = page.locator(".builder-block.is-k3-day");
+      await day.locator('[data-action="builder-toggle-session-quick-add"]').first().click();
+      await day.locator('[data-action="builder-pick-session-bta"][data-value="T"]').click();
+      const added = page.waitForResponse(response => /\/blocks\/[^/]+\/sessions$/.test(response.url()) && response.request().method() === "POST");
+      await day.locator('[data-action="builder-quick-add-session"]').click();
+      const addition = await added;
+      assert.equal(addition.request().postDataJSON().syncBatch, undefined);
+      const draft = await addition.json();
+      assert.equal(draft.weeklyCalendarWorkingDraft, true);
+      const chosenSession = draft.blocks.find(block => block.date === localDay()).sessions[0];
+      const sibling = draft.batch.plans.find(plan => plan.id !== draft.plan.id);
+      const siblingBeforeSave = await call(world,"team_coach","GET",`/api/builder/plans/${sibling.id}`);
+      assert.equal(siblingBeforeSave.status, 200);
+      assert.ok(siblingBeforeSave.body.blocks.every(block => block.sessions.length === 0));
+      await day.locator('[data-action="builder-start-inline-add"]').first().click();
+      await day.locator('.builder-inline-add-form input[name="name"]').fill("Working warm-up");
+      await day.locator('.builder-inline-add-form button[type="submit"]').click();
+      await day.locator(".builder-inline-add-form").waitFor({ state: "detached" });
+      if (!conflict) {
+        await day.locator('[data-action="builder-toggle-session-quick-add"]').first().click();
+        await day.locator('[data-action="builder-pick-session-bta"][data-value="T"]').click();
+        await day.locator('[data-action="builder-quick-add-session"]').click();
+        const included = day.locator('[data-action="builder-k3-toggle-session"].is-in');
+        await included.nth(1).click();
+      }
+      if (conflict) {
+        const targetDay = siblingBeforeSave.body.blocks.find(block => block.date === localDay());
+        const changed = await call(world, "team_coach", "POST", `/api/builder/blocks/${targetDay.id}/sessions`, { name: "Individual change", bta: "T" });
+        assert.equal(changed.status, 201, changed.text);
+        const fresh = await call(world, "team_coach", "GET", `/api/builder/plans/${draft.plan.id}`);
+        assert.equal(fresh.body.weeklyCalendarWorkingDraft, undefined);
+        await page.evaluate(async updated => {
+          const { setBuilderDraft } = await import("/builder-actions.js");
+          setBuilderDraft(updated);
+        }, fresh.body);
+      }
+      const saved = page.waitForResponse(response => /\/submit$/.test(response.url()) && response.request().method() === "POST");
+      await page.locator('[data-action="builder-k3-save-link"]').click();
+      const save = await saved;
+      const submitted = await save.json();
+      assert.equal(save.status(), conflict ? 409 : 200, JSON.stringify(submitted));
+      assert.equal(save.request().postDataJSON().weeklyWorkingDraft, true);
+      if (conflict) {
+        const member = await call(world, "team_coach", "GET", `/api/builder/plans/${sibling.id}`);
+        assert.equal(member.body.plan.status, "draft");
+        assert.ok(member.body.blocks.some(block => block.sessions.some(session => session.name === "Individual change")));
+        const view = await call(world, "team_coach", "GET", `/api/calendar/events/${event.id}`);
+        assert.equal((view.body.sessionLinks || view.body.event?.sessionLinks || []).length, 0);
+        return;
+      }
+      assert.equal(submitted.calendarReceipt.planIds.length, 12);
+      assert.deepEqual(submitted.calendarReceipt.groupSessionIds, [chosenSession.id]);
+      await page.waitForSelector(".k3-outcome.is-ok", { timeout: 30_000 });
+      const view = await call(world,"team_coach","GET",`/api/calendar/events/${event.id}`);
+      const linked = (view.body.sessionLinks || view.body.event?.sessionLinks || []).filter(link => link.state !== "orphaned");
+      assert.equal(linked.length, 12);
+      const db = new pg.Client({ connectionString: world.databaseUrl });
+      await db.connect();
+      try {
+        const { rows } = await db.query(`select g.group_session_id from calendar.event_session_links l
+          join plans.plan_sessions s on s.logical_session_id=l.logical_session_id_at_link
+          join plans.builder_weekly_group_sessions g on g.session_id=s.id and g.plan_id=l.plan_id where l.event_id=$1`, [event.id]);
+        assert.equal(rows.length, 12);
+        assert.ok(rows.every(row => row.group_session_id === chosenSession.id));
+      } finally { await db.end(); }
+    } finally { await context.close(); }
+  } finally { await world.stop(); }
+});
+
 for (const width of [1280, 390]) test(`(${width} px) Save and link uses the exact group session when another session occupies the same named slot`, {
   skip: process.env.BUILDER_BATCH_WEEKLY_PREVIEW !== "1",
 }, async () => {

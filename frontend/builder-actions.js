@@ -9,7 +9,7 @@ import { invalidateAthleteHomeCache } from "./athlete-home-data.js";
 import { invalidateCentralCalendarCache } from "./central-calendar-data.js";
 import { normalizeExerciseView, saveExerciseViewPreference } from "./exercise-view-modes.js";
 import { planItemText } from "./exercise-text.js";
-import { k3AdoptDraft, k3DefaultAmPm, k3SetTimeMessage, k3TimeRefusal } from "./central-calendar-k3-actions.js";
+import { isK3CalendarWorkingDraft, k3AdoptDraft, k3DefaultAmPm, k3SetTimeMessage, k3TimeRefusal } from "./central-calendar-k3-actions.js";
 import { emptyBlockPicker, emptyBuilderState, state } from "./state.js";
 import { focusBuilderSessionsLocked, planSessionsLockedText } from "./builder-sessions-locked.js";
 import { localDateIso, weekMondayIso } from "./utils.js";
@@ -78,7 +78,7 @@ function shouldSyncBuilderBatch({ onSave = false } = {}) {
   // athletes" choice.
   if (state.builder.draft?.plan?.isEditDraft) return false;
   if (state.builder.draft?.weeklyWorkingDraftUnavailable && !state.builder.k3) return false;
-  if (!onSave && state.builder.draft?.weeklyWorkingDraft && !state.builder.k3) return false;
+  if (!onSave && (state.builder.k3 ? isK3CalendarWorkingDraft(state.builder.k3, state.builder.draft) : state.builder.draft?.weeklyWorkingDraft)) return false;
   const batchPlans = state.builder.draft?.batch?.plans || [];
   return Boolean(state.builder.batchSync && (batchPlans.length > 1 || getBuilderBatchId()));
 }
@@ -130,11 +130,14 @@ export async function submitBuilderPlanForK3(handlers = {}) {
   const draft = state.builder.draft;
   if (!draft?.plan?.id) throw Object.assign(new Error("No plan is open."), { status: 400 });
   if (localExerciseResolutions.has(draft.plan.id)) throw new Error("Wait for the group update to be resolved.");
+  const calendarWorkingDraft = isK3CalendarWorkingDraft(state.builder.k3, draft) && shouldSyncBuilderBatch({ onSave: true }) && !handlers.calendarSelection;
   const result = await api(`/api/builder/plans/${encodeURIComponent(draft.plan.id)}/submit`, {
     method: "POST",
     body: JSON.stringify(handlers.calendarSelection
       ? { responseMode: "summary", batchScope: "all", calendarSelection: handlers.calendarSelection }
-      : withBatchSyncPayload({ responseMode: "summary", calendarLink: true,
+      : calendarWorkingDraft ? { responseMode: "summary", calendarLink: true, syncBatch: true, weeklyWorkingDraft: true,
+        calendarGroupSessionIds: handlers.calendarGroupSessionIds || [],
+      } : withBatchSyncPayload({ responseMode: "summary", calendarLink: true,
         ...(handlers.calendarGroupSessionIds ? { calendarGroupSessionIds: handlers.calendarGroupSessionIds } : {}),
       })),
   });
