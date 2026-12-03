@@ -13,7 +13,7 @@ globalThis.document = dom.window.document;
 globalThis.window = dom.window;
 globalThis.requestAnimationFrame = (callback) => callback();
 const { state, emptyBuilderState } = await import("../state.js");
-const { handleBuilderDraftAction, handleBuilderItemAction, queuedBuilderApi, setBuilderDraft } = await import("../builder-actions.js");
+const { handleBuilderDraftAction, handleBuilderItemAction, queuedBuilderApi, setBuilderDraft, submitBuilderPlanForK3 } = await import("../builder-actions.js");
 const { renderBuilder, renderBuilderBatchSwitcher } = await import("../builder-view.js");
 
 const plans = [
@@ -302,3 +302,32 @@ test("keeping an exercise local waits for an in-flight group write and reports i
   assert.deepEqual(errors, ["The group update has already finished."]);
   assert.equal(state.builder.batchSync, true);
 });
+
+for (const calendar of [false, true]) {
+  test(`a ${calendar ? "Calendar" : "Builder"} submit checks for Keep again after autosave`, async () => {
+    let autosaveDone;
+    let keepDone;
+    let keepStarted;
+    const autosave = new Promise(resolve => { autosaveDone = resolve; });
+    const keepResponse = new Promise(resolve => { keepDone = resolve; });
+    const keepRequest = new Promise(resolve => { keepStarted = resolve; });
+    const errors = [];
+    const waitingHandlers = {
+      ...handlers, flushBuilderAutosaves: () => autosave,
+      renderBuilderError(error) { errors.push(error.message); },
+    };
+    answer = () => { keepStarted(); return keepResponse; };
+    setBuilderDraft(pendingExerciseDraft());
+    const submit = calendar
+      ? submitBuilderPlanForK3(waitingHandlers).catch(error => errors.push(error.message))
+      : handleBuilderDraftAction(button("builder-submit-plan"), waitingHandlers);
+    const keep = handleBuilderDraftAction(button("builder-keep-exercise-changes-local"), handlers);
+    await keepRequest;
+    autosaveDone();
+    await submit;
+    assert.deepEqual(posts().map(({ body }) => body), [{ keepExerciseChangesLocal: true, pendingToken: "pending-token" }]);
+    assert.deepEqual(errors, ["Wait for the group update to be resolved."]);
+    keepDone(okJson(freshDraft()));
+    await keep;
+  });
+}

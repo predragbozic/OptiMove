@@ -127,6 +127,7 @@ export async function submitBuilderPlanForK3(handlers = {}) {
   await builderMutationQueue;
   const draft = state.builder.draft;
   if (!draft?.plan?.id) throw Object.assign(new Error("No plan is open."), { status: 400 });
+  if (localExerciseResolutions.has(draft.plan.id)) throw new Error("Wait for the group update to be resolved.");
   const result = await api(`/api/builder/plans/${encodeURIComponent(draft.plan.id)}/submit`, {
     method: "POST",
     body: JSON.stringify(handlers.calendarSelection
@@ -238,6 +239,9 @@ export function queuedBuilderApi(url, options) {
       if (!body.deferBatchExercise && (body.syncBatch || /[?&]syncBatch=1(?:&|$)/.test(url))) {
         await flushBuilderExerciseSync();
       }
+    }
+    if (options?.method && localExerciseResolutions.has(state.builder.draft?.plan?.id)) {
+      throw new Error("Wait for the group update to be resolved.");
     }
     return api(url, options);
   });
@@ -1715,6 +1719,7 @@ export async function handleBuilderDraftAction(action, handlers) {
       await handlers.flushBuilderAutosaves?.();
       await builderMutationQueue;
       const currentDraft = state.builder.draft || draft;
+      if (localExerciseResolutions.has(currentDraft.plan.id)) throw new Error("Wait for the group update to be resolved.");
       if (confirming && (!matchesBuilderRpeReview(review.context) || review.expires <= Date.now())) {
         closeBuilderRpeReview(review);
         handlers.renderBuilder();
