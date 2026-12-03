@@ -71,6 +71,12 @@ test("Save of a new batch draft sends syncBatch, as today", async () => {
   assert.equal("batchScope" in posts()[0].body, false);
 });
 
+test("a weekly working draft requests group application on Save", async () => {
+  state.builder.draft.weeklyWorkingDraft = true;
+  await handleBuilderDraftAction(button("builder-submit-plan"), handlers);
+  assert.deepEqual(posts().map(call => call.body), [{ responseMode: "summary", syncBatch: true, weeklyWorkingDraft: true }]);
+});
+
 test("a reopened weekly member: Save asks first and sends nothing; All athletes sends batchScope all, never syncBatch", async () => {
   state.builder.draft = editDraft();
   renderBuilder();
