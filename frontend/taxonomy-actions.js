@@ -2,7 +2,12 @@ import { api } from "./api.js";
 import { captureChangedFields } from "./form-keep.js";
 import { validateFilterableSelects } from "./organization-select.js";
 import { state } from "./state.js";
-import { isLibraryKey, storedIconValue } from "./icon-render.js";
+import { iconByKey, isLibraryKey, storedIconValue } from "./icon-render.js";
+
+function presetIconKey(preset) {
+  const value = preset?.icon_url;
+  return typeof value === "string" && value.startsWith("icon:") ? iconByKey(value.slice(5))?.key || "" : "";
+}
 
 export const LIBRARY_FILTER_KINDS = ["domain", "category", "section", "tag", "attractor"];
 
@@ -43,12 +48,16 @@ export async function submitTaxonomyForm(form, { renderOrganizationPanel }) {
   if (type === "node-preset" && isLibraryKey(taxonomy.draftIconKey)) {
     payload.iconUrl = storedIconValue(taxonomy.draftIconKey);
   }
-  const endpoint = resolveTaxonomyEndpoint(type);
+  const edit = type === "node-preset" ? taxonomy.editPreset : null;
+  if (edit && !taxonomy.draftColor) delete payload.color;
+  if (edit?.icon_url && !presetIconKey(edit) && !/^https?:/i.test(edit.icon_url) && !payload.iconUrl) delete payload.iconUrl;
+  const endpoint = resolveTaxonomyEndpoint(type) + (edit ? `/${encodeURIComponent(edit.id)}` : "");
   taxonomy.addSaving = true;
   try {
-    await api(endpoint, { method: "POST", body: JSON.stringify(payload) });
+    await api(endpoint, { method: edit ? "PATCH" : "POST", body: JSON.stringify(payload) });
     if (state.taxonomy !== taxonomy) return;
     taxonomy.addOpenKind = "";
+    taxonomy.editPreset = null;
     taxonomy.draftColor = "";
     taxonomy.draftIconKey = "";
     await loadTaxonomyData({ force: true });
@@ -114,9 +123,10 @@ export function closeTaxonomyDialog(root, renderOrganizationPanel) {
   const dialog = root.querySelector("[data-taxonomy-dialog][open]");
   if (!dialog) return null;
   if (state.taxonomy.addSaving ||
-      ((state.taxonomy.draftColor || state.taxonomy.draftIconKey || captureChangedFields(dialog).length) && !window.confirm("Discard these unsaved changes?"))) return false;
+      ((state.taxonomy.draftColor || (state.taxonomy.draftIconKey || "") !== presetIconKey(state.taxonomy.editPreset) || captureChangedFields(dialog).length) && !window.confirm("Discard these unsaved changes?"))) return false;
   const kind = state.taxonomy.addOpenKind;
   state.taxonomy.addOpenKind = "";
+  state.taxonomy.editPreset = null;
   state.taxonomy.draftColor = "";
   state.taxonomy.draftIconKey = "";
   dialog.close();
@@ -134,6 +144,28 @@ function resolveTaxonomyEndpoint(type) {
 export async function handleTaxonomyAction(action, { renderOrganizationPanel }) {
   const type = action.dataset.action;
   if (!type?.startsWith("taxonomy-")) return false;
+  if (type === "taxonomy-preset-type") {
+    const panel = action.closest(".taxonomy-category");
+    state.taxonomy.presetType = action.dataset.presetType;
+    for (const section of panel.querySelectorAll("[data-preset-section]")) {
+      section.hidden = section.dataset.presetSection !== state.taxonomy.presetType;
+    }
+    for (const button of panel.querySelectorAll("[data-preset-type]")) {
+      button.setAttribute("aria-pressed", String(button === action));
+    }
+    return true;
+  }
+  if (type === "taxonomy-edit-preset") {
+    const taxonomy = state.taxonomy;
+    const preset = taxonomy.nodePresets.find(row => row.id === action.dataset.taxonomyId);
+    if (!preset || taxonomy.addSaving) return true;
+    taxonomy.editPreset = preset;
+    taxonomy.addOpenKind = `node-preset:${preset.node_type}`;
+    taxonomy.draftColor = "";
+    taxonomy.draftIconKey = presetIconKey(preset);
+    await renderOrganizationPanel({ refresh: false });
+    return true;
+  }
   if (type === "taxonomy-toggle-add") {
     const kind = action.dataset.taxonomyKind || "";
     const taxonomy = state.taxonomy;
@@ -149,6 +181,7 @@ export async function handleTaxonomyAction(action, { renderOrganizationPanel }) 
         (taxonomy.draftColor || taxonomy.draftIconKey || captureChangedFields(action.closest?.(".taxonomy-panel")).some(field => field.form.includes("data-taxonomy-form="))) &&
         !window.confirm("Discard these unsaved changes?")) return true;
     taxonomy.addOpenKind = taxonomy.addOpenKind === kind ? "" : kind;
+    taxonomy.editPreset = null;
     taxonomy.draftColor = "";
     taxonomy.draftIconKey = "";
     await renderOrganizationPanel({ refresh: false });
@@ -179,8 +212,16 @@ export async function handleTaxonomyAction(action, { renderOrganizationPanel }) 
     return true;
   }
   if (type === "taxonomy-remove") {
-    await removeTaxonomyRow(action.dataset.taxonomyKind, action.dataset.taxonomyId);
-    await loadTaxonomyData({ force: true });
+    if (action.dataset.taxonomyKind === "node-preset") {
+      const preset = state.taxonomy.nodePresets.find(row => row.id === action.dataset.taxonomyId);
+      if (!preset || !window.confirm(`Remove “${preset.name}” from the preset list?`)) return true;
+    }
+    try {
+      await removeTaxonomyRow(action.dataset.taxonomyKind, action.dataset.taxonomyId);
+      await loadTaxonomyData({ force: true });
+    } catch (error) {
+      state.taxonomy.error = error.message || "Could not remove this preset.";
+    }
     void renderOrganizationPanel({ refresh: false });
     return true;
   }

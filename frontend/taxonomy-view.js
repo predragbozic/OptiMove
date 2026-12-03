@@ -62,13 +62,9 @@ export function renderTaxonomyPanelHtml(data) {
       </div>
       ${state.taxonomy.error ? `<p class="builder-error">${escapeHtml(state.taxonomy.error)}</p>` : ""}
       ${readOnly ? `<p class="muted taxonomy-read-only-note">You can look at these tags and presets here; an administrator of the club adds and changes them.</p>` : ""}
-      ${category("builder", `
-      <section class="panel taxonomy-intro">
-        <p class="eyebrow">Builder tree presets</p>
-        <h3>Domain, category and section presets</h3>
-        <p class="muted">These show up as suggestions when adding a domain, category or section in the builder, with their color and icon prefilled. Typing something new that isn't in the list still works as before.</p>
-      </section>
-      ${NODE_TYPES.map((type) => renderNodePresetSection(type, data)).join("")}`, state.taxonomy.nodePresets || [])}
+      ${category("builder", `<div class="preset-types" role="group" aria-label="Builder preset types">
+        ${NODE_TYPES.map(type => `<button type="button" class="plain-button" data-action="taxonomy-preset-type" data-preset-type="${type}" aria-pressed="${type === (state.taxonomy.presetType || "domain")}">${{domain:"Domains",category:"Categories",section:"Sections"}[type]}</button>`).join("")}
+      </div>${NODE_TYPES.map(type => renderNodePresetSection(type, data)).join("")}`)}
       ${category("templates", `
       <section class="panel taxonomy-intro">
         <p class="eyebrow">Program library</p>
@@ -145,14 +141,14 @@ function taxonomyAddButton(kind, title) {
   return `<button class="plain-button compact-button" type="button" aria-haspopup="dialog" aria-label="Add to ${escapeAttr(title)}" data-action="taxonomy-toggle-add" data-taxonomy-kind="${escapeAttr(kind)}">Add</button>`;
 }
 
-function renderTaxonomyDialog(kind, title, form) {
+function renderTaxonomyDialog(kind, title, form, editing = false) {
   const disabled = state.taxonomy.addSaving ? " disabled" : "";
   return `<dialog class="settings-taxonomy-dialog" aria-labelledby="settings-taxonomy-dialog-title" data-taxonomy-dialog>
-    <header><h3 id="settings-taxonomy-dialog-title">Add to ${escapeHtml(title)}</h3></header>
+    <header><h3 id="settings-taxonomy-dialog-title">${editing ? "Edit preset" : `Add to ${escapeHtml(title)}`}</h3></header>
     ${form}
     <footer>
       <button class="plain-button" type="button" data-action="taxonomy-toggle-add" data-taxonomy-kind="${escapeAttr(kind)}" data-taxonomy-cancel${disabled}>Cancel</button>
-      <button class="plain-button data-sources-primary" type="submit" form="settings-taxonomy-form"${disabled}>Add</button>
+      <button class="plain-button data-sources-primary" type="submit" form="settings-taxonomy-form"${disabled}>${editing ? "Save changes" : "Add"}</button>
     </footer>
   </dialog>`;
 }
@@ -210,46 +206,50 @@ function renderNodePresetSection(type, data) {
   const rows = (state.taxonomy.nodePresets || []).filter((preset) => preset.node_type === type);
   const readOnly = taxonomyReadOnly();
   const isAddOpen = !readOnly && state.taxonomy.addOpenKind === kind;
+  const edit = rows.find(row => row.id === state.taxonomy.editPreset?.id);
+  const filterKey = `settings-presets-builder-${type}`;
   return `
-    <section class="panel tag-chip-section">
+    <section class="panel tag-chip-section preset-section" data-preset-section="${type}" data-athlete-filter-scope${type === (state.taxonomy.presetType || "domain") ? "" : " hidden"}>
       <div class="tag-chip-head">
         <p class="eyebrow">${escapeHtml(NODE_TYPE_LABELS[type])}</p>
         ${readOnly ? "" : taxonomyAddButton(kind, NODE_TYPE_LABELS[type])}
       </div>
-      ${isAddOpen ? renderTaxonomyDialog(kind, NODE_TYPE_LABELS[type], renderNodePresetAddForm(type, data)) : ""}
-      <div class="tag-chip-row">
-        ${rows.length ? rows.map((preset) => renderNodePresetChip(preset, readOnly)).join("") : `<span class="muted">Nothing yet.</span>`}
+      ${isAddOpen ? renderTaxonomyDialog(kind, NODE_TYPE_LABELS[type], renderNodePresetAddForm(type, data, edit), Boolean(edit)) : ""}
+      ${renderAthleteFilter(filterKey, rows, { noun: "presets", placeholder: "Search by name" })}
+      <div class="tag-chip-row preset-scroll-list" tabindex="0" aria-label="${NODE_TYPE_LABELS[type]}">
+        ${rows.length ? rows.map((preset) => renderNodePresetChip(preset, readOnly, filterKey)).join("") : `<span class="muted">Nothing yet.</span>`}
       </div>
     </section>
   `;
 }
 
-function renderNodePresetChip(preset, readOnly = false) {
+function renderNodePresetChip(preset, readOnly, filterKey) {
+  const editable = !readOnly && preset.can_manage === true;
   return `
-    <span class="tag-chip" style="background:${escapeAttr(preset.color || PASTEL_COLORS[0])}" ${athleteFilterAttrs(preset, "settings-presets-builder")}>
+    <span class="tag-chip" style="background:${escapeAttr(preset.color || PASTEL_COLORS[0])}" ${athleteFilterAttrs(preset, filterKey)}>
       ${renderTaxonomyIcon(preset.icon_url)}
-      ${escapeHtml(preset.name)}
+      ${editable ? `<button class="preset-edit-name" type="button" data-action="taxonomy-edit-preset" data-taxonomy-id="${escapeAttr(preset.id)}" aria-haspopup="dialog">${escapeHtml(preset.name)}</button>` : escapeHtml(preset.name)}
       ${readOnly ? "" : `<button class="tag-chip-remove" type="button" data-action="taxonomy-remove" data-taxonomy-kind="node-preset" data-taxonomy-id="${escapeAttr(preset.id)}" aria-label="Remove ${escapeAttr(preset.name)}">&times;</button>`}
     </span>
   `;
 }
 
-function renderNodePresetAddForm(type, data) {
+function renderNodePresetAddForm(type, data, edit) {
   const { clubOptions, teamOptions, scopeOptions } = renderScopeOptions(data);
   return `
     <form class="tag-chip-add-form" id="settings-taxonomy-form" data-taxonomy-form="node-preset">
       <input type="hidden" name="nodeType" value="${escapeAttr(type)}">
       <div class="tag-chip-add-row">
-        <label class="search-field"><span>Name</span><input name="name" placeholder="e.g. ${escapeAttr(NODE_TYPE_LABELS[type])}" required autofocus></label>
+        <label class="search-field"><span>Name</span><input name="name" value="${escapeAttr(edit?.name || "")}" placeholder="e.g. ${escapeAttr(NODE_TYPE_LABELS[type])}" required autofocus></label>
         <div data-preset-icon-choice></div>
-        <details class="preset-icon-link"${state.taxonomy.draftIconKey ? " hidden" : ""}><summary>Use an image URL</summary>
-          <label class="search-field"><span>Icon URL (optional)</span><input name="iconUrl" type="url"${state.taxonomy.draftIconKey ? " disabled" : ""}></label>
+        <details class="preset-icon-link"${state.taxonomy.draftIconKey ? " hidden" : /^https?:/i.test(edit?.icon_url || "") ? " open" : ""}><summary>Use an image URL</summary>
+          <label class="search-field"><span>Icon URL (optional)</span><input name="iconUrl" type="url" value="${escapeAttr(/^https?:/i.test(edit?.icon_url || "") ? edit.icon_url : "")}"${state.taxonomy.draftIconKey ? " disabled" : ""}></label>
         </details>
-        <label class="search-field"><span>Available to</span><select name="scope" aria-label="Available to" data-taxonomy-scope-select>${scopeOptions.map(([value, label], index) => `<option value="${value}"${index === 0 ? " selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select></label>
+        ${edit ? "" : `<label class="search-field"><span>Available to</span><select name="scope" aria-label="Available to" data-taxonomy-scope-select>${scopeOptions.map(([value, label], index) => `<option value="${value}"${index === 0 ? " selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select></label>
         ${teamOptions.length ? renderFilterableSelect({ name: "teamId", label: "Team", options: teamOptions, value: teamOptions.length === 1 ? teamOptions[0].value : "", placeholder: "Type team name" }) : ""}
-        ${clubOptions.length ? renderFilterableSelect({ name: "clubId", label: "Club", options: clubOptions, value: clubOptions.length === 1 ? clubOptions[0].value : "", placeholder: "Type club name" }) : ""}
+        ${clubOptions.length ? renderFilterableSelect({ name: "clubId", label: "Club", options: clubOptions, value: clubOptions.length === 1 ? clubOptions[0].value : "", placeholder: "Type club name" }) : ""}`}
       </div>
-      ${renderPastelSwatches("color", state.taxonomy.draftColor || PASTEL_COLORS[0], { allowCustom: true })}
+      ${renderPastelSwatches("color", state.taxonomy.draftColor || edit?.color || PASTEL_COLORS[0], { allowCustom: true })}
       <p class="builder-error" aria-live="polite"></p>
     </form>
   `;

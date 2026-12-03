@@ -1402,3 +1402,75 @@ test("Activities distinguishes repeated links from multiple RPE responses", () =
   assert.match(html, /More than one RPE response/);
   assert.doesNotMatch(html, /<td>420 AU<\/td>/);
 });
+test("Schedule RPE follow-up uses the selected date in week and month and reminds only eligible pending athletes", async () => {
+  resetState();
+  const load = state.trainingLoad;
+  load.section = "schedule";
+  state.currentUser.permissions = ["load.view.team", "load.schedule.manage"];
+  const nav = load.weekly.schedule;
+  nav.weekStart = "2026-09-07";
+  nav.selectedDate = "2026-09-09";
+  const external = {
+    source: "scheduled_external", scheduleId: "schedule-1", scheduleStatus: "active",
+    opensAt: "2000-01-01T00:00:00Z", closesAt: "2999-01-01T00:00:00Z", assignmentStatus: "pending",
+  };
+  const days = [
+    { date: "2026-09-09", sessions: [
+      { ...external, athleteName: "Luka", externalAssignmentId: "eligible" },
+      { ...external, athleteName: "Alex", externalAssignmentId: "answered", rated: true },
+      { ...external, athleteName: "Morgan", externalAssignmentId: "expired", closesAt: "2001-01-01T00:00:00Z" },
+      { ...external, athleteName: "Other request", externalAssignmentId: "other", scheduleId: "schedule-2" },
+    ] },
+    { date: "2026-09-10", sessions: [{ ...external, athleteName: "Other date", externalAssignmentId: "other-date" }] },
+  ];
+  nav.data = { weekStart: nav.weekStart, weekEnd: "2026-09-13", days };
+  load.scheduleDetail = { schedule: { id: "schedule-1", status: "active" }, targets: [] };
+  const { renderExternalScheduleDetailHtml } = await import("../training-load-view.js");
+  installFetchMock(rulesResponder([["/schedule-1/remind", { notifiedCount: 1 }]]));
+  const remind = fakeAction({ action: "training-load-calendar-rpe-remind" });
+
+  for (const month of [null, { cursor: "2026-09-01", weeks: new Map([[nav.weekStart, days]]) }]) {
+    nav.month = month;
+    const html = renderExternalScheduleDetailHtml();
+    assert.match(html, /RPE responses received \(1\)[\s\S]*Alex/);
+    assert.match(html, /RPE responses missing \(2\)[\s\S]*Morgan · Window closed/);
+    assert.doesNotMatch(html, /Other request|Other date/);
+    assert.match(html, /Send reminder \(1\)/);
+    await handleTrainingLoadAction(remind, { renderTrainingLoad });
+    assert.deepEqual(fetchCalls.at(-1).body, { assignmentIds: ["eligible"] });
+  }
+
+  state.currentUser.permissions = ["load.view.team"];
+  assert.doesNotMatch(renderExternalScheduleDetailHtml(), /Send reminder/);
+  await handleTrainingLoadAction(remind, { renderTrainingLoad });
+  assert.equal(fetchCalls.length, 2);
+});
+
+test("Schedule RPE month drops invalidated data when a refreshed week fails", async () => {
+  resetState();
+  const load = state.trainingLoad;
+  load.section = "schedule";
+  const nav = load.weekly.schedule;
+  nav.selectedDate = "2026-09-09";
+  nav.month = { cursor: "2026-09-01" };
+  const { loadTrainingLoadWeekly, invalidateAllTrainingLoadWeeklyGenerations } = await import("../training-load-data.js");
+  const affectedWeek = "2026-09-07";
+  const affectedDays = [{ date: "2026-09-09", sessions: [{ athleteName: "Old result" }] }];
+  installFetchMock((call) => ({
+    status: 200,
+    body: { days: call.url.includes(affectedWeek) ? affectedDays : [] },
+  }));
+  await loadTrainingLoadWeekly("schedule");
+  assert.equal(nav.month.weeks.get(affectedWeek)[0].sessions[0].athleteName, "Old result");
+  assert.equal(nav.month.incomplete, false);
+
+  invalidateAllTrainingLoadWeeklyGenerations();
+  installFetchMock((call) => call.url.includes(affectedWeek)
+    ? { status: 503, body: { error: "Temporarily unavailable" } }
+    : { status: 200, body: { days: [] } });
+  await loadTrainingLoadWeekly("schedule");
+  assert.equal(nav.month.weeks.has(affectedWeek), false);
+  assert.equal(nav.month.weeks.has("2026-09-14"), true);
+  assert.equal(nav.month.incomplete, true);
+  assert.equal(nav.month.loading, false);
+});
