@@ -619,7 +619,13 @@ function rowPickerHtml(roster, athlete, reasons) {
   return `<div class="tl-roster-picker" role="group" aria-label="Choose a reason">${rowPickerBodyHtml(roster, athlete, reasons)}</div>`;
 }
 
-function rowActionsHtml(roster, athlete, canDecide) {
+function rowActionsHtml(roster, athlete, canDecide, inline = false) {
+  const actionButton = (label, action, attrs, cls) => {
+    if (inline && action === "training-load-roster-set") {
+      return `<button type="button" class="plain-button tl-roster-button tl-attendance-action" data-action="${action}" ${attrs} aria-label="${escapeAttr(label)}"><span>Participated<small>No device data</small></span></button>`;
+    }
+    return button(label, action, attrs, cls);
+  };
   const id = athlete.athleteId;
   const locked = rowLocked(roster, id);
   const dis = locked ? "disabled" : "";
@@ -639,7 +645,7 @@ function rowActionsHtml(roster, athlete, canDecide) {
       // reason for an absence, and the removal are (section 4).
       const current = athlete.decision.kind;
       buttons = [
-        current === "participated_no_values" ? "" : button(DECISION_LABELS.participated_no_values, "training-load-roster-set", attrs("participated_no_values"), "primary-button tl-roster-button"),
+        current === "participated_no_values" ? "" : actionButton(DECISION_LABELS.participated_no_values, "training-load-roster-set", attrs("participated_no_values"), "primary-button tl-roster-button"),
         current === "did_not_participate" ? "" : button(DECISION_LABELS.did_not_participate, "training-load-roster-absent", attrs(), "primary-button tl-roster-button"),
         current === "did_not_participate" ? button("Change the reason", "training-load-roster-absent", attrs()) : "",
         button("Remove this state", "training-load-roster-remove", attrs()),
@@ -651,7 +657,7 @@ function rowActionsHtml(roster, athlete, canDecide) {
     }
   } else if (canDecide) {
     buttons = [
-      button(DECISION_LABELS.participated_no_values, "training-load-roster-set", attrs("participated_no_values"), "primary-button tl-roster-button"),
+      actionButton(DECISION_LABELS.participated_no_values, "training-load-roster-set", attrs("participated_no_values"), "primary-button tl-roster-button"),
       button(DECISION_LABELS.did_not_participate, "training-load-roster-absent", attrs()),
     ].join("");
   }
@@ -987,16 +993,44 @@ export function renderActivityRosterHtml(roster = state.trainingLoad.calendar.ro
 export function renderActivityAttendanceCell(roster, athlete) {
   const canDecide = viewerCanDecide(roster.data) && !roster.writeLock;
   const canUseEditors = Boolean(roster.data?.viewer?.basis) && !roster.writeLock;
+  const id = athlete.athleteId;
+  const notice = roster.notices?.rows?.[id];
   const reasons = roster.data?.reasons ?? [];
-  return `<div data-roster-row="${escapeAttr(athlete.athleteId)}">
-    <span class="tl-roster-state">${escapeHtml(stateLabel(athlete))}</span>
-    ${canUseEditors ? rowActionsHtml(roster, athlete, canDecide) : ""}
-    ${noticeHtml(roster.notices?.rows?.[athlete.athleteId], { cls: "tl-roster-row-notice", roster })}
-    ${canDecide ? confirmHtml(roster, athlete) + rowPickerHtml(roster, athlete, reasons) : ""}
-    ${canUseEditors ? renderEstimatePanelHtml(roster, athlete) + renderManualPanelHtml(roster, athlete) : ""}
+  const actions = canUseEditors ? rowActionsHtml(roster, athlete, canDecide, true) : "";
+  const editor = canUseEditors ? renderEstimatePanelHtml(roster, athlete) + renderManualPanelHtml(roster, athlete) : "";
+  const type = athleteTypeControlHtml(roster, roster.data, athlete, canUseEditors, bulkLocked(roster));
+  const details = actions || editor || type;
+  const open = roster.changing === id || roster.picker?.athleteId === id || roster.confirm?.athleteId === id || Boolean(editor);
+  const pending = canDecide && !athlete.decision && ["needs_state", "needs_review"].includes(athlete.group);
+  const label = pending ? "Set status" : stateLabel(athlete);
+  return `<div class="tl-inline-attendance" data-roster-row="${escapeAttr(id)}">
+    <div class="tl-inline-attendance-state">${pickBoxHtml(roster, athlete, canDecide)}<span class="tl-roster-state">${details ? "" : escapeHtml(stateLabel(athlete))}</span></div>
+    ${details ? `<div data-activity-attendance-control><details class="tl-inline-attendance-details" data-pending="${pending}"${open ? " open" : ""}><summary>${escapeHtml(label)}</summary><div class="tl-attendance-options">
+      ${actions}${canDecide ? confirmHtml(roster, athlete) + rowPickerHtml(roster, athlete, reasons) : ""}
+      ${editor}${type}
+    </div></details></div>` : ""}
+    ${noticeHtml(notice, { cls: "tl-roster-row-notice", roster })}${athleteTypeNoticeHtml(roster, id)}
+  </div>`;
+}
+
+export function renderActivityAttendanceTools(roster, activitySummary) {
+  if (!roster) return "";
+  if (roster.error) return rosterErrorHtml(roster);
+  if (!roster.applicable || !roster.data) return "";
+  const canDecide = viewerCanDecide(roster.data) && !roster.writeLock;
+  const selection = selectionBarHtml(roster, canDecide);
+  const sessionType = sessionTypeHeaderHtml(roster, roster.data, Boolean(roster.data.viewer?.basis) && !roster.writeLock, bulkLocked(roster));
+  return `<div class="tl-inline-attendance-tools">
+    ${topNoticesHtml(roster)}
+    ${selection ? `<details${roster.selected?.length || roster.picker?.scope === "bulk" ? " open" : ""}><summary>Group attendance · ${rosterCounts(roster.data).needsState} need a status</summary>
+      ${selection}${roster.selected?.length ? stickyBarHtml(roster, canDecide) : ""}
+    </details>` : ""}
+    ${sessionType ? `<details><summary>Session type</summary>${sessionType}</details>` : ""}
   </div>`;
 }
 
 export function renderActivityAttendanceFeedback(roster) {
-  return topNoticesHtml(roster) + (viewerCanDecide(roster.data) ? pickerSheetHtml(roster, roster.data?.reasons ?? []) : "");
+  if (!roster.data) return "";
+  const picker = viewerCanDecide(roster.data) ? pickerSheetHtml(roster, roster.data.reasons ?? []) : "";
+  return recordedOutsideHtml(roster, roster.data) + picker;
 }

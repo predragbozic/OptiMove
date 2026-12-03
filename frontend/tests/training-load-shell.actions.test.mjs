@@ -83,8 +83,9 @@ test("Data & Analysis space: space tab active, sub-nav present with exactly thre
   state.trainingLoad.section = "today";
   const html = renderTrainingLoadCoachHtml();
   assert.match(html, /training-load-subnav/, "Data & Analysis space renders its own sub-nav");
+  assert.match(html, /data-section="schedule"[^>]*>[\s\S]*?<span>Schedule RPE<\/span>/);
   assert.match(html, />Activities</);
-  assert.match(html, />Athletes</);
+  assert.match(html, />Imports</);
   assert.match(html, />Dashboards</);
 });
 
@@ -118,7 +119,7 @@ test("Dashboards sub-view (section='analysis') renders the existing Analysis con
 
 test("each Data & Analysis sub-nav button carries is-active only for the currently active section", () => {
   resetState();
-  for (const [section, label] of [["today", "Activities"], ["results", "Athletes"], ["analysis", "Dashboards"]]) {
+  for (const [section, label] of [["today", "Activities"], ["analysis", "Dashboards"], ["imports", "Imports"]]) {
     state.trainingLoad.section = section;
     const html = renderTrainingLoadCoachHtml();
     const activeMatch = html.match(/<button[^>]*training-load-subnav-tab is-active"[^>]*>([\s\S]*?)<\/button>/);
