@@ -166,9 +166,9 @@ test("New variable -> Calculated by OptiMove: no day rule or allowed values; the
     /If one of them has no value in a session, this variable has no value there either \(zero is a value; missing is not\)\./,
     /OptiMove does not check whether two of them count the same thing/,
     /Athletes do not see calculated variables\./,
-    /It stays calculated\./,
+    /The operation stays fixed\./,
   ]) assert.match(text(), sentence);
-  assert.match(text(), /Enter the unit above: the variables of that unit are offered here\./, "before a unit, nothing is offered");
+  assert.match(text(), /Enter the unit above to see matching variables\./, "before a unit, nothing is offered");
   type("unit", "m");
   await unitPause();
   const offered = [...content.querySelectorAll(".metric-variables-inputs [data-mv-input]")].map((b) => b.dataset.mvInput);
@@ -176,7 +176,7 @@ test("New variable -> Calculated by OptiMove: no day rule or allowed values; the
   const why = [...content.querySelectorAll(".metric-variables-unavailable li")].map((li) => li.textContent.replace(/\s+/g, " ").trim());
   assert.deepEqual(why, [
     "Longest run It is a highest value, not an amount, so it cannot be added up.",
-    "Old HMLD Calculated itself; a calculated variable adds up ordinary variables only.",
+    "Old HMLD This calculation cannot use that calculated variable.",
     "Top speed It is a highest value, not an amount, so it cannot be added up.",
   ], "listed with the reason, never hidden; an archived one is not listed");
   tick("drill", true);
@@ -207,6 +207,40 @@ test("Create sends the calculation in the order ticked, Sum as the day rule, no 
   assert.ok(!("minValue" in body) && !("maxValue" in body), "no allowed values");
   assert.deepEqual(body.levels, ["session"]);
 });
+
+for (const example of [
+  { kind: "difference", dayRule: "sum", unit: "m" },
+  { kind: "ratio", dayRule: "ratio", unit: "m/m", scale: 1 },
+  { kind: "ratio", dayRule: "ratio", unit: "%", scale: 100 },
+]) {
+  test(`Create sends ordered ${example.kind} inputs and result unit ${example.unit}`, async () => {
+    respond = candidatesAnd(call => call.method === "POST" && call.url === BASE
+      ? { status: 201, body: { variable: variable(), replayed: false } } : null);
+    await openCalculated();
+    const operation = $('[data-mv-field="calculationKind"]');
+    operation.value = example.kind;
+    operation.dispatchEvent(new window.Event("change", { bubbles: true }));
+    type("label", "Calculated distance");
+    if (example.kind === "difference") {
+      type("unit", "m");
+      await unitPause();
+    } else {
+      const scale = $('[data-mv-field="calculationScale"]');
+      scale.value = String(example.scale);
+      scale.dispatchEvent(new window.Event("change", { bubbles: true }));
+    }
+    pick(Z(5));
+    pick(Z(3));
+    if (example.scale) assert.equal($("output").textContent, example.unit);
+    await submit();
+    assert.equal(posts().length, 1);
+    assert.deepEqual(posts()[0].body.calculation, {
+      kind: example.kind, inputs: [Z(5), Z(3)], ...(example.scale ? { scale: example.scale } : {}),
+    });
+    assert.equal(posts()[0].body.unit, example.unit);
+    assert.equal(posts()[0].body.dailyAggregationMethod, example.dayRule);
+  });
+}
 
 test("Measured stays as before: switching back drops nothing of the measured form, and the body carries no calculation", async () => {
   respond = candidatesAnd((call) => (call.method === "POST" && call.url === BASE ? { status: 201, body: { variable: variable(), replayed: false } }

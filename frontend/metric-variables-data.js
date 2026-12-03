@@ -333,11 +333,11 @@ export function inputCandidates(form) {
     const v = row.currentVersion || {};
     const levels = row.levels || [];
     let reason = "";
-    if (v.calculation) reason = "Calculated itself; a calculated variable adds up ordinary variables only.";
+    if (v.calculation && (!d.calculationKind || d.calculationKind === "sum" || v.calculation.kind !== "sum")) reason = "This calculation cannot use that calculated variable.";
     else if (v.valueType && v.valueType !== "numeric") reason = "Not a number.";
     else if (v.dailyAggregationMethod !== "sum") reason = `It is ${NOT_AN_AMOUNT[v.dailyAggregationMethod] || "not an amount"}, so it cannot be added up.`;
-    else if (!unit) reason = "Enter the unit first.";
-    else if (v.unit !== unit) reason = `In ${v.unit || "no unit"}, not ${unit}.`;
+    else if (d.calculationKind !== "ratio" && !unit) reason = "Enter the unit first.";
+    else if (d.calculationKind !== "ratio" && v.unit !== unit) reason = `In ${v.unit || "no unit"}, not ${unit}.`;
     else {
       const lacking = (d.levels || []).filter((level) => !levels.includes(level));
       if (lacking.length) reason = `Not recorded for ${lacking.map(levelLabel).map((l) => l.toLowerCase()).join(" and ")}.`;
@@ -349,6 +349,19 @@ export function inputCandidates(form) {
 }
 export const CALCULATION_MIN = 2;
 export const CALCULATION_MAX = 10;
+export const CALCULATION_KINDS = [
+  { value: "sum", label: "Add (+)" },
+  { value: "difference", label: "Subtract (−)" },
+  { value: "ratio", label: "Divide (÷)" },
+];
+
+export function ratioUnit(form) {
+  const { inputs, calculationScale } = form.draft;
+  const rows = form.candidates?.rows || [];
+  const units = inputs.map(id => rows.find(row => row.id === id)?.currentVersion?.unit);
+  if (units.length !== 2 || units.some(unit => !unit)) return "";
+  return calculationScale === "100" ? (units[0] === units[1] ? "%" : "") : units.join("/");
+}
 export function conditionSummary(condition) {
   if (!condition) return "None";
   if (condition.kind === "zone" && condition.operator === "between") return `Zone ${condition.lower}–${condition.upper} ${condition.unit}`;
@@ -381,7 +394,7 @@ export function emptyDraft() {
     conditionKind: "none", conditionOperator: ">=", conditionLower: "", conditionUpper: "", conditionValue: "", conditionDuration: "", conditionUnit: "",
     reason: "",
     // J21 (C150): "measured" (a source fills it) or "calculated" (OptiMove adds up `inputs`, ids in the order chosen).
-    kind: "measured", inputs: [],
+    kind: "measured", calculationKind: "sum", calculationScale: "1", inputs: [],
   };
 }
 
@@ -405,7 +418,9 @@ export function draftFromVersion(version) {
   if (version?.calculation) {
     draft.kind = "calculated";
     draft.inputs = (version.calculation.inputs || []).map((i) => String(i.id ?? i));
-    draft.dailyAggregationMethod = "sum";
+    draft.calculationKind = version.calculation.kind || "sum";
+    draft.calculationScale = String(version.calculation.scale ?? 1);
+    draft.dailyAggregationMethod = draft.calculationKind === "ratio" ? "ratio" : "sum";
   }
   return draft;
 }
@@ -606,7 +621,8 @@ export function buildRequest(form) {
   const shortLabel = oneLine(d.shortLabel);
   const description = oneLine(d.description);
   const key = String(d.key ?? "").trim();
-  const unit = unitToken(d.unit, form.savedUnit);
+  const ratio = d.kind === "calculated" && d.calculationKind === "ratio";
+  const unit = ratio ? ratioUnit(form) : unitToken(d.unit, form.savedUnit);
   const minValue = decimalText(d.minValue);
   const maxValue = decimalText(d.maxValue);
   const reason = oneLine(d.reason);
@@ -623,7 +639,7 @@ export function buildRequest(form) {
     if (message) errors.reason = message;
   }
   const unitMessage = unitError(unit);
-  if (unitMessage) errors.unit = unitMessage;
+  if (unitMessage && !ratio) errors.unit = unitMessage;
   const calculated = d.kind === "calculated";
   let calculation = null;
   if (calculated) {
@@ -631,10 +647,13 @@ export function buildRequest(form) {
     const { available } = inputCandidates(form);
     const offered = new Set(available.map((a) => a.id));
     const inputs = (d.inputs || []).filter((id, i, all) => all.indexOf(id) === i);
-    if (inputs.length < CALCULATION_MIN) errors.inputs = `Choose at least ${CALCULATION_MIN} variables to add up.`;
+    const kind = d.calculationKind || "sum";
+    if (kind !== "sum" && inputs.length !== 2) errors.inputs = "Choose exactly two variables.";
+    else if (inputs.length < CALCULATION_MIN) errors.inputs = `Choose at least ${CALCULATION_MIN} variables to add up.`;
     else if (inputs.length > CALCULATION_MAX) errors.inputs = `Choose at most ${CALCULATION_MAX}.`;
-    else if (inputs.some((id) => !offered.has(id))) errors.inputs = "One of the chosen variables cannot be added up now (see why below). Untick it.";
-    calculation = { kind: "sum", inputs };
+    else if (inputs.some((id) => !offered.has(id))) errors.inputs = kind === "sum" ? "One of the chosen variables cannot be added up now (see why below). Untick it." : "One of the chosen variables is unavailable. Untick it.";
+    else if (ratio && unitMessage) errors.inputs = unit ? unitMessage : "A percentage needs two variables with the same unit.";
+    calculation = ratio ? { kind, inputs, scale: Number(d.calculationScale) } : { kind, inputs };
   } else {
     if (!AGGREGATIONS.some((a) => a.value === d.dailyAggregationMethod)) errors.dailyAggregationMethod = "Choose one.";
     if (decimalError(minValue)) errors.minValue = decimalError(minValue);
@@ -676,7 +695,7 @@ export function buildRequest(form) {
   if (Object.keys(errors).length) return { body: null, errors };
 
   const semantics = calculated
-    ? { unit, dailyAggregationMethod: "sum", ...(condition ? { condition } : {}), calculation }
+    ? { unit, dailyAggregationMethod: ratio ? "ratio" : "sum", ...(condition ? { condition } : {}), calculation }
     : { unit, dailyAggregationMethod: d.dailyAggregationMethod, ...(minValue ? { minValue } : {}), ...(maxValue ? { maxValue } : {}), ...(condition ? { condition } : {}) };
   if (isCreate) {
     return {
