@@ -325,6 +325,28 @@ test("5. a session linked to an event: moving it is asked about (linked_to_event
   assert.ok(byName(await treeOf(c), "Main moved nowhere"));
 });
 
+test("calendar training updates only the selected linked athletes", async () => {
+  const s = await squad("calendar-selection");
+  const [a, b, c] = await publishedBatch(s);
+  const event = await teamEventFor(s, WEEK);
+  const ids = await Promise.all([a, b, c].map(async id => String(byName(await treeOf(id), "Main").logical_session_id)));
+  ok(await attach(s.coach.cookie, event.id, { expectedRevision: 1, logicalSessionIds: ids }));
+  const draft = await reopen(s.coach.cookie, a);
+  const main = sessionsOf(draft).find(session => session.name === "Main");
+  const change = name => api(`/api/builder/sessions/${main.id}`, { method: "PATCH", cookie: s.coach.cookie, body: { name } });
+  ok(await change("Edited in calendar"));
+  const calendarSelection = { eventId: event.id, day: WEEK, planIds: [a, b] };
+  const wrongDate = await save(s.coach.cookie, draft.plan.id, { batchScope: "all",
+    calendarSelection: { ...calendarSelection, day: "2026-11-17" } });
+  assert.equal(wrongDate.body.code, "calendar_training_conflict", wrongDate.text);
+  assert.ok(byName(await treeOf(a), "Main"));
+  const result = ok(await save(s.coach.cookie, draft.plan.id, { batchScope: "all", calendarSelection }));
+  assert.equal(result.batchEdit.applied, 2);
+  assert.ok(byName(await treeOf(a), "Edited in calendar"));
+  assert.ok(byName(await treeOf(b), "Edited in calendar"));
+  assert.ok(byName(await treeOf(c), "Main"));
+});
+
 test("6. diverged: a session changed for one athlete alone and changed again in the edit is asked about; a session the edit does not touch is not", async () => {
   const s = await squad("div");
   const [a, b] = await publishedBatch(s, { extraSessions: [{ day: 2, name: "Wednesday" }] });
@@ -594,7 +616,7 @@ test("14. reopening a member during a Save of its batch waits and copies what th
   const original = pg.Client.prototype.query;
   pg.Client.prototype.query = function recording(config, values, cb) {
     const text = typeof config === "string" ? config : config?.text;
-    if (text && /\bfor (update|share|no key update)\b/i.test(text) && /plans\.plans/.test(text)) recorded.push({ text: text.replace(/\s+/g, " ").trim(), values: Array.isArray(values) ? values.map(String) : [] });
+    if (text && /\bfor (update|share|no key update)\b/i.test(text) && /plans\.plans/.test(text)) recorded.push({ text: text.replace(/\s+/g, " ").trim(), values: Array.isArray(values) ? values : [] });
     return original.call(this, config, values, cb);
   };
   const g = gate();
@@ -615,11 +637,11 @@ test("14. reopening a member during a Save of its batch waits and copies what th
     pg.Client.prototype.query = original;
   }
   // The Save: the draft row first, then the live rows in ascending id, never the source alone first.
-  const order = recorded.filter((r) => /for update/i.test(r.text)).map((r) => r.values[0]).filter(Boolean);
+  const order = recorded.filter((r) => /for update/i.test(r.text)).flatMap((r) => r.values[0] ?? []).map(String);
   assert.equal(order[0], String(draft.plan.id), "the edit draft's row first");
   const live = order.slice(1).filter((id) => id !== String(draft.plan.id));
   const sortedLive = [...live].sort();
-  assert.ok(live.length >= 3, "every live member is locked");
+  assert.deepEqual(sortedLive, [a, b, c].map(String).sort(), "every live member is locked");
   assert.equal(new Set(live).size, live.length, "each live row once: the source is not locked on its own before the set");
   assert.deepEqual(live, sortedLive, "then the live members in ascending id, the source among them, never first on its own");
   // The edit route: one row FOR SHARE, nothing else locked before its copy.

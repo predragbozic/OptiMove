@@ -35,11 +35,13 @@ export function renderK3PanelHtml(item, cal, { locked = false } = {}) {
   const busy = Boolean(k3?.busy);
   const has = k3EventHasTrainings(cal, item);
   const off = locked || busy || Boolean(cal.k3?.busy) || Boolean(cal.form);
-  const label = busy ? "Opening the Builder…" : has ? "Open the training" : "Plan the training";
+  const label = busy ? "Opening the Builder…" : "Plan the training";
   return `<section class="cc-panel-k3" aria-labelledby="ccK3Title">
       <h4 class="cc-panel-subtitle" id="ccK3Title">Training</h4>
       ${has ? "" : `<p class="cc-panel-note">No training is planned for this event yet.</p>`}
-      <button type="button" class="plain-button cc-panel-button${has ? "" : " cc-primary k3-plan-button"}" data-action="central-calendar-plan-training" data-key="${escapeAttr(item.key)}" data-date="${escapeAttr(item.date)}"${off ? " disabled" : ""}${busy ? ' aria-busy="true"' : ""}>${has ? "" : ICON_LIST}<span>${escapeHtml(label)}</span></button>
+      <div class="k3-panel-actions"><button type="button" class="plain-button cc-panel-button${has ? "" : " cc-primary k3-plan-button"}" data-action="central-calendar-plan-training" data-key="${escapeAttr(item.key)}" data-date="${escapeAttr(item.date)}"${off ? " disabled" : ""}${busy ? ' aria-busy="true"' : ""}>${has ? "" : ICON_LIST}<span>${escapeHtml(label)}</span></button>
+        ${has ? `<button type="button" class="plain-button cc-panel-button cc-primary" data-action="central-calendar-plan-training" data-intent="edit" data-key="${escapeAttr(item.key)}" data-date="${escapeAttr(item.date)}"${off ? " disabled" : ""}>Edit the training</button>` : ""}
+      </div>
       ${k3?.error ? `<p class="cc-panel-note k3-error" role="alert">${escapeHtml(k3.error)}</p>` : ""}
     </section>`;
 }
@@ -49,14 +51,24 @@ export function renderK3SheetHtml(cal, item) {
   const k3 = cal.k3;
   if (!k3?.sheet) return "";
   const { sheet } = k3;
-  const title = item ? `Plan the training · ${String(item.title || "").trim() || "Training"}` : "Plan the training";
+  const label = sheet.edit ? "Edit the training" : "Plan the training";
+  const title = item ? `${label} · ${String(item.title || "").trim() || "Training"}` : label;
   const busy = Boolean(k3.busy);
   const off = busy ? " disabled" : "";
   const button = (act, label, primary = false, focus = false, extra = "") => `<button type="button" class="plain-button k3-sheet-button${primary ? " cc-primary" : ""}" data-action="central-calendar-k3" data-k3="${act}"${extra}${focus ? " data-k3-focus" : ""}${off}>${escapeHtml(label)}</button>`;
   let body;
-  if (sheet.choosing) {
+  if (sheet.edit) {
+    const selected = new Set(sheet.selectedPlans || []);
+    const rows = sheet.planCase.withPlans.map(plan => `<li><label>
+      <input type="checkbox" data-k3-edit-plan value="${escapeAttr(plan.planId)}"${selected.has(plan.planId) ? " checked" : ""}${off}>
+      ${escapeHtml(plan.name || "Athlete")}
+    </label></li>`).join("");
+    body = `<p class="k3-sheet-text">${rows ? "Select the athletes whose linked training you want to edit." : "No linked training can be edited in this workspace."}</p>
+      ${rows ? `<ul class="k3-sheet-list" role="list">${rows}</ul>` : ""}
+      <div class="k3-sheet-actions">${rows ? button("edit-selected", "Continue to Builder", true, true) : ""}${button("cancel", "Cancel", false, !rows)}</div>`;
+  } else if (sheet.choosing) {
     const rows = (sheet.planCase.withPlans || []).map((p) => `<li>${button("open-existing", p.name || "An athlete's plan", false, false, ` data-plan-id="${escapeAttr(p.planId)}"`)}</li>`).join("");
-    body = `<p class="k3-sheet-text">Open whose plan? Changes go to that athlete only.</p><ul class="k3-sheet-list" role="list">${rows}</ul>
+    body = `<p class="k3-sheet-text">${rows ? "Choose an athlete. Changes apply to their plan." : "No linked training can be edited in this workspace."}</p><ul class="k3-sheet-list" role="list">${rows}</ul>
       <div class="k3-sheet-actions">${button("cancel", "Cancel", false, true)}</div>`;
   } else {
     const buttons = sheet.buttons.map((name, i) => {
@@ -159,9 +171,10 @@ export function renderK3SessionNoteHtml(context, block, session) {
 export function renderK3SaveBarHtml(context, draft) {
   if (!context || context.saved || !draft || draft.plan?.status !== "draft") return "";
   const busy = context.saving;
-  return `<div class="k3-save-bar" role="group" aria-label="Save and link">
+  const label = context.calendarSelection ? "Apply changes" : "Save and link";
+  return `<div class="k3-save-bar" role="group" aria-label="${label}">
       <p class="k3-save-line">${escapeHtml(k3SaveSummary(context, draft))}</p>
-      <button type="button" class="plain-button cc-primary k3-save-button" data-action="builder-k3-save-link"${busy ? ' disabled aria-busy="true"' : ""}>${ICON_CHECK}<span>${busy ? "Saving and linking…" : "Save and link"}</span></button>
+      <button type="button" class="plain-button cc-primary k3-save-button" data-action="builder-k3-save-link"${busy ? ' disabled aria-busy="true"' : ""}>${ICON_CHECK}<span>${busy ? "Saving…" : label}</span></button>
     </div>`;
 }
 

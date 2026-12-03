@@ -42,7 +42,7 @@ function eventItem(id, overrides = {}) {
   };
 }
 
-function server({ items = [eventItem(E1)], deletable = new Set([E1]), refuse = null, lose = 0 } = {}) {
+function server({ items = [eventItem(E1)], deletable = new Set([E1]), refuse = null, lose = 0, failRefresh = false } = {}) {
   const live = items.map((item) => ({ ...item }));
   const keys = new Map();
   let losing = lose;
@@ -50,6 +50,7 @@ function server({ items = [eventItem(E1)], deletable = new Set([E1]), refuse = n
   const responder = (call) => {
     const path = call.url.split("?")[0];
     if (path === "/api/calendar" && call.method === "GET") {
+      if (failRefresh && keys.size) return { status: 503, body: { error: "unavailable" } };
       const params = new URL(call.url, "http://localhost").searchParams;
       const days = [];
       for (let cursor = params.get("from"); cursor <= params.get("to"); cursor = addDaysIso(cursor, 1)) {
@@ -145,6 +146,24 @@ test("1. an empty event: Delete opens a step naming the event (nothing sent); Ke
   assert.equal(fake.live.length, 0);
   assert.equal(state.centralCalendar.panel.open, false, "the panel closed");
   assert.equal(state.centralCalendar.notice, "Deleted “Team training”.");
+});
+
+test("confirmed deletion removes every occurrence when the calendar refresh fails", async () => {
+  const next = addDaysIso(D, 1);
+  await start({
+    items: [eventItem(E1), eventItem(E1, { key: `event:${E1}:${next}`, date: next }), eventItem(E2, { title: "Keep this event" })],
+    failRefresh: true,
+  });
+  await open();
+  await press(deleteButton());
+  await press(sendButton());
+  await tick();
+  const cal = state.centralCalendar;
+  assert.equal(cal.panel.open, false);
+  assert.ok(cal.refreshError, "the existing refresh warning is still shown");
+  const ids = cal.data.days.flatMap((day) => day.items.map((item) => item.eventId));
+  assert.deepEqual(ids, [E2]);
+  assert.doesNotMatch(rendered, new RegExp(E1));
 });
 
 test("2. not offered: an event that holds something (the manager read), a reader's event, a cancelled event with a schedule", async () => {

@@ -80,6 +80,30 @@ test("1. none has a plan (case b): one create for the event's athletes by their 
   assert.deepEqual(opened.context.planIds.sort(), ["p1", "p2"]);
 });
 
+test("choosing two linked athletes opens one edit with exactly those plan IDs", async () => {
+  const cal = state.centralCalendar;
+  cal.panelEvent = { key: EVENT.key, event: { sessionLinks: A.slice(0, 2).map((athleteId, index) => ({
+    athleteId, planId: `p${index + 1}`, day: DAY, state: "linked",
+  })) } };
+  const calls = installFetchMock(call => {
+    if (call.url.startsWith("/api/builder/weekly-plans")) return { status: 200, body: {
+      athletes: A.slice(0, 2).map((athleteId, index) => ({
+        athleteId, plannable: true, plan: { planId: `p${index + 1}`, status: "active", editable: true, batchId: "group" },
+      })),
+    } };
+    if (call.url === "/api/builder/plans/p1/edit") return { status: 200, body: draftOf({ isEditDraft: true }) };
+    return { status: 404, body: {} };
+  });
+  let context;
+  const handlers = { openBuilder: (_, value) => { context = value; } };
+  await k3.k3StartFromPanel(cal, EVENT, handlers, () => {}, { edit: true });
+  assert.equal(calls.length, 1);
+  await k3.k3SheetAction(cal, "edit-selected", { selectedPlans: "p1,p2" }, handlers, () => {});
+  assert.equal(calls.length, 2);
+  assert.deepEqual(context.calendarSelection, { eventId: EVENT.eventId, day: DAY, planIds: ["p1", "p2"] });
+  assert.equal(context.athleteCount, 2);
+});
+
 test("2. the session memory (GO): ids and slot keys only - never a name or a title - and gone on clear", async () => {
   installFetchMock((call) => {
     if (call.url.startsWith("/api/builder/weekly-plans")) return { status: 200, body: { athletes: A.slice(0, 2).map((athleteId) => ({ athleteId, plannable: true, plan: null })) } };
