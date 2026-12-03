@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { programCoverPath } from "./routes/programCovers.js";
 import { insertRows, ITEM_FIELDS } from "./builderTreeBatch.js";
 import { completeCopiedExerciseImages } from "./exerciseSnapshotMedia.js";
 
@@ -56,7 +57,9 @@ export async function appendBuilderBatchExercises(client, sourceId, siblingIds, 
     for (const row of rows) byId.get(row.batch_plan_id)[kind].push(row);
   }
   const source = byId.get(sourceId);
-  if (!source || source.builder_cover_key) return false;
+  if (!source) return false;
+  const isManagedCover = Boolean(source.builder_cover_key);
+  if (isManagedCover && source.cover_image_url !== programCoverPath(sourceId)) return false;
   const omitted = new Set(itemIds);
   const additions = source.items.filter(item => omitted.has(item.id));
   if (additions.length !== omitted.size || additions.some(item => item.item_type !== "exercise"
@@ -67,7 +70,8 @@ export async function appendBuilderBatchExercises(client, sourceId, siblingIds, 
   const writes = [];
   for (const id of siblingIds) {
     const sibling = byId.get(id);
-    if (!sibling || sibling.builder_cover_key || source.cover_image_url !== sibling.cover_image_url) return false;
+    const targetCover = isManagedCover ? programCoverPath(id) : source.cover_image_url;
+    if (!sibling || sibling.builder_cover_key !== source.builder_cover_key || sibling.cover_image_url !== targetCover) return false;
     const target = indexTree(sibling.days, sibling.sessions, sibling.nodes, sibling.items, new Set());
     if (target?.result.size !== base.result.size) return false;
     for (const [path, entry] of base.result) {

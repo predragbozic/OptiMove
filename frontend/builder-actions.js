@@ -165,14 +165,14 @@ const customExerciseRetries = new Map();
 
 async function addCustomBuilderExercise(nodeId, payload) {
   const url = `/api/builder/nodes/${encodeURIComponent(nodeId)}/custom-exercise`;
-  if (!payload.deferBatchExercise) return queuedBuilderApi(url, { method: "POST", body: JSON.stringify(payload) });
-
-  const canonical = JSON.stringify([nodeId, Object.keys(payload).sort().map(key => [key, payload[key]])]);
+  const { deferBatchExercise, syncBatch, ...exercise } = payload;
+  const canonical = JSON.stringify([nodeId, Object.keys(exercise).sort().map(key => [key, exercise[key]])]);
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
   const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
   const storageKey = `optimove.builder.custom-exercise.${digest}`;
   let requestId = customExerciseRetries.get(storageKey);
   try { requestId ||= window.sessionStorage.getItem(storageKey); } catch {}
+  if (!requestId && !deferBatchExercise) return queuedBuilderApi(url, { method: "POST", body: JSON.stringify(payload) });
   requestId ||= crypto.randomUUID();
   customExerciseRetries.set(storageKey, requestId);
   try { window.sessionStorage.setItem(storageKey, requestId); } catch {}
@@ -1581,6 +1581,28 @@ export async function handleBuilderDraftAction(action, handlers) {
   // A batch-edit choice ("All athletes", "Only {name}", "Apply to the
   // others") is the Save itself, with who gets the changes.
   const requested = action.dataset.action;
+  if (requested === "builder-keep-exercise-changes-local") {
+    const draft = state.builder.draft;
+    if (!draft?.batchSyncPendingToken || !window.confirm("Keep the changes in this athlete’s draft only? Other athletes’ drafts will stay as they are.")) return true;
+    action.disabled = true;
+    try {
+      await builderMutationQueue;
+      const result = await api(`/api/builder/plans/${encodeURIComponent(draft.plan.id)}/sync-batch`, {
+        method: "POST",
+        body: JSON.stringify({ keepExerciseChangesLocal: true, pendingToken: draft.batchSyncPendingToken }),
+      });
+      if (state.builder.draft?.plan?.id !== draft.plan.id) return true;
+      clearTimeout(exerciseSyncTimer);
+      state.builder.batchSync = false;
+      setBuilderDraft(result);
+      handlers.renderBuilder();
+    } catch (error) {
+      handlers.renderBuilderError(error);
+    } finally {
+      action.disabled = false;
+    }
+    return true;
+  }
   const review = currentBuilderRpeReview();
   if (requested === "builder-rpe-review-cancel") {
     if (review && !review.confirming) {

@@ -692,7 +692,23 @@ router.post("/plans/:planId/sync-batch", withBatchReuseGuard(async (req, res, ne
   try {
     const plan = await requirePlan(req, req.params.planId, res);
     if (!plan) return;
-    if (plan.builder_batch_id && !plan.is_edit_draft) await syncBatchFromPlan(plan, req, req.exerciseReuseGuard);
+    if (req.body?.keepExerciseChangesLocal === true) {
+      await withProgramPlanEdit(req, plan.id, async (client, current) => {
+        if (current.status !== "draft" || plan.plan_type !== "program" || plan.is_edit_draft) throw refuseProgramEdit(404, "Draft program not found");
+        const cleared = await client.query(
+          "delete from plans.builder_pending_batch_exercises where plan_id=$1 and md5(array_to_string(item_ids, ','))=$2 returning plan_id",
+          [plan.id, req.body?.pendingToken ?? ""],
+        );
+        if (!cleared.rowCount) {
+          throw Object.assign(new Error("The group update has changed or already finished. Reopen this draft and review it."), {
+            status: 409, code: "builder_batch_exercise_conflict",
+          });
+        }
+        return Boolean(cleared.rowCount);
+      });
+    } else if (plan.builder_batch_id && !plan.is_edit_draft) {
+      await syncBatchFromPlan(plan, req, req.exerciseReuseGuard);
+    }
     const freshPlan = await getEditablePlan(req, plan.id);
     res.json(await buildDraft(freshPlan || plan, req));
   } catch (error) {
@@ -2951,7 +2967,7 @@ router.post("/nodes/:nodeId/exercises", withBatchReuseGuard(async (req, res, nex
 }));
 
 async function claimBuilderCustomExercise(client, req, node) {
-  const { customExerciseRequestId: requestId, ...payload } = req.body || {};
+  const { customExerciseRequestId: requestId, deferBatchExercise, syncBatch, ...payload } = req.body || {};
   if (requestId === undefined) return true;
   if (typeof requestId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
     throw Object.assign(new Error("Invalid exercise request identifier."), { status: 400 });
@@ -3223,7 +3239,8 @@ async function buildDraft(plan, req) {
   const hasProgramBatch = plan.plan_type === "program" && plan.status === "draft" && !plan.is_edit_draft && Boolean(batch);
   const batchExercisePreview = hasProgramBatch && process.env.BUILDER_BATCH_EXERCISE_PREVIEW === "1";
   const pending = hasProgramBatch ? (await query(
-    "select plan_id=$1 as current_plan from plans.builder_pending_batch_exercises where batch_id=$2 and plan_id=any($3::uuid[])",
+    `select plan_id=$1 as current_plan, case when plan_id=$1 then md5(array_to_string(item_ids, ',')) end as pending_token
+      from plans.builder_pending_batch_exercises where batch_id=$2 and plan_id=any($3::uuid[])`,
     [plan.id, plan.builder_batch_id, batch.plans.map(member => member.id)],
   )).rows[0] : null;
   return {
@@ -3231,6 +3248,7 @@ async function buildDraft(plan, req) {
       batchExercisePreview,
       batchSyncPending: pending?.current_plan === true,
       batchSyncPendingElsewhere: pending?.current_plan === false,
+      ...(pending?.pending_token ? { batchSyncPendingToken: pending.pending_token } : {}),
     } : {}),
     plan: {
       id: plan.id,
