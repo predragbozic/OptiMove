@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { completeCopiedExerciseImages } from "./exerciseSnapshotMedia.js";
 
 const NODE_COLUMNS = "plan_session_id, parent_id, node_type, name, color, icon_url, short_note, note, node_order";
-const ITEM_FIELDS = [
+export const ITEM_FIELDS = [
   "video_source", "video_asset_id", "image_source", "image_asset_id",
   "item_type", "exercise_id", "title", "description", "short_note", "note", "image_url", "video_url",
   "sets", "reps", "load", "item_order", "exercise_order", "source_row_ref",
@@ -12,7 +12,7 @@ const ITEM_FIELDS = [
 ];
 
 // Bound parameter count and memory even when a coach copies a large program.
-async function insertRows(client, table, columns, rows, returning = false) {
+export async function insertRows(client, table, columns, rows, returning = false) {
   const created = [];
   for (let offset = 0; offset < rows.length; offset += 500) {
     const batch = rows.slice(offset, offset + 500);
@@ -28,10 +28,7 @@ async function insertRows(client, table, columns, rows, returning = false) {
   return created;
 }
 
-// All sessions share one read and one insert per tree level, not per session.
-export async function copyBuilderSessionContents(client, sessionMap, copyLegacySession) {
-  if (!sessionMap.size) return;
-  const sessionIds = [...sessionMap.keys()];
+export async function loadBuilderSessionContents(client, sessionIds) {
   const nodes = await client.query(
     "select * from plans.plan_nodes where plan_session_id = any($1::uuid[]) order by node_order",
     [sessionIds],
@@ -40,17 +37,25 @@ export async function copyBuilderSessionContents(client, sessionMap, copyLegacyS
     "select * from plans.plan_items where plan_session_id = any($1::uuid[]) order by item_order",
     [sessionIds],
   );
-  items.rows = await completeCopiedExerciseImages(client.query.bind(client), items.rows,
+  return { nodes: nodes.rows, items: items.rows };
+}
+
+// All sessions share one read and one insert per tree level, not per session.
+export async function copyBuilderSessionContents(client, sessionMap, copyLegacySession, sourceContent) {
+  if (!sessionMap.size) return;
+  const sessionIds = [...sessionMap.keys()];
+  const { nodes, items: sourceItems } = sourceContent ?? await loadBuilderSessionContents(client, sessionIds);
+  const items = await completeCopiedExerciseImages(client.query.bind(client), sourceItems,
     (item) => sessionMap.get(item.plan_session_id));
-  const sessionsWithNodes = new Set(nodes.rows.map((node) => node.plan_session_id));
+  const sessionsWithNodes = new Set(nodes.map((node) => node.plan_session_id));
   const children = new Map();
-  for (const node of nodes.rows) {
+  for (const node of nodes) {
     const key = node.parent_id || `root:${node.plan_session_id}`;
     if (!children.has(key)) children.set(key, []);
     children.get(key).push(node);
   }
   const nodeMap = new Map();
-  const sourceNodes = new Map(nodes.rows.map((node) => [node.id, node]));
+  const sourceNodes = new Map(nodes.map((node) => [node.id, node]));
   let parents = sessionIds.map((id) => `root:${id}`);
   while (parents.length) {
     const level = parents.flatMap((id) => children.get(id) || []).filter((node) =>
@@ -67,7 +72,7 @@ export async function copyBuilderSessionContents(client, sessionMap, copyLegacyS
 
   const legacyItems = new Map();
   const copiedItems = [];
-  for (const item of items.rows) {
+  for (const item of items) {
     if (!sessionsWithNodes.has(item.plan_session_id)) {
       if (!legacyItems.has(item.plan_session_id)) legacyItems.set(item.plan_session_id, []);
       legacyItems.get(item.plan_session_id).push(item);

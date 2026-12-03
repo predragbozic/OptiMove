@@ -113,6 +113,7 @@ export function setBuilderDraft(nextDraft, options = {}) {
   // K3: the event's band stays with its own plans, another plan ends it, and
   // a plan of a remembered context gets it back (central-calendar-k3-actions.js).
   k3AdoptDraft(state.builder.draft);
+  if (state.builder.draft.batchSyncPending) scheduleBuilderExerciseSync(state.builder.draft.plan.id);
   return state.builder.draft;
 }
 
@@ -150,6 +151,72 @@ function withBatchSyncPayload(payload = {}) {
   return shouldSyncBuilderBatch() ? { ...payload, syncBatch: true } : payload;
 }
 
+let exerciseSyncTimer;
+const exerciseSyncs = new Map();
+
+function exerciseAddPayload(payload) {
+  const batch = withBatchSyncPayload(payload);
+  return batch.syncBatch && state.builder.draft?.batchExercisePreview
+    ? { ...batch, deferBatchExercise: true }
+    : batch;
+}
+
+const customExerciseRetries = new Map();
+
+async function addCustomBuilderExercise(nodeId, payload) {
+  const url = `/api/builder/nodes/${encodeURIComponent(nodeId)}/custom-exercise`;
+  if (!payload.deferBatchExercise) return queuedBuilderApi(url, { method: "POST", body: JSON.stringify(payload) });
+
+  const canonical = JSON.stringify([nodeId, Object.keys(payload).sort().map(key => [key, payload[key]])]);
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
+  const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+  const storageKey = `optimove.builder.custom-exercise.${digest}`;
+  let requestId = customExerciseRetries.get(storageKey);
+  try { requestId ||= window.sessionStorage.getItem(storageKey); } catch {}
+  requestId ||= crypto.randomUUID();
+  customExerciseRetries.set(storageKey, requestId);
+  try { window.sessionStorage.setItem(storageKey, requestId); } catch {}
+  const result = await queuedBuilderApi(url, {
+    method: "POST", body: JSON.stringify({ ...payload, customExerciseRequestId: requestId }),
+  });
+  customExerciseRetries.delete(storageKey);
+  try { window.sessionStorage.removeItem(storageKey); } catch {}
+  return result;
+}
+
+function scheduleBuilderExerciseSync(planId) {
+  const status = document.querySelector("[data-builder-exercise-sync]");
+  if (status) status.textContent = "Updating group…";
+  clearTimeout(exerciseSyncTimer);
+  exerciseSyncTimer = setTimeout(() => {
+    flushBuilderExerciseSync(planId).catch(() => {
+      if (state.builder.draft?.plan?.id !== planId) return;
+      const pendingStatus = document.querySelector("[data-builder-exercise-sync]");
+      if (pendingStatus) pendingStatus.textContent = "Group update pending. Switching athletes will retry.";
+    });
+  }, 450);
+}
+
+async function flushBuilderExerciseSync(planId = state.builder.draft?.plan?.id) {
+  if (!planId) return;
+  const previous = exerciseSyncs.get(planId);
+  if (previous) await previous;
+  if (state.builder.draft?.plan?.id !== planId || !state.builder.draft.batchSyncPending) return;
+  clearTimeout(exerciseSyncTimer);
+  const draft = state.builder.draft;
+  const sync = api(`/api/builder/plans/${encodeURIComponent(planId)}/sync-batch`, { method: "POST", body: JSON.stringify({ exercisePreviewOnly: true }) });
+  exerciseSyncs.set(planId, sync);
+  try {
+    await sync;
+    if (state.builder.draft !== draft) return;
+    draft.batchSyncPending = false;
+    const status = document.querySelector("[data-builder-exercise-sync]");
+    if (status) status.textContent = "Group updated.";
+  } finally {
+    if (exerciseSyncs.get(planId) === sync) exerciseSyncs.delete(planId);
+  }
+}
+
 // Builder mutations (rename, move, dose/instruction edits, ...) all replace the
 // whole draft with whatever the server returns. If two of these are in flight at
 // once, their responses can land out of order and the older one silently reverts
@@ -159,7 +226,15 @@ let builderMutationQueue = Promise.resolve();
 let builderMutationsPending = 0;
 export function queuedBuilderApi(url, options) {
   builderMutationsPending += 1;
-  const result = builderMutationQueue.then(() => api(url, options));
+  const result = builderMutationQueue.then(async () => {
+    if (state.builder.draft?.batchSyncPending && options?.method) {
+      const body = typeof options.body === "string" && options.body.startsWith("{") ? JSON.parse(options.body) : {};
+      if (!body.deferBatchExercise && (body.syncBatch || new URL(url, window.location.origin).searchParams.has("syncBatch"))) {
+        await flushBuilderExerciseSync();
+      }
+    }
+    return api(url, options);
+  });
   builderMutationQueue = result.then(() => undefined, () => undefined).finally(() => { builderMutationsPending -= 1; });
   return result;
 }
@@ -576,6 +651,8 @@ export async function handleBuilderPlanAction(action, handlers) {
       handlers.renderBuilderBatchSwitchProgress?.();
       // Flush while the original forms still exist; repaint only after the new plan arrives.
       await handlers.flushBuilderAutosaves();
+      await builderMutationQueue;
+      await flushBuilderExerciseSync(sourcePlanId);
       if (!stillCurrent()) return true;
       builder.batchSwitchPending.stage = "opening";
       handlers.renderBuilderBatchSwitchProgress?.();
@@ -659,7 +736,7 @@ async function addExerciseToSection(section, exerciseId, panel, handlers) {
   const doseInput = (name) => panel?.querySelector(`[data-builder-new-dose][name="${name}"]`);
   setBuilderDraft(await queuedBuilderApi(`/api/builder/nodes/${encodeURIComponent(section.id)}/exercises`, {
     method: "POST",
-    body: JSON.stringify(withBatchSyncPayload({
+    body: JSON.stringify(exerciseAddPayload({
       exerciseId,
       sets: doseInput("sets")?.value || "",
       reps: doseInput("reps")?.value || "",
@@ -731,6 +808,16 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
     return true;
   }
   if (type === "builder-toggle-batch-sync") {
+    if (!action.checked) {
+      try {
+        await builderMutationQueue;
+        await flushBuilderExerciseSync();
+      } catch (error) {
+        action.checked = true;
+        handlers.renderBuilderError?.(error);
+        return true;
+      }
+    }
     state.builder.batchSync = Boolean(action.checked);
     handlers.renderBuilder();
     return true;
@@ -1718,6 +1805,12 @@ export async function handleBuilderDraftAction(action, handlers) {
     const plan = state.builder.draft?.plan;
     await handlers.flushBuilderAutosaves?.();
     await builderMutationQueue;
+    try {
+      await flushBuilderExerciseSync(plan?.id);
+    } catch (error) {
+      handlers.renderBuilderError(error);
+      return true;
+    }
     invalidateBuilderDraftsCache();
     await exitBuilderToPlanContext(plan, handlers);
     return true;
@@ -2026,12 +2119,12 @@ export async function submitBuilderForm(form, handlers) {
   }
   if (mode === "add-exercise") {
     if (!data.exerciseId) return;
-    setBuilderDraft(await queuedBuilderApi(`/api/builder/nodes/${encodeURIComponent(form.dataset.nodeId)}/exercises`, { method: "POST", body: JSON.stringify(withBatchSyncPayload(data)) }));
+    setBuilderDraft(await queuedBuilderApi(`/api/builder/nodes/${encodeURIComponent(form.dataset.nodeId)}/exercises`, { method: "POST", body: JSON.stringify(exerciseAddPayload(data)) }));
     handlersForConfirmationTimeout = handlers;
     markExerciseJustAdded(form.dataset.nodeId);
   }
   if (mode === "add-custom-exercise") {
-    setBuilderDraft(await queuedBuilderApi(`/api/builder/nodes/${encodeURIComponent(form.dataset.nodeId)}/custom-exercise`, { method: "POST", body: JSON.stringify(withBatchSyncPayload(data)) }));
+    setBuilderDraft(await addCustomBuilderExercise(form.dataset.nodeId, exerciseAddPayload(data)));
     state.builder.customExerciseOpen = false;
     handlersForConfirmationTimeout = handlers;
     markExerciseJustAdded(form.dataset.nodeId);

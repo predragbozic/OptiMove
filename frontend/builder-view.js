@@ -842,6 +842,7 @@ function renderBuilderInner() {
           <span class="builder-discard-status" data-builder-discard-status role="status" aria-live="polite" hidden></span>
         </div>
       </header>
+      ${(draft.batchExercisePreview || draft.batchSyncPending || draft.batchSyncPendingElsewhere) ? `<p class="muted" data-builder-exercise-sync role="status">${draft.batchSyncPending ? "Updating group…" : draft.batchSyncPendingElsewhere ? "Group changes are pending in another athlete’s draft." : ""}</p>` : ""}
       ${draft.batchSyncMessage ? `<p class="muted" role="status">${escapeHtml(draft.batchSyncMessage)}</p>` : ""}
       ${renderBuilderSessionsLockedHtml()}
       ${state.builder.assignResult ? renderBuilderAssignResultBanner(state.builder.assignResult) : ""}
