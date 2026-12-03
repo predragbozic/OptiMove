@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { programCoverPath } from "./routes/programCovers.js";
 import { insertRows, ITEM_FIELDS } from "./builderTreeBatch.js";
@@ -35,13 +36,9 @@ function indexTree(days, sessions, nodes, items, omittedItems) {
   return { result, ids };
 }
 
-// Plan and exercise reuse locks are held by the caller. A mismatch falls back
-// before writing anything, including on legacy rows or ambiguous order values.
-export async function appendBuilderBatchExercises(client, sourceId, siblingIds, itemIds) {
-  if (!itemIds.length || !siblingIds.length) return false;
-  const planIds = [sourceId, ...siblingIds];
+async function loadBatchTrees(client, planIds) {
   const records = (await client.query(
-    "select id, builder_cover_key, cover_image_url from plans.plans where id=any($1::uuid[])", [planIds],
+    "select id, week_start, builder_cover_key, cover_image_url from plans.plans where id=any($1::uuid[])", [planIds],
   )).rows;
   const byId = new Map(records.map(row => [row.id, { ...row, days: [], sessions: [], nodes: [], items: [] }]));
   const tables = [
@@ -56,6 +53,15 @@ export async function appendBuilderBatchExercises(client, sourceId, siblingIds, 
     );
     for (const row of rows) byId.get(row.batch_plan_id)[kind].push(row);
   }
+  return byId;
+}
+
+// Plan and exercise reuse locks are held by the caller. A mismatch falls back
+// before writing anything, including on legacy rows or ambiguous order values.
+export async function appendBuilderBatchExercises(client, sourceId, siblingIds, itemIds) {
+  if (!itemIds.length || !siblingIds.length) return false;
+  const planIds = [sourceId, ...siblingIds];
+  const byId = await loadBatchTrees(client, planIds);
   const source = byId.get(sourceId);
   if (!source) return false;
   const isManagedCover = Boolean(source.builder_cover_key);
@@ -86,4 +92,46 @@ export async function appendBuilderBatchExercises(client, sourceId, siblingIds, 
   }
   await insertRows(client, "plan_items", `plan_session_id, plan_node_id, ${ITEM_FIELDS.join(", ")}`, writes);
   return true;
+}
+
+function hasCanonicalWeeklyDays(tree) {
+  if (tree?.days.length !== 7 || !tree.week_start) return false;
+  const weekStart = Date.parse(`${tree.week_start}T00:00:00Z`);
+  if (!Number.isFinite(weekStart) || new Date(weekStart).getUTCDay() !== 1) return false;
+  const dayOrders = new Set();
+  for (const day of tree.days) {
+    const order = Number(day.day_order);
+    if (!Number.isInteger(order) || order < 1 || order > 7 || dayOrders.has(order) || Number(day.block_index) !== order) return false;
+    if (day.date !== new Date(weekStart + (order - 1) * 86_400_000).toISOString().slice(0, 10)) return false;
+    dayOrders.add(order);
+  }
+  return true;
+}
+
+export async function appendWeeklyBatchSession(client, sourceId, siblingIds, sessionId) {
+  const trees = await loadBatchTrees(client, [sourceId, ...siblingIds]);
+  const source = trees.get(sourceId);
+  const session = source?.sessions.find(row => row.id === sessionId);
+  if (!session || !hasCanonicalWeeklyDays(source) || source.nodes.some(row => row.plan_session_id === sessionId)
+      || source.items.some(row => row.plan_session_id === sessionId)) return null;
+  const base = indexTree(source.days, source.sessions.filter(row => row.id !== sessionId), source.nodes, source.items, new Set());
+  const withNew = indexTree(source.days, source.sessions, source.nodes, source.items, new Set());
+  if (!base || !withNew) return null;
+  const dayPath = base.ids.get(session.plan_day_id);
+  const writes = [];
+  const copies = new Map();
+  for (const planId of siblingIds) {
+    const sibling = trees.get(planId);
+    if (!hasCanonicalWeeklyDays(sibling)) return null;
+    const target = indexTree(sibling.days, sibling.sessions, sibling.nodes, sibling.items, new Set());
+    if (target?.result.size !== base.result.size) return null;
+    for (const [path, entry] of base.result) {
+      if (!isDeepStrictEqual(entry.values, target.result.get(path)?.values)) return null;
+    }
+    const targetId = randomUUID();
+    writes.push([targetId, target.result.get(dayPath).row.id, ...values(session, sessionFields)]);
+    copies.set(planId, new Map([[sessionId, targetId]]));
+  }
+  await insertRows(client, "plan_sessions", `id, plan_day_id, ${sessionFields.join(", ")}`, writes);
+  return copies;
 }

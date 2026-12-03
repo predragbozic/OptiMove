@@ -1,11 +1,16 @@
 export function createBuilderTiming(res, now = () => performance.now()) {
   const started = now();
   const phases = new Map();
+  const startPhase = (name) => {
+    const phaseStart = now();
+    return () => phases.set(name, (phases.get(name) || 0) + now() - phaseStart);
+  };
   return {
+    startPhase,
     async measure(name, work) {
-      const phaseStart = now();
+      const finish = startPhase(name);
       try { return await work(); }
-      finally { phases.set(name, (phases.get(name) || 0) + now() - phaseStart); }
+      finally { finish(); }
     },
     json(body) {
       const timings = [...phases, ["total", now() - started]];

@@ -1,4 +1,4 @@
-import { appendBuilderBatchExercises } from "../builderBatchAppend.js";
+import { appendBuilderBatchExercises, appendWeeklyBatchSession } from "../builderBatchAppend.js";
 import { bindExerciseMedia, decorateMediaRows, snapshotExerciseMedia, mediaSelections } from '../exerciseMedia.js';
 import { createProgramCoverStore, MAX_PROGRAM_COVER_BYTES, normalizeProgramCover } from "../programCoverStorage.js";
 import { programCoverPath } from "./programCovers.js";
@@ -7,8 +7,8 @@ import { createHash, randomUUID } from "crypto";
 import { pool, query } from "../db.js";
 import { createBuilderTiming } from "../builderTiming.js";
 import { confirmBuilderRpeRecovery, refuseBuilderRpeRecovery } from "../builderRpeRecovery.js";
-import { assertBuilderRpeActivationProvenance, assertBuilderRpeCopyProvenance, assertBuilderRpeReplacementProvenance, beginBuilderRpeProvenance, hasBuilderRpeSiblingLineage, inspectBuilderRpeSubmitEffects, listBuilderRpeExplicitSessions, listBuilderRpeSiblingLineage, recordBuilderRpeCopyIfTracked, recordBuilderRpeNewLogicalCopies, recordBuilderRpeOpening, recordBuilderRpePlanEffect, recordBuilderRpeSessionEffect, recordBuilderRpeSessionOpening, recordBuilderRpeSyncedCopy, recordBuilderRpeUse } from "../builderRpeProvenance.js";
-import { loadBuilderSessionContents, copyBuilderSessionContents, deleteBuilderPlanContent, copyBuilderDaySessions, updateBuilderWeeklyDays } from "../builderTreeBatch.js";
+import { assertBuilderRpeActivationProvenance, assertBuilderRpeBatchReplacementProvenance, assertBuilderRpeCopyProvenance, assertBuilderRpeReplacementProvenance, beginBuilderRpeProvenance, hasBuilderRpeSiblingLineage, inspectBuilderRpeSubmitEffects, listBuilderRpeBatchEffects, listBuilderRpeExplicitSessions, listBuilderRpeSiblingLineage, recordBuilderRpeCopyIfTracked, recordBuilderRpeNewLogicalCopies, recordBuilderRpeOpening, recordBuilderRpePlanEffect, recordBuilderRpeSessionEffect, recordBuilderRpeSessionOpening, recordBuilderRpeSyncedCopy, recordBuilderRpeUse } from "../builderRpeProvenance.js";
+import { loadBuilderDaySessions, loadBuilderSessionContents, copyBuilderSessionContents, deleteBuilderPlanContent, copyBuilderDaySessions, updateBuilderWeeklyDays } from "../builderTreeBatch.js";
 import { athleteAccessPredicate, canAccessAllAthletes, canAccessPlan, programViewScopes } from "../access.js";
 import { emitRealtimeEvent } from "../realtime.js";
 import { lockExerciseReuse, assertExerciseReuseAllowed } from "../exerciseAccess.js";
@@ -32,13 +32,19 @@ const router = Router();
 const programCoverStore = createProgramCoverStore();
 let activeBatchGuards = 0;
 
-function withBatchReuseGuard(handler) {
+function withBatchReuseGuard(handler, { measureTiming = false } = {}) {
   return async (req, res, next) => {
+    const timing = measureTiming ? createBuilderTiming(res) : null;
+    const finishGuard = timing?.startPhase("guard");
+    const handle = () => {
+      finishGuard?.();
+      return handler(req, res, next, timing);
+    };
     let client;
     let guard;
     let admitted = false;
     try {
-      if (!wantsBatchSync(req, {}) || (req.method === "DELETE" && req.params.planId)) return await handler(req, res, next);
+      if (!wantsBatchSync(req, {}) || (req.method === "DELETE" && req.params.planId)) return await handle();
       let context;
       if (req.params.planId) context = await getEditablePlan(req, req.params.planId);
       else if (req.params.targetDayId) context = (await getEditableBlock(req, req.params.targetDayId))?.plan;
@@ -47,7 +53,7 @@ function withBatchReuseGuard(handler) {
       else if (req.params.sessionId) context = (await getEditableSession(req, req.params.sessionId))?.plan;
       else if (req.params.nodeId) context = (await getEditableNode(req, req.params.nodeId))?.plan;
       else if (req.params.itemId) context = (await getEditableItem(req, req.params.itemId))?.plan;
-      if (!context?.builder_batch_id || !wantsBatchSync(req, context)) return await handler(req, res, next);
+      if (!context?.builder_batch_id || !wantsBatchSync(req, context)) return await handle();
       const capacity = Math.floor((pool.options.max - 1) / 2);
       if (activeBatchGuards >= capacity) {
         const error = new Error("builderBusy");
@@ -82,7 +88,7 @@ function withBatchReuseGuard(handler) {
       }
       guard = { active: true };
       req.exerciseReuseGuard = guard;
-      return await handler(req, res, next);
+      return await handle();
     } catch (error) { next(error); }
     finally {
       if (guard) guard.active = false;
@@ -2549,11 +2555,12 @@ router.patch("/blocks/:blockId", withBatchReuseGuard(async (req, res, next) => {
   } catch (error) { next(error); }
 }));
 
-router.post("/blocks/:blockId/sessions", withBatchReuseGuard(async (req, res, next) => {
+router.post("/blocks/:blockId/sessions", withBatchReuseGuard(async (req, res, next, timing) => {
   let client;
   try {
-    const block = await getEditableBlock(req, req.params.blockId);
+    const block = await timing.measure("access", () => getEditableBlock(req, req.params.blockId));
     if (!block) return res.status(404).json({ error: "Program block not found" });
+    const finishWrite = timing.startPhase("write");
     const bta = phaseValue(req.body?.bta, ["B", "T", "A"]);
 
     // Correction round 4 hardening: block.plan.track_training_load_
@@ -2626,12 +2633,13 @@ router.post("/blocks/:blockId/sessions", withBatchReuseGuard(async (req, res, ne
     await client.query("commit");
     client.release();
     client = null;
-    return await respondWithDraft(req, res, req.user, block.plan, { status: 201 });
+    finishWrite();
+    return await respondWithDraft(req, res, req.user, block.plan, { status: 201, timing, weeklySessionId: created.id });
   } catch (error) {
     if (client) { try { await client.query("rollback"); } catch {} client.release(); }
     next(error);
   }
-}));
+}, { measureTiming: true }));
 
 router.patch("/sessions/:sessionId", withBatchReuseGuard(async (req, res, next) => {
   let client;
@@ -3313,7 +3321,8 @@ async function queueBuilderBatchExercise(client, req, plan, itemId) {
 }
 
 async function respondWithDraft(req, res, user, plan, options = {}) {
-  const currentPlan = await getEditablePlan(req, plan.id);
+  const measure = (phase, work) => options.timing ? options.timing.measure(phase, work) : work();
+  const currentPlan = await measure("response", () => getEditablePlan(req, plan.id));
   const targetPlan = currentPlan || plan;
   // getEditablePlan() only needs to be called again if syncBatchFromPlan()
   // actually ran and could have changed the plan row it reads back (e.g.
@@ -3325,20 +3334,20 @@ async function respondWithDraft(req, res, user, plan, options = {}) {
   let batchEditRefused = false;
   if (!options.deferred && wantsBatchSync(req, targetPlan)) {
     try {
-      await syncBatchFromPlan(targetPlan, req, req.exerciseReuseGuard);
-      freshPlan = await getEditablePlan(req, targetPlan.id);
+      await measure("batch", () => syncBatchFromPlan(targetPlan, req, req.exerciseReuseGuard, options.weeklySessionId, options.timing));
+      freshPlan = await measure("response", () => getEditablePlan(req, targetPlan.id));
     } catch (error) {
       if (["program_edit_scope", "builder_batch_exercise_conflict"].includes(error?.code)) batchEditRefused = true;
       else if (["program_rpe_scope", "rpe_sibling_unmatched", "rpe_recovery_required"].includes(error?.code)) batchRpeRefused = true;
       else throw error;
     }
   }
-  const draft = await buildDraft(freshPlan || targetPlan, req);
+  const draft = await measure("response", () => buildDraft(freshPlan || targetPlan, req));
   if (options.deferred) draft.batchSyncPending = true;
   if (batchEditRefused) draft.batchSyncMessage = "The draft was saved. The other plans could not be updated.";
   if (batchRpeRefused) draft.batchSyncMessage = "The draft was saved. The other plans did not take its RPE settings.";
-  if (options.status) return res.status(options.status).json(draft);
-  return res.json(draft);
+  if (options.status) res.status(options.status);
+  return options.timing ? options.timing.json(draft) : res.json(draft);
 }
 
 async function removeEmptyDraftOnSubmit(user, plan, req) {
@@ -3497,7 +3506,7 @@ async function lockBatchPlansForUpdate(client, sourcePlanId, user, { members = "
 // /sync-batch route, its own transaction) and syncAndActivateBatchWithClient
 // (Submit, the caller's already-open transaction) - the ONE place this
 // copy logic is ever written, never duplicated between them.
-async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard = null, provenance = null, itemIds = null) {
+async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard = null, provenance = null, itemIds = null, weeklySessionId = null) {
   await lockExerciseReuse(client, guard);
   if (!siblingRows.length) return;
   if (sourceRow.plan_type === "program") {
@@ -3517,13 +3526,25 @@ async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard 
   }
   // Reuse the locked source's raw rows. Each sibling still gets its own
   // destination IDs and exercise media checks.
-  const sourceTree = !appended && sourceRow.plan_type !== "weekly" && siblingRows.length > 1
-    ? await loadProgramTree(client, sourceRow.id)
+  const newWeeklyCopies = weeklySessionId && sourceRow.status === "draft" && sourceRow.plan_type === "weekly"
+    && !provenance?.sessionLineage?.size && !provenance?.planEffects?.size
+    && await appendWeeklyBatchSession(client, sourceRow.id, siblingRows.map(row => row.id), weeklySessionId);
+  let sourceTree = null;
+  if (!appended && !newWeeklyCopies && siblingRows.length > 1) {
+    const loadTree = sourceRow.plan_type === "weekly" ? loadWeeklyCopyTree : loadProgramTree;
+    sourceTree = await loadTree(client, sourceRow.id);
+  }
+  const weeklyTargets = sourceTree && sourceRow.plan_type === "weekly"
+    ? await prepareWeeklyBatchTargets(client, sourceRow, siblingRows)
     : null;
   for (const sibling of appended ? [] : siblingRows) {
     let copies;
-    if (sourceRow.plan_type === "weekly") {
-      copies = await copyWeeklyPlanTree(client, sourceRow.id, sibling.id, sibling.week_start || sourceRow.week_start);
+    if (newWeeklyCopies) {
+      copies = newWeeklyCopies.get(sibling.id);
+    } else if (sourceRow.plan_type === "weekly") {
+      copies = await copyWeeklyPlanTree(client, sourceRow.id, sibling.id, sibling.week_start || sourceRow.week_start, {
+        sourceTree, precreatedDays: weeklyTargets?.get(sibling.id),
+      });
     } else {
       await deleteBuilderPlanContent(client, sibling.id);
       copies = await copyProgramTree(client, sourceRow.id, sibling.id, { sourceTree });
@@ -3598,27 +3619,31 @@ async function loadPendingBuilderExercises(client, sourcePlan) {
   return pending?.item_ids ?? null;
 }
 
-async function syncBatchFromPlan(sourcePlan, req, guard = null) {
+async function syncBatchFromPlan(sourcePlan, req, guard = null, weeklySessionId = null, timing = null) {
   if (!sourcePlan?.id || sourcePlan.is_edit_draft) return;
-  const client = await pool.connect();
+  const measure = (name, work) => timing ? timing.measure(name, work) : work();
+  const client = await measure("group_pool", () => pool.connect());
   try {
     await client.query("begin");
-    const { checkProvenance, rpe } = await prepareRpeBatchSync(client, sourcePlan, req, guard);
-    const writer = await lockProgramEditActor(client, req, { requireEdit: false });
-    const { sourceRow, siblingRows } = await lockBatchPlansForUpdate(client, sourcePlan.id, req.user);
+    const { checkProvenance, rpe } = await measure("group_rpe_access", () => prepareRpeBatchSync(client, sourcePlan, req, guard));
+    const writer = await measure("group_edit_access", () => lockProgramEditActor(client, req, { requireEdit: false }));
+    const { sourceRow, siblingRows } = await measure("group_locks", () => lockBatchPlansForUpdate(client, sourcePlan.id, req.user));
     if (!sourceRow?.builder_batch_id) {
       await client.query("rollback");
       return;
     }
-    const evidence = checkProvenance ? await checkBatchRpeEffects(client, rpe, sourceRow, siblingRows, false) : null;
-    await checkSyncRpeDefaults(client, rpe, sourceRow, siblingRows, checkProvenance);
-    if (checkProvenance) await assertBuilderRpeBatchProvenance(client, sourceRow, siblingRows, false);
+    const evidence = await measure("group_rpe_checks", async () => {
+      const effects = checkProvenance ? await checkBatchRpeEffects(client, rpe, sourceRow, siblingRows, false) : null;
+      await checkSyncRpeDefaults(client, rpe, sourceRow, siblingRows, checkProvenance);
+      if (checkProvenance) await assertBuilderRpeBatchProvenance(client, sourceRow, siblingRows, false);
+      return effects;
+    });
     if (siblingRows.length) {
       // Only the siblings change. The source has the existing read boundary.
       if (!await getEditablePlan(writer.sourceActor, sourceRow.id, client.query.bind(client))) {
         throw refuseProgramEdit(404, "Draft program not found");
       }
-      await assertProgramEditTargets(client, writer, siblingRows);
+      await measure("group_target_access", () => assertProgramEditTargets(client, writer, siblingRows));
     }
     const pending = await loadPendingBuilderExercises(client, sourceRow);
     const exerciseFlush = req.route?.path === "/plans/:planId/sync-batch"
@@ -3627,8 +3652,7 @@ async function syncBatchFromPlan(sourcePlan, req, guard = null) {
       await client.query("rollback");
       return;
     }
-    await syncBatchContentWithClient(client, sourceRow, siblingRows, guard, evidence,
-      pending);
+    await measure("group_apply", () => syncBatchContentWithClient(client, sourceRow, siblingRows, guard, evidence, pending, weeklySessionId));
     if (pending) await client.query("delete from plans.builder_pending_batch_exercises where plan_id=$1", [sourceRow.id]);
     await recordProgramEditUse(client, siblingRows.length > 0 && writer.checked);
     await client.query("commit");
@@ -3655,17 +3679,19 @@ async function syncBatchFromPlan(sourcePlan, req, guard = null) {
 // removeEmptyDraftOnSubmit path already does) or `{ activatedPlans }`
 // (ready for notifyPlanAssignments, in this SAME transaction).
 async function checkBatchRpeEffects(client, rpe, source, siblings, activating) {
-  const sessions = await listBuilderRpeExplicitSessions(client, source.id);
-  const { sessions: liveSessions } = await lockRpeEditSessions(client, [source.id,...siblings.map(row => row.id)], null);
+  const planIds = [source.id, ...siblings.map(row => row.id)];
+  const { sessions: liveSessions } = await lockRpeEditSessions(client, planIds, null);
+  const effects = await listBuilderRpeBatchEffects(client, planIds);
+  const sessions = effects.sessionEffects.get(source.id);
   const sessionsById = new Map(liveSessions.map(row => [row.id,row]));
   const affected = [];
   const sessionLineage = new Map();
   const planEffects = new Set();
-  const sourcePlanEffect = await hasBuilderRpeExplicitPlanEffect(client, source.id);
+  const sourcePlanEffect = effects.planEffects.has(source.id);
   if (source.status === "draft" && (sourcePlanEffect || sessions.size)) affected.push(source.id);
   for (const sibling of siblings) {
-    const siblingExplicit = await listBuilderRpeExplicitSessions(client, sibling.id);
-    const siblingPlanEffect = await hasBuilderRpeExplicitPlanEffect(client, sibling.id);
+    const siblingExplicit = effects.sessionEffects.get(sibling.id);
+    const siblingPlanEffect = effects.planEffects.has(sibling.id);
     if (activating && (siblingExplicit.size || siblingPlanEffect)) affected.push(sibling.id);
     if (!activating && (sourcePlanEffect || siblingPlanEffect)) planEffects.add(sibling.id);
     if (!sessions.size && !siblingExplicit.size) continue;
@@ -3692,10 +3718,9 @@ async function checkBatchRpeEffects(client, rpe, source, siblings, activating) {
 }
 
 async function assertBuilderRpeBatchProvenance(client, source, siblings, activating) {
-  if (activating && source.status === "draft") await assertBuilderRpeActivationProvenance(client, source.id);
-  for (const sibling of siblings) {
-    await assertBuilderRpeReplacementProvenance(client, sibling.id, source.id);
-  }
+  await assertBuilderRpeBatchReplacementProvenance(client, source.id, siblings.map(row => row.id), {
+    activatingDraft: activating && source.status === "draft",
+  });
 }
 
 async function prepareRpeBatchSync(client, sourcePlan, req, guard) {
@@ -4373,11 +4398,48 @@ export async function copyProgramTree(client, sourcePlanId, targetPlanId, { trac
   return copies;
 }
 
-export async function copyWeeklyPlanTree(client, sourcePlanId, targetPlanId, targetWeekStart, { preserveLogicalId = false, targetIsNew = false } = {}) {
-  if (!targetIsNew) await deleteBuilderPlanContent(client, targetPlanId);
-  await createWeeklyDays(client, targetPlanId, targetWeekStart);
-  const sourceDays = await client.query("select * from plans.plan_days where plan_id = $1 order by day_order, block_index", [sourcePlanId]);
-  const targetDays = await client.query("select * from plans.plan_days where plan_id = $1 order by day_order, block_index", [targetPlanId]);
+async function readWeeklyCopyDays(client, planId) {
+  const { rows } = await client.query(
+    "select * from plans.plan_days where plan_id = $1 order by day_order, block_index",
+    [planId],
+  );
+  return rows;
+}
+
+async function loadWeeklyCopyTree(client, planId) {
+  const days = await readWeeklyCopyDays(client, planId);
+  // The last source day for a normalized weekday wins in copyWeeklyPlanTree.
+  const dayIds = new Map(days.map(day => [normalizedWeekday(day.day_order), day.id]));
+  const sessions = await loadBuilderDaySessions(client, [...dayIds.values()]);
+  const content = sessions.length ? await loadBuilderSessionContents(client, sessions.map(session => session.id)) : null;
+  return { days, sessions, content };
+}
+
+async function prepareWeeklyBatchTargets(client, source, siblings) {
+  const planIds = siblings.map(plan => plan.id);
+  await deleteBuilderPlanContent(client, planIds);
+  const { rows } = await client.query(
+    `insert into plans.plan_days (plan_id, date, day_order, block_index, block_order, block_type)
+     select target.plan_id, target.week_start + day_index, day_index + 1, day_index + 1, day_index + 1, 'session'
+     from unnest($1::uuid[], $2::date[]) as target(plan_id, week_start)
+     cross join generate_series(0, 6) as day_index
+     returning id, plan_id, day_order`,
+    [planIds, siblings.map(plan => plan.week_start || source.week_start)],
+  );
+  const days = new Map(planIds.map(id => [id, []]));
+  for (const row of rows) days.get(row.plan_id).push(row);
+  return days;
+}
+
+export async function copyWeeklyPlanTree(client, sourcePlanId, targetPlanId, targetWeekStart, {
+  preserveLogicalId = false, targetIsNew = false, sourceTree = null, precreatedDays = null,
+} = {}) {
+  if (!precreatedDays) {
+    if (!targetIsNew) await deleteBuilderPlanContent(client, targetPlanId);
+    await createWeeklyDays(client, targetPlanId, targetWeekStart);
+  }
+  const sourceDays = sourceTree?.days ?? await readWeeklyCopyDays(client, sourcePlanId);
+  const targetDays = precreatedDays ?? await readWeeklyCopyDays(client, targetPlanId);
   // Match by weekday alone (day_order normalized to 1=Monday..7=Sunday, the
   // exact convention createWeeklyDays() above just used to create all 7 of
   // targetPlanId's day rows: for loop index 0-6 it inserts day_order =
@@ -4391,10 +4453,10 @@ export async function copyWeeklyPlanTree(client, sourcePlanId, targetPlanId, tar
   // sitting right there - falling into the "insert a new day" branch below
   // for a date that createWeeklyDays() had, by construction, already
   // inserted, and crashing the whole copy on plan_days_plan_date_unique.
-  const targetByWeekday = new Map(targetDays.rows.map((day) => [normalizedWeekday(day.day_order), day]));
+  const targetByWeekday = new Map(targetDays.map((day) => [normalizedWeekday(day.day_order), day]));
   const sourcesByTargetDay = new Map();
   const dayUpdates = new Map();
-  for (const sourceDay of sourceDays.rows) {
+  for (const sourceDay of sourceDays) {
     const weekday = normalizedWeekday(sourceDay.day_order);
     let targetDay = targetByWeekday.get(weekday);
     if (!targetDay) {
@@ -4427,8 +4489,8 @@ export async function copyWeeklyPlanTree(client, sourcePlanId, targetPlanId, tar
   }
   await updateBuilderWeeklyDays(client, [...dayUpdates.values()], targetWeekStart);
   const contentCopies = await copyBuilderDaySessions(client,
-    new Map([...sourcesByTargetDay].map(([targetId, sourceId]) => [sourceId, targetId])), { preserveLogicalId });
-  await copyBuilderSessionContents(client, contentCopies, copyLegacySession);
+    new Map([...sourcesByTargetDay].map(([targetId, sourceId]) => [sourceId, targetId])), { preserveLogicalId, sourceSessions: sourceTree?.sessions });
+  await copyBuilderSessionContents(client, contentCopies, copyLegacySession, sourceTree?.content);
   return contentCopies;
 }
 
