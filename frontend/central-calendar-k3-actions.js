@@ -28,6 +28,7 @@ import {
   k3HalfFits,
   k3LinkRun,
   k3LogicalIdsFor,
+  isK3ExactLinkKey,
   k3SessionSelectionKey,
   k3PartRetriesOnStale,
   k3PlanCase,
@@ -98,6 +99,7 @@ function saveK3Memory(context) {
   const entry = {
     eventId: String(context.eventId), eventKey: String(context.eventKey), date: String(context.date),
     workspace: context.workspace, calendarSelection: context.calendarSelection, planIds: [...context.planIds].map(String), outKeys: [...context.outKeys].map(String),
+    workingDraftId: context.workingDraftId,
   };
   try {
     store.setItem(key, JSON.stringify(entry));
@@ -201,6 +203,12 @@ function setPlans(context, draft) {
   const ids = new Set([...context.planIds, ...draftPlanIds(draft)]);
   context.planIds = [...ids];
   if (!context.anchorPlanId) context.anchorPlanId = livePlanIdsOf(draft)[0] || draftPlanIds(draft)[0] || "";
+  if (!context.workingDraftId && draft?.weeklyCalendarWorkingDraft) context.workingDraftId = String(draft.plan.id);
+}
+
+export function isK3CalendarWorkingDraft(context, draft) {
+  return Boolean(context && !context.calendarSelection && draft?.plan?.id
+    && (context.workingDraftId === String(draft.plan.id) || (!context.workingDraftId && draft.weeklyCalendarWorkingDraft)));
 }
 
 // Every draft the Builder takes (setBuilderDraft): the band stays with the
@@ -268,6 +276,7 @@ async function restoreK3({ key, entry }, draft) {
   context.planIds = entry.planIds.map(String);
   context.outKeys = (entry.outKeys || []).map(String);
   context.calendarSelection = entry.calendarSelection;
+  context.workingDraftId = entry.workingDraftId;
   context.anchorPlanId = String(key.split(".").pop());
   setPlans(context, builder.draft);
   builder.k3 = context;
@@ -491,7 +500,8 @@ function eventShape(context) {
 // or outside (the other half of the day: never linked, O15).
 export function k3SessionState(context, block, session) {
   if (!k3BlockInEvent(context, block)) return null;
-  const key = k3SessionSelectionKey(block.date, session);
+  const working = isK3CalendarWorkingDraft(context, state.builder.draft);
+  const key = k3SessionSelectionKey(block.date, working ? { ...session, builderGroupSessionId: session.id } : session);
   const event = eventShape(context);
   if (!k3HalfFits(session.amPm, k3EventHalf(event, block.date))) return { key, state: "outside", amPm: session.amPm };
   return { key, state: context.outKeys.includes(key) ? "out" : "in" };
@@ -545,6 +555,7 @@ function plannedSessions(context, draft) {
   const inKeys = [];
   const outsideNames = [];
   const misfits = [];
+  const singleWorkingDraft = !state.builder.batchSync && isK3CalendarWorkingDraft(context, draft);
   for (const block of draft?.blocks || []) {
     for (const session of block.sessions || []) {
       const st = k3SessionState(context, block, session);
@@ -556,7 +567,7 @@ function plannedSessions(context, draft) {
       if (st.state !== "in") continue;
       const fit = k3SessionFit({ name: session.name, amPm: session.amPm, time: session.time }, eventShape(context), block.date);
       if (!fit.fits && fit.reason === "time") misfits.push({ sessionId: session.id, text: fit.text });
-      else inKeys.push(st.key);
+      else inKeys.push(singleWorkingDraft ? `single-session:${session.id}` : st.key);
     }
   }
   return { inKeys: [...new Set(inKeys)], outsideNames, misfits };
@@ -679,7 +690,7 @@ async function linkSaved(context, { keys, outsideNames }) {
   }
   const planned = plannedOf(answer);
   const { ids, missing } = k3LogicalIdsFor(planned, keys, saved.planIds);
-  if (!ids.length || missing.some(key => key.startsWith("group-session:"))) return finish(context, { save: "saved", notFound: true, sessionCount: keys.length, athleteCount: context.athleteCount, outsideNames });
+  if (!ids.length || missing.some(isK3ExactLinkKey)) return finish(context, { save: "saved", notFound: true, sessionCount: keys.length, athleteCount: context.athleteCount, outsideNames });
   const run = k3LinkRun(ids, newCentralCalendarRequestKey);
   const athletes = new Set();
   for (const p of planned) for (const a of p.athletes || []) if (ids.includes(String(a.logicalSessionId))) athletes.add(String(a.athleteId));
@@ -780,7 +791,7 @@ export async function k3SaveAndLink({ submit, render }) {
   const receipt = plan?.calendarReceipt;
   const receiptMatches = groupSessionIds.length === inKeys.length && receipt?.groupSessionIds?.length === groupSessionIds.length
     && groupSessionIds.every(id => receipt.groupSessionIds.includes(id));
-  const planIds = groupSessionIds.length
+  const planIds = inKeys.some(key => key.startsWith("single-session:")) ? [String(draft.plan.id)] : groupSessionIds.length
     ? (receiptMatches ? receipt.planIds : [])
     : draft.plan.isEditDraft && draft.plan.editSourcePlanId
     ? [String(draft.plan.editSourcePlanId)]

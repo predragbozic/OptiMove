@@ -219,6 +219,16 @@ test("a grouped selection links exact copies even when another session has the s
   assert.deepEqual(k3LogicalIdsFor([card([first, second, { ...second, logicalSessionId: "ambiguous" }])], [key], ["p1", "p2"]), { ids: [], missing: [key] });
 });
 
+test("a single-plan exact link does not substitute a session with the same label", () => {
+  const planned = [{ kind: "planned", date: DAY, title: "Training", slot: { amPm: "AM", bta: "T" }, athletes: [
+    { planId: "p1", sessionId: "other", logicalSessionId: "wrong" },
+    { planId: "p1", sessionId: "picked", logicalSessionId: "right" },
+    { planId: "p2", sessionId: "outside", logicalSessionId: "outside-logical" },
+  ] }];
+  assert.deepEqual(k3LogicalIdsFor(planned, ["single-session:picked"], ["p1"]), { ids: ["right"], missing: [] });
+  assert.deepEqual(k3LogicalIdsFor(planned, ["single-session:missing"], ["p1"]), { ids: [], missing: ["single-session:missing"] });
+});
+
 // ---------------------------------------------------------------------------
 // 4. Save and link
 // ---------------------------------------------------------------------------
