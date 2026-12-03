@@ -126,7 +126,7 @@ export const emptyCentralCalendarState = () => ({
   // K2a-2: `eventKinds` narrows the events by their kind (a card passes when
   // its kind is chosen, or it is an event whose kind is chosen); the Filters
   // panel starts collapsed.
-  filters: { teamIds: [], kinds: [], eventKinds: [] },
+  filters: { teamIds: [], kinds: [], eventKinds: [], showCancelled: false },
   filtersOpen: false,
   range: { from: "", to: "" },
   data: null,

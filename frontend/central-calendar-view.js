@@ -191,6 +191,7 @@ export function centralCalendarVisibleItems(items, filters) {
   const only = (filters?.kinds || [])[0] || "";
   const eventKinds = filters?.eventKinds || [];
   return (items || []).filter((item) => {
+    if (item.kind === "event" && item.cancelled && filters?.showCancelled !== true) return false;
     if (only && !centralCalendarShowOnlyMatches(item, only)) return false;
     if (eventKinds.length && !(item.kind === "event" && eventKinds.includes(item.eventKind))) return false;
     if (teamIds.length && !(item.teamIds || []).some((id) => teamIds.includes(id))) return false;
@@ -247,7 +248,7 @@ export function centralCalendarFiltersActive(filters) {
 // month's grid, the week, or the one day of the Day view): what a chip
 // would show or hide on this screen, whatever else is chosen. `total` is
 // what All groups and All types count.
-export function centralCalendarChipCounts(byDate, days) {
+export function centralCalendarChipCounts(byDate, days, showCancelled = false) {
   const teams = new Map();
   // K5-2: the *Show only* kinds; GPS imports also counts the event, planned and RPE cards holding an import (Q11).
   const kinds = Object.fromEntries(CENTRAL_CALENDAR_SHOW_ONLY.map((kind) => [kind, 0]));
@@ -255,6 +256,7 @@ export function centralCalendarChipCounts(byDate, days) {
   let total = 0;
   for (const date of days) {
     for (const item of byDate.get(date) || []) {
+      if (item.kind === "event" && item.cancelled && !showCancelled) continue;
       total += 1;
       for (const kind of CENTRAL_CALENDAR_SHOW_ONLY) if (centralCalendarShowOnlyMatches(item, kind)) kinds[kind] += 1;
       if (item.kind === "event" && item.eventKind) eventKinds.set(item.eventKind, (eventKinds.get(item.eventKind) || 0) + 1);
@@ -693,7 +695,7 @@ function renderFiltersHtml(cal, counts, teams, { compact = false } = {}) {
   // *Clear filters* beside More filters only while a group or an event type is chosen: Show only alone is reset by
   // the green line's Show all (one button per question).
   // K6 (contract 2.2): the Groups chips moved into the switcher box above the grid; Clear filters clears the athlete too.
-  const active = (filters.teamIds?.length || 0) + (filters.eventKinds?.length || 0) + (cal.switcher?.athleteKey ? 1 : 0) > 0;
+  const active = (filters.teamIds?.length || 0) + (filters.eventKinds?.length || 0) + (cal.switcher?.athleteKey ? 1 : 0) + (filters.showCancelled ? 1 : 0) > 0;
   const open = Boolean(cal.filtersOpen);
   const groups = "";
   const eventKinds = CENTRAL_CALENDAR_EVENT_KINDS.filter((kind) => counts.eventKinds.get(kind) || filters.eventKinds.includes(kind));
@@ -711,11 +713,13 @@ function renderFiltersHtml(cal, counts, teams, { compact = false } = {}) {
       ${compact ? "" : renderShowOnlyHtml(cal, counts)}
       <div class="cc-filters-bar">
         <button type="button" class="cc-filters-toggle" data-action="central-calendar-toggle-filters" aria-expanded="${open ? "true" : "false"}" aria-controls="ccFiltersBody">
-          ${renderIconSvg("adjust", { size: 18, className: "cc-filters-icon" })}<span class="cc-filters-word">More filters</span><span class="cc-filters-summary">${escapeHtml(centralCalendarFiltersSummary(filters, teams))}</span><span class="cc-filters-chevron" aria-hidden="true"></span>
+          ${renderIconSvg("adjust", { size: 18, className: "cc-filters-icon" })}<span class="cc-filters-word">More filters</span><span class="cc-filters-summary">${escapeHtml(centralCalendarFiltersSummary(filters, teams))}${filters.showCancelled ? " · includes cancelled" : ""}</span><span class="cc-filters-chevron" aria-hidden="true"></span>
         </button>
         ${active ? `<button type="button" class="plain-button cc-clear-filters" data-action="central-calendar-clear-filters">Clear filters</button>` : ""}
       </div>
-      <div class="cc-filters-body" id="ccFiltersBody"${open ? "" : " hidden"}>${compact ? renderShowOnlyHtml(cal, counts) : ""}${groups}${eventTypes}</div>
+      <div class="cc-filters-body" id="ccFiltersBody"${open ? "" : " hidden"}>${compact ? renderShowOnlyHtml(cal, counts) : ""}${groups}${eventTypes}
+        <button type="button" class="plain-button cc-show-cancelled" data-action="central-calendar-toggle-cancelled" aria-pressed="${Boolean(filters.showCancelled)}">Show cancelled events</button>
+      </div>
     </div>`;
 }
 
@@ -1820,12 +1824,12 @@ export function renderCentralCalendarHtml(sourceCal, { today, layout = "wide", r
   const teams = cal.data?.teams || [];
   const byDate = centralCalendarItemsByDate(cal.data);
   const days = cal.anchor ? centralCalendarDisplayedDays(cal.view, cal.anchor) : [];
-  const counts = centralCalendarChipCounts(byDate, days);
+  const counts = centralCalendarChipCounts(byDate, days, cal.filters.showCancelled);
   // FE-D16: a chosen kind read on its own counts what it shows (an RPE request no longer folded into its event).
   // K5-2: the chosen *Show only* kind's own count from that answer - Other activities leaves its imports out.
   const shown = centralCalendarShownData(cal);
   const only = (cal.filters?.kinds || [])[0] || "";
-  if (shown && shown !== cal.data && only) counts.kinds[only] = centralCalendarChipCounts(centralCalendarItemsByDate(shown), days).kinds[only] || 0;
+  if (shown && shown !== cal.data && only) counts.kinds[only] = centralCalendarChipCounts(centralCalendarItemsByDate(shown), days, cal.filters.showCancelled).kinds[only] || 0;
   // K5-4 (contract 2.1): the GPS imports pill also counts the sessions waiting for review, each mark's number (an
   // uncertain mark has none), so the pill says how many are waiting. Like the other pills, whatever else is chosen.
   counts.kinds.gps = (counts.kinds.gps || 0) + days.reduce((sum, date) => sum + (gpsReviewMark(cal, date)?.count || 0), 0);

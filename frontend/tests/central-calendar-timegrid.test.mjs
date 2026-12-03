@@ -300,6 +300,8 @@ test("U. larger layouts retain K7 content outside the athlete filter and tablet 
     if (c.layout === "phone" || (c.layout === "medium" && c.view !== "month")) continue;
     const html = view.renderCentralCalendarHtml(k7State(c), { today: K7_TODAY, layout: c.layout });
     const withoutSwitcher = (markup) => markup.replace(/<section class="athlete-switcher[^]*?<\/section>/, "");
-    assert.equal(withoutSwitcher(html), withoutSwitcher(before[`${c.layout}/${c.view}/${c.mode}`]), `${c.layout}/${c.view}/${c.mode}`);
+    const stableContent = (markup) => withoutSwitcher(markup)
+      .replace(/\n        <button[^>]*data-action="central-calendar-toggle-cancelled"[^>]*>Show cancelled events<\/button>\n      /, "");
+    assert.equal(stableContent(html), stableContent(before[`${c.layout}/${c.view}/${c.mode}`]), `${c.layout}/${c.view}/${c.mode}`);
   }
 });

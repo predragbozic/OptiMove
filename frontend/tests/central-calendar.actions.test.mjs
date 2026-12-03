@@ -292,7 +292,7 @@ test("3b. Show only follows the server's kinds: GPS imports and Other activities
   await act({ action: "central-calendar-show-only", kind: "test" });
   assert.deepEqual([...dom().querySelectorAll(ITEM)].map((card) => card.dataset.key), ["test:tsch-1:d2", "test:tsch-2:d4"]);
   await act({ action: "central-calendar-clear-filters" });
-  assert.deepEqual(state.centralCalendar.filters, { teamIds: [], kinds: [], eventKinds: [] });
+  assert.deepEqual(state.centralCalendar.filters, { teamIds: [], kinds: [], eventKinds: [], showCancelled: false });
   assert.equal(dom().querySelectorAll(ITEM).length, 9);
   await act({ action: "central-calendar-show-only", kind: "bogus" });
   assert.deepEqual(state.centralCalendar.filters.kinds, [], "an unknown kind is ignored");
