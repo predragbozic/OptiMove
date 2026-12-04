@@ -95,7 +95,7 @@ function editorHtml(editor, filterOptions) {
           <button class="plain-button icon-button" type="button" data-action="exercise-editor-close" aria-label="Close"><span class="button-icon">x</span></button>
         </div>
         <div class="exercise-editor-body">
-          ${editor.isCopy ? `<p class="muted">Saving creates your private copy without storing the original video or image. Available source media are used as fallback. The original stays unchanged. If access to its block is removed, your copy is hidden too.</p>` : editor.ownerScope === "system" ? `<p class="muted">You are editing the application original for all users.</p>` : ""}
+          ${editor.isCopy ? `<p class="muted">Saving creates your private copy without storing the original video or image. Available source media are used as fallback. The original stays unchanged. If access to its block is removed, your copy is hidden too.</p>` : editor.ownerScope === "system" ? `<p class="muted">You are editing the application original for all users.</p>` : editor.isNew ? `<p class="muted">Exercise owner: ${escapeHtml(editor.draftClub?.label || "Personal library")}</p>` : ""}
           <label class="search-field"><span>Name</span><input class="builder-text-input" data-exercise-editor-field="name" value="${escapeAttr(d.name)}" required></label>
           <label class="search-field"><span>Name (English)</span><input class="builder-text-input" lang="en" data-exercise-editor-field="nameEn" value="${escapeAttr(d.nameEn)}"></label>
           <div class="exercise-editor-grid">
@@ -431,6 +431,8 @@ export function renderMultiField(field, values, options) {
 export async function openExerciseEditor(state, handlers, exerciseId, { copy = false } = {}) {
   releaseMediaPreviews(state.exerciseEditor);
   state.exerciseEditor = { ...emptyExerciseEditor(), open: true, isNew: !exerciseId, isCopy: copy, exerciseId: exerciseId || "", viewerId: String(state.currentUser?.id || "") };
+  const workspace = state.currentUser?.activeWorkspace;
+  if (!exerciseId && workspace?.type === "club" && workspace.role === "club_admin") state.exerciseEditor.draftClub = workspace;
   const editor = state.exerciseEditor;
   // Storage is read only where an upload could be offered.
   if (storageWanted(editor)) void loadExerciseMediaStorage(state, handlers);
@@ -476,7 +478,11 @@ async function loadExerciseMediaStorage(state, handlers) {
   storage.error = "";
   try {
     // An existing exercise: the server resolves the owner it would charge (Q8).
-    const data = await readStorageUsage({ exerciseId: editor.isNew || editor.isCopy ? "" : editor.exerciseId });
+    const data = await readStorageUsage({
+      exerciseId: editor.isNew || editor.isCopy ? "" : editor.exerciseId,
+      exerciseDraft: editor.isNew || editor.isCopy,
+      copyExerciseId: editor.isCopy ? editor.exerciseId : "",
+    });
     if (state.exerciseEditor !== editor) return;
     Object.assign(storage, { loading: false, data, disabled: false, unavailable: false });
   } catch (error) {
@@ -662,6 +668,7 @@ async function uploadExerciseMedia(state, handlers, slot, { resume = false } = {
     const result = await transport(
       {
         file, slot, context: uploadContextFor(editor), purpose: field.origin?.purpose || UPLOAD_SLOTS[slot].purpose,
+        expectedStorageAccountId: chargedStorageAccount(editor)?.storageAccountId,
         // A frame of the video (PR 3): the contract's two extra top-level facts.
         ...(field.origin ? { sourceMediaId: field.origin.sourceMediaId, frameTimeSeconds: field.origin.frameTimeSeconds } : {}),
       },
@@ -1164,6 +1171,7 @@ export async function handleExerciseEditorAction(state, handlers, action) {
       if (editor.isCopy) {
         await api(`/api/exercises/${encodeURIComponent(editor.exerciseId)}/copy`, { method: "POST", body: JSON.stringify(payload) });
       } else if (editor.isNew) {
+        payload.expectedClubId = editor.draftClub?.scopeId ?? null;
         await api("/api/exercises", { method: "POST", body: JSON.stringify(payload) });
       } else {
         await api(`/api/exercises/${encodeURIComponent(editor.exerciseId)}`, { method: "PATCH", body: JSON.stringify(payload) });

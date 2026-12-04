@@ -4213,6 +4213,22 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     openTaxonomyDialog(els.content, renderOrganizationPanel);
     restoreChangedFields(els.content, keptFields);
     syncCalendarDefaults(els.content, previousCalendarDefaults);
+    const clubAllocationHosts = [...els.content.querySelectorAll("[data-club-storage-allocations]")];
+    if (clubAllocationHosts.length) {
+      void import("./react-build/islands.js").then(({ mountIsland, ClubStorageAllocations }) => {
+        for (const host of clubAllocationHosts) {
+          if (!host.isConnected) continue;
+          const accountId = host.dataset.clubStorageAllocations;
+          mountIsland(host, ClubStorageAllocations, {
+            accountId,
+            onSaved(revision) {
+              const account = state.storageAdmin.accounts.find(row => row.storageAccountId === accountId);
+              if (account) account.revision = revision;
+            },
+          }, { name: "club-storage-allocations" });
+        }
+      });
+    }
     const accountNavigation = els.content.querySelector("[data-manage-account-navigation]");
     if (accountNavigation) {
       void import("./react-build/islands.js").then(({ mountIsland, ManageAccountNavigation }) => {

@@ -1,4 +1,5 @@
 import { MediaStorageError, uuid } from './mediaStorage.js';
+import { clubExerciseWorkspace } from './exerciseWriteAccess.js';
 import { exerciseReadScopeSql, exerciseLibraryScopeSql, hasExerciseAdministration, lockExerciseReuse } from './exerciseAccess.js';
 import { canAccessPlan } from './access.js';
 import { needsTemplateApproval } from './programAccessPolicy.js';
@@ -85,17 +86,17 @@ export async function decorateMediaRows(rows,type,runQuery) {
 
 // Caller owns the exercise transaction and existing edit/copy/reuse guard.
 // Upload row lock serializes the first exercise_create binding without a new table.
-export async function bindExerciseMedia(client,req,exerciseId,body,{creating=false,previous=null}={}) {
+export async function bindExerciseMedia(client,req,exerciseId,body,{creating=false,previous=null,clubId=null,copyExerciseId=null}={}) {
   if(body.media===undefined && !mediaEnabled())return;
   if(!Object.keys(mediaSelections(body)).length)return;
   const run=client.query.bind(client);
   await lockExerciseReuse(client,req.exerciseReuseGuard);
-  const exercise=(await run(`select e.* from library.exercises e where e.id=$2 and (${exerciseLibraryScopeSql}) and e.is_active=true for update of e`,[req.user.id,uuid(exerciseId)])).rows[0];
+  const exercise=(await run(`select e.* from library.exercises e where e.id=$2 and ((${exerciseLibraryScopeSql}) or (e.owner_scope='club' and e.owner_club_id=$3::uuid)) and e.is_active=true for update of e`,[req.user.id,uuid(exerciseId),clubId])).rows[0];
   if(!exercise)fail(404,'resource_not_found');
   const selections=mediaSelections(body,previous||exercise);
   if(!Object.keys(selections).length)return;
   const admin=await hasExerciseAdministration(req.user.id,req.authz,run);
-  if(!req.authz?.capabilities?.coachWorkspace || !(admin || exercise.owner_scope==='user' && exercise.owner_user_id===req.user.id))fail(403,'operation_not_allowed');
+  if(!req.authz?.capabilities?.coachWorkspace || !(admin || exercise.owner_scope==='club' && exercise.owner_club_id===clubId || exercise.owner_scope==='user' && exercise.owner_user_id===req.user.id))fail(403,'operation_not_allowed');
   const assetIds=Object.values(selections).filter(s=>s.source==='asset').map(s=>s.mediaId).sort();
   if(assetIds.length) {
     await run('select id from media.uploads where asset_id=any($1::uuid[]) and uploaded_by_user_id=$2 order by id for update',[assetIds,req.user.id]);
@@ -112,7 +113,7 @@ export async function bindExerciseMedia(client,req,exerciseId,body,{creating=fal
       if(!ownerOk)fail(404,'resource_not_found');
       const ctx=a.context;
       const valid=ctx.type==='exercise_edit'?ctx.exerciseId===exercise.id:
-        ctx.type==='exercise_create' && (ctx.boundExerciseId===exercise.id || creating && !ctx.boundExerciseId && exercise.owner_scope==='user' && exercise.owner_user_id===req.user.id);
+        ctx.type==='exercise_create' && (ctx.boundExerciseId===exercise.id || creating && !ctx.boundExerciseId && (exercise.owner_scope==='club' ? ctx.clubId===exercise.owner_club_id : exercise.owner_scope==='user' && exercise.owner_user_id===req.user.id && !ctx.clubId && (!ctx.copyExerciseId || ctx.copyExerciseId===copyExerciseId)));
       if(!valid)fail(404,'resource_not_found');
       if(a.status!=='ready' || a.upload_status!=='completed')fail(409,'media_not_ready');
       if(a.kind!==slot)fail(415,'media_kind_mismatch');
@@ -155,10 +156,11 @@ export function createMediaAccessService({pool,store,canReadPlan=canAccessPlan,a
     const rows=new Map();
     const idsOf=type=>[...new Set(requests.filter(r=>r.type===type).map(r=>r.id))];
     const exerciseIds=idsOf('exercise');
+    const club=exerciseIds.length || requests.some(request=>request.type==='upload') ? await clubExerciseWorkspace(req,run) : null;
     if(exerciseIds.length && req.authz?.capabilities?.coachWorkspace) {
       // The effective links (a private copy inherits its source's): a Drive copy is found by them.
       const found=await run(`select e.*,coalesce(e.video_url,fallback_media.video_url) as effective_video_url,coalesce(e.image_url,fallback_media.image_url) as effective_image_url
-        from library.exercises e ${exerciseMediaJoinSql} where e.id=any($2::uuid[]) and ${exerciseReadScopeSql}`,[req.user.id,exerciseIds]);
+        from library.exercises e ${exerciseMediaJoinSql} where e.id=any($2::uuid[]) and ((${exerciseReadScopeSql}) or (e.is_active and e.owner_scope='club' and e.owner_club_id=$3::uuid))`,[req.user.id,exerciseIds,club?.scopeId ?? null]);
       for(const row of found.rows)rows.set('exercise:'+row.id,row);
     }
     const itemIds=idsOf('plan_item');
@@ -188,8 +190,8 @@ export function createMediaAccessService({pool,store,canReadPlan=canAccessPlan,a
         if(!mapped.rowCount)continue;
       } else if(u.context.type==='exercise_edit' || u.context.boundExerciseId) {
         const target=u.context.exerciseId||u.context.boundExerciseId;
-        if(!req.authz?.capabilities?.coachWorkspace || !(await run(`select e.id from library.exercises e where e.id=$2 and ${exerciseReadScopeSql}`,[req.user.id,target])).rowCount)continue;
-      } else if(!req.authz?.capabilities?.coachWorkspace)continue;
+        if(!req.authz?.capabilities?.coachWorkspace || !(await run(`select e.id from library.exercises e where e.id=$2 and ((${exerciseReadScopeSql}) or (e.is_active and e.owner_scope='club' and e.owner_club_id=$3::uuid))`,[req.user.id,target,club?.scopeId ?? null])).rowCount)continue;
+      } else if(!req.authz?.capabilities?.coachWorkspace || u.context.clubId && u.context.clubId!==club?.scopeId)continue;
       rows.set('upload:'+id,{[u.kind+'_source']:'asset',[u.kind+'_asset_id']:u.asset_id});
     }
     return rows;

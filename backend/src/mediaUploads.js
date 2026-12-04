@@ -3,6 +3,7 @@ import { MediaStorageError, bytes, uuid } from './mediaStorage.js';
 import { exerciseLibraryScopeSql, hasExerciseAdministration } from './exerciseAccess.js';
 import { inspectMedia, DRIVE_IMPORT_MAX_VIDEO_SECONDS } from './mediaInspection.js';
 import { isPlatformAdministrator } from './authz.js';
+import { clubExerciseWorkspace, isClubExerciseAdmin, lockExerciseWriter, resolveExerciseWriteWorkspace } from './exerciseWriteAccess.js';
 import { copyKind, driveFileId, driveFileInUse, withReadOnly } from './driveCopies.js';
 const fail=(status,code,retryable=false)=>{const e=new MediaStorageError(status,code);e.retryable=retryable;throw e;};
 const sourcePurposes=new Set(['video_frame','automatic_thumbnail']);
@@ -51,22 +52,37 @@ export function createMediaUploadService({pool,storage,store,inspect=inspectMedi
   async function owner(req,context) {
     if(!req.authz?.capabilities?.coachWorkspace)fail(403,'operation_not_allowed');
     if(!context || !['exercise_create','exercise_edit'].includes(context.type))fail(400,'invalid_request');
-    if(context.type==='exercise_create')return {type:'user',id:req.user.id}; // Existing POST /exercises always creates user-owned content.
-    const id=uuid(context.exerciseId);
     const q=(sql,params)=>pool.query(sql,params);
+    const club=await clubExerciseWorkspace(req,q,true);
+    if(context.type==='exercise_create') {
+      if(context.copyExerciseId) {
+        const source=await q(`select e.id from library.exercises e where e.id=$2 and (${exerciseLibraryScopeSql}) and e.is_active`,[req.user.id,uuid(context.copyExerciseId)]);
+        if(!source.rowCount)fail(404,'resource_not_found');
+        return {type:'user',id:req.user.id};
+      }
+      if(club)return {type:'club',id:club.scopeId,label:club.label,scoped:true};
+      if((req.authz.clubRoles || []).some(role=>role.role==='club_admin') &&
+        isClubExerciseAdmin(req.authz,await resolveExerciseWriteWorkspace(req,q)))fail(403,'operation_not_allowed');
+      return {type:'user',id:req.user.id};
+    }
+    const id=uuid(context.exerciseId);
     const admin=await hasExerciseAdministration(req.user.id,req.authz,q);
     const e=(await q(`select e.id,e.owner_scope,e.owner_user_id,e.owner_club_id from library.exercises e
-      where e.id=$2 and (${exerciseLibraryScopeSql}) and e.is_active=true`,[req.user.id,id])).rows[0];
+      where e.id=$2 and ((${exerciseLibraryScopeSql}) or (e.owner_scope='club' and e.owner_club_id=$3::uuid)) and e.is_active=true`,[req.user.id,id,club?.scopeId ?? null])).rows[0];
     if(!e)fail(404,'resource_not_found');
     if(e.owner_scope==='system') {if(!admin)fail(403,'operation_not_allowed');return {type:'user',id:req.user.id};}
     if(e.owner_scope==='user' && e.owner_user_id && (e.owner_user_id===req.user.id || admin))return {type:'user',id:e.owner_user_id};
-    // Current exercise edit rules expose club rows only to exercise admins.
-    // Do NOT introduce new edit grants for club/team roles here.
+    if(e.owner_scope==='club' && club && e.owner_club_id===club.scopeId)return {type:'club',id:club.scopeId,label:club.label,scoped:true};
     if(e.owner_scope==='club' && e.owner_club_id && admin) {
       const club=(await q('select id from public.clubs where id=$1 and is_active=true',[e.owner_club_id])).rows[0];
       if(club)return {type:'club',id:club.id};
     }
     fail(403,'operation_not_allowed');
+  }
+  async function lockClubUpload(client,req,clubId) {
+    const workspace={type:'club',scopeId:clubId};
+    const actor=await lockExerciseWriter(client,req,workspace,'exercises.add');
+    if(!actor || !isClubExerciseAdmin(actor.authz,workspace))fail(403,'operation_not_allowed');
   }
   async function authorize(req,u) {
     if(isImport(u)) {
@@ -77,7 +93,7 @@ export function createMediaUploadService({pool,storage,store,inspect=inspectMedi
     }
     const actual=await owner(req,u.context);
     const a=(await pool.query('select owner_user_id,owner_club_id from media.storage_accounts where id=$1',[u.storage_account_id])).rows[0];
-    if(!a || (actual.type==='user'?a.owner_user_id:a.owner_club_id)!==actual.id)fail(403,'operation_not_allowed');
+    if(!a || (actual.type==='user'?a.owner_user_id:a.owner_club_id)!==actual.id || (u.context.clubId && !actual.scoped))fail(403,'operation_not_allowed');
   }
   async function rate(req) {
     await tx(async c=>{
@@ -89,7 +105,12 @@ export function createMediaUploadService({pool,storage,store,inspect=inspectMedi
   }
   async function issue(req,u,event) {
     return tx(async c=>{
-      const current=await locked(c,u.id);
+      if(u.context.clubId)await lockClubUpload(c,req,u.context.clubId);
+      let current=await locked(c,u.id);
+      if(event==='renewed') {
+        if(current.status!=='reserved' || new Date(current.expires_at)<=new Date() || Date.now()-new Date(current.created_at).getTime()>1200000)fail(409,'upload_expired');
+        current=(await c.query("update media.uploads set expires_at=now()+interval '10 minutes',updated_at=now() where id=$1 returning *",[u.id])).rows[0];
+      }
       if(current.status!=='reserved')return {...dto(current),...(current.status==='completed'?{media:await media(current,c)}:{})};
       if(new Date(current.expires_at)<=new Date())fail(409,'upload_expired');
       const upload=await store.signPut(current); // Signature generation is local: no R2 I/O in transaction.
@@ -126,9 +147,10 @@ export function createMediaUploadService({pool,storage,store,inspect=inspectMedi
     return {source:'asset',mediaId:a.id,kind:a.kind,status:a.status,mimeType:a.mime_type,sizeBytes:a.size_bytes,metadata:a.metadata};
   }
   const api={
-    async usageForExercise(req,id) {
-      const resolved=await owner(req,{type:"exercise_edit",exerciseId:uuid(id)});
-      const usage=await storage.getUsage([resolved]);
+    async usageForExercise(req,context) {
+      const resolved=await owner(req,context);
+      const usage=await storage.getUsage([resolved],resolved.type==='club'?req.user.id:null);
+      if(resolved.label)usage.accounts[0].owner.name=resolved.label;
       return {...usage,selectedStorageAccountId:usage.accounts[0].storageAccountId};
     },
     async initiate(req,body,key) {
@@ -139,7 +161,10 @@ export function createMediaUploadService({pool,storage,store,inspect=inspectMedi
       bytes(file.sizeBytes,{positive:true});
       if(BigInt(file.sizeBytes)>BigInt(Number.MAX_SAFE_INTEGER))fail(413,'file_too_large');
       const context={type:body.context.type,...(body.context.type==='exercise_edit'?{exerciseId:uuid(body.context.exerciseId)}:{}),fileName:file.name};
+      if(body.context.type==='exercise_create' && body.context.copyExerciseId)context.copyExerciseId=uuid(body.context.copyExerciseId);
+      if(resolved.scoped)context.clubId=resolved.id;
       const accountId=await storage.ensureAccount(resolved);
+      if(body.expectedStorageAccountId && uuid(body.expectedStorageAccountId)!==accountId)fail(409,'state_conflict');
       if(sourcePurposes.has(body.purpose)) {
         const sourceId=uuid(body.sourceMediaId);
         const source=(await pool.query("select id from media.assets where id=$1 and storage_account_id=$2 and kind='video' and status='ready'",[sourceId,accountId])).rows[0];
@@ -149,7 +174,7 @@ export function createMediaUploadService({pool,storage,store,inspect=inspectMedi
       }
       await rate(req);
       const u=await storage.reserveUpload({storageAccountId:accountId,uploadedByUserId:req.user.id,idempotencyKey:key,kind:body.kind,purpose:body.purpose,
-        sizeBytes:file.sizeBytes,mimeType:file.mimeType,context,ttlSeconds:600});
+        sizeBytes:file.sizeBytes,mimeType:file.mimeType,context,ttlSeconds:600,precheck:resolved.scoped?c=>lockClubUpload(c,req,resolved.id):null});
       return issue(req,u,'issued');
     },
     // A Drive import: the file must be one that an exercise or a plan item names
@@ -186,14 +211,9 @@ export function createMediaUploadService({pool,storage,store,inspect=inspectMedi
       if(!isImport(u))fail(409,'idempotency_conflict');
       return issue(req,u,'issued');
     },
-    async status(req,id) {const u=await owned(req,id);if(isImport(u))await authorize(req,u);return {...dto(u),...(u.status==='completed'?{media:await media(u)}:{})};},
+    async status(req,id) {const u=await owned(req,id);if(isImport(u)||u.context.clubId)await authorize(req,u);return {...dto(u),...(u.status==='completed'?{media:await media(u)}:{})};},
     async renew(req,id) {
       const u=await owned(req,id);await authorize(req,u);store.assertConfigured();if(!isImport(u))await rate(req);
-      await tx(async c=>{
-        const current=await locked(c,u.id);
-        if(current.status!=='reserved' || new Date(current.expires_at)<=new Date() || Date.now()-new Date(current.created_at).getTime()>1200000)fail(409,'upload_expired');
-        await c.query("update media.uploads set expires_at=now()+interval '10 minutes',updated_at=now() where id=$1",[u.id]);
-      });
       return issue(req,u,'renewed');
     },
     async complete(req,id) {
@@ -243,7 +263,7 @@ export function createMediaUploadService({pool,storage,store,inspect=inspectMedi
         let completed;
         try {
           completed=await storage.commitVerifiedUpload(u.id,{sizeBytes:head.sizeBytes,mimeType:head.mimeType,metadata,verificationToken:token,objectKey:u.temporary_object_key},
-            isImport(u)?{beforeCommit:c=>c.query('select media.l1_lock_drive_import($1,$2)',[u.context.driveFileId,u.purpose==='drive_import_video'?'video':'image']),onCommit:(c,current)=>driveCopies.insertCopy(c,current,req.user.id),commitBoundMs}:{});
+            isImport(u)?{beforeCommit:c=>c.query('select media.l1_lock_drive_import($1,$2)',[u.context.driveFileId,u.purpose==='drive_import_video'?'video':'image']),onCommit:(c,current)=>driveCopies.insertCopy(c,current,req.user.id),commitBoundMs}:u.context.clubId?{beforeCommit:c=>lockClubUpload(c,req,u.context.clubId)}:{});
         } catch(e) {
           if(!(isImport(u) && e?.code==='commit_outcome_unknown'))throw e;
           // Never "not written" by guess: written -> 200, still verifying -> not

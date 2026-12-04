@@ -182,7 +182,7 @@ test("5. the guards: the transport refuses and sends nothing while off; the save
   upload.setMediaSaveEnabled(false);
   assert.deepEqual(upload.uploadContextFor({ exerciseId: "e1" }), { type: "exercise_edit", exerciseId: "e1" });
   assert.deepEqual(upload.uploadContextFor({ isNew: true }), { type: "exercise_create" });
-  assert.deepEqual(upload.uploadContextFor({ isCopy: true, exerciseId: "e1" }), { type: "exercise_create" });
+  assert.deepEqual(upload.uploadContextFor({ isCopy: true, exerciseId: "e1" }), { type: "exercise_create", copyExerciseId: "e1" });
 });
 
 test("6. a successful upload: initiation with the idempotency key, the raw File PUT with exactly the returned headers and progress, completion", async () => {

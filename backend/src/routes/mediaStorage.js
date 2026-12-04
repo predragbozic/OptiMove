@@ -26,6 +26,8 @@ export function createMediaStorageRouter({ service, uploads, access, driveCopies
     }));
     router.get('/storage-accounts/:id',handle(async (req,res) => res.json(await service.getAccount(uuid(req.params.id)))));
     router.patch('/storage-accounts/:id/limit',handle(async (req,res) => res.json(await service.updateLimit(req.user.id,uuid(req.params.id),req.body))));
+    router.get('/storage-accounts/:id/allocations',handle(async (req,res) => res.json(await service.getClubAllocations(uuid(req.params.id)))));
+    router.patch('/storage-accounts/:id/allocations/:userId',handle(async (req,res) => res.json(await service.updateClubAllocation(req.user.id,uuid(req.params.id),uuid(req.params.userId),req.body))));
     router.get('/storage-limit-audit',handle(async (req,res) => res.json(await service.listAudit(req.query))));
     // Drive import (migration 202610291100): copies of the Drive files that
     // exercises and plan items name, charged to the platform account.
@@ -52,7 +54,11 @@ export function createMediaStorageRouter({ service, uploads, access, driveCopies
       if (!req.authz?.capabilities?.coachWorkspace) throw new MediaStorageError(403,'operation_not_allowed');
       if (req.query.exerciseId !== undefined) {
         if (!uploads) throw new MediaStorageError(503,'media_storage_unavailable');
-        return res.json(await uploads.usageForExercise(req,req.query.exerciseId));
+        return res.json(await uploads.usageForExercise(req,{type:'exercise_edit',exerciseId:req.query.exerciseId}));
+      }
+      if (req.query.exerciseDraft === 'true') {
+        if (!uploads) throw new MediaStorageError(503,'media_storage_unavailable');
+        return res.json(await uploads.usageForExercise(req,{type:'exercise_create',copyExerciseId:req.query.copyExerciseId}));
       }
       // A workspace preference/role_hint never grants rights. Own private quota
       // and clubs actually administered by this actor are the only usage scopes.

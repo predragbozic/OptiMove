@@ -105,6 +105,33 @@ export function createMediaStorageService(pool) {
     if (!a) fail(404, 'resource_not_found');
     return usageDto(a, p || await policy(c));
   }
+  async function allocatedTotal(c, id) {
+    return (await c.query('select coalesce(sum(limit_bytes),0) as total from media.club_storage_allocations where storage_account_id=$1',[id])).rows[0].total;
+  }
+  async function memberUsage(c, id, userId) {
+    return (await c.query(`select
+      coalesce((select limit_bytes from media.club_storage_allocations where storage_account_id=$1 and user_id=$2),0) as limit,
+      coalesce((select sum(size_bytes) from media.assets where storage_account_id=$1 and uploaded_by_user_id=$2 and status in ('ready','deleting')),0) as used,
+      coalesce((select sum(reserved_bytes) from media.uploads where storage_account_id=$1 and uploaded_by_user_id=$2 and status in ('reserved','verifying','cancelling')),0) as reserved`,
+    [id,userId])).rows[0];
+  }
+  const clubMembersSql = `select user_id from public.user_club_roles where club_id=$1 and is_active and role in ('club_admin','club_manager')
+    union select r.user_id from public.user_team_roles r join public.teams t on t.id=r.team_id
+      where t.club_id=$1 and t.is_active and r.is_active and r.role='team_coach'`;
+
+  async function clubAllocationSummary(c, a, p) {
+    if (!a.owner_club_id) fail(404,'resource_not_found');
+    const rows = (await c.query(`select u.id as "userId", coalesce(nullif(u.display_name,''), nullif(u.full_name,''), u.email) as name,
+      coalesce(s.limit_bytes,0) as "limitBytes", (m.user_id is not null and u.is_active) as eligible
+      from public.users u
+      left join (${clubMembersSql}) m on m.user_id=u.id
+      left join media.club_storage_allocations s on s.user_id=u.id and s.storage_account_id=$2
+      where (m.user_id is not null and u.is_active) or s.user_id is not null order by name,u.id`,
+    [a.owner_club_id,a.id])).rows;
+    const allocated = rows.reduce((sum,row)=>sum+BigInt(row.limitBytes),0n);
+    const total = BigInt(a.override_limit_bytes ?? p.default_limit_bytes);
+    return { revision:a.revision, clubLimitBytes:String(total), allocatedBytes:String(allocated), unallocatedBytes:String(total-allocated), members:rows };
+  }
   async function audit(c, actorId, accountId, oldValues, newValues, why) {
     await c.query(`insert into media.storage_limit_audit (storage_account_id,performed_by_user_id,old_values,new_values,reason) values ($1,$2,$3,$4,$5)`,
       [accountId, uuid(actorId), JSON.stringify(oldValues), JSON.stringify(newValues), reason(why)]);
@@ -128,11 +155,47 @@ export function createMediaStorageService(pool) {
     async getPolicy() { const p = await policy(pool); return policyResponse(p); },
     async getExerciseVideoSeconds() { return effectiveVideoSeconds((await policy(pool)).max_video_seconds); },
     async getAccount(id) { return getAccount(pool, id); },
-    async getUsage(owners) {
+    async getUsage(owners, exerciseActorId = null) {
       // Explicitly supplied by the authorized route, never user-controlled IDs.
       const accounts = [];
-      for (const owner of owners) accounts.push(await getAccount(pool, await ensureAccount(owner)));
+      for (const owner of owners) {
+        const id=await ensureAccount(owner);
+        const account=await getAccount(pool,id);
+        if(owner.type==='club' && exerciseActorId) {
+          const member=await memberUsage(pool,id,exerciseActorId);
+          const memberFree=BigInt(member.limit)-BigInt(member.used)-BigInt(member.reserved);
+          const clubFree=BigInt(account.availableBytes);
+          const available=memberFree<clubFree?memberFree:clubFree;
+          Object.assign(account,{clubLimitBytes:account.limitBytes,allocation:true,limitBytes:String(member.limit),
+            usedBytes:String(member.used),reservedBytes:String(member.reserved),availableBytes:String(available>0n?available:0n),overLimit:account.overLimit || memberFree<0n});
+        }
+        accounts.push(account);
+      }
       return { accounts };
+    },
+    async getClubAllocations(id) {
+      return tx(async c=>clubAllocationSummary(c,await lockAccount(c,id),await policy(c)));
+    },
+    async updateClubAllocation(actorId,id,userId,body) {
+      uuid(userId); object(body); bytes(body.limitBytes); revision(body.expectedRevision); reason(body.reason);
+      return tx(async c=>{
+        const p=await lockPolicy(c);
+        const a=await lockAccount(c,id);
+        if(!a.owner_club_id)fail(404,'resource_not_found');
+        if(a.revision!==body.expectedRevision)fail(409,'revision_conflict');
+        const eligible=(await c.query(`select 1 from (${clubMembersSql}) m join public.users u on u.id=m.user_id
+          where m.user_id=$2 and u.is_active`,[a.owner_club_id,userId])).rowCount;
+        const previous=await memberUsage(c,id,userId);
+        if(!eligible && !(BigInt(previous.limit)>0n && body.limitBytes==='0'))fail(404,'resource_not_found');
+        const total=BigInt(await allocatedTotal(c,id))-BigInt(previous.limit)+BigInt(body.limitBytes);
+        if(total>BigInt(a.override_limit_bytes ?? p.default_limit_bytes))fail(409,'club_allocations_exceed_limit');
+        if(BigInt(previous.reserved)>0n && BigInt(body.limitBytes)<BigInt(previous.used)+BigInt(previous.reserved))fail(409,'allocation_has_pending_uploads');
+        await c.query(`insert into media.club_storage_allocations(storage_account_id,user_id,limit_bytes) values($1,$2,$3)
+          on conflict(storage_account_id,user_id) do update set limit_bytes=excluded.limit_bytes`,[id,userId,body.limitBytes]);
+        const updated=(await c.query('update media.storage_accounts set revision=revision+1,updated_at=now() where id=$1 returning *',[id])).rows[0];
+        await audit(c,actorId,id,{allocationUserId:userId,limitBytes:String(previous.limit)},{allocationUserId:userId,limitBytes:body.limitBytes},body.reason);
+        return clubAllocationSummary(c,updated,p);
+      });
     },
     async updatePolicy(actorId, body) {
       object(body); object(body.changes); revision(body.expectedRevision); reason(body.reason);
@@ -148,6 +211,11 @@ export function createMediaStorageService(pool) {
       return tx(async c => {
         const old = (await c.query('select * from media.storage_policy where id=true for update')).rows[0];
         if (old.revision !== body.expectedRevision) fail(409, 'revision_conflict');
+        if (Object.hasOwn(body.changes,'defaultLimitBytes') && BigInt(body.changes.defaultLimitBytes)<BigInt(old.default_limit_bytes)) {
+          const exceeded=await c.query(`select 1 from media.club_storage_allocations s join media.storage_accounts a on a.id=s.storage_account_id
+            where a.override_limit_bytes is null group by a.id having sum(s.limit_bytes)>$1::bigint limit 1`,[body.changes.defaultLimitBytes]);
+          if(exceeded.rowCount)fail(409,'club_allocations_exceed_limit');
+        }
         const values = entries.map(([,v]) => v);
         const assignments = entries.map(([k],i) => `${columns[k]}=$${i+1}`).join(',');
         const updated = (await c.query(`update media.storage_policy set ${assignments}, revision=revision+1,updated_at=now() where id=true returning *`, values)).rows[0];
@@ -161,6 +229,7 @@ export function createMediaStorageService(pool) {
       return tx(async c => {
         const p = await lockPolicy(c); const old = await lockAccount(c, id);
         if (old.revision !== body.expectedRevision) fail(409, 'revision_conflict');
+        if(old.owner_club_id && BigInt(await allocatedTotal(c,id))>BigInt(body.limitBytes ?? p.default_limit_bytes))fail(409,'club_allocations_exceed_limit');
         const updated = (await c.query('update media.storage_accounts set override_limit_bytes=$2,revision=revision+1,updated_at=now() where id=$1 returning *', [id, body.limitBytes])).rows[0];
         await audit(c, actorId, id, { limitBytes: old.override_limit_bytes, revision: old.revision }, { limitBytes: updated.override_limit_bytes, revision: updated.revision }, body.reason);
         return getAccount(c, id, p);
@@ -210,6 +279,10 @@ export function createMediaStorageService(pool) {
         if (BigInt(size)>BigInt(max)) fail(413,'file_too_large');
         const available = BigInt(a.override_limit_bytes ?? p.default_limit_bytes)-BigInt(a.used_bytes)-BigInt(a.reserved_bytes);
         if (BigInt(size)>available) fail(429,'storage_quota_exceeded');
+        if(a.owner_club_id) {
+          const member=await memberUsage(c,accountId,actorId);
+          if(BigInt(size)>BigInt(member.limit)-BigInt(member.used)-BigInt(member.reserved))fail(429,'storage_quota_exceeded');
+        }
         const active = (await c.query("select count(*) from media.uploads where storage_account_id=$1 and status in ('reserved','verifying','cancelling')",[accountId])).rows[0].count;
         if (Number(active)>=p.max_parallel_uploads) fail(429,'parallel_upload_limit');
         const assetId = randomUUID(); const uploadId = randomUUID();

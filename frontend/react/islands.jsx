@@ -19,3 +19,4 @@ export { ScopedMessagesPanel, ScopedMessageStart } from "./scoped-messages-panel
 export { ProgramPushInvite } from "./program-push-invite.jsx";
 export { DataConfigSearch } from "./data-config-search.jsx";
 export { ActivityAttendanceControl, ActivityMetricsControls, ActivityMetricChoices } from "./activity-metrics-controls.jsx";
+export { ClubStorageAllocations } from "./club-storage-allocations.jsx";
