@@ -164,7 +164,7 @@ test("Platform Media shows the club allocation totals and coach options in Chrom
     const card = page.locator(`[data-storage-account="${account.storageAccountId}"]`);
     await card.getByRole("button", { name: "Coach allocations" }).click();
     await card.getByText(/Club total 5 GB.*Allocated 5 GB.*Unallocated 0 B/).waitFor();
-    await card.getByLabel("Coach", { exact: true }).selectOption({ label: "Club Admin Example · 3 GB" });
+    await card.getByRole("combobox").selectOption({ label: "Club Admin Example · 3 GB" });
     assert.equal(await card.getByLabel(/Allocation \(GB/).inputValue(), "3");
     assert.deepEqual(pageErrors, []);
   } finally { await browser.close(); }
