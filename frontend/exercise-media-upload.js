@@ -95,7 +95,8 @@ export const FRAME_PURPOSES = Object.freeze(["video_frame", "automatic_thumbnail
 
 // The upload context of the editor: never FE-1's access context.
 export function uploadContextFor({ isNew = false, isCopy = false, exerciseId = "" } = {}) {
-  if (isNew || isCopy || !exerciseId) return { type: "exercise_create" };
+  if (isCopy && exerciseId) return { type: "exercise_create", copyExerciseId: exerciseId };
+  if (isNew || !exerciseId) return { type: "exercise_create" };
   return { type: "exercise_edit", exerciseId: String(exerciseId) };
 }
 
@@ -181,8 +182,12 @@ export function newIdempotencyKey() {
 // copy the coach's own row. Throws an error whose `code` is
 // media_storage_disabled, operation_not_allowed, resource_not_found,
 // timeout or storage_unavailable.
-export async function readStorageUsage({ exerciseId = "", signal } = {}) {
-  const path = exerciseId ? `${STORAGE_ROUTE}?exerciseId=${encodeURIComponent(exerciseId)}` : STORAGE_ROUTE;
+export async function readStorageUsage({ exerciseId = "", exerciseDraft = false, copyExerciseId = "", signal } = {}) {
+  const params = new URLSearchParams();
+  if (exerciseId) params.set("exerciseId", exerciseId);
+  if (exerciseDraft) params.set("exerciseDraft", "true");
+  if (copyExerciseId) params.set("copyExerciseId", copyExerciseId);
+  const path = params.size ? `${STORAGE_ROUTE}?${params}` : STORAGE_ROUTE;
   const bound = bounded(CLIENT_BOUNDS.storage, signal);
   try {
     const answer = await api(path, { signal: bound.signal });
@@ -444,7 +449,7 @@ export async function cancelUpload(uploadId, { signal } = {}) {
 // after the caller's signal aborted (the server was told); the error carries
 // `uploadId` and `idempotencyKey` so a resumable failure can continue the
 // same session.
-export async function startUpload({ file, slot, context, purpose, sourceMediaId = "", frameTimeSeconds = null } = {}, { onProgress, signal, sleep = sleepFor, now = Date.now, idempotencyKey = "" } = {}) {
+export async function startUpload({ file, slot, context, purpose, sourceMediaId = "", frameTimeSeconds = null, expectedStorageAccountId } = {}, { onProgress, signal, sleep = sleepFor, now = Date.now, idempotencyKey = "" } = {}) {
   if (!uploadTransportEnabled) throw uploadError("upload_transport_disabled");
   const spec = UPLOAD_SLOTS[slot];
   if (!file || !spec) throw uploadError("invalid_file");
@@ -457,7 +462,9 @@ export async function startUpload({ file, slot, context, purpose, sourceMediaId 
   if (frame && (slot !== "image" || !sourceMediaId || !Number.isFinite(moment) || moment < 0)) throw uploadError("invalid_request");
   const key = idempotencyKey || newIdempotencyKey();
   const body = JSON.stringify({
-    context: context.type === "exercise_edit" ? { type: "exercise_edit", exerciseId: String(context.exerciseId || "") } : { type: "exercise_create" },
+    context: context.type === "exercise_edit" ? { type: "exercise_edit", exerciseId: String(context.exerciseId || "") }
+      : { type: "exercise_create", ...(context.copyExerciseId ? { copyExerciseId: context.copyExerciseId } : {}) },
+    ...(expectedStorageAccountId ? { expectedStorageAccountId } : {}),
     kind: slot,
     purpose: chosenPurpose,
     ...(frame ? { sourceMediaId: String(sourceMediaId), frameTimeSeconds: moment } : {}),

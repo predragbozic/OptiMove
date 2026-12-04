@@ -62,7 +62,7 @@ before(async()=>{
   // Runner lexer only; do not run the complete migration history.
   process.env.DATABASE_URL=testUrl.toString();
   const runner=await import('../src/migrate.js'); runner.assertNoTransactionControl(migration);
-  const c=await pool.connect(); try {await c.query('begin'); await c.query(migration); await c.query(await fs.readFile(new URL('../../migrations_v2/202701151230_exercise_video_duration.sql',import.meta.url),'utf8')); await c.query('commit');} catch(e){await c.query('rollback');throw e;}finally{c.release();}
+  const c=await pool.connect(); try {await c.query('begin'); await c.query(migration); await c.query(await fs.readFile(new URL('../../migrations_v2/202701151230_exercise_video_duration.sql',import.meta.url),'utf8')); await c.query(await fs.readFile(new URL('../../migrations_v2/202701151231_club_media_allocations.sql',import.meta.url),'utf8')); await c.query('commit');} catch(e){await c.query('rollback');throw e;}finally{c.release();}
   service=createMediaStorageService(pool);
   accountId=await service.ensureAccount({type:'user',id:ownerId});
   ({createMediaStorageRouter:routerFactory}=await import('../src/routes/mediaStorage.js'));
@@ -90,7 +90,7 @@ test('migration works as non-superuser; legacy URLs and program override are unt
 });
 test('private schema has RLS, no PUBLIC privileges and no Data API role grants',async()=>{
   const rows=(await pool.query("select relname,relrowsecurity from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='media' and relkind='r'")).rows;
-  assert.equal(rows.length,5);assert.ok(rows.every(r=>r.relrowsecurity));
+  assert.equal(rows.length,6);assert.ok(rows.some(r=>r.relname==='club_storage_allocations'));assert.ok(rows.every(r=>r.relrowsecurity));
   const grants=(await pool.query("select * from pg_class c join pg_namespace n on n.oid=c.relnamespace cross join lateral aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a where n.nspname='media' and a.grantee=0")).rows;
   assert.equal(grants.length,0);
   const roles=(await pool.query("select rolname from pg_roles where rolname in ('anon','authenticated','service_role')")).rows;

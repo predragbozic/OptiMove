@@ -2,6 +2,21 @@ import { createHash } from "node:crypto";
 import { computeCapabilities, loadAuthorizationContext } from "./authz.js";
 import { clubOfScope, lockClubCeiling } from "./clubCeilingLock.js";
 import { pickFallbackWorkspace, resolveActiveWorkspaceReadOnly } from "./workspace.js";
+import { can } from "./permissions.js";
+
+export function isClubExerciseAdmin(authz, workspace) {
+  return workspace?.type === "club" && (authz?.clubRoles || [])
+    .some(role => role.role === "club_admin" && String(role.clubId) === String(workspace.scopeId));
+}
+
+export async function clubExerciseWorkspace(req, query, write = false) {
+  if (!(req.authz?.clubRoles || []).some(role => role.role === "club_admin")) return null;
+  const workspace = await resolveExerciseWriteWorkspace(req, query);
+  if (!isClubExerciseAdmin(req.authz, workspace)) return null;
+  const scope = { type: "club", id: workspace.scopeId };
+  if (!can(req.authz, "exercises.use", scope) || (write && !can(req.authz, "exercises.add", scope))) return null;
+  return workspace;
+}
 
 async function activeWorkspace(userId, authz, query) {
   const { workspace, availableWorkspaces } = await resolveActiveWorkspaceReadOnly(userId, authz, query);

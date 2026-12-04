@@ -85,6 +85,7 @@ function renderAccountRow(usage, data) {
       </div>
       <p class="storage-admin-usage">${escapeHtml(usageSentence(usage))}</p>
       ${editing ? renderLimitFormHtml(usage, admin.limitEdit, { scope: "panel" }) : renderLimitActions(usage, { scope: "panel", pending: admin.busy })}
+      ${usage.owner?.type === "club" ? `<div data-club-storage-allocations="${escapeAttr(usage.storageAccountId)}"></div>` : ""}
       <button class="text-action" type="button" data-action="storage-admin-history" data-account-id="${escapeAttr(usage.storageAccountId)}">${history?.open ? "Hide history" : "History"}</button>
       ${renderHistory(usage.storageAccountId)}
       <details class="storage-admin-technical"><summary>Technical details</summary><code>storage account ${escapeHtml(usage.storageAccountId)} · owner ${escapeHtml(usage.owner?.type || "")} ${escapeHtml(String(usage.owner?.id || ""))} · revision ${escapeHtml(String(usage.revision))}</code></details>

@@ -9,7 +9,7 @@ import { deleteUnreferencedExercise } from "../exerciseDeletion.js";
 import { loadLockedExercisePreviews } from "../exerciseBlocks.js";
 import { NO_VIEWER_ID, coachModuleGate, viewEntryGate } from "../moduleView.js";
 import { can } from "../permissions.js";
-import { lockExerciseWriter, recordExerciseWriterUse, resolveExerciseWriteWorkspace } from "../exerciseWriteAccess.js";
+import { clubExerciseWorkspace, isClubExerciseAdmin, lockExerciseWriter, recordExerciseWriterUse, resolveExerciseWriteWorkspace } from "../exerciseWriteAccess.js";
 
 const router = Router();
 
@@ -28,6 +28,7 @@ const viewerId = (req) => (isExercisesView(req) ? NO_VIEWER_ID : req.user.id);
 router.use(async (req, res, next) => {
   res.set("Cache-Control", "no-store");
   try {
+    req.exerciseClub = isExercisesView(req) ? null : await clubExerciseWorkspace(req, query);
     req.exerciseAdmin = isExercisesView(req) ? false : await hasExerciseAdministration(req.user.id, req.authz, query);
     next();
   } catch (error) { next(error); }
@@ -299,7 +300,13 @@ router.get("/", async (req, res, next) => {
     if (owner && (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(owner) || (!admin && owner !== req.user.id))) {
       return res.status(403).json({ error: "Owner filter is unavailable." });
     }
-    let where = `where ${exerciseLibraryScopeSql}`;
+    let clubScope = "false";
+    if (req.exerciseClub) {
+      params.push(req.exerciseClub.scopeId);
+      clubScope = `e.owner_scope='club' and e.owner_club_id=$${params.length}`;
+    }
+    const canEditClub = req.exerciseClub && can(req.authz, "exercises.add", { type: "club", id: req.exerciseClub.scopeId });
+    let where = `where (${exerciseLibraryScopeSql} or (${clubScope}))`;
     const collection = String(req.query.collection || "");
     if (collection && collection !== "other" && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(collection)) {
       return res.status(400).json({ error: "Invalid block." });
@@ -313,7 +320,7 @@ router.get("/", async (req, res, next) => {
     }
     if (visibility !== "all") where += ` and e.is_active=${visibility === "active" ? "true" : "false"}`;
     if (hidden !== "all") where += ` and ${hidden === "visible" ? "not " : ""}exists (select 1 from library.filter_hidden personal_hidden where personal_hidden.kind='exercise' and personal_hidden.item_id=e.id and personal_hidden.user_id=$1)`;
-    if (kind === "accessible") where += " and (e.owner_scope='system' or e.owner_user_id=$1)";
+    if (kind === "accessible") where += ` and (e.owner_scope='system' or e.owner_user_id=$1 or (${clubScope}))`;
     else if (kind === "mine") where += " and e.owner_scope='user' and e.owner_user_id=$1";
     else if (kind !== "all") where += ` and e.owner_scope='${kind === "system" ? "system" : "user"}'`;
     if (owner) { params.push(owner); where += ` and e.owner_user_id=$${params.length}`; }
@@ -376,7 +383,7 @@ router.get("/", async (req, res, next) => {
         e.instruction_en,
         e.owner_scope,
         e.source_exercise_id,e.copy_parent_id,e.owner_user_id,e.is_active,
-        (${exerciseAdministratorSql} or e.owner_scope='user' and e.owner_user_id=$1) as can_edit,
+        (${exerciseAdministratorSql} or e.owner_scope='user' and e.owner_user_id=$1 or (${canEditClub ? clubScope : "false"})) as can_edit,
         (e.owner_scope='system' or e.owner_user_id=$1 or ${exerciseAdministratorSql}) as can_copy,
         exists (select 1 from library.filter_hidden personal_hidden where personal_hidden.kind='exercise' and personal_hidden.item_id=e.id and personal_hidden.user_id=$1) as is_hidden,
         coalesce(e.video_url,fallback_media.video_url) as video_url,
@@ -434,11 +441,11 @@ function viewExerciseRow(row) {
   return { ...row, can_edit: false, can_copy: false, is_hidden: false, is_favorite: false };
 }
 
-async function loadExerciseDetail(userId, exerciseId, runQuery = query, includeArchived = false) {
+async function loadExerciseDetail(userId, exerciseId, runQuery = query, includeArchived = false, clubId = null) {
   const result = await runQuery(
     `
     select
-      e.id, e.owner_scope, e.owner_user_id, e.is_active, e.source_exercise_id, e.copy_parent_id, e.exercise_code, e.name, e.name_en, e.aim, e.execution_notes, e.instruction, e.instruction_en, e.video_url, e.image_url,
+      e.id, e.owner_scope, e.owner_user_id, e.owner_club_id, e.is_active, e.source_exercise_id, e.copy_parent_id, e.exercise_code, e.name, e.name_en, e.aim, e.execution_notes, e.instruction, e.instruction_en, e.video_url, e.image_url,
       coalesce(e.video_url,fallback_media.video_url) as effective_video_url,
       coalesce(e.image_url,fallback_media.image_url) as effective_image_url,
       p.name as place, c.name as complexity, sp.name as starting_position, a.name as attractor,
@@ -454,9 +461,9 @@ async function loadExerciseDetail(userId, exerciseId, runQuery = query, includeA
     left join library.starting_positions sp on sp.id = e.starting_position_id
     left join library.attractors a on a.id = e.attractor_id
     ${exerciseMediaJoinSql}
-    where e.id = $2 and ${includeArchived ? exerciseLibraryScopeSql : `(${exerciseLibraryScopeSql}) and e.is_active=true`}
+    where e.id = $2 and ((${exerciseLibraryScopeSql}) or (e.owner_scope='club' and e.owner_club_id=$3::uuid)) ${includeArchived ? '' : 'and e.is_active=true'}
     `,
-    [userId, exerciseId],
+    [userId, exerciseId, clubId],
   );
   await decorateMediaRows(result.rows,'exercise',runQuery);
   return result.rows[0] || null;
@@ -483,7 +490,7 @@ router.post("/visible-marked", async (req, res, next) => {
 router.get("/:exerciseId", async (req, res, next) => {
   try {
     const view = isExercisesView(req);
-    const row = await loadExerciseDetail(viewerId(req), req.params.exerciseId, query, !view && req.query.archived === "true");
+    const row = await loadExerciseDetail(viewerId(req), req.params.exerciseId, query, !view && req.query.archived === "true", req.exerciseClub?.scopeId);
     if (!row) return res.status(404).json({ error: "Exercise not found." });
     res.json({
       id: row.id,
@@ -492,8 +499,8 @@ router.get("/:exerciseId", async (req, res, next) => {
       ownerUserId: row.owner_user_id,
       isActive: row.is_active,
       copyParentId: row.copy_parent_id || null,
-      canEdit: !view && row.is_active && (req.exerciseAdmin || row.owner_scope === "user" && row.owner_user_id === req.user.id),
-      canCopy: !view && row.is_active,
+      canEdit: !view && row.is_active && (req.exerciseAdmin || row.owner_scope === "user" && row.owner_user_id === req.user.id || row.owner_scope === 'club' && row.owner_club_id === req.exerciseClub?.scopeId && can(req.authz, 'exercises.add', { type: 'club', id: row.owner_club_id })),
+      canCopy: !view && row.is_active && (row.owner_scope !== "club" || req.exerciseAdmin),
       sourceExerciseId: row.source_exercise_id || null,
       exerciseCode: row.exercise_code || "",
       name: row.name,
@@ -551,12 +558,21 @@ async function upsertExercise(req, res, exerciseId, copying = false) {
       return res.status(403).json({ error: "Forbidden" });
     }
     req.exerciseAdmin = await hasExerciseAdministration(userId, actor.authz, runQuery);
+    const clubId = isClubExerciseAdmin(actor.authz, actor.workspace) ? actor.workspace.scopeId : null;
+    if (!exerciseId && Object.hasOwn(body,"expectedClubId") && body.expectedClubId !== clubId) {
+      await runQuery("rollback");
+      return res.status(409).json({error:"The exercise workspace changed. Reopen the editor and try again."});
+    }
     if (exerciseId) {
       const existing = await runQuery(
-        `select e.id, e.owner_scope, e.owner_user_id, e.video_source,e.image_source,e.video_url as stored_video_url,e.image_url as stored_image_url, coalesce(e.video_url,fallback_media.video_url) as video_url, coalesce(e.image_url,fallback_media.image_url) as image_url from library.exercises e ${exerciseMediaJoinSql} where e.id = $2 and (${exerciseLibraryScopeSql}) and e.is_active=true for update of e`,
-        [userId, exerciseId],
+        `select e.id, e.owner_scope, e.owner_user_id, e.owner_club_id, e.video_source,e.image_source,e.video_url as stored_video_url,e.image_url as stored_image_url, coalesce(e.video_url,fallback_media.video_url) as video_url, coalesce(e.image_url,fallback_media.image_url) as image_url from library.exercises e ${exerciseMediaJoinSql} where e.id = $2 and ((${exerciseLibraryScopeSql}) or (e.owner_scope='club' and e.owner_club_id=$3::uuid)) and e.is_active=true for update of e`,
+        [userId, exerciseId, clubId],
       );
       if (!existing.rows[0]) {
+        await runQuery("rollback");
+        return res.status(404).json({ error: "Exercise not found." });
+      }
+      if (copying && existing.rows[0].owner_scope === "club" && !req.exerciseAdmin) {
         await runQuery("rollback");
         return res.status(404).json({ error: "Exercise not found." });
       }
@@ -620,19 +636,19 @@ async function upsertExercise(req, res, exerciseId, copying = false) {
     } else {
       const inserted = await runQuery(
         `insert into library.exercises
-           (owner_scope, owner_user_id, created_by_user_id, exercise_code, slug, name, aim, execution_notes,
+           (owner_scope, owner_user_id, owner_club_id, created_by_user_id, exercise_code, slug, name, aim, execution_notes,
             instruction, video_url, image_url, place_id, complexity_level_id, starting_position_id, attractor_id, source_exercise_id, copy_parent_id,
             name_en, instruction_en)
-         values ('user', $1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+         values (case when $18::uuid is null then 'user' else 'club' end, case when $18::uuid is null then $1::uuid end, $18, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          returning id`,
         [userId, exerciseCode, `private-${randomUUID()}`, name, nullableText(body.aim), nullableText(body.executionNotes),
           nullableText(body.instruction), videoUrl, imageUrl, placeId, complexityId,
-          startingPositionId, attractorId, copySourceId, copyParentId, english.nameEn ?? null, english.instructionEn ?? null],
+          startingPositionId, attractorId, copySourceId, copyParentId, english.nameEn ?? null, english.instructionEn ?? null, copying ? null : clubId],
       );
       finalId = inserted.rows[0].id;
     }
 
-    await bindExerciseMedia(client,{...req,authz:actor.authz,user:actor.user},finalId,body,{creating:!exerciseId,previous:previousMedia});
+    await bindExerciseMedia(client,{...req,authz:actor.authz,user:actor.user},finalId,body,{creating:!exerciseId,previous:previousMedia,clubId,copyExerciseId:copySourceId || copyParentId});
 
     const domainIds = await Promise.all(splitNames(body.purposes).map((value) => getOrCreateLookup("domains", value, dataOwnerId, {}, runQuery, editingSystem)));
     const categoryIds = await Promise.all(splitNames(body.qualities).map((value) => getOrCreateLookup("categories", value, dataOwnerId, {}, runQuery, editingSystem)));
@@ -664,7 +680,7 @@ async function upsertExercise(req, res, exerciseId, copying = false) {
       }
     }
 
-    const detail = await loadExerciseDetail(userId, finalId, runQuery);
+    const detail = await loadExerciseDetail(userId, finalId, runQuery, false, clubId);
     if (!detail) {
       await runQuery("rollback");
       return res.status(404).json({ error: "Exercise not found." });

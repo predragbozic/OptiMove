@@ -116,7 +116,7 @@ test("2. a pilot account (a limit above 0) sees the upload controls and the stor
   await open();
   assert.deepEqual(controlsOf("video"), ["Upload video...", "Use a link", "<input file>"]);
   assert.deepEqual(controlsOf("image"), ["Upload picture...", "Use a link", "<input file>"]);
-  assert.equal(storageLine(), "Storage (personal storage): 0 B used of 1 GB · 1 GB free · one video up to 209.7 MB, one picture up to 10.5 MB");
+  assert.equal(storageLine(), "Storage (personal storage): 0 B used of 1 GB · 1 GB free · one video up to 209.7 MB and 30 s, one picture up to 10.5 MB");
   close();
   withGuards({ transport: true });
   fakeApi({ storage: usage([pilotAccount()]) });

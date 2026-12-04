@@ -157,7 +157,7 @@ test("4. the BE-3 boundary: an uploaded file is never a saved media - Save is re
   const uploading = editor.chooseExerciseMediaFile(state, h, "video", chosen);
   await settle();
   const { file: sent, ...request } = transport.calls[0];
-  assert.deepEqual(request, { slot: "video", context: { type: "exercise_edit", exerciseId: "e1" }, purpose: "exercise_video" }, "the upload context, never FE-1's");
+  assert.deepEqual(request, { slot: "video", context: { type: "exercise_edit", exerciseId: "e1" }, purpose: "exercise_video", expectedStorageAccountId: "acc-1" });
   assert.notEqual(sent, chosen, "never the chosen original");
   assert.equal(sent.of, chosen, "its cleaned copy");
   transport.release();
@@ -345,7 +345,7 @@ test("8. a new exercise or a copy: links only until BE-3; with BE-3 on, an uploa
   const h = handlers({ upload: transport.upload });
   await editor.openExerciseEditor(state, h, "");
   await settle();
-  assert.equal(calls.find((call) => call.url.startsWith(STORAGE_ROUTE)).url, STORAGE_ROUTE, "the plain usage, the user's own row");
+  assert.equal(calls.find((call) => call.url.startsWith(STORAGE_ROUTE)).url, `${STORAGE_ROUTE}?exerciseDraft=true`);
   assert.match(content.querySelector("[data-exercise-media-storage]").textContent, /^Storage \(personal storage\)/);
   const uploading = editor.chooseExerciseMediaFile(state, h, "video", file("a.mp4", 10, "video/mp4"));
   await settle();
