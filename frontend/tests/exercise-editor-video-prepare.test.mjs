@@ -37,12 +37,12 @@ const account = (overrides = {}) => ({
 const detail = (overrides = {}) => ({ id: "e1", ownerScope: "user", canEdit: true, name: "Dead Bug", videoUrl: "", imageUrl: "", tags: [], ...overrides });
 const storedVideo = { media: { video: { source: "asset", mediaId: "vid-1" }, image: { source: "none" }, accessContext: { type: "exercise", id: "e1" } } };
 
-function fakeApi({ exercise = detail() } = {}) {
+function fakeApi({ exercise = detail(), storageAccount = account() } = {}) {
   const calls = [];
   globalThis.fetch = async (url, options = {}) => {
     const call = { url: String(url), method: options.method || "GET", body: options.body ? JSON.parse(options.body) : undefined };
     calls.push(call);
-    if (call.url.startsWith(STORAGE_ROUTE)) return { ok: true, status: 200, json: async () => ({ accounts: [account()], selectedStorageAccountId: "acc-1" }) };
+    if (call.url.startsWith(STORAGE_ROUTE)) return { ok: true, status: 200, json: async () => ({ accounts: [storageAccount], selectedStorageAccountId: "acc-1" }) };
     if (call.url.startsWith("/api/exercises/")) return { ok: true, status: 200, json: async () => (call.method === "GET" ? exercise : { id: "e1" }) };
     return { ok: false, status: 404, statusText: "Not found", json: async () => ({ error: "notFound" }) };
   };
@@ -66,8 +66,8 @@ const saveButton = () => content.querySelector('[data-action="exercise-editor-sa
 const action = (type, slot) => ({ dataset: { action: type, slot }, closest: (selector) => content.querySelector(`[data-exercise-media-slot="${slot}"]`)?.closest(selector) });
 const phoneHevc = (size = 88_000_000) => file("20261015_161141.mp4", size, "video/mp4", { videoCodec: "hevc", width: 1080, height: 1920, durationSeconds: 28.4 });
 
-async function openEditor(h, { exercise = detail() } = {}) {
-  fakeApi({ exercise });
+async function openEditor(h, options) {
+  fakeApi(options);
   await editor.openExerciseEditor(state, h, "e1");
   await settle();
 }
@@ -281,6 +281,17 @@ test("6. the limits refuse before anything is read, converted or sent: over 100 
   assert.match(status()[0], /could not be read as a video/);
   assert.equal(transport.calls.length, 0);
   assert.equal(state.exerciseEditor.media.video.file, null);
+});
+
+test("the editor shows and enforces the exercise video limit returned by storage", async () => {
+  installVideoPrepareFake();
+  const transport = fakeTransport();
+  const h = handlers({ upload: transport.upload });
+  await openEditor(h, { storageAccount: account({ maxVideoSeconds: 15 }) });
+  assert.match(content.querySelector("[data-exercise-media-storage]").textContent, /15 s/);
+  await editor.chooseExerciseMediaFile(state, h, "video", file("long.mp4", 5_000, "video/mp4", { videoCodec: "hevc", durationSeconds: 16 }));
+  assert.match(status()[0], /The limit is 15 seconds/);
+  assert.equal(transport.calls.length, 0);
 });
 
 test("7. a device that cannot convert, and a conversion that fails: one sentence each, nothing sent, another file offered", async () => {

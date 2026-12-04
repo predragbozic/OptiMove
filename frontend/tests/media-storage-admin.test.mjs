@@ -166,6 +166,7 @@ test("5. changing the defaults: only what changed travels, with the reason and t
   assert.ok(form);
   assert.equal(form.querySelector('[name="defaultLimitGb"]').value, "0");
   assert.equal(form.querySelector('[name="maxVideoMb"]').value, "209.72");
+  assert.equal(form.querySelector('[name="maxVideoSeconds"]').value, "30");
   assert.equal(form.querySelector('[name="expectedRevision"]').value, "3");
   // Invalid numbers and a missing reason are refused locally, nothing sent.
   fill(form, { defaultLimitGb: "abc", reason: "" });
@@ -178,13 +179,14 @@ test("5. changing the defaults: only what changed travels, with the reason and t
   await actions.submitStorageAdminForm(form, { render });
   assert.match(content.querySelector(".builder-error").textContent, /Nothing changed/);
   form = formOf('[data-storage-admin-form="policy"]');
-  fill(form, { defaultLimitGb: "5", maxParallelUploads: "3", reason: "Pilot: 5 GB for every coach" });
+  fill(form, { defaultLimitGb: "5", maxVideoSeconds: "45", maxParallelUploads: "3", reason: "Pilot: 5 GB for every coach" });
   await actions.submitStorageAdminForm(form, { render });
   const patch = calls.find((call) => call.method === "PATCH");
-  assert.deepEqual(patch.body, { changes: { defaultLimitBytes: "5000000000", maxParallelUploads: 3 }, expectedRevision: 3, reason: "Pilot: 5 GB for every coach" });
+  assert.deepEqual(patch.body, { changes: { defaultLimitBytes: "5000000000", maxVideoSeconds: 45, maxParallelUploads: 3 }, expectedRevision: 3, reason: "Pilot: 5 GB for every coach" });
   assert.equal(state.storageAdmin.revision, 4);
   assert.match(content.textContent, /Defaults saved/);
   assert.match(content.textContent, /Default limit per account\s*5 GB/);
+  assert.match(content.textContent, /Maximum exercise video duration\s*45 s/);
   assert.equal(formOf('[data-storage-admin-form="policy"]'), null);
   // A revision conflict: nothing written; the tab is read again and says so.
   reset();

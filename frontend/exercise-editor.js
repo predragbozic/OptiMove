@@ -7,7 +7,7 @@ import {
   AUTOMATIC_THUMBNAIL_BOUND_MS, automaticThumbnailTime, captureFrameFromElement, captureVideoFrame, describeFrameError, describeFrameOrigin, formatFrameTime, FRAME_ERROR_CODES,
   FRAME_TAP_HINT, frameOrigin, readVideoMetadata, renderFramePickerHtml, roundFrameTime, showFrameAt,
 } from "./exercise-media-thumbnail.js";
-import { prepareVideo } from "./exercise-media-prepare.js";
+import { prepareVideo, VIDEO_PREPARE_RULES } from "./exercise-media-prepare.js";
 import { exerciseMediaOf, legacyMediaKind, mediaAccessAttributes } from "./media.js";
 import { forgetMediaAccess, loadPlayback } from "./media-playback.js";
 import { escapeAttr, escapeHtml, formatBytes } from "./utils.js";
@@ -247,7 +247,7 @@ function renderStorageLine(editor, account, offered) {
   const limit = formatBytes(account.limitBytes);
   const free = formatBytes(account.availableBytes);
   const full = offered ? "" : " · Storage is full: remove media you no longer use or ask an administrator for more storage.";
-  return `<p class="muted exercise-media-storage" data-exercise-media-storage>Storage (${escapeHtml(describeStorageAccount(account, { ownerScope: editor.ownerScope }))}): ${escapeHtml(used)} used of ${escapeHtml(limit)} · ${escapeHtml(free)} free · one video up to ${escapeHtml(formatBytes(account.maxVideoBytes))}, one picture up to ${escapeHtml(formatBytes(account.maxImageBytes))}${escapeHtml(full)}</p>`;
+  return `<p class="muted exercise-media-storage" data-exercise-media-storage>Storage (${escapeHtml(describeStorageAccount(account, { ownerScope: editor.ownerScope }))}): ${escapeHtml(used)} used of ${escapeHtml(limit)} · ${escapeHtml(free)} free · one video up to ${escapeHtml(formatBytes(account.maxVideoBytes))} and ${escapeHtml(String(account.maxVideoSeconds ?? VIDEO_PREPARE_RULES.maxSeconds))} s, one picture up to ${escapeHtml(formatBytes(account.maxImageBytes))}${escapeHtml(full)}</p>`;
 }
 
 function renderMediaField(editor, spec, offered) {
@@ -596,9 +596,12 @@ async function prepareChosenVideo(state, handlers, editor, field, file) {
   handlers.rerender();
   const live = () => state.exerciseEditor === editor && field.controller === controller;
   const prepare = handlers.prepareVideo || prepareVideo;
+  const account = chargedAccount(editor.media.storage.data, { userId: editor.viewerId });
+  const maxSeconds = account?.maxVideoSeconds ?? VIDEO_PREPARE_RULES.maxSeconds;
   let settled = false;
   try {
     const result = await prepare(file, {
+      rules: { ...VIDEO_PREPARE_RULES, maxSeconds },
       signal: controller.signal,
       onPhase: (phase) => {
         if (!live() || field.state === "cancelling") return;
@@ -700,7 +703,7 @@ async function uploadExerciseMedia(state, handlers, slot, { resume = false } = {
     const cancelled = code === "cancelled" || code === "cancel_unconfirmed";
     Object.assign(field, {
       state: cancelled ? "cancelled" : "failed",
-      error: { code, message: describeUploadError(code, { slot, file, account: chargedAccount(editor.media.storage.data, { userId: editor.viewerId }) }) },
+      error: { code, message: describeUploadError(code, { slot, file, detail: error?.cause?.data?.details || error?.data?.details, account: chargedAccount(editor.media.storage.data, { userId: editor.viewerId }) }) },
       uploadId: String(error?.uploadId || field.uploadId || ""),
       idempotencyKey: String(error?.idempotencyKey || ""),
       resumable: !cancelled && isResumableCode(code),

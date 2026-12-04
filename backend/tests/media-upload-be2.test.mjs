@@ -43,10 +43,11 @@ async function http(path,{actor='owner',method='GET',body:b,key}={}){return fetc
 before(async()=>{
  await dbAdmin.connect();await dbAdmin.query(`create role ${roleName} nologin nosuperuser nocreatedb nocreaterole noinherit`);roleCreated=true;await dbAdmin.query(`grant ${roleName} to current_user`);await dbAdmin.query(`create database ${dbName} owner ${roleName}`);created=true;pool=new pg.Pool({connectionString:testUrl.toString(),options:'-c role='+roleName,max:12});await pool.query(fixture);
  await pool.query('insert into public.users values($1),($2)',[adminId,otherId]);await pool.query('insert into public.clubs(id) values($1)',[clubId]);await pool.query("insert into public.user_global_roles values($1,'platform_admin',true)",[adminId]);
- for(const name of ['202610191100_media_storage_foundation.sql','202610191300_media_upload_lifecycle.sql']){const sql=await fs.readFile(new URL('../../migrations_v2/'+name,import.meta.url),'utf8');const c=await pool.connect();try{await c.query('begin');await c.query(sql);await c.query('commit');}catch(e){await c.query('rollback');throw e;}finally{c.release();}}
+ for(const name of ['202610191100_media_storage_foundation.sql','202610191300_media_upload_lifecycle.sql','202701151230_exercise_video_duration.sql']){const sql=await fs.readFile(new URL('../../migrations_v2/'+name,import.meta.url),'utf8');const c=await pool.connect();try{await c.query('begin');await c.query(sql);await c.query('commit');}catch(e){await c.query('rollback');throw e;}finally{c.release();}}
  storage=createMediaStorageService(pool);await storage.updatePolicy(adminId,{expectedRevision:1,reason:'test allocation',changes:{defaultLimitBytes:'1000000',maxParallelUploads:2}});
  process.env.DATABASE_URL=testUrl.toString();const {createMediaStorageRouter}=await import('../src/routes/mediaStorage.js');
  const app=express();app.use(express.json());app.use((r,_s,next)=>{Object.assign(r,{owner:req,other:otherReq,admin:adminReq,athlete:{user:{id:otherId},authz:{capabilities:{coachWorkspace:false},platformRoles:[]}}}[r.headers['x-test-actor']]||{});next();});
+ app.use('/api/admin/media',createMediaStorageRouter({service:storage,admin:true,enabled:()=>enabled}));
  app.use('/api/media',createMediaStorageRouter({service:storage,uploads:new Proxy({},{get:(_t,k)=>(...a)=>uploads[k](...a)}),enabled:()=>enabled}));
  app.use((_e,_r,s,_n)=>s.status(500).json({code:'unexpected_error'}));server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));root=`http://127.0.0.1:${server.address().port}`;
 });
@@ -159,6 +160,42 @@ test('the real parser refuses a 31-second video as video_too_long and charges no
   const r=await row(u.uploadId);assert.equal(r.status,'failed');assert.equal(r.error_code,'video_too_long');
   const a=await storage.getAccount(accountId);assert.equal(a.usedBytes,'0');assert.equal(a.reservedBytes,'0');
   assert.equal((await store.head(r.temporary_object_key)).tombstone,true);
+});
+
+test('the platform policy controls new uploads and preserves completed videos',async()=>{
+  inspectImpl=inspectMedia;
+  const path='/api/admin/media/storage-policy';
+  const initial=await (await http(path,{actor:'admin'})).json();
+  assert.equal(initial.policy.maxVideoSeconds,30);
+  const change=(seconds,actor='admin',revision=initial.revision)=>http(path,{actor,method:'PATCH',body:{
+    changes:{maxVideoSeconds:seconds},expectedRevision:revision,reason:'Exercise video duration test',
+  }});
+  assert.equal((await change(31,'owner')).status,403);
+  for(const invalid of [0,181,31.5,'31']) assert.equal((await change(invalid)).status,400);
+  const response=await change(31);
+  assert.equal(response.status,200);
+  const updated=await response.json();
+  try {
+    const usage=await (await http('/api/media/storage')).json();
+    assert.equal(usage.accounts[0].maxVideoSeconds,31);
+    const upload=async duration=>{
+      const data=await webmClip(duration);
+      const u=await start(body({file:{name:'test.webm',sizeBytes:String(data.length),mimeType:'video/webm'}}));
+      await put(u,data,'video/webm');
+      return u;
+    };
+    const exact=await upload(31000);
+    const completed=await uploads.complete(req,exact.uploadId);
+    assert.equal(completed.body.media.metadata.durationSeconds,31);
+    const over=await upload(32000);
+    await assert.rejects(uploads.complete(req,over.uploadId),e=>e.code==='video_too_long' && e.details.maxSeconds===31);
+    assert.equal((await change(30,'admin',updated.revision)).status,200);
+    const old=await uploads.complete(req,exact.uploadId);
+    assert.equal(old.body.media.metadata.durationSeconds,31);
+  } finally {
+    const current=await storage.getPolicy();
+    if(current.policy.maxVideoSeconds!==30) assert.equal((await change(30,'admin',current.revision)).status,200);
+  }
 });
 
 test('actual WebM VP8 parser runs with bounded R2 range reads',async()=>{
