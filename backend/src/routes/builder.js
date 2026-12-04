@@ -12,9 +12,9 @@ import { insertRows, loadBuilderDaySessions, loadBuilderSessionContents, copyBui
 import { athleteAccessPredicate, canAccessAllAthletes, canAccessPlan, programViewScopes } from "../access.js";
 import { emitRealtimeEvent } from "../realtime.js";
 import { lockExerciseReuse, assertExerciseReuseAllowed } from "../exerciseAccess.js";
-import { exerciseProgramActor, lockExerciseWriter, recordExerciseWriterUse, resolveExerciseWriteWorkspace } from "../exerciseWriteAccess.js";
+import { clubExerciseWorkspace, exerciseProgramActor, lockExerciseWriter, recordExerciseWriterUse, resolveExerciseWriteWorkspace } from "../exerciseWriteAccess.js";
 import { batchEditTestHooks, blockedPlanSessions, blockedSessionIdsOf, blockedSessionsOf, blockedSourceSessions, calendarTrainingEdits, choiceTokenOf, loadWeeklyTree, planSiblingChange, readSiblingFacts, writeSiblingChange } from "../builderBatchEdit.js";
-import { completeCopiedExerciseImages, effectiveExerciseMediaSql } from "../exerciseSnapshotMedia.js";
+import { completeCopiedExerciseImages, builderExerciseMediaSql } from "../exerciseSnapshotMedia.js";
 import { canManagePlanTrainingLoadInScope, externalScheduleScopeForWorkspace, isAthleteInWorkspaceScope, resolveExternalScheduleWorkspaceScope } from "../trainingLoadAccess.js";
 import { lockProgramRpeActor, lockProgramRpeSettingsActor, nativeProgramRpeScope, programRpeSettingsOffered, programRpeSettingsRightsStillHold } from "../programRpeSettingsAccess.js";
 import { assertProgramAssignmentHeld, assertProgramEditHeld, assertProgramEditOwnership, combinedProgramEditIsChecked, lockProgramEditActor, recordProgramAssignmentUse, recordProgramEditUse, refuseProgramEdit } from "../programEditAccess.js";
@@ -2989,8 +2989,14 @@ router.post("/nodes/:nodeId/exercises", withBatchReuseGuard(async (req, res, nex
       client = null;
       return res.json(await buildDraft(node.plan, req));
     }
+    const club = writer.scope.type === "club" ? await clubExerciseWorkspace(writer.actor, runQuery) : null;
+    const clubTarget = club && club.scopeId === writer.scope.clubId && await runQuery(
+      "select 1 from training_load.plan_workspace_ownership where plan_id=$1 and owner_scope='club' and owner_club_id=$2 for share",
+      [node.plan.id, club.scopeId],
+    );
+    const clubId = clubTarget?.rowCount ? club.scopeId : null;
     const exerciseResult = await runQuery(
-      effectiveExerciseMediaSql + ' for share of e', [req.user.id, text(req.body?.exerciseId)],
+      builderExerciseMediaSql + ' for share of e', [req.user.id, text(req.body?.exerciseId), clubId],
     );
     const exercise = exerciseResult.rows[0];
     if (!exercise) {

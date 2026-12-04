@@ -1,11 +1,18 @@
-import { exerciseReadScopeSql } from "./exerciseAccess.js";
+import { exerciseReadScopeSql, exerciseReuseScopeSql } from "./exerciseAccess.js";
 import { exerciseMediaJoinSql } from "./exercisePersonalization.js";
 
-export const effectiveExerciseMediaSql = `select e.id, e.name, e.aim, e.execution_notes, e.instruction,
+const effectiveExerciseMediaSelect = `select e.id, e.name, e.aim, e.execution_notes, e.instruction,
   coalesce(e.image_url,fallback_media.image_url) as image_url,
   coalesce(e.video_url,fallback_media.video_url) as video_url
   from library.exercises e ${exerciseMediaJoinSql}
-  where e.id=$2 and ${exerciseReadScopeSql}`;
+  where e.id=$2 and`;
+
+export const effectiveExerciseMediaSql = `${effectiveExerciseMediaSelect} ${exerciseReadScopeSql}`;
+
+export const builderExerciseMediaSql = `${effectiveExerciseMediaSelect} (
+    ${exerciseReadScopeSql}
+    or (e.owner_scope='club' and e.owner_club_id=$3::uuid and (${exerciseReuseScopeSql}))
+  )`;
 
 export async function completeCopiedExerciseImages(runQuery, items, targetSessionOf) {
   const requested = items.filter((item) => item.image_url === null && item.exercise_id
