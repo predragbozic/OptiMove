@@ -1076,6 +1076,12 @@ body:not(.athlete-mode):not(.login-mode) .brand-mark {
 }
 .settings-taxonomy-dialog .tag-chip-add-row { display: grid; grid-template-columns: minmax(0, 1fr); }
 .settings-taxonomy-dialog .search-field { width: 100%; }
+.tag-chip-section:not(.preset-section) > .settings-taxonomy-dialog {
+  width: min(28rem, calc(100% - 2rem));
+}
+.taxonomy-category .tag-chip-section:not(.preset-section) > .settings-taxonomy-dialog > :is(header, footer, .tag-chip-add-form) {
+  padding: .75rem 1rem;
+}
 .preset-icon-choice-actions,
 .preset-icon-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .preset-icon-choice button { min-height: 44px; }
@@ -10529,6 +10535,7 @@ body:not(.athlete-mode):not(.login-mode) .athlete-hero-compact .athlete-hero-fal
 .preset-edit-name:hover { text-decoration: underline; }
 @media (min-width: 761px) {
   .preset-scroll-list { max-height: min(15rem, 55dvh); overflow-y: auto; padding: 3px; }
+  .tag-scroll-list { max-height: min(9rem, 35dvh); overflow-y: auto; align-content: flex-start; padding: 3px; }
 }
 .taxonomy-category .taxonomy-intro { padding: 12px 14px; }
 .taxonomy-category .taxonomy-intro :is(h3, p:last-child) { margin-block: 4px 0; }

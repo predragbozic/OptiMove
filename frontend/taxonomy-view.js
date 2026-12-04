@@ -120,7 +120,7 @@ function renderChipSection({ title, rows, kind, filterKey, showColor, addPlaceho
         ${readOnly ? "" : taxonomyAddButton(kind, title)}
       </div>
       ${isAddOpen ? renderTaxonomyDialog(kind, title, renderChipAddForm(kind, addPlaceholder, showColor, data)) : ""}
-      <div class="tag-chip-row">
+      <div class="tag-chip-row tag-scroll-list" tabindex="0" role="region" aria-label="${escapeAttr(title)}">
         ${rows.length ? rows.map((row) => renderChip(kind, row, showColor, readOnly, filterKey)).join("") : `<span class="muted">Nothing yet.</span>`}
       </div>
     </section>
