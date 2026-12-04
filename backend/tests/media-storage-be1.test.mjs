@@ -62,7 +62,7 @@ before(async()=>{
   // Runner lexer only; do not run the complete migration history.
   process.env.DATABASE_URL=testUrl.toString();
   const runner=await import('../src/migrate.js'); runner.assertNoTransactionControl(migration);
-  const c=await pool.connect(); try {await c.query('begin'); await c.query(migration); await c.query('commit');} catch(e){await c.query('rollback');throw e;}finally{c.release();}
+  const c=await pool.connect(); try {await c.query('begin'); await c.query(migration); await c.query(await fs.readFile(new URL('../../migrations_v2/202701151230_exercise_video_duration.sql',import.meta.url),'utf8')); await c.query('commit');} catch(e){await c.query('rollback');throw e;}finally{c.release();}
   service=createMediaStorageService(pool);
   accountId=await service.ensureAccount({type:'user',id:ownerId});
   ({createMediaStorageRouter:routerFactory}=await import('../src/routes/mediaStorage.js'));

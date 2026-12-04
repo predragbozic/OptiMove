@@ -253,7 +253,7 @@ export function isResumableCode(code) {
 export function describeUploadError(code, { slot = "video", file = null, account = null, detail = null } = {}) {
   const spec = UPLOAD_SLOTS[slot] || UPLOAD_SLOTS.video;
   const size = file ? formatBytes(file.size) : "";
-  if (PREPARE_ERROR_CODES.includes(code)) return describePrepareError(code, { detail, file });
+  if (PREPARE_ERROR_CODES.includes(code)) return describePrepareError(code, { detail: { maxSeconds: account?.maxVideoSeconds, ...detail }, file });
   switch (code) {
     case "unsupported_media":
     case "invalid_file":

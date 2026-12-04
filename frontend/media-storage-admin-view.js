@@ -95,6 +95,8 @@ function renderAccountRow(usage, data) {
 function renderPolicyCard(admin) {
   const policy = admin.policy;
   const edit = admin.policyEdit;
+  const configuredSeconds = policy.maxVideoSeconds ?? 30;
+  const effectiveSeconds = policy.effectiveMaxVideoSeconds ?? configuredSeconds;
   return `
     <section class="panel storage-admin-card" data-storage-admin-policy>
       <p class="eyebrow">Defaults for every account</p>
@@ -104,6 +106,7 @@ function renderPolicyCard(admin) {
           <div class="storage-admin-grid">
             <label class="search-field"><span>Default limit per account (GB; 0 means nothing until an individual limit is set)</span><input class="builder-text-input" name="defaultLimitGb" type="text" inputmode="decimal" value="${escapeAttr(edit.draft.defaultLimitGb)}" required></label>
             <label class="search-field"><span>Largest video file (MB)</span><input class="builder-text-input" name="maxVideoMb" type="text" inputmode="decimal" value="${escapeAttr(edit.draft.maxVideoMb)}" required></label>
+            <label class="search-field"><span>Maximum exercise video duration (seconds)</span><input class="builder-text-input" name="maxVideoSeconds" type="number" min="1" max="180" step="1" value="${escapeAttr(edit.draft.maxVideoSeconds ?? String(policy.maxVideoSeconds ?? 30))}" required></label>
             <label class="search-field"><span>Largest picture file (MB)</span><input class="builder-text-input" name="maxImageMb" type="text" inputmode="decimal" value="${escapeAttr(edit.draft.maxImageMb)}" required></label>
             <label class="search-field"><span>Uploads at once per account (1 to 20)</span><input class="builder-text-input" name="maxParallelUploads" type="number" min="1" max="20" step="1" value="${escapeAttr(edit.draft.maxParallelUploads)}" required></label>
           </div>
@@ -118,6 +121,7 @@ function renderPolicyCard(admin) {
         <dl class="storage-admin-facts">
           <div><dt>Default limit per account</dt><dd>${escapeHtml(formatBytes(policy.defaultLimitBytes))}${Number(policy.defaultLimitBytes) === 0 ? ` <span class="muted">(nothing can be uploaded until an account gets an individual limit)</span>` : ""}</dd></div>
           <div><dt>Largest video file</dt><dd>${escapeHtml(formatBytes(policy.maxVideoBytes))}</dd></div>
+          <div><dt>Maximum exercise video duration</dt><dd>${escapeHtml(String(effectiveSeconds))} s${effectiveSeconds < configuredSeconds ? ` <span class="muted">(configured: ${escapeHtml(String(configuredSeconds))} s)</span>` : ""}</dd></div>
           <div><dt>Largest picture file</dt><dd>${escapeHtml(formatBytes(policy.maxImageBytes))}</dd></div>
           <div><dt>Uploads at once per account</dt><dd>${escapeHtml(String(policy.maxParallelUploads))}</dd></div>
           <div><dt>Accepted files</dt><dd>${escapeHtml((policy.allowedMimeTypes || []).join(", "))}</dd></div>

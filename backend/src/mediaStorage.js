@@ -1,5 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+export const DEFAULT_VIDEO_SECONDS = 30;
+export const MAX_CONFIGURED_VIDEO_SECONDS = 180;
+const envVideoSeconds = Number(process.env.MEDIA_MAX_VIDEO_SECONDS);
+export function effectiveVideoSeconds(configured = DEFAULT_VIDEO_SECONDS) {
+  return Number.isFinite(envVideoSeconds) && envVideoSeconds > 0 ? Math.min(configured, envVideoSeconds) : configured;
+}
+
 export class MediaStorageError extends Error {
   constructor(status, code, details = {}) { super(code); this.status = status; this.code = code; this.details = details; }
 }
@@ -33,7 +40,10 @@ function canonical(value) {
 }
 function policyDto(p) {
   return { defaultLimitBytes: p.default_limit_bytes, maxVideoBytes: p.max_video_bytes, maxImageBytes: p.max_image_bytes,
-    maxParallelUploads: p.max_parallel_uploads, allowedMimeTypes: p.allowed_mime_types };
+    maxVideoSeconds: p.max_video_seconds ?? DEFAULT_VIDEO_SECONDS, maxParallelUploads: p.max_parallel_uploads, allowedMimeTypes: p.allowed_mime_types };
+}
+function policyResponse(p) {
+  return { policy: { ...policyDto(p), effectiveMaxVideoSeconds: effectiveVideoSeconds(p.max_video_seconds) }, revision: p.revision };
 }
 function usageDto(a, p) {
   const limit = a.override_limit_bytes ?? p.default_limit_bytes;
@@ -43,7 +53,7 @@ function usageDto(a, p) {
     availableBytes: (available > 0n ? available : 0n).toString(), limitSource: a.override_limit_bytes === null ? 'default' : 'override',
     overLimit: BigInt(a.used_bytes) + BigInt(a.reserved_bytes) > BigInt(limit), activeUploads: Number(a.active_uploads || 0),
     maxParallelUploads: p.max_parallel_uploads, maxVideoBytes: p.max_video_bytes, maxImageBytes: p.max_image_bytes,
-    allowedMimeTypes: p.allowed_mime_types, overrideLimitBytes: a.override_limit_bytes, revision: a.revision };
+    maxVideoSeconds: effectiveVideoSeconds(p.max_video_seconds), allowedMimeTypes: p.allowed_mime_types, overrideLimitBytes: a.override_limit_bytes, revision: a.revision };
 }
 const accountSelect = `select a.*, (select count(*) from media.uploads u where u.storage_account_id=a.id and u.status in ('reserved','verifying','cancelling')) as active_uploads from media.storage_accounts a`;
 function pageLimit(value) {
@@ -115,7 +125,8 @@ export function createMediaStorageService(pool) {
   }
   return {
     ensureAccount,
-    async getPolicy() { const p = await policy(pool); return { policy: policyDto(p), revision: p.revision }; },
+    async getPolicy() { const p = await policy(pool); return policyResponse(p); },
+    async getExerciseVideoSeconds() { return effectiveVideoSeconds((await policy(pool)).max_video_seconds); },
     async getAccount(id) { return getAccount(pool, id); },
     async getUsage(owners) {
       // Explicitly supplied by the authorized route, never user-controlled IDs.
@@ -125,11 +136,12 @@ export function createMediaStorageService(pool) {
     },
     async updatePolicy(actorId, body) {
       object(body); object(body.changes); revision(body.expectedRevision); reason(body.reason);
-      const columns = { defaultLimitBytes: 'default_limit_bytes', maxVideoBytes: 'max_video_bytes', maxImageBytes: 'max_image_bytes', maxParallelUploads: 'max_parallel_uploads', allowedMimeTypes: 'allowed_mime_types' };
+      const columns = { defaultLimitBytes: 'default_limit_bytes', maxVideoBytes: 'max_video_bytes', maxVideoSeconds: 'max_video_seconds', maxImageBytes: 'max_image_bytes', maxParallelUploads: 'max_parallel_uploads', allowedMimeTypes: 'allowed_mime_types' };
       const entries = Object.entries(body.changes);
       if (!entries.length || entries.some(([k]) => !Object.hasOwn(columns, k))) fail(400, 'invalid_request');
       for (const [k, v] of entries) {
         if (k.endsWith('Bytes')) bytes(v, { positive: k !== 'defaultLimitBytes' });
+        else if (k === 'maxVideoSeconds') { if (!Number.isInteger(v) || v < 1 || v > MAX_CONFIGURED_VIDEO_SECONDS) fail(400, 'invalid_request'); }
         else if (k === 'maxParallelUploads') { if (!Number.isInteger(v) || v < 1 || v > 20) fail(400, 'invalid_request'); }
         else if (!Array.isArray(v) || !v.length || v.length > MIME_TYPES.length || new Set(v).size !== v.length || v.some(x => !MIME_TYPES.includes(x))) fail(400, 'invalid_request');
       }
@@ -140,7 +152,7 @@ export function createMediaStorageService(pool) {
         const assignments = entries.map(([k],i) => `${columns[k]}=$${i+1}`).join(',');
         const updated = (await c.query(`update media.storage_policy set ${assignments}, revision=revision+1,updated_at=now() where id=true returning *`, values)).rows[0];
         await audit(c, actorId, null, { ...policyDto(old), revision: old.revision }, { ...policyDto(updated), revision: updated.revision }, body.reason);
-        return { policy: policyDto(updated), revision: updated.revision };
+        return policyResponse(updated);
       });
     },
     async updateLimit(actorId, id, body) {

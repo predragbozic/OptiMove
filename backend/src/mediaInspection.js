@@ -1,6 +1,6 @@
 import { Worker } from 'node:worker_threads';
 
-import { MediaStorageError } from './mediaStorage.js';
+import { effectiveVideoSeconds, MediaStorageError } from './mediaStorage.js';
 const invalid = () => new MediaStorageError(422,'media_verification_failed');
 const unsupported = () => new MediaStorageError(415,'unsupported_media');
 const tooLong = () => new MediaStorageError(415,'video_too_long');
@@ -11,9 +11,7 @@ const MAX_PIXELS=16777216;
 // checks the container's declared durations (it never reads the sample tables,
 // so a file whose headers understate its length is bounded by the size cap,
 // not by this rule). MEDIA_MAX_VIDEO_SECONDS can only lower the limit (tests).
-const PRODUCT_MAX_VIDEO_SECONDS=30;
-const envSeconds=Number(process.env.MEDIA_MAX_VIDEO_SECONDS);
-export const MAX_VIDEO_SECONDS=Number.isFinite(envSeconds) && envSeconds>0 ? Math.min(PRODUCT_MAX_VIDEO_SECONDS,envSeconds) : PRODUCT_MAX_VIDEO_SECONDS;
+export const MAX_VIDEO_SECONDS=effectiveVideoSeconds();
 // The owner's rule of 2026-10-21 for the Drive import: existing exercise videos
 // are kept whole (the longest is 154 s), so an import allows up to 180 s.
 // MEDIA_MAX_IMPORT_VIDEO_SECONDS can only lower it (tests).
@@ -63,7 +61,7 @@ export async function inspectMedia(store,upload,head,{maxVideoSeconds=MAX_VIDEO_
       worker.on('message',async message=>{
         if(settled)return;
         if(message.result){finish(null,message.result);return;}
-        if(message.error){finish(new MediaStorageError(message.status || 422,message.error));return;}
+        if(message.error){finish(new MediaStorageError(message.status || 422,message.error,message.error==='video_too_long'?{maxSeconds:maxVideoSeconds}:{}));return;}
         const {id,length,offset}=message;
         const budget=upload.expected_mime_type.startsWith('image/')?10*1024*1024:MAX_PROBE_BYTES;
         if(!Number.isSafeInteger(length) || !Number.isSafeInteger(offset) || length<1 || offset<0 || offset+length>Number(head.sizeBytes) || ++reads>128 || (readBytes+=length)>budget) {finish(invalid());return;}

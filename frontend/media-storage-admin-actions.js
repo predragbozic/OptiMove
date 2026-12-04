@@ -50,7 +50,7 @@ export async function handleStorageAdminAction(action, { render }) {
   }
   if (type === "storage-admin-policy-edit") {
     if (!admin.policy || admin.busy) return true;
-    admin.policyEdit = { draft: { defaultLimitGb: bytesToGigabytes(admin.policy.defaultLimitBytes), maxVideoMb: bytesToMegabytes(admin.policy.maxVideoBytes), maxImageMb: bytesToMegabytes(admin.policy.maxImageBytes), maxParallelUploads: String(admin.policy.maxParallelUploads) }, error: "" };
+    admin.policyEdit = { draft: { defaultLimitGb: bytesToGigabytes(admin.policy.defaultLimitBytes), maxVideoMb: bytesToMegabytes(admin.policy.maxVideoBytes), maxVideoSeconds: String(admin.policy.maxVideoSeconds ?? 30), maxImageMb: bytesToMegabytes(admin.policy.maxImageBytes), maxParallelUploads: String(admin.policy.maxParallelUploads) }, error: "" };
     admin.notice = "";
     render();
     return true;
@@ -110,14 +110,17 @@ export async function submitStorageAdminForm(form, { render }) {
   if (kind === "policy") {
     const admin = state.storageAdmin;
     if (!admin.policyEdit || admin.busy) return true;
-    admin.policyEdit.draft = { defaultLimitGb: fields.defaultLimitGb ?? "", maxVideoMb: fields.maxVideoMb ?? "", maxImageMb: fields.maxImageMb ?? "", maxParallelUploads: fields.maxParallelUploads ?? "" };
+    admin.policyEdit.draft = { defaultLimitGb: fields.defaultLimitGb ?? "", maxVideoMb: fields.maxVideoMb ?? "", maxVideoSeconds: fields.maxVideoSeconds ?? "", maxImageMb: fields.maxImageMb ?? "", maxParallelUploads: fields.maxParallelUploads ?? "" };
     const defaultLimitBytes = gigabytesToBytes(fields.defaultLimitGb);
     const maxVideoBytes = megabytesToBytes(fields.maxVideoMb);
+    const currentVideoSeconds = admin.policy.maxVideoSeconds ?? 30;
+    const maxVideoSeconds = fields.maxVideoSeconds === undefined ? currentVideoSeconds : Number(fields.maxVideoSeconds);
     const maxImageBytes = megabytesToBytes(fields.maxImageMb);
     const maxParallelUploads = Number(fields.maxParallelUploads);
     const problems = [];
     if (defaultLimitBytes === null) problems.push("The default limit must be a number of gigabytes (0 allowed).");
     if (maxVideoBytes === null || maxVideoBytes === "0") problems.push("The largest video file must be a number of megabytes above 0.");
+    if (!Number.isInteger(maxVideoSeconds) || maxVideoSeconds < 1 || maxVideoSeconds > 180) problems.push("Video duration must be a whole number from 1 to 180 seconds.");
     if (maxImageBytes === null || maxImageBytes === "0") problems.push("The largest picture file must be a number of megabytes above 0.");
     if (!Number.isInteger(maxParallelUploads) || maxParallelUploads < 1 || maxParallelUploads > 20) problems.push("Uploads at once must be a whole number from 1 to 20.");
     if (!reason) problems.push(REASON_INVALID);
@@ -134,6 +137,7 @@ export async function submitStorageAdminForm(form, { render }) {
     const shown = { defaultLimitBytes: gigabytesToBytes(bytesToGigabytes(admin.policy.defaultLimitBytes)), maxVideoBytes: megabytesToBytes(bytesToMegabytes(admin.policy.maxVideoBytes)), maxImageBytes: megabytesToBytes(bytesToMegabytes(admin.policy.maxImageBytes)) };
     const changes = {};
     if (defaultLimitBytes !== shown.defaultLimitBytes) changes.defaultLimitBytes = defaultLimitBytes;
+    if (maxVideoSeconds !== currentVideoSeconds) changes.maxVideoSeconds = maxVideoSeconds;
     if (maxVideoBytes !== shown.maxVideoBytes) changes.maxVideoBytes = maxVideoBytes;
     if (maxImageBytes !== shown.maxImageBytes) changes.maxImageBytes = maxImageBytes;
     if (maxParallelUploads !== Number(admin.policy.maxParallelUploads)) changes.maxParallelUploads = maxParallelUploads;

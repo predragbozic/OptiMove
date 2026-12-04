@@ -233,7 +233,9 @@ export function createMediaUploadService({pool,storage,store,inspect=inspectMedi
         const head=await store.head(u.temporary_object_key);
         if(!head)fail(409,'upload_not_present',true);
         if(head.tombstone || !head.etag || head.sizeBytes!==u.expected_size_bytes || head.mimeType!==u.expected_mime_type)fail(422,'media_verification_failed');
-        const metadata=await inspect(store,u,head,isImport(u)?{maxVideoSeconds:DRIVE_IMPORT_MAX_VIDEO_SECONDS}:{});
+        const videoOptions = isImport(u) ? { maxVideoSeconds: DRIVE_IMPORT_MAX_VIDEO_SECONDS }
+          : u.purpose === 'exercise_video' ? { maxVideoSeconds: await storage.getExerciseVideoSeconds() } : {};
+        const metadata=await inspect(store,u,head,videoOptions);
         if(isImport(u))metadata.origin='drive_import';
         else if(u.expected_mime_type.startsWith('image/'))Object.assign(metadata,{origin:u.purpose==='exercise_image'?'manual':u.purpose==='video_frame'?'frame':'automatic',
           ...(u.context.sourceMediaId?{sourceVideoMediaId:u.context.sourceMediaId,frameTimeSeconds:u.context.frameTimeSeconds}:{})});
