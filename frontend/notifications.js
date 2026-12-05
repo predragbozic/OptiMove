@@ -17,6 +17,71 @@ let dismissPushInvite;
 let pushSession = 0;
 let browserInstallPrompt;
 let installedThisPage = false;
+const pushReminderInterval = 3 * 24 * 60 * 60 * 1000;
+const installReminderInterval = 7 * 24 * 60 * 60 * 1000;
+let reminderAccount;
+let reminderDismissed = false;
+let reminderHost;
+let reminderUnmount;
+
+function installReminderKey(account) {
+  return `optimove:phone-install-reminder:${account}`;
+}
+
+function canRemindAboutInstall() {
+  return !installedThisPage && !isInstalledDisplay() && Boolean(phoneInstallBrowser(navigator.userAgent));
+}
+
+function installReminderDue(account, now = Date.now()) {
+  if (!canRemindAboutInstall()) return false;
+  try {
+    const stored = window.localStorage.getItem(installReminderKey(account));
+    if (stored === null) return true;
+    const lastShown = Number(stored);
+    return !Number.isFinite(lastShown) || now - lastShown >= installReminderInterval;
+  } catch {
+    return true;
+  }
+}
+
+function clearInstallReminder() {
+  if (reminderHost) reminderUnmount?.(reminderHost);
+  reminderHost?.remove();
+  reminderHost = null;
+}
+
+export async function renderHomeInstallReminder(container) {
+  clearInstallReminder();
+  const account = state.currentUser?.id;
+  const session = pushSession;
+  if (!account || !container || !canRemindAboutInstall()) return;
+  if (reminderAccount && reminderAccount !== account) return;
+  if (reminderDismissed || (!reminderAccount && !installReminderDue(account))) return;
+  const { mountIsland, unmountIsland, InstallHomeReminder } = await import("./react-build/islands.js");
+  if (session !== pushSession || state.currentUser?.id !== account || !container.isConnected
+      || !canRemindAboutInstall() || reminderDismissed || reminderHost) return;
+  const host = document.createElement("div");
+  container.prepend(host);
+  reminderHost = host;
+  reminderUnmount = unmountIsland;
+  function remember() {
+    try { window.localStorage.setItem(installReminderKey(account), String(Date.now())); } catch {}
+  }
+  if (!reminderAccount) remember();
+  reminderAccount = account;
+  mountIsland(host, InstallHomeReminder, {
+    onInstall: () => {
+      reminderDismissed = true;
+      clearInstallReminder();
+      void openInstallGuide();
+    },
+    onSkip: () => {
+      reminderDismissed = true;
+      remember();
+      clearInstallReminder();
+    },
+  }, { name: "install-home-reminder", onError: clearInstallReminder });
+}
 
 function renderInstallButton() {
   if (!els.installAppToggle) return;
@@ -31,11 +96,15 @@ window.addEventListener?.("beforeinstallprompt", (event) => {
 });
 window.addEventListener?.("appinstalled", () => {
   installedThisPage = true;
+  clearInstallReminder();
   browserInstallPrompt = undefined;
   dismissPushInvite?.();
   renderInstallButton();
 });
-window.matchMedia?.("(display-mode: standalone)").addEventListener?.("change", renderInstallButton);
+window.matchMedia?.("(display-mode: standalone)").addEventListener?.("change", () => {
+  if (isInstalledDisplay()) clearInstallReminder();
+  renderInstallButton();
+});
 
 async function openInstallGuide() {
   if (!state.currentUser || installedThisPage || isInstalledDisplay()) return;
@@ -87,6 +156,9 @@ export async function closeProgramPushAlerts() {
 export function resetProgramPushSession() {
   pushSession++;
   shownPushInvites.clear();
+  clearInstallReminder();
+  reminderAccount = undefined;
+  reminderDismissed = false;
   dismissPushInvite?.();
   pushKey = null;
   pushSubscription = null;
@@ -114,24 +186,23 @@ export async function offerPhoneOnboarding() {
   const isCurrent = () => session === pushSession && state.currentUser?.id === account;
   if (!account || shownPushInvites.has(account)) return;
   const userAgent = navigator.userAgent;
-  if (!/iPhone|iPad|iPod|Android/i.test(userAgent)) return;
   const browser = phoneInstallBrowser(userAgent);
   const standalone = isInstalledDisplay();
-  const key = `optimove:program-push-invite:${account}`;
-  const installKey = `optimove:phone-install-guide:${account}`;
+  const key = `optimove:program-push-reminder:${account}`;
   let pushDecided = false;
-  let installSeen = false;
   try {
-    pushDecided = Boolean(window.localStorage.getItem(key));
-    installSeen = Boolean(window.localStorage.getItem(installKey));
+    const preference = window.localStorage.getItem(key);
+    pushDecided = preference === "never" || (preference !== null && Date.now() - Number(preference) < pushReminderInterval);
   } catch {}
 
-  const installBrowser = !standalone && !installSeen ? browser : null;
-  const canOfferPush = !installBrowser && (standalone || browser === "samsung" || browser === "chrome");
+  const windows = /Windows/i.test(userAgent);
+  const canOfferPush = (standalone || windows || browser === "samsung" || browser === "chrome")
+    && reminderAccount !== account && !installReminderDue(account);
+  if (window.Notification?.permission === "denied") return;
   try {
     if (canOfferPush && !pushDecided) await loadProgramPushControl().catch(() => {});
     const offerPush = Boolean(canOfferPush && !pushDecided && pushKey && !pushEnabled && window.Notification?.permission !== "denied");
-    if (!isCurrent() || (!installBrowser && !offerPush)) return;
+    if (!isCurrent() || !offerPush) return;
     const { mountIsland, unmountIsland, ProgramPushInvite } = await import("./react-build/islands.js");
     if (!isCurrent() || shownPushInvites.has(account)) return;
     const host = document.createElement("div");
@@ -144,14 +215,18 @@ export async function offerPhoneOnboarding() {
     dismissPushInvite?.();
     dismissPushInvite = dismiss;
     mountIsland(host, ProgramPushInvite, {
-      installBrowser,
       offerPush: offerPush && !pushEnabled,
       onDismiss: () => {
         if (isCurrent()) {
           try {
-            if (installBrowser) window.localStorage.setItem(installKey, "1");
-            if (offerPush) window.localStorage.setItem(key, "1");
+            if (offerPush) window.localStorage.setItem(key, String(Date.now()));
           } catch {}
+        }
+        dismiss();
+      },
+      onDecline: () => {
+        if (isCurrent()) {
+          try { window.localStorage.setItem(key, "never"); } catch {}
         }
         dismiss();
       },

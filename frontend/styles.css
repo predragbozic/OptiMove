@@ -32871,7 +32871,8 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
 @media (max-width: 760px) {
   .install-app-toggle { width: var(--om-tap-target, 44px); padding: 0; }
   .install-app-icon { margin: 0; }
-  .install-app-toggle > span:last-child { display: none; }
+  .install-app-toggle > span:last-child { display: inline; font-size: .68rem; }
+  .install-app-toggle > .install-app-icon { display: none; }
   body:not(.athlete-mode):not(.login-mode) .topbar-actions:has(.install-app-toggle:not([hidden])) {
     grid-template-columns: var(--om-tap-target) minmax(0, 1fr) repeat(4, var(--om-tap-target));
   }
@@ -33392,3 +33393,16 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
 @media (max-width: 600px) {
   .phone-install-steps--safari { grid-template-columns: minmax(0, 1fr); }
 }
+
+.install-home-reminder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .65rem 1rem;
+  margin-bottom: .75rem;
+  padding: .75rem 1rem;
+}
+.install-home-reminder p { margin: .25rem 0 0; color: var(--muted); font-size: .875rem; }
+.install-home-reminder-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+.install-home-reminder-actions button { min-height: 44px; }
