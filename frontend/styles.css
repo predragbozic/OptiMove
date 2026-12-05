@@ -32439,6 +32439,10 @@ body.athlete-questions-prompt-open {
   display: none;
 }
 
+.builder-block-scroll {
+  display: none;
+}
+
 .builder-start:is(.builder-start-entry, .builder-start-setup) {
   width: min(100%, 1280px);
   margin-inline: auto;
@@ -32630,9 +32634,42 @@ body.athlete-questions-prompt-open {
 }
 
 @media (min-width: 901px) {
-  .builder-block-nav-program {
-    width: min(100%, 380px);
+  .builder-block-nav-program { width: min(100%, 380px); }
+}
+
+@media (min-width: 901px) and (pointer: fine) {
+  .builder-outline:has(> .builder-block-nav) { overflow: clip; }
+
+  .builder-block-nav {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: grid;
+    grid-template-columns: 36px minmax(110px, 200px) 36px minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+    margin: 0 0 8px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--line, #dfe4e8);
+    background: var(--surface, #fff);
   }
+
+  .builder-block-nav-program { width: 100%; }
+
+  .builder-block-nav > button { min-width: 36px; min-height: 36px; }
+  .builder-block-nav-current select { min-height: 34px; }
+  .builder-block-scroll {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    height: 28px;
+    padding: 0;
+    margin: 0;
+    accent-color: #536c79;
+    cursor: ew-resize;
+  }
+  .builder-block-scroll:disabled { visibility: hidden; }
+  .builder-block-nav + .builder-block-grid { scrollbar-width: none; scroll-snap-type: none; }
 }
 
 .builder-outline:has(.builder-block-nav-program) .builder-block.is-current-block {
