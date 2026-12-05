@@ -2,7 +2,7 @@ const guides = {
   safari: {
     title: "Safari on iPhone",
     steps: [
-      "Tap the page menu (⋯). If Share is already in the toolbar, tap it and skip the next step.",
+      "If Share is in the toolbar, tap it and go to step 3. Otherwise, tap the page menu (⋯).",
       "In the page menu, tap Share.",
       "Choose Add to Home Screen.",
       "Turn on Open as Web App if offered. Tap Add and open the OptiMove icon.",
@@ -44,7 +44,7 @@ export function renderPhoneInstallGuideHtml(browser) {
         <span>${label}</span>
       </li>`;
   }).join("")}</ol>`;
-  return safari ? `${list}<a href="https://support.apple.com/ru-ru/guide/iphone/iph42ab2f3a7/27/ios/27" target="_blank" rel="noopener noreferrer">Apple’s illustrated iPhone guide</a>` : list;
+  return safari ? `${list}<a href="https://support.apple.com/guide/iphone/bookmark-a-website-iph42ab2f3a7/ios" target="_blank" rel="noopener noreferrer">Apple’s illustrated iPhone guide</a>` : list;
 }
 
 export function renderAccountGuidesHtml() {
