@@ -33348,3 +33348,33 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
 .training-load-schedule-form h3 > .training-load-rpe-state-badge {
   margin-inline-start: 6px;
 }
+.phone-install-steps--safari { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.phone-install-illustration--share { position: relative; }
+.phone-install-share-menu {
+  position: absolute;
+  inset: 20% 11% auto 13%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  align-items: center;
+  padding: .35rem;
+  color: #142235;
+  background: #f8fafc;
+  border: 1px solid #c9d5de;
+  border-radius: .6rem;
+  box-shadow: 0 .3rem .8rem #14223540;
+  font-size: .73rem;
+  font-weight: 700;
+}
+.phone-install-share-target {
+  display: block;
+  width: 100%;
+  padding: .3rem;
+  color: #064940;
+  background: #d2fff3;
+  border: 2px solid #008176;
+  border-radius: .35rem;
+}
+@media (max-width: 600px) {
+  .phone-install-steps--safari { grid-template-columns: minmax(0, 1fr); }
+}
