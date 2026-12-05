@@ -90,7 +90,7 @@ test("iPhone installation guide appears once even when push is unavailable", asy
   state.currentUser = { id: "iphone-guide" };
   usePhone("iPhone Safari");
   await offerPhoneOnboarding();
-  assert.equal(invite().querySelectorAll(".phone-install-illustration").length, 3);
+  assert.equal(invite().querySelectorAll(".phone-install-illustration").length, 4);
   assert.match(invite().textContent, /Choose Add to Home Screen/);
   assert.equal(invite().querySelector("button").textContent, "Got it");
   resetProgramPushSession();
@@ -145,7 +145,10 @@ test("permanent Account guide has an exclusive selector and accessible steps for
   guide.innerHTML = renderAccountGuidesHtml();
   const browsers = [...guide.querySelectorAll('details[name="optimove-install-browser"]')];
   assert.equal(browsers.length, 3);
-  assert.deepEqual(browsers.map((item) => item.querySelectorAll(".phone-install-illustration[aria-hidden=true]").length), [3, 4, 3]);
+  assert.deepEqual(browsers.map((item) => item.querySelectorAll(".phone-install-illustration[aria-hidden=true]").length), [4, 4, 3]);
+  assert.match(browsers[0].textContent, /Share.*page menu, tap Share.*Add to Home Screen.*Open as Web App.*Tap Add/s);
+  assert.equal(browsers[0].querySelector(".phone-install-share-target").textContent.trim(), "↑ Share");
+  assert.match(browsers[0].querySelector("a").href, /^https:\/\/support[.]apple[.]com\//);
   assert.match(browsers[1].textContent, /Install and create shortcut.*Install page as app/s);
   assert.match(browsers[2].textContent, /bottom toolbar.*Add page to.*Home screen/s);
 });
