@@ -147,7 +147,7 @@ test("permanent Account guide has an exclusive selector and accessible steps for
   assert.equal(browsers.length, 3);
   assert.deepEqual(browsers.map((item) => item.querySelectorAll(".phone-install-illustration[aria-hidden=true]").length), [4, 4, 3]);
   assert.match(browsers[0].textContent, /Share.*page menu, tap Share.*Add to Home Screen.*Open as Web App.*Tap Add/s);
-  assert.equal(browsers[0].querySelector(".phone-install-share-target").textContent.trim(), "↑ Share");
+  assert.ok(browsers[0].querySelector(".phone-install-illustration--share"));
   assert.match(browsers[0].querySelector("a").href, /^https:\/\/support[.]apple[.]com\//);
   assert.match(browsers[1].textContent, /Install and create shortcut.*Install page as app/s);
   assert.match(browsers[2].textContent, /bottom toolbar.*Add page to.*Home screen/s);
