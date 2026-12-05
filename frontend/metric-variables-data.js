@@ -15,7 +15,7 @@ import { viewModuleOpen } from "./view-modules.js";
 const BASE = "/api/training-load/sources/metrics/variables";
 
 // The unit tokens the screen suggests (C85); any unit token is accepted.
-export const UNIT_SUGGESTIONS = Object.freeze(["s", "min", "m", "km", "m/s", "km/h", "m/s²", "count", "W/kg"]);
+export const UNIT_SUGGESTIONS = Object.freeze(["s", "min", "m", "km", "m/s", "m/min", "km/h", "m/s²", "count", "count/min", "W/kg"]);
 export const displayVariableUnit = (unit) => unit === "m/s2" ? "m/s²" : unit;
 
 function unitToken(value, savedValue) {
