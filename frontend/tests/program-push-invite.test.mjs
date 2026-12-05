@@ -13,27 +13,28 @@ globalThis.Notification = window.Notification = {
   permission: "default",
   requestPermission: async () => { prompts++; return "denied"; },
 };
-Object.defineProperty(navigator, "serviceWorker", { value: { getRegistration: async () => undefined } });
+Object.defineProperty(navigator, "serviceWorker", { value: { getRegistration: async () => activePushRegistration } });
 let configured = true;
+let activePushRegistration;
 globalThis.fetch = async (path) => {
   assert.equal(path, "/api/notifications/program-push");
-  return { ok: true, json: async () => ({ publicKey: configured ? "configured" : null, enabled: false }) };
+  return { ok: true, json: async () => ({ publicKey: configured ? "configured" : null, enabled: Boolean(activePushRegistration) }) };
 };
-const { handleNotificationAction, offerPhoneOnboarding, renderNotifications, resetProgramPushSession } = await import("../notifications.js");
+const { handleNotificationAction, offerPhoneOnboarding, renderHomeInstallReminder, renderNotifications, resetProgramPushSession } = await import("../notifications.js");
 const { state } = await import("../state.js");
 const invite = () => document.querySelector(".program-push-invite");
 const usePhone = (userAgent, standalone = false) => {
   Object.defineProperty(navigator, "userAgent", { value: userAgent, configurable: true });
   Object.defineProperty(navigator, "standalone", { value: standalone, configurable: true });
 };
-test("the first offer asks permission only on Enable and skips permanently on this browser", async () => {
+test("the first offer asks permission only on Enable and postpones for three days", async () => {
   usePhone("Android Chrome Safari", true);
   state.currentUser = { id: "first" };
   await offerPhoneOnboarding();
   assert.ok(invite());
   assert.doesNotMatch(invite().textContent, /Home screen/);
   assert.equal(prompts, 0);
-  assert.equal(window.localStorage.getItem("optimove:program-push-invite:first"), null);
+  assert.equal(window.localStorage.getItem("optimove:program-push-reminder:first"), null);
   resetProgramPushSession();
   assert.equal(invite(), null);
   await offerPhoneOnboarding();
@@ -44,11 +45,11 @@ test("the first offer asks permission only on Enable and skips permanently on th
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(prompts, 1);
   assert.match(invite().querySelector('[role="status"]').textContent, /could not be enabled/);
-  [...invite().querySelectorAll("button")].find((button) => button.textContent === "Skip").click();
+  [...invite().querySelectorAll("button")].find((button) => button.textContent === "Not now").click();
   assert.equal(invite(), null);
   await offerPhoneOnboarding();
   assert.equal(invite(), null);
-  assert.equal(window.localStorage.getItem("optimove:program-push-invite:first"), "1");
+  assert.ok(Number(window.localStorage.getItem("optimove:program-push-reminder:first")) > 0);
 });
 
 test("a different account can see an offer after the server enables push", async () => {
@@ -56,12 +57,12 @@ test("a different account can see an offer after the server enables push", async
   state.currentUser = { id: "second" };
   await offerPhoneOnboarding();
   assert.equal(invite(), null);
-  assert.equal(window.localStorage.getItem("optimove:program-push-invite:second"), null);
+  assert.equal(window.localStorage.getItem("optimove:program-push-reminder:second"), null);
   configured = true;
   await offerPhoneOnboarding();
   assert.ok(invite());
   assert.equal(prompts, 1);
-  [...invite().querySelectorAll("button")].find((button) => button.textContent === "Skip").click();
+  [...invite().querySelectorAll("button")].find((button) => button.textContent === "Not now").click();
 });
 
 test("a late permission response after logout cannot enroll the next account", async () => {
@@ -84,22 +85,21 @@ test("a late permission response after logout cannot enroll the next account", a
   resetProgramPushSession();
 });
 
-test("iPhone installation guide appears once even when push is unavailable", async () => {
+test("first iPhone Home entry offers installation without a second automatic invite", async () => {
   resetProgramPushSession();
   configured = false;
   state.currentUser = { id: "iphone-guide" };
   usePhone("iPhone Safari");
-  await offerPhoneOnboarding();
-  assert.equal(invite().querySelectorAll(".phone-install-illustration").length, 4);
-  assert.match(invite().textContent, /Choose Add to Home Screen/);
-  assert.equal(invite().querySelector("button").textContent, "Got it");
-  resetProgramPushSession();
-  await offerPhoneOnboarding();
-  assert.ok(invite());
-  invite().querySelector("button").click();
-  resetProgramPushSession();
+  const home = document.createElement("section");
+  document.body.append(home);
   await offerPhoneOnboarding();
   assert.equal(invite(), null);
+  await renderHomeInstallReminder(home);
+  assert.equal(home.querySelectorAll(".install-home-reminder").length, 1);
+  await renderHomeInstallReminder(home);
+  assert.equal(home.querySelectorAll(".install-home-reminder").length, 1);
+  resetProgramPushSession();
+  home.remove();
 });
 
 test("iPhone opened from its icon offers alerts without installation instructions", async () => {
@@ -108,35 +108,39 @@ test("iPhone opened from its icon offers alerts without installation instruction
   usePhone("iPhone", true);
   state.currentUser = { id: "ios-installed" };
   await offerPhoneOnboarding();
-  assert.equal(invite().querySelector("button").textContent, "Enable alerts");
+  assert.equal(invite().querySelector("button").textContent, "Enable notifications");
   assert.doesNotMatch(invite().textContent, /Home screen/);
   resetProgramPushSession();
 });
 
-test("Android first entry shows the detected guide, lets users switch and remembers Skip", async () => {
+test("Home reminder repeats after seven days per account and stops in installed mode", async () => {
   resetProgramPushSession();
-  const startPrompts = prompts;
-  for (const [agent, browser, count] of [["Android Chrome", "chrome", 4], ["Android SamsungBrowser Chrome", "samsung", 3]]) {
-    usePhone(agent);
-    state.currentUser = { id: browser + "-new" };
-    await offerPhoneOnboarding();
-    const picker = invite().querySelector("select");
-    assert.equal(picker.value, browser);
-    assert.equal(invite().querySelectorAll(".phone-install-illustration").length, count);
-    picker.value = "safari";
-    picker.dispatchEvent(new window.Event("change", { bubbles: true }));
-    assert.ok(invite().querySelector(".phone-install-steps--safari"));
-    assert.equal(invite().querySelector(".phone-install-steps--" + browser), null);
-    [...invite().querySelectorAll("button")].find((button) => button.textContent === "Skip").click();
-    assert.equal(invite(), null);
-    resetProgramPushSession();
-    await offerPhoneOnboarding();
-    assert.ok(invite());
-    assert.equal(invite().querySelector("select"), null);
-    assert.equal(invite().querySelector("button").textContent, "Enable alerts");
-    resetProgramPushSession();
-  }
-  assert.equal(prompts, startPrompts);
+  configured = true;
+  usePhone("Android SamsungBrowser Chrome");
+  const account = "samsung-reminder";
+  const key = "optimove:phone-install-reminder:" + account;
+  state.currentUser = { id: account };
+  const home = document.createElement("section");
+  document.body.append(home);
+  await renderHomeInstallReminder(home);
+  assert.ok(home.querySelector(".install-home-reminder"));
+  home.querySelector(".text-action").click();
+  assert.equal(home.querySelector(".install-home-reminder"), null);
+  await renderHomeInstallReminder(home);
+  assert.equal(home.querySelector(".install-home-reminder"), null);
+  resetProgramPushSession();
+  await renderHomeInstallReminder(home);
+  assert.equal(home.querySelector(".install-home-reminder"), null);
+  window.localStorage.setItem(key, String(Date.now() - 7 * 24 * 60 * 60 * 1000));
+  await renderHomeInstallReminder(home);
+  assert.ok(home.querySelector(".install-home-reminder"));
+  resetProgramPushSession();
+  usePhone("Android SamsungBrowser Chrome", true);
+  window.localStorage.removeItem(key);
+  await renderHomeInstallReminder(home);
+  assert.equal(home.querySelector(".install-home-reminder"), null);
+  resetProgramPushSession();
+  home.remove();
 });
 
 test("permanent Account guide has an exclusive selector and accessible steps for each browser", async () => {
@@ -184,6 +188,54 @@ test("Install OptiMove is available after Skip, and is hidden in installed mode"
   assert.equal(button.hidden, true);
   await handleNotificationAction({ dataset: { action: "install-app" } });
   assert.equal(document.querySelector("dialog"), null);
+});
+
+test("Windows push reoffers at three days and No, thanks persists on this device", async () => {
+  resetProgramPushSession();
+  usePhone("Windows Chrome");
+  state.currentUser = { id: "windows-push-reminder" };
+  const key = "optimove:program-push-reminder:windows-push-reminder";
+  const start = Date.UTC(2026, 11, 1, 9);
+  const actualNow = Date.now;
+  try {
+    Date.now = () => start;
+    await offerPhoneOnboarding();
+    assert.ok(invite());
+    [...invite().querySelectorAll("button")].find((button) => button.textContent === "Not now").click();
+    assert.equal(window.localStorage.getItem(key), String(start));
+    resetProgramPushSession();
+    Date.now = () => start + 3 * 86_400_000 - 1;
+    await offerPhoneOnboarding();
+    assert.equal(invite(), null);
+    Date.now = () => start + 3 * 86_400_000;
+    await offerPhoneOnboarding();
+    assert.ok(invite());
+    [...invite().querySelectorAll("button")].find((button) => button.textContent === "No, thanks").click();
+    assert.equal(window.localStorage.getItem(key), "never");
+    resetProgramPushSession();
+    Date.now = () => start + 30 * 86_400_000;
+    await offerPhoneOnboarding();
+    assert.equal(invite(), null);
+  } finally {
+    Date.now = actualNow;
+    resetProgramPushSession();
+  }
+});
+
+test("already-enabled and browser-denied push suppress the invitation", async () => {
+  resetProgramPushSession();
+  usePhone("Windows Chrome");
+  state.currentUser = { id: "windows-push-enabled" };
+  activePushRegistration = { pushManager: { getSubscription: async () => ({}) } };
+  await offerPhoneOnboarding();
+  assert.equal(invite(), null);
+  activePushRegistration = undefined;
+  resetProgramPushSession();
+  state.currentUser = { id: "windows-push-denied" };
+  Notification.permission = "denied";
+  await offerPhoneOnboarding();
+  assert.equal(invite(), null);
+  Notification.permission = "default";
 });
 
 test("the install button invokes the browser install prompt only on click", async () => {

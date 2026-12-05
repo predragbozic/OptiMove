@@ -258,6 +258,7 @@ import {
   handleNotificationAction,
   loadNotifications,
   offerPhoneOnboarding,
+  renderHomeInstallReminder,
   openProgramPushNotice,
   renderNotifications,
   resetProgramPushSession,
@@ -2915,6 +2916,7 @@ function renderCoachHome({ rows, error, clubs = [] }) {
     })
     : renderCoachHomeHtml({ ...viewHome, error, user: state.currentUser, clubs });
   const home = els.content.querySelector(".coach-home");
+  void renderHomeInstallReminder(home);
   restoreCoachHomeView(home, view);
   bindCoachHomeCarousels(home, { onNearEnd: loadMoreCoachHomeOnNearEnd });
   const dialog = els.content.querySelector(".coach-home-picker");
@@ -3132,12 +3134,14 @@ function renderAthleteHome({ data, error }) {
   // "Loading your home..." (code review of #583).
   state.lastAthleteHomeError = data ? "" : error || "";
   els.content.innerHTML = renderAthleteHomeHtml({ data, error });
+  void renderHomeInstallReminder(els.content.querySelector(".athlete-home"));
 }
 
 function renderAthleteHomeFromCache() {
   if (state.activeTab !== "athlete-home") return;
   const data = state.lastAthleteHomeData;
   els.content.innerHTML = renderAthleteHomeHtml({ data, error: data ? "" : state.lastAthleteHomeError || "" });
+  void renderHomeInstallReminder(els.content.querySelector(".athlete-home"));
 }
 
 // Coach "Training load" tab (Schedule / Data & Analysis) - own weekly fetch,
