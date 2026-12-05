@@ -35,12 +35,7 @@ export function renderPhoneInstallGuideHtml(browser) {
     const position = safari ? Math.max(0, index - 1) * 50 : index / (steps.length - 1) * 100;
     return `
       <li>
-        <div class="phone-install-illustration${share ? " phone-install-illustration--share" : ""}" aria-hidden="true" style="--guide-position: ${position}%">
-          ${share ? `<div class="phone-install-share-menu">
-            <img src="/icons/icon-192.png" alt="" width="28" height="28"> OptiMove
-            <span class="phone-install-share-target"><b aria-hidden="true">↑</b> Share</span>
-          </div>` : ""}
-        </div>
+        <div class="phone-install-illustration${share ? " phone-install-illustration--share" : ""}" aria-hidden="true" style="--guide-position: ${position}%"></div>
         <span>${label}</span>
       </li>`;
   }).join("")}</ol>`;
