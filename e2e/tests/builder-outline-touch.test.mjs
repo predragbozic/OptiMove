@@ -53,6 +53,44 @@ const measure = (page, actions) => page.evaluate((actions) => {
 
 const overflow = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 
+test("desktop weekly scroll and arrows stay reachable deep in a long training plan", async () => {
+  const { page, context, pageErrors } = await openAs(browser, world, "team_coach", 1280);
+  try {
+    const draft = await call(context, "/api/builder/plans", "POST", { planType: "weekly", athleteIds: ["1"], name: "Sticky navigation", weekStart: "2026-12-07" });
+    for (let index = 0; index < 12; index++) {
+      await call(context, `/api/builder/blocks/${draft.blocks[0].id}/sessions`, "POST", { bta: "T", name: `Training ${index + 1}` });
+    }
+    await navTo(page, '[data-library-tab="builder"]');
+    await page.getByText("Continue where you left off").first().click();
+    await page.locator(`[data-action="builder-open-draft"][data-plan-id="${draft.plan.id}"]`).click();
+    const bar = page.getByRole("navigation", { name: "Plan days" });
+    const slider = bar.getByRole("slider");
+    await slider.waitFor();
+    await page.evaluate(() => {
+      const bar = document.querySelector(".builder-block-nav");
+      const scrollParent = (() => {
+        let item = bar.parentElement;
+        while (item && !/auto|scroll/.test(getComputedStyle(item).overflowY)) item = item.parentElement;
+        return item || document.scrollingElement;
+      })();
+      scrollParent.scrollTop += bar.getBoundingClientRect().top + 450;
+    });
+    await page.waitForFunction(() => Math.abs(document.querySelector(".builder-block-nav").getBoundingClientRect().top) <= 2);
+    const read = () => page.locator(".builder-block-grid").evaluate(grid => grid.scrollLeft);
+    await bar.getByRole("button", { name: "Next day" }).click();
+    assert.ok(await read() > 0);
+    assert.equal(Number(await slider.inputValue()), Math.round(await read()));
+    await bar.getByRole("button", { name: "Previous day" }).click();
+    assert.equal(Math.round(await read()), 0);
+    await slider.fill(await slider.getAttribute("max"));
+    assert.ok(await read() > 0);
+    await page.setViewportSize({ width: 390, height: 820 });
+    await slider.waitFor({ state: "hidden" });
+    assert.equal(await bar.getByRole("button", { name: "Next day" }).isVisible(), true);
+    assert.deepEqual(pageErrors, []);
+  } finally { await context.close(); }
+});
+
 let made = false;
 async function openBuilder(width, { touch } = {}) {
   let opened;

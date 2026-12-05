@@ -419,10 +419,15 @@ function renderBuilderBlockNavigation(blocks, { isWeekly, isWeeklyTemplate }) {
         <span data-builder-block-position aria-live="polite">1 / ${blocks.length}</span>
       </div>
       <button type="button" class="plain-button" data-builder-block-step="1" aria-label="Next ${unit}">›</button>
+      <input type="range" class="builder-block-scroll" data-builder-block-scroll min="0" max="0" value="0" aria-label="Scroll ${unit === "day" ? "days" : "blocks"} horizontally">
     </nav>`;
 }
 
+let builderBlockResizeObserver;
+
 function bindBuilderBlockNavigation() {
+  builderBlockResizeObserver?.disconnect();
+  builderBlockResizeObserver = null;
   const nav = els.content.querySelector(".builder-block-nav");
   const grid = els.content.querySelector(BUILDER_BLOCK_GRID_SELECTOR);
   const select = nav?.querySelector?.("[data-builder-block-jump]");
@@ -431,12 +436,17 @@ function bindBuilderBlockNavigation() {
   const previous = nav.querySelector('[data-builder-block-step="-1"]');
   const next = nav.querySelector('[data-builder-block-step="1"]');
   const position = nav.querySelector("[data-builder-block-position]");
+  const scrollbar = nav.querySelector("[data-builder-block-scroll]");
   const offset = (card) => card.getBoundingClientRect().left - grid.getBoundingClientRect().left + grid.scrollLeft;
   let jumpTarget = null;
   let currentIndex = -1;
 
   function sync() {
     const left = grid.scrollLeft;
+    const max = Math.max(0, grid.scrollWidth - grid.clientWidth);
+    scrollbar.max = String(max);
+    scrollbar.value = String(Math.round(left));
+    scrollbar.disabled = max === 0;
     if (jumpTarget && Math.abs(jumpTarget.left - left) > 1) jumpTarget = null;
     const index = jumpTarget?.index ?? cards.reduce((nearest, card, i) =>
       Math.abs(offset(card) - left) < Math.abs(offset(cards[nearest]) - left) ? i : nearest, 0);
@@ -460,7 +470,16 @@ function bindBuilderBlockNavigation() {
   select.addEventListener("change", () => jump(Number(select.value)));
   previous.addEventListener("click", () => jump(Number(select.value) - 1));
   next.addEventListener("click", () => jump(Number(select.value) + 1));
+  scrollbar.addEventListener("input", () => {
+    jumpTarget = null;
+    grid.scrollLeft = Number(scrollbar.value);
+    sync();
+  });
   grid.addEventListener("scroll", sync, { passive: true });
+  if (typeof ResizeObserver !== "undefined") {
+    builderBlockResizeObserver = new ResizeObserver(sync);
+    builderBlockResizeObserver.observe(grid);
+  }
   sync();
 }
 
