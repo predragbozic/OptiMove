@@ -11,7 +11,7 @@ export async function refreshExerciseBlocks() {
   return refreshCatalog ? refreshCatalog() : false;
 }
 
-export const COVER_SLIDE_INTERVAL_MS = 1000;
+export const COVER_SLIDE_INTERVAL_MS = 5000;
 const COVER_SLIDE_LIMIT = 10;
 const CHEVRON = { "-1": '<path d="M15 5l-7 7 7 7"></path>', 1: '<path d="M9 5l7 7-7 7"></path>' };
 
