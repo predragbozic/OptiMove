@@ -157,9 +157,14 @@ test("a single picture or an own cover that fails every address shows the placeh
   dom.window.close();
 });
 
-test("in the Blocks view an arrow steps that card and stops its turn without opening the block; the turn runs every second", async (t) => {
+test("in the Blocks view an arrow steps that card and stops its turn without opening the block; the turn runs every five seconds", async (t) => {
   const dom = new JSDOM('<h2 id="screenTitle"></h2><div id="viewToolbar"></div><main id="content"></main>', { pretendToBeVisual: true });
-  // The window's timers (the turn) end with it, also when an assertion fails.
+  let runTurn;
+  dom.window.setInterval = (callback, delay) => {
+    assert.equal(delay, 5000);
+    runTurn = callback;
+    return 1;
+  };
   t.after(() => dom.window.close());
   globalThis.document = dom.window.document;
   globalThis.window = dom.window;
@@ -184,7 +189,7 @@ test("in the Blocks view an arrow steps that card and stops its turn without ope
   assert.equal(requests.filter((url) => url.startsWith("/api/exercises")).length, 0);
   assert.equal(state.exerciseSearch.surface, "blocks");
   document.activeElement.blur();
-  await new Promise((resolve) => setTimeout(resolve, 1150));
+  runTurn();
   assert.equal(second.dataset.slideIndex, "1");
   assert.equal(first.dataset.slideIndex, "2");
   // A picture the app gave up on is dropped through the catalog's own listener.
