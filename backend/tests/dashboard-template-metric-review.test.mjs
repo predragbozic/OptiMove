@@ -28,6 +28,7 @@ test("metric review batches 14 columns and ignores same-name metrics with incomp
     definition("wrong-field", { sources: [["high-speed-distance", ...field.slice(1)]] }),
     definition("different-rollup", { daily_aggregation_method: "max" }),
     definition("same-name-only", { sources: [] }),
+    definition("extra-field", { sources: [field, ["high-speed-distance", ...field.slice(1)]] }),
   ];
   const columns = Array.from({ length: 14 }, (_, index) => series("column-" + index, { series_order: index }));
   columns.push(series("built-in", { built_in_series_key: "rpe", metric_definition_id: null }));
@@ -95,6 +96,7 @@ test("confirmed bindings revalidate together and become stale when the definitio
   assert.deepEqual(await check([system, local]), []);
   assert.deepEqual(await check([system, { ...local, version_id: "changed" }]), ["first", "second"]);
   assert.deepEqual(await check([system, { ...local, sources: [] }]), ["first", "second"]);
+  assert.deepEqual(await check([system, { ...local, sources: [field, ["other-field", ...field.slice(1)]] }]), ["first", "second"]);
 });
 
 test("selected-activity HMLD uses the explicit legacy key and requires an ordinary session table", async () => {

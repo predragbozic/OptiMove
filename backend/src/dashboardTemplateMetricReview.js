@@ -8,8 +8,13 @@ const legacyActivityMetric = new Map([
   ['duration', 'duration'],
 ]);
 
-// A different definition can only be suggested when both definitions use the
-// same active provider field and describe the same measurement.
+function mappingSignatures(definition, scope) {
+  return [...new Set(definition.sources.filter(mapping => {
+    const [session, component] = mapping.slice(-2);
+    return scope === "component" ? component : scope === "session" ? session : session || component;
+  }).map(mapping => JSON.stringify(mapping)))].sort();
+}
+
 export async function reviewClubTemplateMetrics(query, template, clubId, widgets, series, { lock = true, selectedIds = null, existing = false } = {}) {
   const expectedSource = row => existing && row.club_metric_confirmation?.selectedId === row.metric_definition_id
     ? row.club_metric_confirmation.sourceId : row.metric_definition_id;
@@ -51,6 +56,7 @@ export async function reviewClubTemplateMetrics(query, template, clubId, widgets
   ).map(row => {
     const widget = widgetsById.get(row.widget_id);
     const source = byId.get(expectedSource(row));
+    const sourceMappings = source ? mappingSignatures(source, row.data_scope_level) : [];
     const supportsSelectedActivity = widget.widget_type === "table" && row.data_scope_level === "session"
       && !widget.presentation_config?.referenceConfig && !row.source_connection_id
       && ["all_with_conflicts", "api_import"].includes(row.source_policy);
@@ -78,11 +84,8 @@ export async function reviewClubTemplateMetrics(query, template, clubId, widgets
         && candidate.value_type === source.value_type && candidate.unit === source.unit
         && candidate.daily_aggregation_method === source.daily_aggregation_method
         && JSON.stringify(candidate.condition_description) === JSON.stringify(source.condition_description)
-        && candidate.sources.some(mapping => {
-          const [session, component] = mapping.slice(-2);
-          return (row.data_scope_level === "component" ? component : session)
-            && source.sources.some(original => JSON.stringify(mapping) === JSON.stringify(original));
-        });
+        && sourceMappings.length > 0
+        && JSON.stringify(mappingSignatures(candidate, row.data_scope_level)) === JSON.stringify(sourceMappings);
     });
     const local = options.filter(option => option.owner_scope === "club");
     const suggested = existing
@@ -101,8 +104,7 @@ export async function reviewClubTemplateMetrics(query, template, clubId, widgets
           && option.owner_scope === "system" && option.key === "hmld_sum",
         proof: createHash("sha256").update(JSON.stringify([
           row.data_scope_level, source?.version_id ?? option.version_id, option.version_id,
-          !source || option.id === source.id ? [] : option.sources.filter(mapping =>
-            source.sources.some(original => JSON.stringify(mapping) === JSON.stringify(original))),
+          source && option.id !== source.id && option.owner_scope === "club" ? sourceMappings : [],
         ])).digest("hex"),
       })),
     };
