@@ -4,6 +4,7 @@ import { resolveReferenceContext } from "../dashboardReferences/access.js";
 import {attachGalleryResult,galleryAvailable,hydrateGalleryWidgets} from '../dashboardGallery/query.js';
 import { isMetricVisibleToDashboard, isSourceConnectionVisibleToDashboard } from '../trainingLoadDashboardAccess.js';
 import { DASHBOARD_ANALYTICAL_AGGREGATIONS, assertDashboardAggregation } from '../dashboardRatios.js';
+import { readDashboardMetricProofs, revalidateClubMetricWidgets } from '../dashboardTemplateMetricReview.js';
 import { queryDashboardForViewer } from '../trainingLoadDashboardQuery.js';
 import { hasDashboardTableDisplayConfig } from '../trainingLoadDashboardWidgets.js';
 import { normalizeShellFilter } from '../dashboardShellFilter.js';
@@ -197,7 +198,8 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
     return {widget:previewWidget,result:attachGalleryResult(widget,result),resolvedPeriod:period,requestIssuedAt:new Date(now()).toISOString()};
    }
    const widgets=(await q('select * from training_load.dashboard_widgets where dashboard_id=$1 and page_id=$2 order by widget_order,id',[dashboardId,page.id])).rows;
-   const series=widgets.length?(await q('select * from training_load.dashboard_widget_series where widget_id=any($1::uuid[]) order by widget_id,series_order,id',[widgets.map(w=>w.id)])).rows:[];
+   const series=widgets.length?(await q("select *, to_regclass('training_load.dashboard_club_metric_proofs') is not null as metric_proof_storage from training_load.dashboard_widget_series where widget_id=any($1::uuid[]) order by widget_id,series_order,id",[widgets.map(w=>w.id)])).rows:[];
+   await readDashboardMetricProofs(q, series);
    let selected=dashboardWidgetsForViewer(target.req,widgets).filter(w=>!body.widgetIds||body.widgetIds.includes(w.id)).map(w=>({...w,series:series.filter(s=>s.widget_id===w.id)}));
    if(body.advancedPreview!==undefined){
     if(!canManageDashboardRow(target.req,target.dashboard)||!dashboardManageOffered(target.req,target.workspace,target.dashboard))throw pageError();
@@ -233,6 +235,7 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
     const ctx=await resolveReferenceContext(referenceRequest);
     selected=referencePreviewWidgets(selected,body.referencePreview,ctx?.owner.clubId);await assertReferenceSource(q,body.referencePreview.referenceConfig,ctx.owner.clubId,ctx.workspace,widgets.find(w=>w.id===body.referencePreview.widgetId)?.presentation_config?.referenceConfig);
    }
+   selected=await revalidateClubMetricWidgets(q,selected);
    const result=await queryDashboardForViewer(target.workspace,selected,period,{defaultFilter:page.default_filter,requestFilter:filter,shellFilter,queryRunner:q,includeClubDistance:body.referencePreview===undefined,includeSelectedClubActivity:body.referencePreview===undefined&&dashboardSelectedClubActivityAllowed(target.req,target.workspace),includeActivityDescriptions:dashboardActivityDescriptionsAllowed(target.req,target.workspace)},{namedAthletes:dashboardNamedAthletesAllowed(target.req,target.workspace)});
    const galleryWidgets=await hydrateGalleryWidgets(q,selected);
    const referenceEnabled=process.env.DASHBOARD_REFERENCES_ENABLED==='true';

@@ -618,6 +618,7 @@ function renderGridHtml() {
       ${canEdit() && !a.editMode ? `
         <div class="tl-analysis-layout-actions">
           <button type="button" class="plain-button compact-button tl-analysis-primary tl-analysis-add-widget-button" data-action="training-load-analysis-add-widget" ${pageBusy() ? "disabled" : ""}><svg class="tl-analysis-button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add widget</span></button>
+          ${a.canReviewClubMetrics ? `<div data-dashboard-controls="metricReview"></div>` : ""}
           ${a.simplePreview&&a.pagesAvailable?`<button type="button" class="plain-button compact-button" data-action="training-load-analysis-add-gallery-widget" ${pageBusy()?"disabled":""}>Add from gallery</button>`:""}
         </div>
       ` : ""}

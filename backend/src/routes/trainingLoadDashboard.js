@@ -24,12 +24,13 @@ import { resolveActiveDataWorkspace, canManageDashboardRow, dashboardWidgetsForV
 import {
   listDashboards, getDashboardDetail, createDashboard, updateDashboardMetadata, archiveDashboard, deleteDashboard, cloneDashboard,
   getActiveDashboard, setActiveDashboard, clearActiveDashboard, httpError, validFilterShape,
-  withLegacyDashboardWrite,
+  withLegacyDashboardWrite, reviewExistingClubMetrics,
 } from "../trainingLoadDashboardCatalog.js";
 import {
   replaceLayout, updateWidgetLayout, createWidget, updateWidgetContent, deleteWidget, hasDashboardTableDisplayConfig,
   addSeries, updateSeries, deleteSeries, reorderSeries, resolveSeriesBinding,
 } from "../trainingLoadDashboardWidgets.js";
+import { revalidateClubMetricWidgets } from "../dashboardTemplateMetricReview.js";
 import { queryDashboardForViewer } from "../trainingLoadDashboardQuery.js";
 import { query } from "../db.js";
 import { validateContract } from "../dashboardSimple/schema.js";
@@ -408,7 +409,7 @@ router.post("/", async (req, res, next) => {
   }
 });
 
-const CLONE_DASHBOARD_KEYS = ["name", "ownerScope", "ownerClubId", "ownerTeamId", "isTemplate", "publishSystemTemplate", "publishClubTemplate", "adoptTemplate"];
+const CLONE_DASHBOARD_KEYS = ["name", "ownerScope", "ownerClubId", "ownerTeamId", "isTemplate", "publishSystemTemplate", "publishClubTemplate", "adoptTemplate", "previewMetrics", "metricConfirmation"];
 router.post("/:dashboardId/clone", async (req, res, next) => {
   try {
     if (!validUuid(req.params.dashboardId)) return res.status(400).json({ error: "invalidRequest", message: "Invalid dashboardId." });
@@ -419,7 +420,26 @@ router.post("/:dashboardId/clone", async (req, res, next) => {
     if (ownerErr) return res.status(400).json({ error: "invalidRequest", message: ownerErr });
     const dataWorkspace = await requireDataWorkspace(req, res);
     if (!dataWorkspace) return;
-    res.status(201).json(await cloneDashboard(req, dataWorkspace, req.params.dashboardId, b));
+    if (Object.hasOwn(b, "previewMetrics") && (b.previewMetrics !== true || Object.hasOwn(b, "metricConfirmation"))) {
+      return res.status(400).json({ error: "invalidRequest" });
+    }
+    res.status(b.previewMetrics ? 200 : 201).json(await cloneDashboard(req, dataWorkspace, req.params.dashboardId, b));
+  } catch (error) {
+    respondToServiceError(res, next, error);
+  }
+});
+
+router.post("/:dashboardId/metric-review", async (req, res, next) => {
+  try {
+    const body = req.body;
+    const preview = body?.previewMetrics === true;
+    if (!validUuid(req.params.dashboardId) || !body || Object.keys(body).length !== 1
+      || (!preview && !Object.hasOwn(body, "metricConfirmation"))) {
+      return res.status(400).json({ error: "invalidRequest" });
+    }
+    const workspace = await requireDataWorkspace(req, res);
+    if (!workspace) return;
+    res.json(await reviewExistingClubMetrics(req, workspace, req.params.dashboardId, body));
   } catch (error) {
     respondToServiceError(res, next, error);
   }
@@ -866,7 +886,7 @@ router.post("/:dashboardId/query", async (req, res, next) => {
 
     const dataWorkspace = await requireDataWorkspace(req, res);
     if (!dataWorkspace) return;
-    const { dashboard, widgets } = await getDashboardDetail(req, dataWorkspace, req.params.dashboardId);
+    const { dashboard, widgets } = await getDashboardDetail(req, dataWorkspace, req.params.dashboardId, { includeConfirmation: true });
 
     // An ARCHIVED dashboard is read-only — GET may still show it, but a
     // query must not execute against it (finding #1 of the previous
@@ -916,7 +936,7 @@ router.post("/:dashboardId/query", async (req, res, next) => {
       if(process.env.DASHBOARD_REFERENCES_ENABLED!=='true'||!canManageDashboardRow(req,dashboard))return res.status(404).json({error:'notFound'});
       const ctx=await resolveReferenceContext(req);targetWidgets=referencePreviewWidgets(targetWidgets,b.referencePreview,ctx?.owner.clubId);await assertReferenceSource(query,b.referencePreview.referenceConfig,ctx.owner.clubId,ctx.workspace,widgets.find(w=>w.id===b.referencePreview.widgetId)?.presentation_config?.referenceConfig);
     }
-    targetWidgets = dashboardWidgetsForViewer(req, targetWidgets);
+    targetWidgets = await revalidateClubMetricWidgets(query, dashboardWidgetsForViewer(req, targetWidgets));
     const result = await queryDashboardForViewer(dataWorkspaceQueryArgs(dataWorkspace), targetWidgets, { dateFrom: b.dateFrom, dateTo: b.dateTo }, { defaultFilter: dashboard.default_filter, requestFilter, shellFilter, includeSelectedClubActivity: b.referencePreview === undefined && dashboardSelectedClubActivityAllowed(req, dataWorkspace), includeActivityDescriptions: dashboardActivityDescriptionsAllowed(req, dataWorkspace) }, { namedAthletes: dashboardNamedAthletesAllowed(req, dataWorkspace) });
     const galleryWidgets=await hydrateGalleryWidgets(query,targetWidgets);
     const presentationByWidgetId = new Map(targetWidgets.map((widget) => [widget.id, widget.presentation_config]));

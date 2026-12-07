@@ -81,6 +81,7 @@ test("real Dashboard routes preserve standalone-team authorization and private o
     assert.equal(personal.body.dashboard.data_workspace_scope_id, club);
     const personalPath = `${path}/${personal.body.dashboard.id}`;
     await sql.query(await readFile(new URL('../../migrations_v2/202701151233_training_load_dashboard_club_publications.sql',import.meta.url),'utf8'));
+    await sql.query(await readFile(new URL('../../migrations_v2/202701151234_training_load_club_metric_confirmation.sql',import.meta.url),'utf8'));
     const privateMetric = (await sql.query(
       "insert into training_load.metric_definitions(key,label,owner_scope,owner_user_id,state,created_by_user_id) values('private_report_fixture','Private report fixture','user',$1,'active',$1) returning id", [admin],
     )).rows[0].id;
@@ -150,14 +151,51 @@ test("real Dashboard routes preserve standalone-team authorization and private o
     assert.equal(sharedPrivate.body.cloneReport[0].resolution, "unresolved");
     const systemDetail = await server.api(clubCookie, `${path}/${source.body.dashboard.id}`);
     assert.deepEqual(systemDetail.body.templateDestinations, [{ id: club, name: "Club templates", scope: "club" }]);
-    const clubTemplate = await server.api(clubCookie, clonePath, {
-      method: "POST", body: { adoptTemplate: true, ownerScope: "club", ownerClubId: club },
-    });
+    const systemMetric = (await sql.query(
+      "insert into training_load.metric_definitions(key,label,owner_scope,state,created_by_user_id) values('distance_review_fixture','Match distance','system','active',$1) returning id",
+      [platform],
+    )).rows[0].id;
+    const systemMetricVersion = (await sql.query(
+      "insert into training_load.metric_definition_versions(metric_definition_id,version_number,unit,value_type,daily_aggregation_method,created_by_user_id) values($1,1,'m','numeric','sum',$2) returning id",
+      [systemMetric, platform],
+    )).rows[0].id;
+    await sql.query("update training_load.metric_definitions set current_version_id=$2 where id=$1", [systemMetric, systemMetricVersion]);
+    const systemWidget = (await sql.query(
+      "insert into training_load.dashboard_widgets(dashboard_id,widget_type,title,widget_order,x,y,width,height,mobile_order,group_by) values($1,'table','Match report',0,0,0,6,4,0,'athlete') returning id,revision",
+      [source.body.dashboard.id],
+    )).rows[0];
+    await sql.query("select * from training_load.add_series($1,$2,0,$3,null,null,'primary',null,null,'all_with_conflicts',null,'session','sum')",
+      [systemWidget.id, systemWidget.revision, systemMetric]);
+    const adoption = { adoptTemplate: true, ownerScope: "club", ownerClubId: club };
+    const adopt = body => server.api(clubCookie, clonePath, { method: "POST", body: { ...adoption, ...body } });
+    const beforeReview = await adopt();
+    assert.equal(beforeReview.status, 409, beforeReview.text);
+    assert.equal(beforeReview.body.error, "metricConfirmationRequired");
+    const preview = await adopt({ previewMetrics: true });
+    assert.equal(preview.status, 200, preview.text);
+    const { revision, columns } = preview.body.metricReview;
+    assert.deepEqual(columns.map(({ suggestedId, options }) => ({ suggestedId, ids: options.map(option => option.id) })),
+      [{ suggestedId: systemMetric, ids: [systemMetric] }]);
+    const selections = columns.map(({ seriesId, suggestedId }) => ({ seriesId, metricDefinitionId: suggestedId }));
+    const stale = await adopt({ metricConfirmation: { revision: "0".repeat(64), selections } });
+    assert.equal(stale.status, 409, stale.text);
+    assert.equal(stale.body.error, "staleMetricConfirmation");
+    const adoptionCount = async () => Number((await sql.query(
+      "select count(*) from training_load.dashboards where cloned_from_dashboard_id=$1 and owner_club_id=$2",
+      [source.body.dashboard.id, club],
+    )).rows[0].count);
+    assert.equal(await adoptionCount(), 0);
+    const confirmation = { metricConfirmation: { revision, selections } };
+    const [clubTemplate, replayedAdoption] = await Promise.all([adopt(confirmation), adopt(confirmation)]);
     assert.equal(clubTemplate.status, 201, clubTemplate.text);
+    assert.equal(replayedAdoption.status, 201, replayedAdoption.text);
+    assert.equal(replayedAdoption.body.dashboard.id, clubTemplate.body.dashboard.id);
+    assert.equal(await adoptionCount(), 1);
     assert.equal(clubTemplate.body.dashboard.owner_club_id, club);
     assert.equal(clubTemplate.body.dashboard.is_template, true);
     const clubTemplatePath = `${path}/${clubTemplate.body.dashboard.id}`;
     const clubTemplateDetail = await server.api(clubCookie, clubTemplatePath);
+    assert.equal(clubTemplateDetail.body.widgets[0].series[0].metric_definition_id, systemMetric);
     assert.deepEqual(clubTemplateDetail.body.templateDestinations.map(({ id, scope }) => ({ id, scope })), [{ id: scopedTeam, scope: "team" }]);
     const clubPages = await server.api(clubCookie, `${clubTemplatePath}/pages`);
     const sourcePage = await server.api(clubCookie, `${clubTemplatePath}/pages`, {
@@ -177,6 +215,20 @@ test("real Dashboard routes preserve standalone-team authorization and private o
         method: "POST", body: { adoptTemplate, ownerScope: "club", ownerClubId: foreignClub },
       });
       assert.equal(wrongClub.status, 404, wrongClub.text);
+    }
+    await selectWorkspace(sql, admin, "club", foreignClub);
+    try {
+      const foreignAdopt = body => server.api(clubCookie, clonePath, {
+        method: "POST", body: { ...adoption, ownerClubId: foreignClub, ...body },
+      });
+      const wrongConfirmation = await foreignAdopt(confirmation);
+      assert.equal(wrongConfirmation.status, 409, wrongConfirmation.text);
+      assert.equal(wrongConfirmation.body.error, "staleMetricConfirmation");
+      const foreignPreview = await foreignAdopt({ previewMetrics: true });
+      assert.equal(foreignPreview.status, 200, foreignPreview.text);
+      assert.notEqual(foreignPreview.body.metricReview.revision, revision);
+    } finally {
+      await selectWorkspace(sql, admin, "club", club);
     }
     for (const teamId of [foreignTeam, standalone, randomUUID()]) {
       const deniedAssignment = await assign(teamId);
@@ -199,10 +251,25 @@ test("real Dashboard routes preserve standalone-team authorization and private o
     const assignedPages = await server.api(viewer, `${assignedPath}/pages`);
     assert.equal(assignedPages.status, 200, assignedPages.text);
     assert.ok(assignedPages.body.pages.some(page => page.name === "Match report"));
+    const match = { method: "POST", body: { dateFrom: "2026-12-06", dateTo: "2026-12-06" } };
+    const beforeMetricChange = await server.api(viewer, `${assignedPath}/query`, match);
+    assert.equal(beforeMetricChange.status, 200, beforeMetricChange.text);
+    assert.notEqual(beforeMetricChange.body.widgets[0].series[0].status, "unresolved");
+    const nextVersion = (await sql.query(
+      "insert into training_load.metric_definition_versions(metric_definition_id,version_number,unit,value_type,daily_aggregation_method,created_by_user_id) values($1,2,'km','numeric','sum',$2) returning id",
+      [systemMetric, platform],
+    )).rows[0].id;
+    await sql.query("update training_load.metric_definitions set current_version_id=$2 where id=$1", [systemMetric, nextVersion]);
+    const afterMetricChange = await server.api(viewer, `${assignedPath}/query`, match);
+    assert.equal(afterMetricChange.status, 200, afterMetricChange.text);
+    assert.equal(afterMetricChange.body.widgets[0].series[0].status, "unresolved");
+    assert.equal(afterMetricChange.body.widgets[0].series[0].data, null);
+    const stillBound = await server.api(viewer, assignedPath);
+    assert.equal(stillBound.body.widgets[0].series[0].metric_definition_id, systemMetric);
     const status = await server.api(clubCookie, clubTemplatePath);
     assert.equal(status.body.templateDestinations[0].assignment.id, assigned.body.dashboard.id);
     const revoked = await server.api(clubCookie, `${assignedPath}/archive`, {
-      method: "POST", body: { expectedRevision: assigned.body.dashboard.revision },
+      method: "POST", body: { expectedRevision: stillBound.body.dashboard.revision },
     });
     assert.equal(revoked.status, 200, revoked.text);
     const withoutArchived = await server.api(viewer, `${path}?activeWorkspaceOnly=true`);

@@ -76,17 +76,86 @@ export function DashboardPageStrip({ pages, selectedPageId, page, busy, canManag
   </div>;
 }
 
+function ClubTemplateMetricReview({ review, clubName, existing = false, saving = false, draft, onCancel, onConfirm }) {
+  const dialog = useRef(null);
+  const [selections, setSelections] = useState(() => Object.fromEntries(
+    review.columns.map(column => [column.seriesId, draft?.[column.seriesId] ?? column.suggestedId ?? (existing || !column.options.length ? "unmatched" : "")]),
+  ));
+  useEffect(() => {
+    const element = dialog.current;
+    element.showModal();
+    return () => element.close();
+  }, []);
+  return <dialog ref={dialog} className="panel builder-rpe-review" aria-label="Review club metrics"
+    onCancel={event => { event.preventDefault(); if (!saving) onCancel(); }}>
+    <h2>Review club metrics</h2>
+    {existing ? <p>Save the selected metrics on this dashboard. The selected-activity option uses the supported system metric.</p>
+      : <p>Confirm the metrics to save with the dashboard for {clubName}. Unmatched columns will have no values.</p>}
+    <form onSubmit={event => {
+      event.preventDefault();
+      onConfirm({ revision: review.revision, selections: review.columns.map(({ seriesId }) => ({
+        seriesId, metricDefinitionId: selections[seriesId] === "unmatched" ? null : selections[seriesId],
+      })) });
+    }}>
+      <fieldset disabled={saving}>
+      {review.columns.map(column => <label className="search-field" key={column.seriesId}>
+        <span>{column.widget} · {column.label} ({column.scopeLevel})</span>
+        {!column.options.length && <small>No compatible metric found</small>}
+        <select required style={{ width: "100%", minWidth: 0, minHeight: 44, fontSize: 16 }} value={selections[column.seriesId]} onChange={event => {
+          const value = event.target.value;
+          if (draft) draft[column.seriesId] = value;
+          setSelections(previous => ({ ...previous, [column.seriesId]: value }));
+        }}>
+          {column.options.length > 0 && <option value="">Choose a metric</option>}
+          <option value="unmatched">{existing ? "Keep current setting" : "Leave unmatched"}</option>
+          {column.options.map(option => <option key={option.id} value={option.id}>
+            {option.label} {option.unit ? `(${option.unit})` : ""} · {option.ownerScope === "club" ? "Club" : "System"}
+            {existing && option.selectedActivityFallback ? " · Selected activity" : ""}
+          </option>)}
+        </select>
+      </label>)}
+      </fieldset>
+      <div className="builder-rpe-review-actions">
+        <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={saving} onClick={onCancel}>Cancel</button>
+        <button type="submit" className="plain-button" style={{ minHeight: 44 }} disabled={saving}>{existing ? "Confirm metrics" : "Confirm and add"}</button>
+      </div>
+    </form>
+  </dialog>;
+}
+
 export function DashboardTemplateDestination({ destinations, busy, onAdopt }) {
   const [teamId, setTeamId] = useState("");
+  const [review, setReview] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
   const club = destinations.find(destination => destination.scope === "club");
   const team = destinations.find(destination => destination.id === teamId);
-  if (club) return <button type="button" className="plain-button" style={{ minHeight: 44 }}
-    disabled={busy} onClick={() => {
+  if (club) return <>
+    <button type="button" className="plain-button" style={{ minHeight: 44 }}
+    disabled={busy || loading || (club.added && !club.publishClub)} onClick={async () => {
       if (club.publishClub && !club.added && !globalThis.confirm("Copy this dashboard’s layout and metric settings to club templates?")) return;
-      if (!club.added || club.publishClub) onAdopt(club);
+      if (club.publishClub) { onAdopt(club); return; }
+      if (club.added) return;
+      setLoading(true);
+      setError("");
+      try {
+        const result = await onAdopt(club, { preview: true });
+        if (result?.alreadyAdded) await onAdopt(club);
+        else if (result?.metricReview) setReview(result.metricReview);
+      } catch {
+        setError("Could not load club metrics. Try again.");
+      } finally {
+        setLoading(false);
+      }
     }}>{club.publishClub
       ? (club.added ? "Open club template" : "Save as club template")
-      : (club.added ? "Added to club templates" : "Add to club templates")}</button>;
+      : (club.added ? "Added to club templates" : loading ? "Loading metrics…" : "Add to club templates")}</button>
+    {error && <p role="alert">{error}</p>}
+    {review && <ClubTemplateMetricReview review={review} clubName={club.name} onCancel={() => setReview(null)} onConfirm={metricConfirmation => {
+      setReview(null);
+      onAdopt(club, { metricConfirmation });
+    }} />}
+  </>;
   return <div className="tl-analysis-layout-actions">
     <label style={{ minWidth: 0, maxWidth: "100%" }}>Team
       <select value={teamId} onChange={event => setTeamId(event.target.value)} disabled={busy}
@@ -101,4 +170,39 @@ export function DashboardTemplateDestination({ destinations, busy, onAdopt }) {
         onAdopt(team, { revoke: Boolean(team.assignment) });
       }}>{team?.assignment ? "Remove assignment" : "Assign dashboard"}</button>
   </div>;
+}
+
+export function ExistingClubMetricReview({ busy, onReview, flow, onUpdate }) {
+  const [localFlow] = useState(() => ({}));
+  const [, refresh] = useState(0);
+  const state = flow ?? localFlow;
+  const { review, pending, error, draft } = state;
+
+  function publish(changes) {
+    Object.assign(state, changes);
+    if (onUpdate) onUpdate();
+    else refresh(version => version + 1);
+  }
+
+  async function request(body) {
+    if (state.pending) return;
+    publish({ pending: true, error: "" });
+    try {
+      const reply = await onReview(body);
+      publish({ review: reply?.metricReview ?? null, draft: {}, pending: false });
+    } catch (failure) {
+      publish({
+        review: null, pending: false,
+        error: failure.status === 409 ? "The dashboard changed. Review the metrics again." : "Could not review dashboard metrics. Try again.",
+      });
+    }
+  }
+
+  return <>
+    <button type="button" className="plain-button compact-button" style={{ minHeight: 44 }} disabled={busy || pending}
+      onClick={() => request({ previewMetrics: true })}>Review metrics</button>
+    {error && <p role="alert">{error}</p>}
+    {review && <ClubTemplateMetricReview existing review={review} saving={pending} draft={draft} onCancel={() => publish({ review: null })}
+      onConfirm={metricConfirmation => request({ metricConfirmation })} />}
+  </>;
 }

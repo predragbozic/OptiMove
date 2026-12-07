@@ -1,5 +1,5 @@
 import { state } from "./state.js";
-import { adoptAnalysisDashboard, analysisPeriodPresetKey, ANALYSIS_PERIOD_PRESETS } from "./training-load-analysis-data.js";
+import { adoptAnalysisDashboard, reviewExistingAnalysisMetrics, analysisPeriodPresetKey, ANALYSIS_PERIOD_PRESETS } from "./training-load-analysis-data.js";
 import { reportHandlerError } from "./app-errors-capture.js";
 import { currentUserWorkspaceContextParts } from "./access.js";
 let islandsPromise;
@@ -13,6 +13,8 @@ let generation = 0;
 let repaint;
 let pageMenuOpen=false;
 let pageMenuContext;
+let metricReviewContext;
+let metricReviewFlow;
 const hostSelector = "[data-dashboard-controls]";
 function releaseDisconnected() {
   const detached = mounted.filter(node => !node.isConnected);
@@ -45,7 +47,16 @@ function paint(root) {
   const busy=Boolean(a.saving||a.pageLoading||a.pageSaving||a.pagePending);
   const nextPageContext=JSON.stringify([context,a.selectedPageId]);
   if(pageMenuContext!==nextPageContext){pageMenuOpen=false;pageMenuContext=nextPageContext;}
+  if (metricReviewContext !== context) {
+    metricReviewContext = context;
+    metricReviewFlow = {};
+  }
+  const flow = metricReviewFlow;
   const props={
+    metricReview:[islands.ExistingClubMetricReview,{
+      busy, flow, onReview:body=>reviewExistingAnalysisMetrics(a.dashboard.id,body,repaint),
+      onUpdate:()=>{ if (flow === metricReviewFlow && renderRoot?.isConnected) paint(renderRoot); },
+    }],
     template:[islands.DashboardTemplateDestination,{destinations:a.templateDestinations??[],busy,onAdopt:(destination,options)=>adoptAnalysisDashboard(a.dashboard.id,destination,repaint,options)}],
     period:[islands.DashboardPeriodButton,{label,open,activeFilter:Boolean(a.runtimeFilter?.activityId),onToggle:()=>setOpen(!open,{focus:true})}],
     fields:[islands.DashboardPeriodFields,{presets:ANALYSIS_PERIOD_PRESETS,selected,dateFrom:a.period.dateFrom,dateTo:a.period.dateTo,onClose:()=>setOpen(false,{focus:true})}],

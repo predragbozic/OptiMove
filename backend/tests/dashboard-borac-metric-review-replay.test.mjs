@@ -1,0 +1,269 @@
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { createPagesDatabase } from './support/dashboard-pages-db.mjs';
+import { writeCalculatedValues } from '../src/calculatedValues.js';
+import { fixtures, startServer } from './support/permission-roles-world.mjs';
+
+
+import { performance } from 'node:perf_hooks';
+import { resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const dashboardApi = '/api/training-load/dashboards';
+const matchDate = '2026-12-06';
+const factDate = '2026-12-06T14:59:00Z';
+const matchName = 'GPEXE OFFICIAL MATCH 2026-12-06 15:59';
+const fixtureDirectory = process.env.BORAC_REPLAY_DIR;
+const one = async (client, sql, params) => (await client.query(sql, params)).rows[0];
+
+async function seedMetricDefinitions(client, snapshot, club, actor) {
+  const installed = new Map();
+  const levels = new Map();
+  for (const column of snapshot.reference.columns) {
+    const list = levels.get(column.definition_id) ?? new Set();
+    list.add(column.data_level);
+    levels.set(column.definition_id, list);
+  }
+  for (const series of snapshot.series) {
+    if (!series.id) continue;
+    const list = levels.get(series.id) ?? new Set();
+    list.add(series.data_scope_level);
+    levels.set(series.id, list);
+  }
+  const pending = [...snapshot.definitions];
+  while (pending.length) {
+    const index = pending.findIndex(item => (item.calculation?.inputs ?? []).every(input => installed.has(input)));
+    if (index < 0) throw new Error('Missing calculated-metric dependencies in the snapshot.');
+    const [definition] = pending.splice(index, 1);
+    const { id,key:metricKey,label,owner_scope:owner,unit,value_type:valueType,daily_aggregation_method:daily,calculation }=definition;
+    const existing = await one(client,
+      'select id,current_version_id from training_load.metric_definitions where id=$1', [id]);
+    if (existing) {
+      installed.set(id, existing.current_version_id);
+      continue;
+    }
+    await client.query(`insert into training_load.metric_definitions(id,key,label,owner_scope,owner_club_id,state,created_by_user_id)
+      values($1,$2,$3,$4,$5,'active',$6)`, [id, metricKey, label, owner, owner === 'club' ? club : null, actor]);
+    for (const level of levels.get(id) ?? ['session']) {
+      const scope = level === 'component' ? 'drill' : level;
+      await client.query('insert into training_load.metric_definition_scope_capabilities values($1,$2) on conflict do nothing',[id,scope]);
+    }
+    const version = await one(client,`insert into training_load.metric_definition_versions
+      (metric_definition_id,version_number,unit,value_type,daily_aggregation_method,created_by_user_id,calculation)
+      values($1,1,$2,$3,$4,$5,$6) returning id`,[id,unit,valueType,daily,actor,calculation]);
+    await client.query('update training_load.metric_definitions set current_version_id=$2 where id=$1',[id,version.id]);
+    installed.set(id, version.id);
+  }
+  return installed;
+}
+
+async function seedReport(client, snapshot, {actor, club, ownerScope='user', team=null, template=false}) {
+  const dashboard = await one(client,`select * from training_load.create_dashboard(
+    'Daily Report – Borac',null,$1,$2,$3,$4,$5,$6,$7,$8,null)`,[
+    ownerScope, ownerScope === 'user' ? actor : null, ownerScope === 'club' ? club : null,
+    ownerScope === 'team' ? team : null, team ? 'team' : 'club', team ?? club, template, actor,
+  ]);
+  const w=snapshot.widget;
+  const widget=await one(client,`insert into training_load.dashboard_widgets
+    (dashboard_id,widget_type,title,widget_order,x,y,width,height,mobile_order,group_by,display_config)
+    values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning *`,[
+    dashboard.id,w.widget_type,w.title,w.widget_order,w.x,w.y,w.width,w.height,w.mobile_order,w.group_by,w.display_config,
+  ]);
+  for(const s of snapshot.series) {
+    assert.equal(s.pinned,false,'Pinned production source is outside the isolated snapshot');
+    await client.query(`insert into training_load.dashboard_widget_series
+      (widget_id,series_order,metric_definition_id,built_in_series_key,template_metric_key_hints,resolution_status,axis,
+       color,display_label,source_policy,data_scope_level,analytical_aggregation,aggregation_role_policy,coverage_policy,
+       comparison_period,created_by_user_id)
+      values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,[
+      widget.id,s.series_order,s.id,s.built_in_series_key,
+      s.template_metric_key_hints == null ? null : JSON.stringify(s.template_metric_key_hints),
+      s.resolution_status,s.axis,s.color,s.display_label,s.source_policy,s.data_scope_level,s.analytical_aggregation,
+      s.aggregation_role_policy,s.coverage_policy,s.comparison_period,actor,
+    ]);
+  }
+  if(w.presentation_config) await client.query(
+    'update training_load.dashboard_widgets set presentation_config=$2 where id=$1',[widget.id,w.presentation_config]);
+  return {dashboard,widget};
+}
+
+async function seedMatch(client, {club, team, actor, facts, versions}) {
+  const connection=await one(client,`insert into training_load.metric_source_connections
+    (source_system,owner_scope,owner_team_id) values('gpexe','team',$1) returning id`,[team]);
+  const activity=await one(client,`insert into training.activities
+    (activity_type_key,name,occurred_local_date,started_at,timezone_snapshot,owner_scope,owner_team_id,origin,lifecycle_state,created_by_user_id)
+    values('training_session',$1,$2,$3,'Europe/Sarajevo','team',$4,'manual','confirmed',$5) returning id`,
+    [matchName,matchDate,factDate,team,actor]);
+  const event=await one(client,`insert into training_load.metric_events
+    (event_name,occurred_date,occurred_instant,scope_level,owner_scope,owner_team_id,source_connection_id,created_by_user_id)
+    values($1,$2,$3,'session','team',$4,$5,$6) returning id`,[
+    matchName,matchDate,factDate,team,connection.id,actor,
+  ]);
+  await client.query("insert into training.activity_metric_event_links(activity_id,metric_event_id,link_method,link_status) values($1,$2,'manual','confirmed')",[activity.id,event.id]);
+  const people=new Map();
+  for(const fact of facts) {
+    if (!people.has(fact.p)) {
+      const name=`Borac Replay ${fact.p}`;
+      const athlete=await one(client,`insert into public.athletes
+        (athlete_id,first_name,last_name,full_name,display_name)
+        values(nextval('public.athlete_generated_id_seq')::text,$1,'Replay',$1,$1) returning id`,[name]);
+      await client.query(`insert into public.athlete_memberships(athlete_id,club_id,team_id,membership_type,status,starts_at)
+        values($1,$2,null,'club','active','2026-01-01'),($1,$2,$3,'team','active','2026-01-01')`,[athlete.id,club,team]);
+      const participant=await one(client,`insert into training.activity_participants
+        (activity_id,athlete_id,local_date,timezone_snapshot,participation_status)
+        values($1,$2,$3,'Europe/Sarajevo','participated') returning id`,[activity.id,athlete.id,matchDate]);
+      const eventParticipant=await one(client,`insert into training_load.metric_event_participants
+        (event_id,athlete_id,athlete_timezone_snapshot) values($1,$2,'Europe/Sarajevo') returning id`,[event.id,athlete.id]);
+      await client.query(`insert into training.activity_participant_metric_participant_links
+        (activity_participant_id,metric_event_participant_id,link_method,link_status) values($1,$2,'manual','confirmed')`,
+        [participant.id,eventParticipant.id]);
+      const occasion=await one(client,`insert into training_load.metric_measurement_occasions(event_participant_id,entry_method)
+        values($1,'api_import') returning id`,[eventParticipant.id]);
+      people.set(fact.p,{athleteId:athlete.id,occasionId:occasion.id});
+    }
+    const person=people.get(fact.p);
+    await client.query(`insert into training_load.metric_values
+      (occasion_id,metric_definition_id,metric_definition_version_id,value_numeric,unit_at_capture,aggregation_role,coverage)
+      values($1,$2,$3,$4,$5,$6,$7)`,[
+      person.occasionId,fact.metric,versions.get(fact.metric),fact.value,fact.unit,
+      fact.role,'complete',
+    ]);
+  }
+  for(const {occasionId} of people.values()) {
+    await writeCalculatedValues(client,{occasionId,level:'full',ownerTeamId:team});
+  }
+  return { activity, people };
+}
+
+
+test('existing Borac report confirms the three selected-activity GPS series for all 14 replay athletes', { skip: !fixtureDirectory }, async () => {
+  const load = async name => JSON.parse((await readFile(new URL(name, pathToFileURL(resolve(fixtureDirectory) + sep)), 'utf8')).replace(/^\uFEFF/, ''));
+  const snapshot = await load('borac-replay.json');
+  snapshot.definitions.push(...await load('borac-input-definitions.json'), ...await load('borac-nested-definitions.json'));
+  snapshot.facts.push(...await load('borac-input-facts.json'), ...await load('borac-nested-facts.json'));
+  snapshot.series = await load('borac-all-series.json');
+  const database = await createPagesDatabase({ through: '202701151235', label: 'borac_metric_review' });
+  const client = database.client;
+  let server;
+  try {
+    process.env.DASHBOARD_PAGES_ENABLED = 'true';
+    const f = fixtures(client);
+    const club = await f.club('Borac replay');
+    const team = await f.team(club, 'First team');
+    const actor = await f.user('boracMetricOwner');
+    await f.grantClub(actor, club);
+    await client.query("insert into public.user_workspace_preferences(user_id,workspace_type,scope_id) values($1,'club',$2)", [actor, club]);
+    const versions = await seedMetricDefinitions(client, snapshot, club, actor);
+    const { dashboard, widget } = await seedReport(client, snapshot, { actor, club });
+    const match = await seedMatch(client, { club, team, actor, facts: snapshot.facts.filter(fact => !fact.derived && versions.has(fact.metric)), versions });
+    assert.equal(match.people.size, 14);
+    await client.query('update training_load.dashboard_pages_activation set enabled=true where singleton');
+    server = await startServer(database.url);
+    const cookie = await server.cookieFor(actor);
+    const path = dashboardApi + '/' + dashboard.id;
+    const call = (path, method = 'GET', body) => server.api(cookie, path, { method, body });
+    const must = async (status, ...args) => {
+      const response = await call(...args);
+      assert.equal(response.status, status, response.text);
+      return response.body;
+    };
+    const filter = { dateFrom: matchDate, dateTo: matchDate, activityId: match.activity.id };
+    async function measured(read) {
+      const execute = pg.Client.prototype.query;
+      let queries = 0;
+      let proofQueries = 0;
+      pg.Client.prototype.query = function (...args) {
+        queries++;
+        if (String(args[0]?.text ?? args[0]).includes('as sources,')) proofQueries++;
+        return execute.apply(this, args);
+      };
+      try {
+        const start = performance.now();
+        const result = await read();
+        return { result, queries, proofQueries, duration: performance.now() - start };
+      } finally {
+        pg.Client.prototype.query = execute;
+      }
+    }
+    const beforeRun = await measured(() => must(200, path + '/query', 'POST', filter));
+    assert.equal(beforeRun.proofQueries, 0);
+    const before = beforeRun.result;
+    const count = (answer, seriesId) => answer.widgets.find(result => result.widgetId === widget.id)
+      .series.find(result => result.seriesId === seriesId)?.data?.current?.length ?? 0;
+    const stored = (await client.query('select id,series_order,metric_definition_id from training_load.dashboard_widget_series where widget_id=$1 order by series_order', [widget.id])).rows;
+    const distance = stored.find(row => snapshot.series.find(s => s.series_order === row.series_order)?.key === 'total_distance');
+    const hmld = stored.find(row => snapshot.series.find(s => s.series_order === row.series_order)?.key === 'high_metabolic_load_distance');
+    const duration = stored.find(row => snapshot.series.find(s => s.series_order === row.series_order)?.key === 'duration');
+    const definition = key => snapshot.definitions.find(d => d.owner_scope === 'system' && d.key === key);
+    const expected = new Map([
+      [distance.id, definition('total_distance')],
+      [hmld.id, definition('hmld_sum')],
+      [duration.id, definition('duration')],
+    ]);
+    assert.equal(count(before, duration.id), 14);
+    assert.equal(count(before, distance.id), 0);
+    assert.equal(count(before, hmld.id), 0);
+    const read = await must(200, path + '/metric-review', 'POST', { previewMetrics: true });
+    const review = read.metricReview;
+    for (const [seriesId, metric] of expected) {
+      const column = review.columns.find(item => item.seriesId === seriesId);
+      assert.ok(column?.options.some(option => option.id === metric.id), JSON.stringify({ key: metric.key, column }));
+    }
+    const selections = review.columns.map(column => ({
+      seriesId: column.seriesId,
+      metricDefinitionId: expected.get(column.seriesId)?.id ?? null,
+    }));
+    await must(200, path + '/metric-review', 'POST', { metricConfirmation: { revision: review.revision, selections } });
+    const samples = [];
+    const queryCounts = [];
+    const proofCounts = [];
+    let after;
+    for (let index = 0; index < 8; index++) {
+      const sample = await measured(() => must(200, path + '/query', 'POST', filter));
+      after = sample.result;
+      samples.push(sample.duration);
+      queryCounts.push(sample.queries);
+      proofCounts.push(sample.proofQueries);
+    }
+    assert.ok(queryCounts.every(value => value === beforeRun.queries + 1));
+    assert.ok(proofCounts.every(value => value === 1));
+    for (const [seriesId, d] of expected) {
+      assert.equal(count(after, seriesId), 14, d.key);
+      const rows = after.widgets[0].series.find(s => s.seriesId === seriesId).data.current;
+      const values = snapshot.facts.filter(fact => fact.metric === d.id);
+      for (const [person, { athleteId }] of match.people) {
+        assert.ok(Math.abs(rows.find(row => row.athleteId === athleteId).value - values.find(fact => fact.p === person).value) < 1e-8, d.key);
+      }
+    }
+    for (const row of stored) if (!expected.has(row.id)) assert.equal(count(after, row.id), 0);
+    const page = await one(client, 'select id from training_load.dashboard_pages where dashboard_id=$1 and is_home', [dashboard.id]);
+    const pageRun = await measured(() => must(200, path + '/pages/' + page.id + '/query', 'POST', filter));
+    assert.equal(pageRun.proofQueries, 1);
+    for (const [id] of expected) assert.equal(count(pageRun.result, id), 14);
+    await client.query('update public.teams set is_active=false where id=$1', [team]);
+    const archivedTeam = await must(200, path + '/query', 'POST', filter);
+    for (const [id] of expected) assert.equal(count(archivedTeam, id), 0);
+    await client.query('update public.teams set is_active=true where id=$1', [team]);
+    const noActivity = await must(200, path + '/query', 'POST', { dateFrom: matchDate, dateTo: matchDate });
+    assert.equal(count(noActivity, duration.id), 0);
+    if (process.env.BORAC_BROWSER_ARTIFACTS) {
+      const { verifyBoracMetricReviewInBrowser } = await import('./support/dashboard-borac-browser.mjs');
+      await verifyBoracMetricReviewInBrowser({
+        server, cookie, matchDate, activityId: match.activity.id,
+        freshReport: () => seedReport(client, snapshot, { actor, club }),
+        artifacts: process.env.BORAC_BROWSER_ARTIFACTS,
+      });
+    }
+    await client.query("update public.user_club_roles set is_active=false where user_id=$1 and club_id=$2", [actor, club]);
+    const revoked = await call(path + '/query', 'POST', filter);
+    assert.ok([403, 404].includes(revoked.status), revoked.text);
+    const denied = await call(path + '/metric-review', 'POST', { previewMetrics: true });
+    assert.ok([403, 404].includes(denied.status), denied.text);
+    samples.sort((a, b) => a - b);
+    console.log(JSON.stringify({ rows: [...expected.values()].map(d => [d.key, 14]), revoked: revoked.status, beforeQueries: beforeRun.queries, queryCounts, proofCounts, pageQueries: pageRun.queries, pageMs: Math.round(pageRun.duration), samplesMs: samples.map(x => Math.round(x)) }));
+  } finally {
+    await server?.stop();
+    await database.drop();
+  }
+});
