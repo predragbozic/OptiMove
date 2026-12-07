@@ -15,7 +15,7 @@ import {loadAuthorizationContext} from '../authz.js';
 import {pickFallbackWorkspace,resolveActiveWorkspaceReadOnly} from '../workspace.js';
 import {canView,viewReadScope} from '../moduleView.js';
 import {athleteTrainingLoadAllowed} from '../athleteTrainingLoadLicence.js';
-import {canViewDashboardRow,canManageDashboardRow,dashboardWidgetsForViewer,dashboardNamedAthletesAllowed,dashboardActivityDescriptionsAllowed,dataWorkspaceForActiveWorkspace,dataWorkspaceMatches,redactDashboardAthleteFilters} from '../trainingLoadDashboardAccess.js';
+import {canViewDashboardRow,canManageDashboardRow,dashboardWidgetsForViewer,dashboardNamedAthletesAllowed,dashboardActivityDescriptionsAllowed,dashboardSelectedClubActivityAllowed,dataWorkspaceForActiveWorkspace,dataWorkspaceMatches,redactDashboardAthleteFilters} from '../trainingLoadDashboardAccess.js';
 import {canonicalKey} from '../dashboardSimple/compiler.js';
 import {isUuid} from '../dashboardSimple/schema.js';
 import {pageDatabaseEnabled} from './config.js';
@@ -233,7 +233,7 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
     const ctx=await resolveReferenceContext(referenceRequest);
     selected=referencePreviewWidgets(selected,body.referencePreview,ctx?.owner.clubId);await assertReferenceSource(q,body.referencePreview.referenceConfig,ctx.owner.clubId,ctx.workspace,widgets.find(w=>w.id===body.referencePreview.widgetId)?.presentation_config?.referenceConfig);
    }
-   const result=await queryDashboardForViewer(target.workspace,selected,period,{defaultFilter:page.default_filter,requestFilter:filter,shellFilter,queryRunner:q,includeClubDistance:body.referencePreview===undefined,includeActivityDescriptions:dashboardActivityDescriptionsAllowed(target.req,target.workspace)},{namedAthletes:dashboardNamedAthletesAllowed(target.req,target.workspace)});
+   const result=await queryDashboardForViewer(target.workspace,selected,period,{defaultFilter:page.default_filter,requestFilter:filter,shellFilter,queryRunner:q,includeClubDistance:body.referencePreview===undefined,includeSelectedClubActivity:body.referencePreview===undefined&&dashboardSelectedClubActivityAllowed(target.req,target.workspace),includeActivityDescriptions:dashboardActivityDescriptionsAllowed(target.req,target.workspace)},{namedAthletes:dashboardNamedAthletesAllowed(target.req,target.workspace)});
    const galleryWidgets=await hydrateGalleryWidgets(q,selected);
    const referenceEnabled=process.env.DASHBOARD_REFERENCES_ENABLED==='true';
    const referenceContext=referenceEnabled&&selected.some(w=>w.presentation_config?.referenceConfig||w.display_config?.tableCriteria)?await resolveReferenceContext(referenceRequest):null;
