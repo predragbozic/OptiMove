@@ -16,7 +16,7 @@ export function referencesMayBeLeft(){const s=referenceState();if(s.busy||s.pend
 export function disposeReferenceIslands(){generation++;for(const host of hosts)islands?.unmountIsland(host);hosts=[];observer?.disconnect();observer=null;}
 function release(){for(const host of hosts.filter(h=>!h.isConnected))islands?.unmountIsland(host);hosts=hosts.filter(h=>h.isConnected);if(!hosts.length){observer?.disconnect();observer=null;}}
 async function readList(){const response=await api(R);const s=referenceState();s.tables=response.tables;s.canEdit=response.canCreate;s.available=true;}
-async function openTable(id){const s=referenceState();if(s.dirty&&!referencesMayBeLeft())return;const token=context(),ticket=++tableGeneration;const detail=await api(`${R}/${encodeURIComponent(id)}`);if(context()!==token||ticket!==tableGeneration)return;s.detail=detail;s.draft=payloadFromDetail(detail);s.dirty=false;s.creating=false;}
+async function openTable(id){const s=referenceState();if(s.dirty&&!referencesMayBeLeft())return;const token=context(),ticket=++tableGeneration;const detail=await api(`${R}/${encodeURIComponent(id)}`);if(context()!==token||ticket!==tableGeneration)return;s.detail=detail;s.draft=payloadFromDetail(detail);s.dirty=false;s.creating=false;s.templateChoice=null;}
 async function referenceDefinitions(){
  const rows=[];let cursor=null;
  for(let page=0;page<200;page++){
@@ -31,6 +31,10 @@ export async function loadReferenceSection(render){
  try{
   const [list,options,metrics,sessionTypes]=await Promise.all([api(R),api(`${R}/options`),referenceDefinitions(),api("/api/training-activity/session-types").catch(()=>({types:[]}))]);
   if(context()!==key||referenceState()!==s)return;
+  const templates = list.canCreate && options.workspaceType !== 'team' ? await api(`${R}/system-templates`).catch(()=>({templates:[],unavailable:true})) : {templates:[]};
+  if(context()!==key||referenceState()!==s)return;
+  s.systemTemplates=templates.templates;
+  s.systemTemplatesUnavailable=templates.unavailable===true;
   s.available=true;state.trainingLoad.analysis.referencesAvailable=true;s.tables=list.tables;s.canEdit=list.canCreate;s.options={...options,sessionTypes:sessionTypes.types??[]};s.definitions=metrics;
  }catch(error){if(context()===key){s.available=false;state.trainingLoad.analysis.referencesAvailable=false;s.error=error.status===404?'':'Reference tables could not be loaded. Try again.';}}
  finally{if(context()===key){s.initialized=true;s.loading=false;if(state.trainingLoad.section==='references')render?.();else if(state.trainingLoad.section==='analysis')render?.();else paint();}}
@@ -39,7 +43,10 @@ async function perform(request){
  const s=referenceState(),key=context();s.busy=true;s.error='';s.pending=request;paint();
  try{const result=await api(request.path,{method:request.method,body:JSON.stringify(request.body)});if(context()!==key)return;s.pending=null;s.dirty=false;
   if(request.kind==='binding'){s.binding=null;state.trainingLoad.analysis.referenceEditorOpen=false;s.notice='References saved.';await loadDashboardDetail(state.trainingLoad.analysis.selectedDashboardId,renderApp,{force:true});await queryAnalysisDashboard(renderApp,{force:true});}
-  else{await readList();await openTable(result.id);s.notice=request.kind==='publish'?'Version published. Existing charts keep their pinned version.':'Draft saved.';}
+  else if(request.kind==='publishSystem'){
+   s.systemTemplates=(await api(`${R}/system-templates`)).templates;
+   s.notice='System reference template published.';
+  }else{await readList();await openTable(result.id);s.templateChoice=null;s.notice=request.kind==='assignment'?(request.body.versionId?'Reference assigned.':'Reference assignment removed.'):request.kind==='publish'?'Version published. Existing charts keep their pinned version.':'Draft saved.';}
  }catch(error){if(context()!==key)return;if(error.status){s.pending=null;s.error=message(error);}else s.error='The update is not confirmed. Check it before making another change.';}
  finally{if(context()===key){s.busy=false;paint();renderApp?.();}}
 }
@@ -61,11 +68,42 @@ export async function referenceAction(action,value){const s=referenceState();if(
   if(action==='retry'){if(s.pending)await perform(s.pending);return;}
   if(s.pending)return;
   if(s.binding&&['bindingField','bindingTable','bindingSeries','bindingAxis','bindingValue'].includes(action)){s.binding.preview=null;s.binding.previewFingerprint=null;bindingPreviewGeneration++;}
-  if(action==='new'){if(!s.dirty||referencesMayBeLeft()){s.creating=true;s.newName='';s.detail=null;s.draft=null;paint();}return;}
+  if(action==='new'){if(!s.dirty||referencesMayBeLeft()){s.creating=true;s.templateChoice=null;s.newName='';s.detail=null;s.draft=null;paint();}return;}
   if(action==='name'){s.newName=value;paint();return;}
   if(action==='cancelNew'){s.creating=false;paint();return;}
   if(action==='create'){await perform({kind:'create',path:R,method:'POST',body:{requestId:crypto.randomUUID(),name:s.newName.trim()}});return;}
   if(action==='open'){await openTable(value);paint();return;}
+  if(action==='pickSystem'){
+   if(s.dirty&&!referencesMayBeLeft())return;
+   s.templateChoice=value;s.templateName=value?.name??'';paint();return;
+  }
+  if(action==='systemName'){s.templateName=value;paint();return;}
+  if(action==='adoptSystem'){
+   if(!s.templateChoice||!s.templateName.trim())return;
+   await perform({kind:'adoptSystem',method:'POST',path:`${R}/system-templates/${encodeURIComponent(s.templateChoice.id)}/adopt`,
+    body:{requestId:crypto.randomUUID(),name:s.templateName.trim()}});
+   return;
+  }
+  if(action==='publishSystem'){
+   if(s.dirty||!s.detail?.distribution?.canPublishSystemTemplate||
+      !globalThis.confirm('Offer this structure as a system reference template?'))return;
+   await perform({kind:'publishSystem',method:'POST',path:`${R}/${encodeURIComponent(s.detail.table.id)}/system-template`,
+    body:{versionId:s.detail.distribution.publishedVersionId}});
+   return;
+  }
+  if(action==='assignTeam'){
+   const {detail}=s;
+   if(!s.canEdit||s.dirty||!detail?.distribution)return;
+   const {publishedVersionId}=detail.distribution;
+   const team=s.options.teams.find(item=>item.id===value.teamId)??detail.distribution.assignments.find(item=>item.team_id===value.teamId);
+   if(!team)return;
+   const prompt=value.remove?`Remove the assigned version for ${team.name}?`:
+    `Assign the latest published version to ${team.name}?`;
+   if(!globalThis.confirm(prompt))return;
+   await perform({kind:'assignment',method:'PUT',path:`${R}/${encodeURIComponent(detail.table.id)}/teams/${encodeURIComponent(value.teamId)}`,
+    body:{expectedRevision:detail.table.revision,versionId:value.remove?null:publishedVersionId}});
+   return;
+  }
   if(action==='addTargetName'){
    if(!s.canEdit||s.detail?.canEdit===false||!s.draft)return;
    const name=value.trim();
@@ -120,8 +158,12 @@ export async function referenceAction(action,value){const s=referenceState();if(
    if(!s.available)return;
    const a=state.trainingLoad.analysis,response=await api(`/api/training-load/dashboard-references/${a.selectedDashboardId}/widgets/${value}`),existing=response.widget.referenceConfig;
    s.binding={widget:response.widget,series:response.series,mode:existing?.mode??'overlay',source:existing?.source??'preset',groupBy:['athlete','cohort'].includes(response.widget.groupBy)?response.widget.groupBy:'athlete',tableId:existing?.tableId??'',teamId:existing?.teamId??'',selected:existing?.axes.map(axis=>axis.seriesId)??response.series.filter(item=>item.metric_definition_id).map(item=>item.id),axes:Object.fromEntries((existing?.axes??[]).map(axis=>[axis.seriesId,{...axis,lowerKey:axis.band?.lowerKey,upperKey:axis.band?.upperKey}]))};
-   if(existing?.source==='preset')s.binding.version=await api(`${R}/${existing.tableId}/versions/${existing.versionId}`);
-   s.error='';a.menu='';a.referenceEditorOpen=true;renderApp?.();paint();return;
+   s.error='';
+   if(existing?.source==='preset'){
+    try{s.binding.version=await api(`${R}/${existing.tableId}/versions/${existing.versionId}`);}
+    catch(error){if(error.status!==404)throw error;s.binding.tableId='';s.error='The saved reference is no longer available. Choose another reference or clear it.';}
+   }
+   a.menu='';a.referenceEditorOpen=true;renderApp?.();paint();return;
   }
   if(action==='closeBinding'){if(s.binding?.dirty&&!confirm('Close without saving the reference settings?'))return;s.binding=null;state.trainingLoad.analysis.referenceEditorOpen=false;s.error='';renderApp?.();return;}
   if(action==='bindingField'){s.binding.dirty=true;s.binding[value.key]=value.value;paint();return;}

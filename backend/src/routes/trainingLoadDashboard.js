@@ -408,7 +408,7 @@ router.post("/", async (req, res, next) => {
   }
 });
 
-const CLONE_DASHBOARD_KEYS = ["name", "ownerScope", "ownerClubId", "ownerTeamId", "isTemplate", "publishSystemTemplate"];
+const CLONE_DASHBOARD_KEYS = ["name", "ownerScope", "ownerClubId", "ownerTeamId", "isTemplate", "publishSystemTemplate", "publishClubTemplate", "adoptTemplate"];
 router.post("/:dashboardId/clone", async (req, res, next) => {
   try {
     if (!validUuid(req.params.dashboardId)) return res.status(400).json({ error: "invalidRequest", message: "Invalid dashboardId." });

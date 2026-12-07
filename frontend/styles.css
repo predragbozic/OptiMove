@@ -31712,6 +31712,7 @@ body.athlete-questions-prompt-open {
 .tl-reference-workspace label, .tl-reference-dialog label { display: grid; gap: 4px; min-width: 0; }
 .tl-reference-workspace input,.tl-reference-workspace select,.tl-reference-dialog input,.tl-reference-dialog select { font-size: 16px; min-height: 44px; max-width: 100%; box-sizing: border-box; }
 .tl-reference-workspace button,.tl-reference-dialog button { min-height: 44px; }
+.tl-reference-disclosure { min-height: 44px; align-content: center; cursor: pointer; }
 .tl-reference-workspace table { border-collapse: collapse; min-width: 100%; }
 .tl-reference-workspace th,.tl-reference-workspace td { padding: 10px; border-bottom: 1px solid var(--line,#dce2e7); text-align: left; vertical-align: top; min-width: 130px; }
 .tl-reference-workspace td input { width: 140px; }

@@ -1,6 +1,7 @@
 import { runDashboardBatchQuery, fetchAuthorizedActivityIds, mergeFilters } from '../trainingLoadDashboardQuery.js';
 import { resolveShellCohort, intersectShellAthletes } from '../dashboardShellFilter.js';
 import { radarReferenceAxis, teamAverageReference, referenceBand } from './calculations.js';
+import { referenceTableVisible } from './distribution.js';
 import { validReferenceConfig } from './contract.js';
 import { resolveFixedTarget, validFixedReferencePolicy } from './fixedThresholds.js';
 import { namedReferenceRules } from '../../../frontend/fixed-reference-zones.js';
@@ -25,8 +26,8 @@ export async function attachReferenceResults({query,widgets,results,workspace,pe
   const selected=intersectShellAthletes(effective.athleteIds?.length?effective.athleteIds:undefined,cohort);
   let preset=null;
   if(config.source==='preset'){
-   preset=(await query(`select t.name,v.version from training_load.dashboard_reference_tables t join training_load.dashboard_reference_versions v on v.table_id=t.id where t.id=$1 and t.club_id=$2 and v.id=$3 and v.published`,[config.tableId,referenceClubId,config.versionId])).rows[0];
-   if(!preset){deny('notAvailable');continue;}
+   preset=(await query(`select t.*,v.version from training_load.dashboard_reference_tables t join training_load.dashboard_reference_versions v on v.table_id=t.id where t.id=$1 and t.club_id=$2 and v.id=$3 and v.published`,[config.tableId,referenceClubId,config.versionId])).rows[0];
+   if(!referenceTableVisible(preset,workspace.dataWorkspaceType==='team'?workspace.dataWorkspaceScopeId:null)){deny('notAvailable');continue;}
   }
   const personIds=[...new Set(result.series.flatMap(series=>(series.data?.current??[]).map(row=>row.athleteId).filter(Boolean)))].sort();
   const axes=[];

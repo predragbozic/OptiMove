@@ -217,6 +217,7 @@ function applyDashboardDetail(detail, { fromCache }) {
   const outsideWorkspace = detail.inActiveWorkspace === false;
   analysis.outsideWorkspace = outsideWorkspace;
   analysis.canPublishSystemTemplate = false;
+  analysis.templateDestinations = [];
   analysis.dashboard = detail.dashboard;
   if (outsideWorkspace) {
     const space = { platform: "Platform", club: "Club", team: "Team", private_coach: "Private coach", athlete: "Athlete" }[detail.dashboard?.data_workspace_type];
@@ -233,6 +234,7 @@ function applyDashboardDetail(detail, { fromCache }) {
     try { globalThis.localStorage?.setItem("dashboard:last:" + listContextKey(), detail.dashboard.id); } catch {}
   }
   analysis.canPublishSystemTemplate = !fromCache && detail.canPublishSystemTemplate === true;
+  analysis.templateDestinations = !fromCache ? (detail.templateDestinations ?? []) : [];
   analysis.dashboardCanManage = !fromCache && detail.canManage === true;
   analysis.simplePreview = detail.simplePreview === true;
   analysis.chartShapes = detail.chartShapes === true;
@@ -280,6 +282,7 @@ export async function loadDashboards(onPainted) {
   const analysis = state.trainingLoad.analysis;
   const generation = ++dashboardsGeneration;
   analysis.canCreateDashboard = false;
+  analysis.clubTemplateScopeId = null;
   const contextKey = listContextKey();
   await loadCachedView({
     namespace: DASHBOARD_LIST_NAMESPACE,
@@ -294,6 +297,7 @@ export async function loadDashboards(onPainted) {
       if (generation !== dashboardsGeneration) return;
       analysis.dashboards = data.dashboards || [];
       analysis.canCreateDashboard = !cache.fromCache && data.canCreateDashboard === true;
+      analysis.clubTemplateScopeId = analysis.canCreateDashboard ? data.clubTemplateScopeId : null;
       analysis.listLoading = false;
       onPainted?.();
     },
@@ -422,10 +426,12 @@ async function mutateDashboard(fn, onPainted, { reloadDetail = true } = {}) {
   }
 }
 
-export async function createAnalysisDashboard({ name, description = "" }, onPainted) {
+export async function createAnalysisDashboard({ name, description = "", clubTemplateScopeId }, onPainted) {
   return mutateDashboard(() => api("/api/training-load/dashboards", {
     method: "POST",
-    body: JSON.stringify({ name, description: description || null, ownerScope: "user", isTemplate: false }),
+    body: JSON.stringify({ name, description: description || null, ...(clubTemplateScopeId
+      ? { ownerScope: "club", ownerClubId: clubTemplateScopeId, isTemplate: true }
+      : { ownerScope: "user", isTemplate: false }) }),
   }), onPainted);
 }
 
@@ -446,6 +452,45 @@ export async function cloneAnalysisDashboard(templateId, onPainted) {
     method: "POST",
     body: JSON.stringify({ ownerScope: "user", isTemplate: false }),
   }), onPainted);
+}
+
+export async function adoptAnalysisDashboard(templateId, destination, onPainted, { revoke = false } = {}) {
+  const analysis = state.trainingLoad.analysis;
+  if (analysis.saving || analysis.dashboard?.id !== templateId) return;
+  const workspace = listContextKey();
+  analysis.saving = true;
+  analysis.mutationError = "";
+  onPainted?.();
+  try {
+    const result = revoke
+      ? await api(`/api/training-load/dashboards/${encodeURIComponent(destination.assignment.id)}/archive`, {
+        method: "POST", body: JSON.stringify({ expectedRevision: destination.assignment.revision }),
+      })
+      : await api(`/api/training-load/dashboards/${encodeURIComponent(templateId)}/clone`, {
+      method: "POST",
+      body: JSON.stringify(destination.publishClub ? { publishClubTemplate: true } : destination.scope === "club"
+        ? { adoptTemplate: true, ownerScope: "club", ownerClubId: destination.id }
+        : { adoptTemplate: true, ownerScope: "team", ownerTeamId: destination.id }),
+    });
+    invalidateTrainingLoadAnalysis();
+    if (listContextKey() !== workspace) return;
+    const needsMetrics = result.cloneReport?.some(series => ["unresolved", "ambiguous"].includes(series.resolution));
+    const notice = (revoke ? `Dashboard assignment removed from ${destination.name}.` : destination.scope === "club" ? "Added to club templates." : `Dashboard assigned to ${destination.name}.`)
+      + (needsMetrics ? " Some metrics need to be matched in the destination workspace." : "");
+    await loadDashboards(onPainted);
+    if (listContextKey() !== workspace || analysis.selectedDashboardId !== templateId) return;
+    const selectedId = destination.publishClub ? result.dashboard.id : templateId;
+    analysis.selectedDashboardId = selectedId;
+    await loadDashboardDetail(selectedId, onPainted);
+    if (listContextKey() === workspace && analysis.selectedDashboardId === selectedId) analysis.notice = notice;
+  } catch {
+    if (listContextKey() === workspace) analysis.mutationError = "Could not update the template assignment. Reopen the template and try again.";
+  } finally {
+    if (listContextKey() === workspace) {
+      analysis.saving = false;
+      onPainted?.();
+    }
+  }
 }
 
 export async function setActiveAnalysisDashboard(dashboardId, onPainted) {

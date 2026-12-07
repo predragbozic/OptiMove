@@ -466,7 +466,7 @@ export function syncDataAnalysisSharedWeek(newWeekStart, movedSide) {
 
 function analysisLayoutCanEdit() {
   const a = state.trainingLoad.analysis;
-  return state.trainingLoad.section === "analysis" && a.editMode && a.dashboard && a.dashboard.status !== "archived" && !a.dashboard.is_template && !a.saving && !analysisIsMobileLayoutViewport();
+  return state.trainingLoad.section === "analysis" && a.editMode && a.dashboard && a.dashboard.status !== "archived" && (!a.dashboard.is_template || a.dashboard.owner_scope === "club" && a.clubTemplateScopeId) && !a.saving && !analysisIsMobileLayoutViewport();
 }
 
 function analysisLayoutMetrics() {
@@ -1217,6 +1217,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
       renderTrainingLoad();
       return true;
     }
+    if (action.dataset.templatePreview === "true") a.dashboardForm = null;
     a.picker.search = "";
     resetAnalysisDashboardQuery();
     a.selectedDashboardId = dashboardId;
@@ -1319,6 +1320,8 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     if (nameInput) form.name = nameInput.value;
     const descriptionInput = action.querySelector?.("[data-action='training-load-analysis-dashboard-form-description']");
     if (descriptionInput) form.description = descriptionInput.value;
+    const clubTemplateInput = action.querySelector?.('[name="clubTemplate"]');
+    if (clubTemplateInput) form.clubTemplate = clubTemplateInput.checked;
     const name = form.name.trim();
     if (!name) {
       form.error = "Give the dashboard a name.";
@@ -1330,12 +1333,13 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
       renderTrainingLoad();
       return true;
     }
+    const clubTemplateScopeId = form.clubTemplate ? a.clubTemplateScopeId : null;
     form.submitting = true;
     form.error = "";
     renderTrainingLoad();
     const result = form.mode === "rename"
       ? await updateAnalysisDashboardMetadata({ name }, renderTrainingLoad)
-      : await createAnalysisDashboard({ name, description: form.description.trim() }, renderTrainingLoad);
+      : await createAnalysisDashboard({ name, description: form.description.trim(), clubTemplateScopeId }, renderTrainingLoad);
     if (result) {
       a.dashboardForm = null;
       a.notice = form.mode === "rename" ? "Dashboard renamed." : `Dashboard "${name}" created.`;

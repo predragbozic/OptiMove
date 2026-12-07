@@ -285,3 +285,28 @@ test("no Edit menu without a choice to make (as many sections as places) or with
     assert.ok(![...el.querySelectorAll(".om-bottom-sheet button")].some((b) => b.textContent === "Edit menu"));
   }
 });
+
+test("reference binding groups shared club tables and this team's tables", () => {
+  const el = host();
+  const changes = [];
+  const model = {
+    binding: { widget: { id: "widget" }, source: "preset", mode: "overlay", groupBy: "athlete",
+      series: [], selected: [], axes: {} },
+    options: { teams: [] },
+    tables: [
+      { id: "club", name: "Club targets", published_version_id: "v1" },
+      { id: "team", name: "Team targets", owner_team_id: "first", published_version_id: "v2" },
+      { id: "draft", name: "Team draft", owner_team_id: "first" },
+    ],
+  };
+  islands.mountIsland(el, islands.ReferenceBindingEditor, {
+    model, onAction: (...args) => changes.push(args),
+  });
+  const select = el.querySelector('[aria-label="Published table"]');
+  assert.deepEqual([...select.querySelectorAll("optgroup")].map(group =>
+    [group.label, [...group.children].map(option => option.value)]),
+  [["Club tables", ["club"]], ["This team’s tables", ["team"]]]);
+  select.value = "team";
+  select.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.deepEqual(changes, [["bindingTable", "team"]]);
+});

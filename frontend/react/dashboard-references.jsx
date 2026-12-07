@@ -247,6 +247,8 @@ export function ReferenceWorkspace({model,onAction,embedded=false}){
  if(model.loading&&!model.available)return <p role="status">Loading reference tables…</p>;
  if(!model.available)return <section className="tl-reference-workspace"><p>Reference tables are not available in this workspace.</p><Button data-action="training-load-section" data-section="variables">Back to Data configuration</Button></section>;
  const detail=model.detail,draft=model.draft,editable=model.canEdit&&!model.busy&&!model.pending&&model.detail?.canEdit!==false;
+ const inactiveAssignments=(detail?.distribution?.assignments??[]).filter(item=>!item.active);
+ const assignmentTeams=[...model.options.teams,...inactiveAssignments.map(item=>({id:item.team_id,name:item.name,inactive:true}))];
  const referenceNames=availableReferenceNames(draft);
  const zoneError=Object.values(draft?.fixedThresholds??{}).some(value=>{
   const policy=namedReferencePolicy(value);
@@ -257,16 +259,35 @@ export function ReferenceWorkspace({model,onAction,embedded=false}){
   <header className="tl-reference-heading"><div>{!embedded&&<Button data-action="training-load-section" data-section="variables">← Data configuration</Button>}<h2>Reference tables</h2></div>{model.busy&&<p role="status">◷ Saving…</p>}</header>
   {model.error&&<p role="alert">{model.error}</p>}{model.notice&&<p role="status">{model.notice}</p>}
   {model.pending&&<Button onClick={()=>onAction('retry')}>Check this update</Button>}
-  <div className="tl-reference-layout"><aside><ReferenceTables selectedKey={detail?.table.id} tables={model.tables.map(table=>({key:table.id,name:safeReferenceText(table.name,'Reference table'),published:Boolean(table.published_version_id)}))} canCreate={model.canEdit&&!model.busy&&!model.pending} onCreate={()=>onAction('new')} onOpen={id=>onAction('open',id)}/></aside>
-  <main>{model.creating?<form onSubmit={event=>{event.preventDefault();onAction('create');}}><h3>New reference table</h3><label>Table name<input autoFocus maxLength={80} value={model.newName??''} onChange={event=>onAction('name',event.target.value)} disabled={!editable}/></label><Button onClick={()=>onAction('cancelNew')}>Cancel</Button><button type="submit" className="plain-button" disabled={!editable||!model.newName?.trim()}>Create table</button></form>:!detail?<p>{model.canEdit?'Choose a reference table or add a new one.':'Choose a reference table.'}</p>:<>
+  <div className="tl-reference-layout"><aside><ReferenceTables selectedKey={detail?.table.id} tables={model.tables.map(table=>({key:table.id,name:safeReferenceText(table.name,'Reference table'),published:Boolean(table.published_version_id)}))} canCreate={model.canEdit&&!model.busy&&!model.pending} onCreate={()=>onAction('new')} onOpen={id=>onAction('open',id)}/>{model.systemTemplatesUnavailable&&<p role="status">System templates could not be loaded. Reopen Reference tables to retry.</p>}{model.systemTemplates?.length>0&&<details><summary className="tl-reference-disclosure">System templates</summary><ul>{model.systemTemplates.map(template=><li key={template.id}><Button disabled={model.busy||Boolean(model.pending)} onClick={()=>onAction('pickSystem',template)}>{safeReferenceText(template.name,'Reference template')} · Version {template.version}</Button></li>)}</ul></details>}</aside>
+  <main>{model.templateChoice?<form onSubmit={event=>{event.preventDefault();onAction('adoptSystem');}}>
+   <h3>Use system template</h3>
+   <label>Table name<input maxLength={80} value={model.templateName} onChange={event=>onAction('systemName',event.target.value)} disabled={model.busy||Boolean(model.pending)}/></label>
+   <Button disabled={model.busy||Boolean(model.pending)} onClick={()=>onAction('pickSystem',null)}>Cancel</Button>
+   <button type="submit" className="plain-button" disabled={model.busy||Boolean(model.pending)||!model.templateName.trim()}>Create club draft</button>
+  </form>:model.creating?<form onSubmit={event=>{event.preventDefault();onAction('create');}}><h3>New reference table</h3><label>Table name<input autoFocus maxLength={80} value={model.newName??''} onChange={event=>onAction('name',event.target.value)} disabled={!editable}/></label><Button onClick={()=>onAction('cancelNew')}>Cancel</Button><button type="submit" className="plain-button" disabled={!editable||!model.newName?.trim()}>Create table</button></form>:!detail?<p>{model.canEdit?'Choose a reference table or add a new one.':'Choose a reference table.'}</p>:<>
    <div className="tl-reference-heading"><h3>{safeReferenceText(detail.table.name,'Reference table')}</h3><span>{detail.version.published?'✓ Published':'◷ Draft'} · Version {detail.version.number}</span></div>
    {detail.table.archived&&<p>This table is archived. Existing charts keep their published version.</p>}
-   {model.canEdit&&!detail.table.archived&&<div className="tl-reference-setup">
+   {detail.canEdit&&!detail.table.archived&&<div className="tl-reference-setup">
     <AddReferenceTarget definitions={model.definitions} draft={draft} referenceNames={referenceNames} editable={editable} onAction={onAction}/>
    </div>}
+   {detail.distribution?.canPublishSystemTemplate&&<Button disabled={model.busy||Boolean(model.pending)||model.dirty} onClick={()=>onAction('publishSystem')}>Publish system template</Button>}
+   {detail.distribution&&assignmentTeams.length>0&&<details>
+    <summary className="tl-reference-disclosure">Team assignments</summary>
+    <p>Choose the version offered to each team for new charts. Saved charts keep their version. Latest published version {detail.distribution.publishedVersionNumber}.</p>
+    <ul>{assignmentTeams.map(team=>{
+     const assigned=detail.distribution.assignments.find(item=>item.team_id===team.id);
+     const current=assigned?.version_id===detail.distribution.publishedVersionId;
+     return <li key={team.id}>
+      <span>{team.name}{team.inactive?' · Inactive':''}{assigned?` · Version ${assigned.version} assigned`:''}</span>
+      {!detail.table.archived&&!team.inactive&&!current&&<Button disabled={model.busy||Boolean(model.pending)||model.dirty} aria-label={`Assign version ${detail.distribution.publishedVersionNumber} to ${team.name}`} onClick={()=>onAction('assignTeam',{teamId:team.id})}>{assigned?'Assign latest version':'Assign'}</Button>}
+      {assigned&&<Button disabled={model.busy||Boolean(model.pending)||model.dirty} aria-label={`Remove assignment from ${team.name}`} onClick={()=>onAction('assignTeam',{teamId:team.id,remove:true})}>Remove assignment</Button>}
+     </li>;
+    })}</ul>
+   </details>}
    {detail.unavailableColumns&&<p role="status">Some variables are no longer available. Choose another table before editing.</p>}
    <FixedThresholds key={`${detail.table.id}:${detail.table.revision}`} columns={columns} policies={draft.fixedThresholds??{}} positions={model.options.positions??[]} sports={model.options.sports??[]} editable={editable&&!detail.table.archived} referenceNames={referenceNames} sessionTypes={model.options.sessionTypes??[]} requestedTarget={model.requestedTarget?.tableId===detail.table.id?model.requestedTarget:null} onChange={(id,rules)=>onAction('fixedThresholds',{id,rules})}/>
-   {model.canEdit&&!detail.table.archived&&<footer className="tl-reference-footer"><Button disabled={!editable||!model.dirty||zoneError} onClick={()=>onAction('save')}>Save draft</Button><Button disabled={!editable||model.dirty||detail.version.published||zoneError} onClick={()=>onAction('publish')}>Publish version</Button><Button disabled={!editable||model.dirty} onClick={()=>onAction('archive')}>Archive table</Button>{zoneError?<span>Fix the zone ranges before saving or publishing.</span>:model.dirty&&<span>Save the draft before publishing.</span>}</footer>}
+   {detail.canEdit&&!detail.table.archived&&<footer className="tl-reference-footer"><Button disabled={!editable||!model.dirty||zoneError} onClick={()=>onAction('save')}>Save draft</Button><Button disabled={!editable||model.dirty||detail.version.published||zoneError} onClick={()=>onAction('publish')}>Publish version</Button><Button disabled={!editable||model.dirty} onClick={()=>onAction('archive')}>Archive table</Button>{zoneError?<span>Fix the zone ranges before saving or publishing.</span>:model.dirty&&<span>Save the draft before publishing.</span>}</footer>}
   </>}</main></div>
  </section>;
 }
@@ -281,7 +302,10 @@ export function ReferenceBindingEditor({model,onAction}){
   <fieldset disabled={model.busy||Boolean(model.pending)} className="tl-reference-binding-fields"><div className="tl-reference-setup"><label>Display<select aria-label="Display" value={b.mode} onChange={e=>onAction('bindingField',{key:'mode',value:e.target.value})}><option value="overlay">Reference lines and band</option><option value="radar">Radar</option></select></label>
   <label>Compare<select aria-label="Compare" value={b.groupBy} onChange={e=>onAction('bindingField',{key:'groupBy',value:e.target.value})}><option value="athlete">Individual athletes</option><option value="cohort">Group</option></select></label>
   <label>Reference source<select aria-label="Reference source" value={b.source} onChange={e=>onAction('bindingField',{key:'source',value:e.target.value})}><option value="preset">Position reference table</option><option value="teamAverage">Team average</option></select></label>
-  {b.source==='preset'?<><label>Published table<select aria-label="Published table" value={b.tableId??''} onChange={e=>onAction('bindingTable',e.target.value)}><option value="">Choose a published table</option>{model.tables.filter(t=>t.published_version_id&&(!t.archived||t.id===b.tableId)).map(t=><option key={t.id} value={t.id}>{safeReferenceText(t.name,'Reference table')}</option>)}</select></label>{b.version&&<p>Pinned to version {b.version.version.number}. Publishing another version does not change this chart.</p>}</>:<label>Team<select aria-label="Team" value={b.teamId??''} onChange={e=>onAction('bindingField',{key:'teamId',value:e.target.value})}><option value="">Choose a team</option>{model.options.teams.map(t=><option key={t.id} value={t.id}>{safeReferenceText(t.name,'Team')}</option>)}</select></label>}
+  {b.source==='preset'?<><label>Published table<select aria-label="Published table" value={b.tableId??''} onChange={e=>onAction('bindingTable',e.target.value)}><option value="">Choose a published table</option>{[[false,'Club tables'],[true,'This team’s tables']].map(([team,label])=>{
+   const tables=model.tables.filter(t=>Boolean(t.owner_team_id)===team&&t.published_version_id&&(!t.archived||t.id===b.tableId));
+   return tables.length>0&&<optgroup key={label} label={label}>{tables.map(t=><option key={t.id} value={t.id}>{safeReferenceText(t.name,'Reference table')}</option>)}</optgroup>;
+  })}</select></label>{b.version&&<p>Pinned to version {b.version.version.number}. Publishing another version does not change this chart.</p>}</>:<label>Team<select aria-label="Team" value={b.teamId??''} onChange={e=>onAction('bindingField',{key:'teamId',value:e.target.value})}><option value="">Choose a team</option>{model.options.teams.map(t=><option key={t.id} value={t.id}>{safeReferenceText(t.name,'Team')}</option>)}</select></label>}
   </div>
   {b.source==='preset'&&<p>Uses each athlete’s current club position.</p>}
   {b.groupBy==='cohort'&&b.source!=='teamAverage'&&<p>Choose Team average to compare a group.</p>}
