@@ -159,6 +159,15 @@ export function dashboardNamedAthletesAllowed(req, dataWorkspace) {
     && (!viewReadScope(workspace) || canView(req.authz, workspace, "athletes"));
 }
 
+// Mirror the Activities named-read gate. Read-only club views need both
+// named access words; native club workspaces also pass its coach gate.
+export function dashboardSelectedClubActivityAllowed(req, dataWorkspace) {
+  if (dataWorkspace?.dataWorkspaceType !== "club") return false;
+  const workspace = RESOLVED_WORKSPACE.get(dataWorkspace);
+  return dashboardNamedAthletesAllowed(req, dataWorkspace) &&
+    (Boolean(viewReadScope(workspace)) || dashboardActivityDescriptionsAllowed(req, dataWorkspace));
+}
+
 // Resolves the CALLER's own currently active workspace as a data-
 // workspace descriptor — used both to authorize which dashboards are
 // reachable right now, and (via resolveDataWorkspaceForCreate below) to
