@@ -107,7 +107,7 @@ function canCreateDashboard() {
 function canEditDashboard() {
   const a = state.trainingLoad.analysis;
   const d = a.dashboard;
-  return Boolean(d) && d.status !== "archived" && !d.is_template && !readOnlyView() && a.dashboardCanManage === true;
+  return Boolean(d) && d.status !== "archived" && (!d.is_template || d.owner_scope === "club" && Boolean(a.clubTemplateScopeId)) && !readOnlyView() && a.dashboardCanManage === true;
 }
 
 function canEdit() {
@@ -171,7 +171,7 @@ function dashboardBadges(dashboard) {
   const a = state.trainingLoad.analysis;
   const badges = [];
   if (dashboard.id === a.activeDashboardId) badges.push(`<span class="tl-dash-badge is-active">Active</span>`);
-  if (dashboard.is_template) badges.push(`<span class="tl-dash-badge">Template</span>`);
+  if (dashboard.is_template) badges.push(`<span class="tl-dash-badge">${dashboard.owner_scope === "system" ? "System template" : dashboard.owner_scope === "club" ? "Club template" : "Template"}</span>`);
   if (dashboard.status === "archived") badges.push(`<span class="tl-dash-badge">Archived</span>`);
   return badges.join("");
 }
@@ -200,7 +200,7 @@ function renderDashboardPickerHtml() {
   const a = state.trainingLoad.analysis;
   const current = (a.dashboards || []).find((d) => d.id === a.selectedDashboardId) || a.dashboard;
   const open = a.picker.open;
-  const groups = dashboardPickerGroups(a.dashboards.filter(d => !d.is_template), a.picker.search);
+  const groups = dashboardPickerGroups(a.dashboards.filter(d => !d.is_template || a.clubTemplateScopeId), a.picker.search);
   return `
     <div class="tl-popover-anchor tl-dash-picker-anchor">
       <button type="button" class="plain-button tl-dash-picker-trigger ${open ? "is-open" : ""}" data-action="training-load-analysis-open-picker" aria-haspopup="dialog" aria-expanded="${open ? "true" : "false"}" aria-label="Choose dashboard">
@@ -622,12 +622,14 @@ function renderGridHtml() {
         </div>
       ` : ""}
     </section>
+    ${!a.dashboard.is_template && a.templateDestinations?.length && !a.editMode ? `<div class="tl-analysis-template-banner" data-dashboard-controls="template"></div>` : ""}
     ${a.dashboard.is_template ? `
       <div class="tl-analysis-template-banner">
         ${!canCreateDashboard()
           ? `<p class="tl-analysis-status is-unresolved">This is a template. It shows data only once someone with editing rights uses it.</p>`
-          : `<p class="tl-analysis-status is-unresolved">This is a template. Clone it before querying or editing it.</p>
-        <button type="button" class="plain-button compact-button tl-analysis-primary" data-action="training-load-analysis-clone-template" data-template-id="${escapeAttr(a.dashboard.id)}">Use template</button>`}
+          : `<p class="tl-analysis-status is-unresolved">${a.dashboard.owner_scope === "club" ? "Assign this template to a team to view its data." : "Use this template to create a dashboard."}</p>
+        <button type="button" class="plain-button compact-button tl-analysis-primary" data-action="training-load-analysis-clone-template" data-template-id="${escapeAttr(a.dashboard.id)}">${a.templateDestinations?.length ? "Copy to my dashboards" : "Use template"}</button>
+        ${a.templateDestinations?.length && !a.editMode ? `<div data-dashboard-controls="template"></div>` : ""}`}
       </div>
     ` : ""}
     ${a.dashboard.status === "archived" ? `<p class="tl-analysis-status is-unresolved">Archived dashboards are read-only.</p>` : ""}
@@ -669,9 +671,10 @@ function renderDashboardFormHtml() {
           <label>Name<input type="text" name="name" data-action="training-load-analysis-dashboard-form-name" value="${escapeAttr(form.name)}" maxlength="200" required autocomplete="off" ${form.submitting ? "disabled" : ""}></label>
           ${isRename ? "" : `<label>Description <span class="muted">(optional)</span><input type="text" name="description" data-action="training-load-analysis-dashboard-form-description" value="${escapeAttr(form.description)}" maxlength="2000" autocomplete="off" ${form.submitting ? "disabled" : ""}></label>`}
         </div>
+        ${!isRename && state.trainingLoad.analysis.clubTemplateScopeId ? `<label><input type="checkbox" name="clubTemplate" ${form.clubTemplate ? "checked" : ""} ${form.submitting ? "disabled" : ""}> Create as a club template</label>` : ""}
         ${templateGroups.filter(group => group.rows.length).map(group => `<details><summary>${group.label}</summary>
           <p class="muted">Create a dashboard that uses data from this workspace.</p>
-          ${group.rows.map(template => `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-clone-template" data-template-id="${escapeAttr(template.id)}" ${form.submitting ? "disabled" : ""}>${escapeHtml(template.name)}</button>`).join("")}
+          ${group.rows.map(template => state.trainingLoad.analysis.clubTemplateScopeId ? `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-select-dashboard" data-template-preview="true" data-dashboard-id="${escapeAttr(template.id)}" ${form.submitting ? "disabled" : ""}>${escapeHtml(template.name)}</button>` : `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-clone-template" data-template-id="${escapeAttr(template.id)}" ${form.submitting ? "disabled" : ""}>${escapeHtml(template.name)}</button>`).join("")}
         </details>`).join("")}
         ${form.error ? `<p class="builder-error" role="alert">${escapeHtml(form.error)}</p>` : ""}
         <div class="tl-analysis-modal-actions tl-dash-form-actions">

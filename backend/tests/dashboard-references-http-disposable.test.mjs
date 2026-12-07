@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import pg from 'pg';
 import { before,after,test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -125,6 +126,128 @@ test('published targets bind through the real widget route, replay once, and sta
  const other=await person('foreignBinding',id=>F.grantClub(id,B));const denied=await srv.api(other.cookie,path,{method:'PUT',body:{...body,requestId:crypto.randomUUID()}});assert.equal(denied.status,404,denied.text);
  assert.deepEqual((await q.query('select to_jsonb(w) value from training_load.dashboard_widgets w where id=$1',[widget.id])).rows[0].value,before);
  assert.deepEqual(before.presentation_config.referenceConfig,referenceConfig);
+ await q.query(await readFile(new URL('../../migrations_v2/202701111000_training_load_v140_dashboard_fixed_thresholds.sql',import.meta.url),'utf8'));
+ const migration = await readFile(new URL('../../migrations_v2/202701151232_training_load_reference_team_assignments.sql',import.meta.url),'utf8');
+ await q.query(migration);
+ const platform=await person('referencePlatform',async id=>{await F.grantPlatform(id);await F.grantClub(id,A);});
+ await q.query("insert into public.user_workspace_preferences(user_id,workspace_type,scope_id) values($1,'club',$2) on conflict(user_id) do update set workspace_type='club',scope_id=excluded.scope_id",[platform.id,A]);
+ const systemPath=R+'/'+made.body.id+'/system-template';
+ const publishTemplate={versionId:secondVersion.body.publishedVersionId};
+ assert.equal((await post(admin,systemPath,publishTemplate)).status,404);
+ const promoted=await post(platform,systemPath,publishTemplate);
+ assert.equal(promoted.status,201,promoted.text);
+ assert.equal((await post(platform,systemPath,publishTemplate)).body.id,promoted.body.id);
+ const available=await srv.api(admin.cookie,R+'/system-templates');
+ assert.deepEqual(available.body.templates,[{id:promoted.body.id,name:'Widget targets',version:2}]);
+ const adoptPath=R+'/system-templates/'+promoted.body.id+'/adopt';
+ const adoption={requestId:crypto.randomUUID(),name:'Game Reference – Borac equivalent'};
+ const adopted=await post(admin,adoptPath,adoption);
+ assert.equal(adopted.status,201,adopted.text);
+ assert.deepEqual((await post(admin,adoptPath,adoption)).body,adopted.body);
+ const adoptedPath=R+'/'+adopted.body.id;
+ const adoptedDraft=await srv.api(admin.cookie,adoptedPath);
+ assert.equal(adoptedDraft.body.version.published,false);
+ assert.equal(adoptedDraft.body.columns[0].definition_id,definition);
+ assert.equal(adoptedDraft.body.rows[0].position_id,position);
+ assert.deepEqual(adoptedDraft.body.cells,[]);
+ const put=(actor,teamId,body)=>srv.api(actor.cookie,adoptedPath+'/teams/'+teamId,{method:'PUT',body});
+ assert.equal((await put(admin,team,{expectedRevision:adopted.body.revision,versionId:adoptedDraft.body.version.id})).status,409);
+ const filled=await srv.api(admin.cookie,adoptedPath+'/draft',{method:'PATCH',body:{requestId:key(),expectedRevision:adopted.body.revision,draft}});
+ assert.equal(filled.status,200,filled.text);
+ const clubPublished=await post(admin,adoptedPath+'/publish',{requestId:key(),expectedRevision:filled.body.revision});
+ assert.equal(clubPublished.status,200,clubPublished.text);
+ const crossClubTeam=await F.team(B);
+ const sibling=await F.team(A);
+ const siblingCoach=await person('referenceSibling',id=>F.grantTeam(id,sibling));
+ const assignment={expectedRevision:clubPublished.body.revision,versionId:clubPublished.body.publishedVersionId};
+ assert.equal((await put(coach,team,assignment)).status,404);
+ assert.equal((await put(admin,crossClubTeam,assignment)).status,404);
+ const assigned=await put(admin,team,assignment);
+ assert.equal(assigned.status,200,assigned.text);
+ assert.deepEqual((await put(admin,team,assignment)).body,assigned.body);
+ const teamDetail=await srv.api(coach.cookie,adoptedPath);
+ assert.equal(teamDetail.status,200,teamDetail.text);
+ assert.equal(teamDetail.body.version.id,assignment.versionId);
+ assert.equal(Number(teamDetail.body.cells[0].value),100);
+ assert.equal((await srv.api(siblingCoach.cookie,adoptedPath)).status,200);
+ const siblings=await srv.api(siblingCoach.cookie,R);
+ assert.ok(siblings.body.tables.some(entry=>entry.id===adopted.body.id));
+ const siblingAssignment=await put(admin,sibling,{...assignment,expectedRevision:assigned.body.revision});
+ assert.equal(siblingAssignment.status,200,siblingAssignment.text);
+
+ const athlete=(await q.query("insert into public.athletes(athlete_id,first_name,last_name,full_name,display_name) values(nextval('public.athlete_generated_id_seq')::text,'First team','Fixture','First team Fixture','First team Fixture') returning id")).rows[0].id;
+ await q.query("insert into public.athlete_memberships(athlete_id,club_id,team_id,membership_type,status,starts_at) values($1,$2,null,'club','active','2026-01-01'),($1,$2,$3,'team','active','2026-01-01')",[athlete,A,team]);
+ const positioned=await srv.api(admin.cookie,'/api/positions/athletes/'+athlete,{method:'PUT',body:{requestKey:key(),positionId:position,expectedPositionId:null}});
+ assert.equal(positioned.status,200,positioned.text);
+ const {seedGalleryMeasurements}=await import('./support/dashboard-gallery-seed.mjs');
+ const {rows:[metric]}=await q.query('select id,current_version_id as "versionId",label as name from training_load.metric_definitions where id=$1',[definition]);
+ for(const teamId of [team,sibling])await seedGalleryMeasurements(q,{actorId:admin.id,clubId:A,teamId,athleteIds:[athlete],dates:['2026-12-06'],existingDefinitions:[metric],entryMethod:'csv_import'});
+ const teamDashboard=(await q.query("select * from training_load.create_dashboard('Daily Report – Borac equivalent',null,'user',$1,null,null,'team',$2,false,$1,null)",[coach.id,team])).rows[0];
+ const teamWidget=(await q.query("insert into training_load.dashboard_widgets(dashboard_id,widget_type,title,widget_order,x,y,width,height,mobile_order,group_by) values($1,'bar_chart','Distance',0,0,0,6,4,0,'athlete') returning *",[teamDashboard.id])).rows[0];
+ const teamSeries=(await q.query("select * from training_load.add_series($1,$2,0,$3,null,null,'primary',null,null,'all_with_conflicts',null,'session','sum')",[teamWidget.id,teamWidget.revision,definition])).rows[0];
+ const teamWidgetRevision=(await q.query('select revision from training_load.dashboard_widgets where id=$1',[teamWidget.id])).rows[0].revision;
+ const bindTeam=await srv.api(coach.cookie,'/api/training-load/dashboard-references/'+teamDashboard.id+'/widgets/'+teamWidget.id,{method:'PUT',body:{
+  requestId:key(),expectedWidgetRevision:teamWidgetRevision,groupBy:'athlete',
+  referenceConfig:{...referenceConfig,tableId:adopted.body.id,versionId:assignment.versionId,axes:[{seriesId:teamSeries.series_id,anchorKey:'target',valueKeys:['target']}]},
+ }});
+ assert.equal(bindTeam.status,200,bindTeam.text);
+ const matchPath='/api/training-load/dashboards/'+teamDashboard.id+'/query', matchPeriod={dateFrom:'2026-12-06',dateTo:'2026-12-06'};
+ const report=await post(coach,matchPath,matchPeriod);
+ assert.equal(report.status,200,report.text);
+ const point=report.body.widgets[0].references.axes[0].points[0];
+ assert.equal(point.actual,10,'facts from the sibling team must not be added');
+ assert.equal(point.references[0].value,100,'target is read from the shared published version');
+ const noMeasurements=await post(coach,matchPath,{dateFrom:'2026-12-07',dateTo:'2026-12-07'});
+ assert.equal(noMeasurements.body.widgets[0].references.axes[0].status,'unavailable');
+ const revoked=await put(admin,team,{expectedRevision:siblingAssignment.body.revision,versionId:null});
+ assert.equal(revoked.status,200,revoked.text);
+ assert.equal((await srv.api(coach.cookie,adoptedPath)).status,200);
+ const afterRevoke=await post(coach,matchPath,matchPeriod);
+ assert.equal(afterRevoke.body.widgets[0].references.status,'ready');
+ assert.equal(afterRevoke.body.widgets[0].series[0].data.current[0].value,10);
+ const reassigned=await put(admin,team,{expectedRevision:revoked.body.revision,versionId:assignment.versionId});
+ assert.equal(reassigned.status,200,reassigned.text);
+ assert.equal((await srv.api(coach.cookie,adoptedPath)).body.version.id,assignment.versionId);
+
+ const nextDraft=await srv.api(admin.cookie,adoptedPath+'/draft',{method:'PATCH',body:{
+  requestId:key(),expectedRevision:reassigned.body.revision,draft:{...draft,cells:[{...draft.cells[0],value:110}]},
+ }});
+ assert.equal(nextDraft.status,200,nextDraft.text);
+ const nextPublished=await post(admin,adoptedPath+'/publish',{requestId:key(),expectedRevision:nextDraft.body.revision});
+ assert.equal(nextPublished.status,200,nextPublished.text);
+ assert.notEqual(nextPublished.body.publishedVersionId,assignment.versionId);
+ assert.equal((await srv.api(coach.cookie,adoptedPath)).body.version.id,assignment.versionId);
+ assert.equal((await srv.api(coach.cookie,adoptedPath+'/versions/'+nextPublished.body.publishedVersionId)).status,200);
+ assert.equal((await srv.api(siblingCoach.cookie,adoptedPath)).body.version.id,assignment.versionId);
+ const archived=await post(admin,adoptedPath+'/archive',{requestId:key(),expectedRevision:nextPublished.body.revision});
+ assert.equal(archived.status,200,archived.text);
+ assert.equal((await post(coach,matchPath,matchPeriod)).body.widgets[0].references.status,'ready');
+ await q.query('update public.teams set is_active=false where id=$1',[team]);
+ assert.equal((await put(admin,team,{expectedRevision:archived.body.revision,versionId:null})).status,200);
+ await q.query('update public.teams set is_active=true where id=$1',[team]);
+ assert.equal((await post(coach,matchPath,matchPeriod)).body.widgets[0].references.status,'ready');
+ const own=await post(coach,R,{requestId:key(),name:'First team targets'});
+ assert.equal(own.status,201,own.text);
+ const ownPath=R+'/'+own.body.id;
+ const ownDraft=await srv.api(coach.cookie,ownPath+'/draft',{method:'PATCH',body:{requestId:key(),expectedRevision:own.body.revision,draft}});
+ assert.equal(ownDraft.status,200,ownDraft.text);
+ const ownPublished=await post(coach,ownPath+'/publish',{requestId:key(),expectedRevision:ownDraft.body.revision});
+ assert.equal(ownPublished.status,200,ownPublished.text);
+ const ownDetail=await srv.api(coach.cookie,ownPath);
+ assert.equal(ownDetail.body.table.ownerTeamId,team);
+ for (const actor of [siblingCoach,foreignAdmin,admin]){
+  assert.equal((await srv.api(actor.cookie,ownPath)).status,404);
+  assert.ok(!(await srv.api(actor.cookie,R)).body.tables.some(entry=>entry.id===own.body.id));
+  assert.equal((await post(actor,ownPath+'/archive',{requestId:key(),expectedRevision:ownPublished.body.revision})).status,404);
+ }
+ const bindOwn=await srv.api(coach.cookie,'/api/training-load/dashboard-references/'+teamDashboard.id+'/widgets/'+teamWidget.id,{method:'PUT',body:{
+  requestId:key(),expectedWidgetRevision:(await q.query('select revision from training_load.dashboard_widgets where id=$1',[teamWidget.id])).rows[0].revision,groupBy:'athlete',
+  referenceConfig:{...referenceConfig,tableId:own.body.id,versionId:ownPublished.body.publishedVersionId,axes:[{seriesId:teamSeries.series_id,anchorKey:'target',valueKeys:['target']}]},
+ }});
+ assert.equal(bindOwn.status,200,bindOwn.text);
+ assert.equal((await post(coach,matchPath,matchPeriod)).body.widgets[0].references.tableName,'First team targets');
+
+
 });
 
 test('binding rejects foreign, unmanageable and wrong-data-workspace dashboards without any write',async()=>{
@@ -173,7 +296,7 @@ test('team reference averages imported athlete period values only and shell sele
 test('P3 route inventory covers every mounted read and write endpoint',async()=>{
  const {createReferenceRouter}=await import('../src/dashboardReferences/router.js');const {createReferenceBindingRouter}=await import('../src/dashboardReferences/bindingRouter.js');
  const routes=router=>router.stack.filter(layer=>layer.route).flatMap(layer=>Object.keys(layer.route.methods).map(method=>method.toUpperCase()+' '+layer.route.path)).sort();
- assert.deepEqual(routes(createReferenceRouter()),['GET /','GET /options','GET /:id','GET /:id/versions/:versionId','POST /','PATCH /:id/draft','POST /:id/publish','POST /:id/archive'].sort());
+ assert.deepEqual(routes(createReferenceRouter()),['GET /','GET /options','GET /:id','GET /:id/versions/:versionId','POST /','PATCH /:id/draft','POST /:id/publish','POST /:id/archive','GET /system-templates','POST /:id/system-template','POST /system-templates/:id/adopt','PUT /:id/teams/:teamId'].sort());
  assert.deepEqual(routes(createReferenceBindingRouter()),['GET /:dashboardId/widgets/:widgetId','PUT /:dashboardId/widgets/:widgetId']);
 });
 
@@ -320,7 +443,7 @@ test('reference replay keeps an expired receipt stable until the sanctioned writ
   const body = { requestId: key(), name: 'Retained old reference' };
   const old = { id: table.id, revision: table.revision };
   const fingerprint = hashOf({ contract: 'dashboard-reference/v1', action: 'create', club: A, table: null, body });
-  const functionName = 'training_load.mutate_dashboard_reference(uuid,uuid,uuid,text,uuid,integer,text,jsonb)';
+  const functionName = 'training_load.mutate_scoped_dashboard_reference(uuid,uuid,uuid,uuid,text,uuid,integer,text,jsonb)';
   const original = (await q.query('select pg_get_functiondef($1::regprocedure) as ddl', [functionName])).rows[0].ddl;
   const lock = 'reference-retention-test:' + body.requestId;
   let pending;
@@ -362,4 +485,32 @@ test('reference replay keeps an expired receipt stable until the sanctioned writ
     if (pending) await pending.catch(() => {});
     await q.query(original);
   }
+});
+
+test('a full club reference catalog leaves team-owned tables visible', async () => {
+  const club = await F.club('Full reference catalog');
+  const ownTeam = await F.team(club);
+  const editor = await person('fullCatalogCoach', id => F.grantTeam(id, ownTeam));
+  await q.query('begin');
+  try {
+    await q.query("select set_config('optimove.reference_writer',txid_current()::text,true)");
+    await q.query(`with added as (
+      insert into training_load.dashboard_reference_tables(club_id,name,created_by)
+      select $1,'A club table '||n,$2 from generate_series(1,100) n returning id
+    )
+    insert into training_load.dashboard_reference_versions(table_id,version,published,published_at,created_by)
+    select id,1,true,now(),$2 from added`, [club,editor.id]);
+    await q.query(`update training_load.dashboard_reference_tables t set published_version_id=v.id
+      from training_load.dashboard_reference_versions v where t.club_id=$1 and v.table_id=t.id`, [club]);
+    await q.query('commit');
+  } catch (error) {
+    await q.query('rollback');
+    throw error;
+  }
+  const own = await post(editor,R,{requestId:key(),name:'Z First team draft'});
+  assert.equal(own.status,201,own.text);
+  const list = await srv.api(editor.cookie,R);
+  assert.equal(list.status,200,list.text);
+  assert.equal(list.body.tables.length,101);
+  assert.equal(list.body.tables.find(entry=>entry.id===own.body.id)?.owner_team_id,ownTeam);
 });

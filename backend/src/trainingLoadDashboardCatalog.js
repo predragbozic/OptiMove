@@ -21,8 +21,8 @@ import {
   resolveDashboardCreateContext, resolveActiveDataWorkspace, dataWorkspaceForActiveWorkspace,
 } from "./trainingLoadDashboardAccess.js";
 import { resolveTemplateSeriesBatchForWorkspace } from "./trainingLoadDashboardWidgets.js";
-import { isSourceConnectionVisibleToDashboard } from "./trainingLoadDashboardAccess.js";
-import { isPlatformAdministrator } from "./authz.js";
+import { isMetricVisibleToDashboard, isSourceConnectionVisibleToDashboard } from "./trainingLoadDashboardAccess.js";
+import { canManageClub, isPlatformAdministrator } from "./authz.js";
 import { calculatedDefinitionSql } from "./calculatedValues.js";
 import { pickFallbackWorkspace, resolveActiveWorkspaceReadOnly } from "./workspace.js";
 import { dashboardManageOffered, dashboardWorkspaceWriteScope, dashboardOwnerWriteScope, lockDashboardManageCeilings, dashboardManageRightsStillHold, lockDashboardActor, loadDashboardWriteActor, markDashboardManageWrite } from "./dashboardManageAccess.js";
@@ -125,7 +125,11 @@ export async function listDashboards(req, dataWorkspace, { includeTemplates = tr
   const dashboards = activeWorkspaceOnly
     ? r.rows.filter(row => (row.is_template && row.owner_scope === 'system' && row.status === 'active') || dataWorkspaceMatches(dataWorkspace, row))
     : r.rows;
-  return { dashboards, canCreateDashboard: dashboardManageOffered(req, dataWorkspace) };
+  const canCreateDashboard = dashboardManageOffered(req, dataWorkspace);
+  const clubId = dataWorkspace.dataWorkspaceScopeId;
+  const clubTemplateScopeId = canCreateDashboard && dataWorkspace.type === "club" &&
+    canManageClub(req.authz, clubId) ? clubId : null;
+  return { dashboards, canCreateDashboard, clubTemplateScopeId };
 }
 
 export async function getDashboardDetail(req, dataWorkspace, dashboardId) {
@@ -156,6 +160,7 @@ export async function getDashboardDetail(req, dataWorkspace, dashboardId) {
     dashboard,
     inActiveWorkspace: dashboard.is_template || dataWorkspaceMatches(dataWorkspace, dashboard),
     canPublishSystemTemplate: canPublishSystemTemplate(req, dataWorkspace, dashboard),
+    templateDestinations: await dashboardTemplateDestinations(req, dataWorkspace, dashboard),
     canManage: canManageDashboardRow(req, dashboard) && dashboardManageOffered(req, dataWorkspace, dashboard),
     widgets: widgets.rows.map((w) => ({ ...w, series: seriesByWidget.get(w.id) || [] })),
   };
@@ -395,7 +400,11 @@ function portableTemplateDisplay(config) {
     && objectEntriesMatch(tablePresentation, ([key, value]) => appearanceKeys.includes(key) && typeof value === "boolean");
 }
 
-function checkCloneTemplate(req, workspace, template, publish) {
+function checkCloneTemplate(req, workspace, template, publish, publishClub) {
+  if (publishClub) {
+    if (!personalClubTemplateDestination(req, workspace, template)) throw httpError(404, "Dashboard not found.");
+    return;
+  }
   if (publish) {
     if (!canPublishSystemTemplate(req, workspace, template)) throw httpError(404, "Dashboard not found.");
     return;
@@ -406,6 +415,61 @@ function checkCloneTemplate(req, workspace, template, publish) {
   if (template.status === "archived") throw httpError(409, "That template is archived and cannot be cloned.", "dashboardArchived");
 }
 
+function personalClubTemplateDestination(req, workspace, dashboard) {
+  const id = workspace.dataWorkspaceScopeId;
+  return workspace.type === "club" && !workspace.view && dashboard?.owner_scope === "user" &&
+    String(dashboard.owner_user_id) === String(req.user.id) && dashboard.status === "active" &&
+    !dashboard.is_template && dataWorkspaceMatches(workspace, dashboard) && canManageClub(req.authz, id) &&
+    dashboardManageOffered(req, workspace) ? id : null;
+}
+
+function templateClub(req, workspace, template) {
+  const clubId = workspace.dataWorkspaceScopeId;
+  if (workspace.type !== "club" || workspace.view || !template?.is_template ||
+      template.status !== "active" || !canManageClub(req.authz, clubId) ||
+      !dashboardManageOffered(req, workspace)) return null;
+  if (template.owner_scope === "system" ||
+      template.owner_scope === "club" && dataWorkspaceMatches(workspace, template) &&
+      String(template.owner_club_id) === String(clubId)) return clubId;
+  return null;
+}
+
+async function clubPublicationInstalled(queryRunner) {
+  const { rows: [schema] } = await queryRunner(
+    "select to_regclass('training_load.dashboard_club_template_publications') is not null as installed",
+  );
+  return schema?.installed === true;
+}
+
+async function dashboardTemplateDestinations(req, workspace, template) {
+  const personalClub = personalClubTemplateDestination(req, workspace, template);
+  const clubId = personalClub ?? templateClub(req, workspace, template);
+  if (!clubId) return [];
+  if (personalClub || template.owner_scope === "system") {
+    if (personalClub && !await clubPublicationInstalled(query)) return [];
+    const { rowCount } = await query(personalClub
+      ? "select 1 from training_load.dashboard_club_template_publications p join training_load.dashboards d on d.id=p.club_template_id where p.source_dashboard_id=$1 and d.owner_club_id=$2 and d.status='active' limit 1"
+      : "select 1 from training_load.dashboards where cloned_from_dashboard_id=$1 and owner_scope='club' and owner_club_id=$2 and is_template and status='active' limit 1",
+      [template.id, clubId],
+    );
+    return [{ id: clubId, scope: "club", name: "Club templates", ...(personalClub ? { publishClub: true } : {}), ...(rowCount ? { added: true } : {}) }];
+  }
+  const { rows } = await query(
+    "select id, name from public.teams where club_id=$1 and coalesce(is_active,true) order by name,id",
+    [clubId],
+  );
+  const teams = rows.filter(({ id }) => dashboardManageOffered(req, { type: "team", scopeId: id }));
+  if (!teams.length) return [];
+  const assignments = (await query(
+    `select distinct on (owner_team_id) owner_team_id, id, revision from training_load.dashboards
+     where cloned_from_dashboard_id=$1 and owner_scope='team' and owner_team_id=any($2::uuid[])
+       and status='active' and not is_template order by owner_team_id,created_at,id`,
+    [template.id, teams.map(team => team.id)],
+  )).rows;
+  const byTeam = new Map(assignments.map(({ owner_team_id, id, revision }) => [owner_team_id, { id, revision }]));
+  return teams.map(team => ({ ...team, scope: "team", assignment: byTeam.get(team.id) ?? null }));
+}
+
 export async function cloneDashboard(req, dataWorkspace, templateId, body) {
   const c = await pool.connect();
   try {
@@ -413,28 +477,81 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     const runQuery = c.query.bind(c);
     const publish = body?.publishSystemTemplate === true;
     if (Object.hasOwn(body ?? {}, "publishSystemTemplate") && !publish) throw httpError(400, "Invalid publication request.");
-    const targetBody = publish ? { ownerScope: "system", isTemplate: true } : { ...body, ownerScope: body?.ownerScope ?? "user" };
+    const publishClub = body?.publishClubTemplate === true;
+    if (Object.hasOwn(body ?? {}, "publishClubTemplate") &&
+        (!publishClub || Object.keys(body).some(key => !["publishClubTemplate", "name"].includes(key)))) {
+      throw httpError(400, "Invalid club template publication request.");
+    }
+    const targetBody = publishClub
+      ? { ownerScope: "club", ownerClubId: dataWorkspace.dataWorkspaceScopeId, isTemplate: true }
+      : publish ? { ownerScope: "system", isTemplate: true } : { ...body, ownerScope: body?.ownerScope ?? "user" };
+    const requestedAdoption = body?.adoptTemplate === true;
+    if (Object.hasOwn(body ?? {}, "adoptTemplate") && (!requestedAdoption || publish)) {
+      throw httpError(400, "Invalid template adoption request.");
+    }
     const sourceScope = dashboardWorkspaceWriteScope(dataWorkspace);
     let actor = req;
     let workspace = dataWorkspace;
     let checkedDestination;
     const initial = (await runQuery("select * from training_load.dashboards where id = $1", [templateId])).rows[0];
-    checkCloneTemplate(req, dataWorkspace, initial, publish);
+    checkCloneTemplate(req, dataWorkspace, initial, publish, publishClub);
+    if (publishClub && !await clubPublicationInstalled(runQuery)) throw httpError(404, "Dashboard not found.");
+    const adopt = publishClub || requestedAdoption ||
+      (initial.owner_scope === "system" && targetBody.ownerScope === "club") ||
+      (initial.owner_scope === "club" && targetBody.ownerScope === "team");
+    if (adopt) targetBody.isTemplate = targetBody.ownerScope === "club";
     if (initial.owner_scope !== "system" || sourceScope || ["club", "team"].includes(targetBody.ownerScope)) {
       const target = await resolveDashboardCreateContext(req, targetBody, dataWorkspace);
-      if (target.error) throw httpError(target.status, target.error);
+      if (target.error) throw adopt ? httpError(404, "Template not found.") : httpError(target.status, target.error);
       const destination = ownerScopeForCreate(target) ?? sourceScope;
-      const viewOnly = sourceScope && (sourceScope.type !== destination?.type || sourceScope.id !== destination?.id) ? [sourceScope] : [];
+      const viewOnly = !adopt && sourceScope && (sourceScope.type !== destination?.type || sourceScope.id !== destination?.id) ? [sourceScope] : [];
       const deny = () => httpError(404, "Template not found.");
-      const locked = await authorizeLegacyDashboardActor(runQuery, req, dataWorkspace, [destination].filter(Boolean), deny, {
-        viewOnly, denyDestination: () => dashboardDestinationDenied(target),
+      const locked = await authorizeLegacyDashboardActor(runQuery, req, dataWorkspace, [destination, adopt && sourceScope].filter(Boolean), deny, {
+        viewOnly, denyDestination: adopt ? deny : () => dashboardDestinationDenied(target),
       });
       actor = locked.actor;
       workspace = locked.freshWorkspace;
       checkedDestination = destination;
     }
     const templateRow = (await runQuery(`select * from training_load.dashboards where id = $1 for share`, [templateId])).rows[0];
-    checkCloneTemplate(actor, workspace, templateRow, publish);
+    checkCloneTemplate(actor, workspace, templateRow, publish, publishClub);
+
+    if (adopt && !publishClub) {
+      const clubId = templateClub(actor, workspace, templateRow);
+      if (!clubId) throw httpError(404, "Template not found.");
+      if (templateRow.owner_scope === "system") {
+        if (targetBody.ownerScope !== "club" ||
+            String(targetBody.ownerClubId).toLowerCase() !== String(clubId).toLowerCase()) {
+          throw httpError(404, "Template not found.");
+        }
+      } else if (targetBody.ownerScope !== "team" || !(await runQuery(
+        "select id from public.teams where id=$1 and club_id=$2 and coalesce(is_active,true) for share",
+        [targetBody.ownerTeamId, clubId],
+      )).rowCount) {
+        throw httpError(404, "Template not found.");
+      }
+    }
+
+    if (adopt) {
+      // Serialize retries per destination while allowing independent assignments.
+      const targetId = (targetBody.ownerClubId ?? targetBody.ownerTeamId).toLowerCase();
+      await runQuery("select pg_advisory_xact_lock(hashtextextended($1,0))",
+        [`dashboard-template:${templateRow.id}:${targetBody.ownerScope}:${targetId}`]);
+      const { rows: [existing] } = await runQuery(
+        publishClub
+          ? `select d.* from training_load.dashboard_club_template_publications p join training_load.dashboards d on d.id=p.club_template_id
+             where p.source_dashboard_id=$1 and d.owner_scope=$2 and d.data_workspace_scope_id=$3
+               and d.status='active' and d.is_template=$4 order by d.created_at,d.id limit 1`
+          : `select * from training_load.dashboards where cloned_from_dashboard_id=$1
+         and owner_scope=$2 and data_workspace_type=$2 and data_workspace_scope_id=$3
+         and status='active' and is_template=$4 order by created_at,id limit 1`,
+        [templateId, targetBody.ownerScope, targetId, targetBody.isTemplate],
+      );
+      if (existing) {
+        await c.query("commit");
+        return { dashboard: existing, cloneReport: [] };
+      }
+    }
 
     // P1: freeze the full source hierarchy before the first target write.
     const pagesInstalled = await pageSchemaInstalled(c.query.bind(c));
@@ -475,8 +592,8 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     // change racing mid-request can therefore never hand this one request
     // two disagreeing snapshots.
     const ctx = await resolveDashboardCreateContext(actor, targetBody, workspace);
-    if (ctx.error) throw httpError(ctx.status, ctx.error);
-    const name = body?.name || (publish ? templateRow.name : `${templateRow.name} (copy)`);
+    if (ctx.error) throw adopt ? httpError(404, "Template not found.") : httpError(ctx.status, ctx.error);
+    const name = body?.name || (publish || adopt ? templateRow.name : `${templateRow.name} (copy)`);
     if (typeof name !== "string" || name.trim().length < 1 || name.length > 200) {
       throw httpError(400, "name must be 1-200 characters, not whitespace-only.");
     }
@@ -497,9 +614,13 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     const dash = await c.query(
       `insert into training_load.dashboards (name, description, owner_scope, owner_user_id, owner_club_id, owner_team_id, data_workspace_type, data_workspace_scope_id, is_template, default_filter, created_by_user_id, cloned_from_dashboard_id)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning *`,
-      [name.trim(), templateRow.description, ctx.ownerScope, ctx.ownerUserId, ctx.ownerClubId, ctx.ownerTeamId, ctx.dataWorkspaceType, ctx.dataWorkspaceScopeId, ctx.isTemplate, publish ? null : templateRow.default_filter, req.user.id, publish ? null : templateId],
+      [name.trim(), templateRow.description, ctx.ownerScope, ctx.ownerUserId, ctx.ownerClubId, ctx.ownerTeamId, ctx.dataWorkspaceType, ctx.dataWorkspaceScopeId, ctx.isTemplate, publish || adopt ? null : templateRow.default_filter, req.user.id, publish || publishClub ? null : templateId],
     );
     const newDashboard = dash.rows[0];
+    if (publishClub) await runQuery(
+      "insert into training_load.dashboard_club_template_publications(source_dashboard_id,club_template_id) values($1,$2)",
+      [templateId,newDashboard.id],
+    );
 
     const targetHome = pagesInstalled ? (await c.query('select * from training_load.dashboard_pages where dashboard_id=$1 and is_home', [newDashboard.id])).rows[0] : null;
     const pageIdMap = new Map();
@@ -508,18 +629,21 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
         await c.query('update training_load.dashboard_pages set name=$2,period_config=$3 where id=$1', [targetHome.id, page.name, page.period_config]);
         pageIdMap.set(page.id, targetHome.id);
       } else {
-        const created = (await c.query('insert into training_load.dashboard_pages(dashboard_id,name,position,default_filter,period_config) values($1,$2,$3,$4,$5) returning id', [newDashboard.id, page.name, page.position, publish ? null : page.default_filter, page.period_config])).rows[0];
+        const created = (await c.query('insert into training_load.dashboard_pages(dashboard_id,name,position,default_filter,period_config) values($1,$2,$3,$4,$5) returning id', [newDashboard.id, page.name, page.position, publish || adopt ? null : page.default_filter, page.period_config])).rows[0];
         pageIdMap.set(page.id, created.id);
       }
     }
     const widgetPageMap = new Map(widgets.rows.map(w => [w.id, pageIdMap.get(w.page_id)]));
     const widgetIdMap = new Map();
     for (const w of widgets.rows) {
+      const display = adopt && w.display_config?.tableCriteria
+        ? Object.fromEntries(Object.entries(w.display_config).filter(([key]) => key !== "tableCriteria"))
+        : w.display_config;
       if (pagesInstalled) await c.query("select set_config('optimove.dashboard_page',pg_current_xact_id()::text||':'||$1,true)", [widgetPageMap.get(w.id)]);
       const nw = await c.query(
         `insert into training_load.dashboard_widgets (dashboard_id, widget_type, title, widget_order, x, y, width, height, mobile_order, group_by, state, display_config, local_filter_override, presentation_config${pagesInstalled ? ", page_id" : ""})
          values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,null${pagesInstalled ? ",$14" : ""}) returning id`,
-        [newDashboard.id, w.widget_type, w.title, w.widget_order, w.x, w.y, w.width, w.height, w.mobile_order, w.group_by, w.state, w.display_config, publish ? null : w.local_filter_override, ...(pagesInstalled ? [widgetPageMap.get(w.id)] : [])],
+        [newDashboard.id, w.widget_type, w.title, w.widget_order, w.x, w.y, w.width, w.height, w.mobile_order, w.group_by, w.state, display, publish || adopt ? null : w.local_filter_override, ...(pagesInstalled ? [widgetPageMap.get(w.id)] : [])],
       );
       widgetIdMap.set(w.id, nw.rows[0].id);
     }
@@ -531,7 +655,25 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     // series (finding #6). resolveTemplateSeriesBatchForWorkspace() itself
     // issues at most 2 SQL statements total for the WHOLE batch, however
     // many series/hints it holds.
-    const hintBearingSpecs = series.rows.filter((s) => s.template_metric_key_hints).map((s) => ({ sourceSeriesId: s.id, hints: s.template_metric_key_hints, analyticalAggregation: s.analytical_aggregation, aggregationRolePolicy: s.aggregation_role_policy }));
+    // Within the same club, keep the exact metric when it is available. A shared
+    // label or key does not identify the original variable's underlying facts.
+    const preserveBindings = publishClub || (adopt && templateRow.owner_scope === "club");
+    if (preserveBindings) {
+      const metricIds = [...new Set(series.rows.map(row => row.metric_definition_id).filter(Boolean))];
+      const { rows: metrics } = metricIds.length ? await runQuery(
+        `select d.id,d.key,v.unit,v.value_type from training_load.metric_definitions d
+         left join training_load.metric_definition_versions v on v.id=d.current_version_id
+         where d.id=any($1::uuid[])`, [metricIds],
+      ) : { rows: [] };
+      const byId = new Map(metrics.map(metric => [metric.id,metric]));
+      for (const row of series.rows) {
+        const metric = byId.get(row.metric_definition_id);
+        if (metric && !row.template_metric_key_hints) row.template_metric_key_hints = [{
+          key:metric.key,unit:metric.unit,valueType:metric.value_type,scopeLevel:row.data_scope_level,
+        }];
+      }
+    }
+    const hintBearingSpecs = series.rows.filter((s) => !preserveBindings && s.template_metric_key_hints).map((s) => ({ sourceSeriesId: s.id, hints: s.template_metric_key_hints, analyticalAggregation: s.analytical_aggregation, aggregationRolePolicy: s.aggregation_role_policy }));
     const batchResolved = hintBearingSpecs.length
       ? await resolveTemplateSeriesBatchForWorkspace(c, hintBearingSpecs, { dataWorkspaceType: ctx.dataWorkspaceType, dataWorkspaceScopeId: ctx.dataWorkspaceScopeId, ownerUserId: ctx.ownerUserId })
       : new Map();
@@ -574,7 +716,13 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
         // path for every portable metric-backed template series, not just
         // hint-only unresolved/ambiguous ones. `resolved` came from the
         // ONE batch call above, not a per-series resolution.
-        const resolved = batchResolved.get(s.id);
+        let resolved = batchResolved.get(s.id);
+        if (preserveBindings) {
+          const exact = s.metric_definition_id && await isMetricVisibleToDashboard(newDashboard, s.metric_definition_id, runQuery);
+          resolved = exact?.visible && exact.def.state === "active"
+            ? { status:"resolved", candidateIds:[s.metric_definition_id] }
+            : { status:"unresolved", candidateIds:[] };
+        }
         await c.query(
           `insert into training_load.dashboard_widget_series (widget_id, series_order, metric_definition_id, template_metric_key_hints, resolution_status, template_resolution_candidates, axis, color, display_label, source_policy, source_connection_id, data_scope_level, analytical_aggregation, aggregation_role_policy, coverage_policy, comparison_period, created_by_user_id)
            values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
@@ -627,7 +775,9 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
         continue;
       }
       const idMap=new Map(series.rows.filter(row=>row.widget_id===sourceWidget.id).map(row=>[row.id.toLowerCase(),clonedSeries.find(next=>next.widget_id===widgetIdMap.get(sourceWidget.id)&&next.series_order===row.series_order)?.id]));
-      const presentation=remapGalleryPresentation(sourceWidget.presentation_config,idMap);
+      const config = { ...sourceWidget.presentation_config };
+      if (adopt) delete config.referenceConfig;
+      const presentation=remapGalleryPresentation(config,idMap);
       await c.query('update training_load.dashboard_widgets set presentation_config=$2 where id=$1',[widgetIdMap.get(sourceWidget.id),JSON.stringify(presentation)]);
     }
     if (checkedDestination) await markDashboardManageWrite(runQuery, actor, [checkedDestination]);

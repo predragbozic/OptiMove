@@ -1,16 +1,22 @@
+import { randomUUID } from "node:crypto";
 import {DEFAULT_REFERENCE_NAMES,hiddenReferenceNameKey,referenceNameInUse} from '../../../frontend/fixed-reference-zones.js';
 import { listSessionTypes } from '../sessionTypeService.js';
+import { markDashboardManageWrite } from "../dashboardManageAccess.js";
 import { recordVariableManageUse } from "../variableManageFirstUse.js";
 import { getVariable } from "../canonicalVariableAdminService.js";
 import { Router } from "express";
 import { adminWriteKit } from "../sourceMetricMappingService.js";
 import { resolveReferenceContext, referenceCanWrite, referenceWriterStillHolds } from "./access.js";
 import { referenceUuid, validReferenceWrite, REFERENCE_LIMITS } from "./contract.js";
+import { referenceDistributionInstalled, referenceTableVisible, teamReferenceVersion } from "./distribution.js";
 import { validFixedReferencePolicy } from './fixedThresholds.js';
 const { boundedRead, hashOf } = adminWriteKit;
 const missing = res => res.status(404).json({ error: "notFound" });
 const invalid = res => res.status(400).json({ error: "invalidRequest", message: "Check the reference values and try again." });
 const refusalMessages = Object.freeze({
+  referenceTemplateNotPortable: "Use system metrics and positions before publishing a system template.",
+  referenceMetricMismatch: "The club is missing a compatible variable for this template.",
+  referenceVersionNotPublished: "Publish the version before assigning it to a team.",
   staleRevision: "This table changed. Reopen it before saving.", requestIdReused: "This request cannot be repeated. Reopen the table.",
   referenceEmpty: "Add a reference value before publishing.", referenceArchived: "This table is archived. Choose another table.",
   referenceDraftNeedsRefresh: "Reload OptiMove before editing a table with saved targets.",
@@ -22,7 +28,7 @@ export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_RE
     try {
       if (!enabled()) return missing(res);
       const ctx = await resolveReferenceContext(req);
-      const canWrite = ctx?.view === "admin" && await boundedRead(client => referenceCanWrite(client.query.bind(client), ctx));
+      const canWrite = ctx && await boundedRead(client => referenceCanWrite(client.query.bind(client), ctx));
       if (!ctx || req.method !== "GET" && !canWrite) return missing(res);
       req.referenceContext = ctx;
       req.referenceTableCanWrite = canWrite;
@@ -38,8 +44,26 @@ export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_RE
     }
   };
   router.get("/",handle(async(req,res)=>{
-    const result=await boundedRead(client=>client.query("select id,name,revision,archived,published_version_id from training_load.dashboard_reference_tables where club_id=$1 and ($2::boolean or published_version_id is not null) order by lower(name),id limit 100",[req.referenceContext.owner.clubId,req.referenceTableCanWrite]));
-    return res.json({tables:result.rows,canCreate:req.referenceTableCanWrite});
+    const result=await boundedRead(client=>client.query("select t.id,t.name,t.revision,t.archived,t.published_version_id from training_load.dashboard_reference_tables t where club_id=$1 and to_jsonb(t)->>'owner_team_id' is null and ($2::boolean or published_version_id is not null) order by lower(name),id limit 100",[req.referenceContext.owner.clubId,req.referenceTableCanWrite]));
+    const { workspace } = req.referenceContext;
+    let tables = result.rows;
+    if (workspace.type === "team") tables = await boundedRead(async client => {
+      const query = client.query.bind(client);
+      if (!await referenceDistributionInstalled(query)) return tables;
+      return (await query(
+        `with catalog as (select t.id,t.name,t.revision,t.archived,
+           t.owner_team_id,coalesce(a.version_id,t.published_version_id) as published_version_id,
+           row_number() over(partition by t.owner_team_id,t.archived order by lower(t.name),t.id) as slot
+         from training_load.dashboard_reference_tables t
+         left join training_load.dashboard_reference_team_assignments a on a.table_id=t.id and a.team_id=$2
+         where t.club_id=$1 and (t.owner_team_id is null and t.published_version_id is not null
+           or t.owner_team_id=$2 and ($3::boolean or t.published_version_id is not null))
+          and exists(select 1 from public.teams where id=$2 and club_id=$1 and coalesce(is_active,true))
+          ) select id,name,revision,archived,owner_team_id,published_version_id
+         from catalog where slot<=100 order by archived,lower(name),id`, [req.referenceContext.owner.clubId, workspace.scopeId, req.referenceTableCanWrite],
+      )).rows;
+    });
+    return res.json({tables,canCreate:req.referenceTableCanWrite});
   }));
   router.get("/options",handle(async(req,res)=>{
     const club=req.referenceContext.owner.clubId;
@@ -47,18 +71,25 @@ export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_RE
       const positions=(await client.query("select p.id,coalesce(o.name,p.name) name from public.sport_positions p left join public.club_position_overrides o on o.position_id=p.id and o.club_id=$1 where p.archived_at is null and (p.owner_scope='system' or p.owner_club_id=$1) and not coalesce(o.hidden,false) order by p.sort_order,coalesce(o.name,p.name),p.id",[club])).rows;
       const teams=(await client.query("select id,name from public.teams where club_id=$1 and coalesce(is_active,true) and ($2::uuid is null or id=$2) order by name,id",[club,req.referenceContext.workspace.type==='team'?req.referenceContext.workspace.scopeId:null])).rows;
       const sports=(await client.query('select id,name from public.sports order by name,id')).rows;
-      return {clubId:club,positions,teams,sports,canEdit:req.referenceTableCanWrite};
+      return {clubId:club,positions,teams,sports,workspaceType:req.referenceContext.workspace.type,canEdit:req.referenceTableCanWrite};
     });return res.json(result);
   }));
   const detail = async(req,res) => {
     if (!referenceUuid(req.params.id) || req.params.versionId && !referenceUuid(req.params.versionId)) return missing(res);
     const result = await boundedRead(async client=>{
       const table=(await client.query("select * from training_load.dashboard_reference_tables where id=$1 and club_id=$2",[req.params.id,req.referenceContext.owner.clubId])).rows[0];
-      if (!table) return null;
-      const version=(await client.query(req.params.versionId
+      const workspace = req.referenceContext.workspace;
+      const teamId = workspace.type === "team" ? workspace.scopeId : null;
+      if (!referenceTableVisible(table, teamId)) return null;
+      const canReadDraft = req.referenceTableCanWrite && (teamId ? Boolean(table.owner_team_id) : !table.owner_team_id);
+      const canEdit = canReadDraft && !table.archived;
+      const preferred = teamId && !table.owner_team_id && await referenceDistributionInstalled(client.query.bind(client))
+        ? await teamReferenceVersion(client.query.bind(client), table, teamId) : null;
+      const versionId = req.params.versionId ?? preferred;
+      const version=(await client.query(versionId
         ? "select * from training_load.dashboard_reference_versions where table_id=$1 and id=$2 and published"
         : "select * from training_load.dashboard_reference_versions where table_id=$1 and ($2::boolean or published) order by version desc limit 1",
-      req.params.versionId?[table.id,req.params.versionId]:[table.id,req.referenceTableCanWrite])).rows[0];
+      versionId?[table.id,versionId]:[table.id,canReadDraft])).rows[0];
       if (!version) return null;
       const [columns,rows,valueKinds,cells]=await Promise.all([
         client.query("select c.definition_id,c.unit,c.aggregation,c.data_level,c.sort_order,d.label name from training_load.dashboard_reference_columns c join training_load.metric_definitions d on d.id=c.definition_id where c.version_id=$1 order by c.sort_order",[version.id]),
@@ -66,7 +97,16 @@ export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_RE
         client.query("select key,name,sort_order from training_load.dashboard_reference_value_kinds where version_id=$1 order by sort_order",[version.id]),
         client.query("select position_id,definition_id,value_key,value::text value from training_load.dashboard_reference_cells where version_id=$1 order by position_id,definition_id,value_key",[version.id]),
       ]);
-      return {table:{id:table.id,name:table.name,revision:table.revision,archived:table.archived},version:{id:version.id,number:version.version,published:version.published},columns:columns.rows,rows:rows.rows,valueKinds:valueKinds.rows,cells:cells.rows,fixedThresholds:version.fixed_thresholds??{},canEdit:req.referenceTableCanWrite&&!table.archived};
+      let distribution = null;
+      if (!teamId && req.referenceTableCanWrite && table.published_version_id &&
+          await referenceDistributionInstalled(client.query.bind(client))) {
+        const assignments = (await client.query(
+          "select a.team_id,a.version_id,v.version,t.name,coalesce(t.is_active,true) as active from training_load.dashboard_reference_team_assignments a join training_load.dashboard_reference_versions v on v.id=a.version_id join public.teams t on t.id=a.team_id and t.club_id=$2 where a.table_id=$1", [table.id,table.club_id],
+        )).rows;
+        const { rows: [published] } = await client.query("select version from training_load.dashboard_reference_versions where id=$1", [table.published_version_id]);
+        distribution = { canPublishSystemTemplate:!table.archived && req.referenceContext.basis === "platform_admin", publishedVersionId: table.published_version_id, publishedVersionNumber: published.version, assignments };
+      }
+      return {distribution,table:{id:table.id,name:table.name,revision:table.revision,archived:table.archived,ownerTeamId:table.owner_team_id??null},version:{id:version.id,number:version.version,published:version.published},columns:columns.rows,rows:rows.rows,valueKinds:valueKinds.rows,cells:cells.rows,fixedThresholds:version.fixed_thresholds??{},canEdit};
     });
     if(result){
       const visible=new Set();
@@ -78,6 +118,54 @@ export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_RE
     }
     return result?res.json(result):missing(res);
   };
+  router.get("/system-templates",handle(async (req,res) => {
+    if (req.referenceContext.workspace.type !== "club" || !req.referenceTableCanWrite) return missing(res);
+    const templates = await boundedRead(async client => {
+      if (!await referenceDistributionInstalled(client.query.bind(client))) return [];
+      return (await client.query("select s.id,s.name,v.version from training_load.dashboard_reference_system_templates s join training_load.dashboard_reference_versions v on v.id=s.source_version_id order by lower(s.name),v.version desc,s.id")).rows;
+    });
+    return res.json({templates});
+  }));
+  router.post("/:id/system-template",handle(async (req,res) => {
+    const ctx = req.referenceContext;
+    if (!referenceUuid(req.params.id) || ctx.basis !== "platform_admin" || ctx.workspace.type !== "club") return missing(res);
+    if (!req.body || Object.keys(req.body).length !== 1 || !referenceUuid(req.body.versionId)) return invalid(res);
+    const result = await boundedRead(async client => {
+      if (!await referenceDistributionInstalled(client.query.bind(client)) ||
+          !await referenceWriterStillHolds(client, req, ctx)) return null;
+      return (await client.query("select training_load.publish_reference_system_template($1,$2,$3,$4) as id",
+        [ctx.userId,ctx.owner.clubId,req.params.id,req.body.versionId])).rows[0];
+    }, { locks:true });
+    return result ? res.status(201).json(result) : missing(res);
+  }));
+  router.post("/system-templates/:id/adopt",handle(async (req,res) => {
+    const ctx = req.referenceContext;
+    if (!referenceUuid(req.params.id) || ctx.workspace.type !== "club") return missing(res);
+    if (!validReferenceWrite("create",req.body)) return invalid(res);
+    const result = await boundedRead(async client => {
+      if (!await referenceDistributionInstalled(client.query.bind(client)) ||
+          !await referenceWriterStillHolds(client, req, ctx)) return null;
+      const { rows: [template] } = await client.query(
+        "select structure from training_load.dashboard_reference_system_templates where id=$1", [req.params.id],
+      );
+      if (!template) return null;
+      const mutate = async (requestId, hash, tableId, revision, action, payload) => (await client.query(
+        "select training_load.mutate_dashboard_reference($1,$2,$3,$4,$5,$6,$7,$8) receipt",
+        [ctx.userId,ctx.owner.clubId,requestId,hash,tableId,revision,action,payload],
+      )).rows[0].receipt;
+      const hash = hashOf({contract:"reference-adoption/v1",club:ctx.owner.clubId,template:req.params.id,body:req.body});
+      const receipt = await mutate(req.body.requestId,hash,null,null,"create",{name:req.body.name});
+      const { rows: [table] } = await client.query(
+        "select revision from training_load.dashboard_reference_tables where id=$1 and club_id=$2 for update",
+        [receipt.id,ctx.owner.clubId],
+      );
+      if (table.revision !== receipt.revision) return {...receipt,revision:receipt.revision+1};
+      const draft = await mutate(randomUUID(),hash,receipt.id,receipt.revision,"draft",template.structure);
+      if (ctx.basis !== "platform_admin") await recordVariableManageUse(client);
+      return draft;
+    }, { locks:true });
+    return result ? res.status(201).json(result) : missing(res);
+  }));
   router.get("/:id",handle(detail));
   router.get("/:id/versions/:versionId",handle(detail));
   const write = action => handle(async(req,res)=>{
@@ -117,7 +205,8 @@ export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_RE
       }
       payload={...payload,valueKinds:valueKinds.map((kind,order)=>({...kind,order}))};
     }
-    const hash=hashOf({contract:"dashboard-reference/v1",action,club:ctx.owner.clubId,table:req.params.id??null,body:req.body});
+    const teamId = ctx.workspace.type === "team" ? ctx.workspace.scopeId : null;
+    const hash=hashOf({contract:"dashboard-reference/v1",action,club:ctx.owner.clubId,...(teamId?{teamId}:{}),table:req.params.id??null,body:req.body});
     const receipt=await boundedRead(async client => {
       if (!await referenceWriterStillHolds(client, req, ctx)) {
         throw Object.assign(new Error("notFound"), { code: "42501" });
@@ -125,26 +214,51 @@ export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_RE
       // Same order as the deployed table writer: actor checks, then the request lock.
       await client.query("select pg_advisory_xact_lock(hashtextextended($1,0))",
         ["dashboard-reference:" + ctx.userId.toLowerCase() + ":" + req.body.requestId.toLowerCase()]);
-      const native = ctx.basis !== "platform_admin";
-      const prior = native && (await client.query(
+      const native = ctx.basis !== "platform_admin" && !teamId;
+      const prior = (native || teamId) && (await client.query(
         "select 1 from training_load.dashboard_reference_requests where actor_id=$1 and request_id=$2 for share",
         [ctx.userId, req.body.requestId],
       )).rowCount;
       if (action === 'publish') {
         const {rows:[draft]} = await client.query(`select to_jsonb(v)->'fixed_thresholds' as fixed_thresholds from training_load.dashboard_reference_tables t
           join training_load.dashboard_reference_versions v on v.table_id=t.id and not v.published
-          where t.id=$1 and t.club_id=$2 and t.revision=$3 and not t.archived for update of t`,
-        [req.params.id,ctx.owner.clubId,req.body.expectedRevision]);
+          where t.id=$1 and t.club_id=$2 and t.revision=$3 and not t.archived
+            and (to_jsonb(t)->>\'owner_team_id\') is not distinct from $4::text for update of t`,
+        [req.params.id,ctx.owner.clubId,req.body.expectedRevision,teamId]);
         if (draft && Object.values(draft.fixed_thresholds ?? {}).some(policy=>!validFixedReferencePolicy(policy))) {
           throw Object.assign(new Error('invalidThresholds'),{code:'23514'});
         }
       }
-      const result=await client.query("select training_load.mutate_dashboard_reference($1,$2,$3,$4,$5,$6,$7,$8) receipt",[ctx.userId,ctx.owner.clubId,req.body.requestId,hash,req.params.id??null,req.body.expectedRevision??null,action,payload]);
+      const args=[ctx.userId,ctx.owner.clubId,req.body.requestId,hash,req.params.id??null,req.body.expectedRevision??null,action,payload];
+      const result=teamId
+        ? await client.query("select training_load.mutate_scoped_dashboard_reference($1,$2,$9,$3,$4,$5,$6,$7,$8) receipt",[...args,teamId])
+        : await client.query("select training_load.mutate_dashboard_reference($1,$2,$3,$4,$5,$6,$7,$8) receipt",args);
       if (native && !prior) await recordVariableManageUse(client);
+      if (teamId && !prior) await markDashboardManageWrite(client.query.bind(client), req, [{type:"team",id:teamId}]);
       return result.rows[0].receipt;
     },{locks:true});
     return res.status(action === "create"?201:200).json(receipt);
   });
+  router.put("/:id/teams/:teamId",handle(async (req,res) => {
+    if (!referenceUuid(req.params.id) || !referenceUuid(req.params.teamId)) return missing(res);
+    const body = req.body;
+    if (!body || Object.keys(body).length !== 2 ||
+        !(body.versionId === null || referenceUuid(body.versionId)) ||
+        !Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 1) return invalid(res);
+    const ctx = req.referenceContext;
+    if (ctx.workspace.type !== "club") return missing(res);
+    const result = await boundedRead(async client => {
+      if (!await referenceDistributionInstalled(client.query.bind(client)) ||
+          !await referenceWriterStillHolds(client, req, ctx)) return null;
+      const { rows: [row] } = await client.query(
+        "select training_load.set_reference_team_assignment($1,$2,$3,$4,$5,$6) as result",
+        [ctx.userId, ctx.owner.clubId, req.params.id, req.params.teamId, body.versionId, body.expectedRevision],
+      );
+      if (ctx.basis !== "platform_admin" && row.result.revision > body.expectedRevision) await recordVariableManageUse(client);
+      return row.result;
+    }, { locks: true });
+    return result ? res.json(result) : missing(res);
+  }));
   router.post("/",write("create"));
   router.patch("/:id/draft",write("draft"));
   router.post("/:id/publish",write("publish"));

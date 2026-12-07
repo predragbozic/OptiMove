@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
@@ -79,7 +80,47 @@ test("real Dashboard routes preserve standalone-team authorization and private o
     assert.equal(personal.body.dashboard.owner_scope, "user");
     assert.equal(personal.body.dashboard.data_workspace_scope_id, club);
     const personalPath = `${path}/${personal.body.dashboard.id}`;
-    const patch = { method: "PATCH", body: { name: "Updated by the owner", expectedRevision: personal.body.dashboard.revision } };
+    await sql.query(await readFile(new URL('../../migrations_v2/202701151233_training_load_dashboard_club_publications.sql',import.meta.url),'utf8'));
+    const privateMetric = (await sql.query(
+      "insert into training_load.metric_definitions(key,label,owner_scope,owner_user_id,state,created_by_user_id) values('private_report_fixture','Private report fixture','user',$1,'active',$1) returning id", [admin],
+    )).rows[0].id;
+    const metricVersion = (await sql.query(
+      "insert into training_load.metric_definition_versions(metric_definition_id,version_number,unit,value_type,daily_aggregation_method,created_by_user_id) values($1,1,'m','numeric','sum',$2) returning id", [privateMetric,admin],
+    )).rows[0].id;
+    await sql.query("update training_load.metric_definitions set current_version_id=$2 where id=$1",[privateMetric,metricVersion]);
+    await sql.query("insert into training_load.metric_definition_scope_capabilities values($1,'session')",[privateMetric]);
+    const sourceWidget = (await sql.query(
+      "insert into training_load.dashboard_widgets(dashboard_id,widget_type,title,widget_order,x,y,width,height,mobile_order,group_by,display_config) values($1,'table','Personal figures',0,0,0,6,4,0,'athlete',$2) returning *",
+      [personal.body.dashboard.id,{schemaVersion:1,tableCriteria:{[privateMetric]:{tableId:randomUUID(),versionId:randomUUID(),targetName:"match"}}}],
+    )).rows[0];
+    await sql.query("select * from training_load.add_series($1,$2,0,$3,null,null,'primary',null,null,'all_with_conflicts',null,'session','sum')",
+      [sourceWidget.id,sourceWidget.revision,privateMetric]);
+    const publicationPath = `${personalPath}/clone`;
+    const offered = await server.api(clubCookie, personalPath);
+    assert.ok(offered.body.templateDestinations.some(destination => destination.publishClub && destination.id === club));
+    const publication = { method: "POST", body: { publishClubTemplate: true } };
+    assert.equal((await server.api(teamCookie, publicationPath, publication)).status, 404);
+    assert.equal((await server.api(clubCookie, publicationPath, {
+      method: "POST", body: { publishClubTemplate: true, ownerScope: "team", ownerTeamId: standalone },
+    })).status, 400);
+    const publishedToClub = await server.api(clubCookie, publicationPath, publication);
+    assert.equal(publishedToClub.status, 201, publishedToClub.text);
+    assert.equal(publishedToClub.body.dashboard.owner_club_id, club);
+    assert.equal(publishedToClub.body.dashboard.is_template, true);
+    assert.equal(publishedToClub.body.dashboard.cloned_from_dashboard_id, null);
+    const lineage = (await sql.query("select source_dashboard_id from training_load.dashboard_club_template_publications where club_template_id=$1", [publishedToClub.body.dashboard.id])).rows[0];
+    assert.equal(lineage.source_dashboard_id, personal.body.dashboard.id);
+    const publishedDetail = await server.api(clubCookie, `${path}/${publishedToClub.body.dashboard.id}`);
+    assert.equal(publishedDetail.body.widgets[0].display_config.tableCriteria, undefined);
+    assert.equal(publishedDetail.body.widgets[0].series[0].resolution_status, "unresolved");
+    assert.equal(publishedDetail.body.widgets[0].series[0].metric_definition_id, null);
+    const sourceDetail = await server.api(clubCookie, personalPath);
+    assert.ok(sourceDetail.body.widgets[0].display_config.tableCriteria);
+    assert.equal(sourceDetail.body.widgets[0].series[0].metric_definition_id, privateMetric);
+    const publicationReplay = await server.api(clubCookie, publicationPath, publication);
+    assert.equal(publicationReplay.body.dashboard.id, publishedToClub.body.dashboard.id);
+    assert.equal((await server.api(clubCookie, personalPath)).body.dashboard.owner_scope, "user");
+    const patch = { method: "PATCH", body: { name: "Updated by the owner", expectedRevision: sourceDetail.body.dashboard.revision } };
     const original = (await sql.query("select pg_get_functiondef('public.permission_word_honoured(text)'::regprocedure) as source")).rows[0].source;
     const unstage = original.replace(", 'dashboards.manage'", "");
     assert.notEqual(unstage, original);
@@ -101,6 +142,77 @@ test("real Dashboard routes preserve standalone-team authorization and private o
     await f.grantTeam(scopedCoach, scopedTeam);
     await selectWorkspace(sql, scopedCoach, "team", scopedTeam);
     const viewer = await server.cookieFor(scopedCoach);
+    await selectWorkspace(sql, admin, "club", club);
+    const sharedPrivate = await server.api(clubCookie, `${path}/${publishedToClub.body.dashboard.id}/clone`, {
+      method: "POST", body: { adoptTemplate: true, ownerScope: "team", ownerTeamId: scopedTeam },
+    });
+    assert.equal(sharedPrivate.status, 201, sharedPrivate.text);
+    assert.equal(sharedPrivate.body.cloneReport[0].resolution, "unresolved");
+    const systemDetail = await server.api(clubCookie, `${path}/${source.body.dashboard.id}`);
+    assert.deepEqual(systemDetail.body.templateDestinations, [{ id: club, name: "Club templates", scope: "club" }]);
+    const clubTemplate = await server.api(clubCookie, clonePath, {
+      method: "POST", body: { adoptTemplate: true, ownerScope: "club", ownerClubId: club },
+    });
+    assert.equal(clubTemplate.status, 201, clubTemplate.text);
+    assert.equal(clubTemplate.body.dashboard.owner_club_id, club);
+    assert.equal(clubTemplate.body.dashboard.is_template, true);
+    const clubTemplatePath = `${path}/${clubTemplate.body.dashboard.id}`;
+    const clubTemplateDetail = await server.api(clubCookie, clubTemplatePath);
+    assert.deepEqual(clubTemplateDetail.body.templateDestinations.map(({ id, scope }) => ({ id, scope })), [{ id: scopedTeam, scope: "team" }]);
+    const clubPages = await server.api(clubCookie, `${clubTemplatePath}/pages`);
+    const sourcePage = await server.api(clubCookie, `${clubTemplatePath}/pages`, {
+      method: "POST", body: { requestId: randomUUID(), requestIssuedAt: clubPages.body.requestIssuedAt,
+        expectedPagesRevision: clubPages.body.pagesRevision, input: { name: "Match report" } },
+    });
+    assert.equal(sourcePage.status, 200, sourcePage.text);
+    const assign = (teamId, cookie = clubCookie) => server.api(cookie, `${clubTemplatePath}/clone`, {
+      method: "POST", body: { adoptTemplate: true, ownerScope: "team", ownerTeamId: teamId },
+    });
+    const foreignClub = await f.club("Other dashboard club");
+    const foreignTeam = await f.team(foreignClub, "Other dashboard team");
+    // Holding management rights in both clubs still doesn't make the other team a child of this club.
+    await f.grantClub(admin, foreignClub);
+    for (const adoptTemplate of [undefined, true]) {
+      const wrongClub = await server.api(clubCookie, clonePath, {
+        method: "POST", body: { adoptTemplate, ownerScope: "club", ownerClubId: foreignClub },
+      });
+      assert.equal(wrongClub.status, 404, wrongClub.text);
+    }
+    for (const teamId of [foreignTeam, standalone, randomUUID()]) {
+      const deniedAssignment = await assign(teamId);
+      assert.equal(deniedAssignment.status, 404, deniedAssignment.text);
+    }
+    assert.equal((await assign(scopedTeam, viewer)).status, 404);
+    assert.equal((await server.api(clubCookie, `${clubTemplatePath}/clone`, {
+      method: "POST", body: { ownerScope: "team", ownerTeamId: foreignTeam },
+    })).status, 404);
+    const assigned = await assign(scopedTeam);
+    assert.equal(assigned.status, 201, assigned.text);
+    assert.equal(assigned.body.dashboard.owner_team_id, scopedTeam);
+    assert.equal(assigned.body.dashboard.data_workspace_scope_id, scopedTeam);
+    assert.equal(assigned.body.dashboard.is_template, false);
+    assert.equal(assigned.body.dashboard.cloned_from_dashboard_id, clubTemplate.body.dashboard.id);
+    assert.equal((await assign(scopedTeam)).body.dashboard.id, assigned.body.dashboard.id);
+    const teamList = await server.api(viewer, `${path}?activeWorkspaceOnly=true`);
+    assert.ok(teamList.body.dashboards.some(dashboard => dashboard.id === assigned.body.dashboard.id));
+    const assignedPath = `${path}/${assigned.body.dashboard.id}`;
+    const assignedPages = await server.api(viewer, `${assignedPath}/pages`);
+    assert.equal(assignedPages.status, 200, assignedPages.text);
+    assert.ok(assignedPages.body.pages.some(page => page.name === "Match report"));
+    const status = await server.api(clubCookie, clubTemplatePath);
+    assert.equal(status.body.templateDestinations[0].assignment.id, assigned.body.dashboard.id);
+    const revoked = await server.api(clubCookie, `${assignedPath}/archive`, {
+      method: "POST", body: { expectedRevision: assigned.body.dashboard.revision },
+    });
+    assert.equal(revoked.status, 200, revoked.text);
+    const withoutArchived = await server.api(viewer, `${path}?activeWorkspaceOnly=true`);
+    assert.ok(!withoutArchived.body.dashboards.some(dashboard => dashboard.id === assigned.body.dashboard.id));
+    const reassigned = await assign(scopedTeam);
+    assert.equal(reassigned.status, 201, reassigned.text);
+    assert.notEqual(reassigned.body.dashboard.id, assigned.body.dashboard.id);
+    const clubList = await server.api(clubCookie, `${path}?activeWorkspaceOnly=true`);
+    assert.ok(!clubList.body.dashboards.some(dashboard => dashboard.id === reassigned.body.dashboard.id));
+
     const target = await server.api(viewer, path, { method: "POST", body: { name: "Dashboard reversible role", ownerScope: "team", ownerTeamId: scopedTeam } });
     assert.equal(target.status, 201, target.text);
     const targetPath = `${path}/${target.body.dashboard.id}`;

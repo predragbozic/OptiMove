@@ -2,7 +2,7 @@ import { isDashboardsViewRequest } from "../trainingLoadDashboardAccess.js";
 import { resolveActiveWorkspace, resolveActiveWorkspaceReadOnly } from "../workspace.js";
 import { isPlatformAdministrator } from "../authz.js";
 import { lockClubCeiling } from "../clubCeilingLock.js";
-import { lockDashboardActor, loadDashboardWriteActor } from "../dashboardManageAccess.js";
+import { dashboardManageRightsStillHold, lockDashboardActor, loadDashboardWriteActor } from "../dashboardManageAccess.js";
 import { rightsStillHold } from "../sourceMetricAccess.js";
 import { resolveVariableEditor } from "../canonicalVariableAdminService.js";
 // Shared reference context keeps the existing published-read and binding scope.
@@ -20,7 +20,18 @@ export function resolveReferenceContext(req) {
   return req._referenceContext;
 }
 export async function referenceCanWrite(query, ctx) {
-  if (ctx?.owner?.scope !== "club" || ctx.view !== "admin") return false;
+  if (ctx?.owner?.scope !== "club") return false;
+  if (ctx.workspace.type === "team") {
+    const { rows: [rights] } = await query(`select
+      to_regclass('training_load.dashboard_reference_team_assignments') is not null
+      and public.permission_word_honoured('dashboards.manage')
+      and public.user_has_permission($1,'dashboards.view','team',$2)
+      and public.user_has_permission($1,'dashboards.manage','team',$2)
+      and public.user_has_permission($1,'variables.view','team',$2) as allowed`,
+      [ctx.userId, ctx.workspace.scopeId]);
+    return rights?.allowed === true;
+  }
+  if (ctx.view !== "admin") return false;
   if (ctx.basis === "platform_admin") return true;
   const { rows: [rights] } = await query(
     `select public.permission_word_honoured('variables.manage')
@@ -39,7 +50,11 @@ export async function referenceWriterStillHolds(client, req, ctx) {
   const actor = await loadDashboardWriteActor(query, req);
   if (!actor || isPlatformAdministrator(actor.authz) !== (ctx.basis === "platform_admin")) return false;
   const { workspace } = await resolveActiveWorkspaceReadOnly(actor.user.id, actor.authz, query);
-  if (workspace?.type !== ctx.workspace.type || String(workspace.scopeId) !== String(ctx.owner.clubId)) return false;
+  if (workspace?.type !== ctx.workspace.type || String(workspace.scopeId) !== String(ctx.workspace.scopeId)) return false;
+  if (workspace.type === "team") {
+    const scopes = [{ type: "team", id: String(workspace.scopeId) }];
+    return await dashboardManageRightsStillHold(query, actor, scopes) && await referenceCanWrite(query, ctx);
+  }
   if (ctx.basis !== "platform_admin") {
     await query("select public.lock_permission_actor($1,'club',$2)", [ctx.userId, ctx.owner.clubId]);
     if (!await referenceCanWrite(query, ctx)) return false;

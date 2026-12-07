@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export function DashboardPeriodButton({ label, open, activeFilter, onToggle }) {
   return <button type="button" className="plain-button tl-compact-period" aria-expanded={open}
@@ -73,5 +73,32 @@ export function DashboardPageStrip({ pages, selectedPageId, page, busy, canManag
         </div>
       </details>}
     </div>}
+  </div>;
+}
+
+export function DashboardTemplateDestination({ destinations, busy, onAdopt }) {
+  const [teamId, setTeamId] = useState("");
+  const club = destinations.find(destination => destination.scope === "club");
+  const team = destinations.find(destination => destination.id === teamId);
+  if (club) return <button type="button" className="plain-button" style={{ minHeight: 44 }}
+    disabled={busy} onClick={() => {
+      if (club.publishClub && !club.added && !globalThis.confirm("Copy this dashboard’s layout and metric settings to club templates?")) return;
+      if (!club.added || club.publishClub) onAdopt(club);
+    }}>{club.publishClub
+      ? (club.added ? "Open club template" : "Save as club template")
+      : (club.added ? "Added to club templates" : "Add to club templates")}</button>;
+  return <div className="tl-analysis-layout-actions">
+    <label style={{ minWidth: 0, maxWidth: "100%" }}>Team
+      <select value={teamId} onChange={event => setTeamId(event.target.value)} disabled={busy}
+        style={{ fontSize: 16, minHeight: 44, maxWidth: "100%" }}>
+        <option value="">Select a team</option>
+        {destinations.map(destination => <option key={destination.id} value={destination.id}>{destination.name}{destination.assignment ? " (assigned)" : ""}</option>)}
+      </select>
+    </label>
+    <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={!team || busy}
+      onClick={() => {
+        if (team.assignment && !globalThis.confirm(`Remove this dashboard assignment from ${team.name}?`)) return;
+        onAdopt(team, { revoke: Boolean(team.assignment) });
+      }}>{team?.assignment ? "Remove assignment" : "Assign dashboard"}</button>
   </div>;
 }

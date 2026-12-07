@@ -1,5 +1,5 @@
 import { state } from "./state.js";
-import { analysisPeriodPresetKey, ANALYSIS_PERIOD_PRESETS } from "./training-load-analysis-data.js";
+import { adoptAnalysisDashboard, analysisPeriodPresetKey, ANALYSIS_PERIOD_PRESETS } from "./training-load-analysis-data.js";
 import { reportHandlerError } from "./app-errors-capture.js";
 import { currentUserWorkspaceContextParts } from "./access.js";
 let islandsPromise;
@@ -46,6 +46,7 @@ function paint(root) {
   const nextPageContext=JSON.stringify([context,a.selectedPageId]);
   if(pageMenuContext!==nextPageContext){pageMenuOpen=false;pageMenuContext=nextPageContext;}
   const props={
+    template:[islands.DashboardTemplateDestination,{destinations:a.templateDestinations??[],busy,onAdopt:(destination,options)=>adoptAnalysisDashboard(a.dashboard.id,destination,repaint,options)}],
     period:[islands.DashboardPeriodButton,{label,open,activeFilter:Boolean(a.runtimeFilter?.activityId),onToggle:()=>setOpen(!open,{focus:true})}],
     fields:[islands.DashboardPeriodFields,{presets:ANALYSIS_PERIOD_PRESETS,selected,dateFrom:a.period.dateFrom,dateTo:a.period.dateTo,onClose:()=>setOpen(false,{focus:true})}],
     pages:[islands.DashboardPageStrip,{pages:a.pages??[],selectedPageId:a.selectedPageId,page:a.page,busy,canManage:a.pageCanManage,menuOpen:pageMenuOpen,onMenuOpenChange:value=>{pageMenuOpen=value;}}],

@@ -1,3 +1,4 @@
+import { referenceTableVisible } from './distribution.js';
 import {calculateDistanceHistory,readDistanceHistory,readHistoryMatchDays,validDistanceHistory} from './distanceHistory.js';
 import { referenceUuid } from './contract.js';
 import { fixedZoneBands, fixedZoneForValue, fixedZoneIssues, namedReferenceRules } from '../../../frontend/fixed-reference-zones.js';
@@ -107,7 +108,7 @@ export async function attachFixedReferenceResults(query, widget, result, clubId,
     const metricId = definition?.metric_definition_id;
     const binding = metricId && bindings[metricId];
     if (!binding || !answer.data?.current?.length) return answer;
-    const { rows: [reference] } = await query(`select t.name, v.version, c.unit, c.aggregation, c.data_level, v.fixed_thresholds->$4::text as rules
+    const { rows: [reference] } = await query(`select t.id,t.club_id,to_jsonb(t)->>'owner_team_id' as owner_team_id,t.name,v.version,c.unit, c.aggregation, c.data_level, v.fixed_thresholds->$4::text as rules
       from training_load.dashboard_reference_tables t
       join training_load.dashboard_reference_versions v on v.table_id=t.id and v.published
       join training_load.dashboard_reference_columns c on c.version_id=v.id and c.definition_id=($4::text)::uuid
@@ -117,7 +118,8 @@ export async function attachFixedReferenceResults(query, widget, result, clubId,
         and not exists(select 1 from training_load.metric_definition_club_hides h
           where h.club_id=t.club_id and h.metric_definition_id=d.id and h.shown_at is null)`,
     [clubId,binding.tableId,binding.versionId,metricId]);
-    if (!validFixedReferencePolicy(reference?.rules)) return answer;
+    if (!validFixedReferencePolicy(reference?.rules) || !referenceTableVisible(reference,
+      workspace.dataWorkspaceType==='team'?workspace.dataWorkspaceScopeId:null)) return answer;
     const rules = namedReferenceRules(reference.rules,binding.targetName);
     if (!rules.length) return answer;
     if (rules[0].history) {
