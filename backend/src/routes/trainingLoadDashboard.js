@@ -20,7 +20,7 @@ import { normalizeShellFilter } from '../dashboardShellFilter.js';
 import { Router } from "express";
 import { viewEntryGate } from "../moduleView.js";
 import { canUseSimplePlatformPilot } from "../dashboardSimple/platformPilot.js";
-import { resolveActiveDataWorkspace, canManageDashboardRow, dashboardWidgetsForViewer, dashboardNamedAthletesAllowed, dashboardActivityDescriptionsAllowed, dataWorkspaceMatches, redactDashboardAthleteFilters } from "../trainingLoadDashboardAccess.js";
+import { resolveActiveDataWorkspace, canManageDashboardRow, dashboardWidgetsForViewer, dashboardNamedAthletesAllowed, dashboardActivityDescriptionsAllowed, dashboardSelectedClubActivityAllowed, dataWorkspaceMatches, redactDashboardAthleteFilters } from "../trainingLoadDashboardAccess.js";
 import {
   listDashboards, getDashboardDetail, createDashboard, updateDashboardMetadata, archiveDashboard, deleteDashboard, cloneDashboard,
   getActiveDashboard, setActiveDashboard, clearActiveDashboard, httpError, validFilterShape,
@@ -917,7 +917,7 @@ router.post("/:dashboardId/query", async (req, res, next) => {
       const ctx=await resolveReferenceContext(req);targetWidgets=referencePreviewWidgets(targetWidgets,b.referencePreview,ctx?.owner.clubId);await assertReferenceSource(query,b.referencePreview.referenceConfig,ctx.owner.clubId,ctx.workspace,widgets.find(w=>w.id===b.referencePreview.widgetId)?.presentation_config?.referenceConfig);
     }
     targetWidgets = dashboardWidgetsForViewer(req, targetWidgets);
-    const result = await queryDashboardForViewer(dataWorkspaceQueryArgs(dataWorkspace), targetWidgets, { dateFrom: b.dateFrom, dateTo: b.dateTo }, { defaultFilter: dashboard.default_filter, requestFilter, shellFilter, includeActivityDescriptions: dashboardActivityDescriptionsAllowed(req, dataWorkspace) }, { namedAthletes: dashboardNamedAthletesAllowed(req, dataWorkspace) });
+    const result = await queryDashboardForViewer(dataWorkspaceQueryArgs(dataWorkspace), targetWidgets, { dateFrom: b.dateFrom, dateTo: b.dateTo }, { defaultFilter: dashboard.default_filter, requestFilter, shellFilter, includeSelectedClubActivity: b.referencePreview === undefined && dashboardSelectedClubActivityAllowed(req, dataWorkspace), includeActivityDescriptions: dashboardActivityDescriptionsAllowed(req, dataWorkspace) }, { namedAthletes: dashboardNamedAthletesAllowed(req, dataWorkspace) });
     const galleryWidgets=await hydrateGalleryWidgets(query,targetWidgets);
     const presentationByWidgetId = new Map(targetWidgets.map((widget) => [widget.id, widget.presentation_config]));
     const referenceEnabled=process.env.DASHBOARD_REFERENCES_ENABLED==='true';

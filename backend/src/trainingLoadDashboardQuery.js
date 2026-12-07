@@ -1,3 +1,4 @@
+import { activityReadScopeSqlForWorkspace } from "./trainingActivityAccess.js";
 import { resolveShellCohort, intersectShellAthletes } from './dashboardShellFilter.js';
 // Training Load Analysis Dashboard — the real, set-based query engine.
 //
@@ -107,8 +108,8 @@ async function fetchBuiltinSeriesCatalog(queryRunner) {
 // LATERAL-joined with every canonical fact training.canonical_activity_
 // results() would produce per activity. This is the single fetch that
 // replaces the design proof's own per-activity loop.
-async function fetchCanonicalFactsForActivities(activityIds, queryRunner, clubDistance = null) {
-  if (!activityIds.length && !clubDistance) return { factRows: [], activityDT: {} };
+async function fetchCanonicalFactsForActivities(activityIds, queryRunner, clubDistance = null, selectedClubActivity = null) {
+  if (!activityIds.length && !clubDistance && !selectedClubActivity) return { factRows: [], activityDT: {} };
   // Establish GPS eligibility before traversing the canonical results. The
   // candidate set also verifies each returned fact against its provenance.
   const clubDistanceCandidates = clubDistance ? `with club_distance as materialized (
@@ -138,6 +139,44 @@ async function fetchCanonicalFactsForActivities(activityIds, queryRunner, clubDi
          and sd.source_system='gpexe' and sd.api_family='rest_v1'
          and sd.source_metric_key='athlete_session.total_distance'
      )` : "";
+  const params = clubDistance ? [activityIds, ...clubDistance] : [activityIds];
+  let selectedActivityPredicate = "", selectedGpsPredicate = "false";
+  if (selectedClubActivity) {
+    const { clubId, activityId, dateFrom, dateTo } = selectedClubActivity;
+    const index = params.length;
+    params.push(activityId, dateFrom, dateTo);
+    const readScope = activityReadScopeSqlForWorkspace({ type: "club", clubId }, "selected", params);
+    selectedActivityPredicate = `or a.id in (
+      select selected.id from training.activities selected
+      where selected.id=$${index + 1}::uuid and selected.owner_scope='team'
+        and selected.lifecycle_state <> 'superseded'
+        and selected.occurred_local_date between $${index + 2}::date and $${index + 3}::date
+        and ${readScope}
+    )`;
+    selectedGpsPredicate = `(
+      a.id=$${index + 1}::uuid and r.canonical_activity_id=a.id
+      and r.fact_kind='metric_value'
+      and r.detail->>'entryMethod'='api_import'
+      and r.detail->>'segmentId' is null
+      and r.canonical_participant_id=(r.detail->>'aliasParticipantId')::uuid
+      and exists (
+        select 1 from training.activity_participants ap
+        where ap.id=r.canonical_participant_id and ap.activity_id=a.id and ap.athlete_id=r.athlete_id
+      )
+      and exists (
+        select 1 from training_load.metric_definitions m
+        join training_load.metric_measurement_occasions o on o.id=(r.detail->>'occasionId')::uuid
+        join training_load.metric_event_participants ep on ep.id=o.event_participant_id and ep.athlete_id=r.athlete_id
+        join training_load.metric_events e on e.id=ep.event_id and e.owner_scope='team' and e.owner_team_id=a.owner_team_id
+        join training.activity_metric_event_links l on l.activity_id=a.id and l.metric_event_id=e.id and l.link_status='confirmed'
+        join training_load.metric_source_connections c on c.id=e.source_connection_id and c.source_system='gpexe'
+        where m.id=(r.detail->>'metricDefinitionId')::uuid and m.owner_scope='system'
+          and o.superseded_by_occasion_id is null and o.import_conflict_status is null
+          and ((m.key in ('total_distance','duration') and r.detail->>'isDerived'='false')
+            or (m.key='hmld_sum' and r.detail->>'isDerived'='true'))
+      )
+    )`;
+  }
   const clubActivityPredicate = clubDistance ? "or a.id in (select activity_id from club_distance)" : "";
   const clubDistancePredicate = clubDistance ? `or (
        r.canonical_activity_id = a.id
@@ -155,20 +194,21 @@ async function fetchCanonicalFactsForActivities(activityIds, queryRunner, clubDi
            and d.metric_definition_version_id=(r.detail->>'metricDefinitionVersionId')::uuid
        )
      )` : "";
+  const selectedOnly = selectedClubActivity ? `not (a.id = any($1::uuid[]) ${clubDistancePredicate})` : "false";
   const r = await queryRunner(
     `${clubDistanceCandidates}
      select a.id as activity_id, a.occurred_local_date::text as local_date, a.started_at, a.name, a.activity_type_key, a.owner_team_id, a.team_name,
-            r.canonical_activity_id, r.canonical_participant_id, r.athlete_id, r.fact_kind, r.detail
+            r.canonical_activity_id, r.canonical_participant_id, r.athlete_id, r.fact_kind, r.detail, ${selectedOnly} as selected_only, ${selectedGpsPredicate} as selected_club_gps
      from (
        select a.id, a.occurred_local_date, a.started_at, a.name, a.activity_type_key, a.owner_team_id,
          (select name from public.teams where id = a.owner_team_id) as team_name
        from training.activities a
-       where a.id = any($1::uuid[]) ${clubActivityPredicate}
+       where a.id = any($1::uuid[]) ${clubActivityPredicate} ${selectedActivityPredicate}
        offset 0
      ) a
      cross join lateral training.canonical_activity_results(a.id) r
-     where a.id = any($1::uuid[]) ${clubDistancePredicate}`,
-    clubDistance ? [activityIds, ...clubDistance] : [activityIds],
+     where a.id = any($1::uuid[]) ${clubDistancePredicate} or ${selectedGpsPredicate}`,
+    params,
   );
   const activityDT = {};
   for (const row of r.rows) {
@@ -308,7 +348,7 @@ async function fetchDayLevelFactsForMetrics(metricIds, { dataWorkspaceType, data
 // what makes the batch endpoint genuinely set-based: N widgets against
 // the SAME range never cost more DB round trips than 1 widget would.
 // ------------------------------------------------------------
-async function buildRangeContext({ dataWorkspaceType, dataWorkspaceScopeId, dataWorkspaceUserId, athleteWorkspaceAthleteId, athleteIds, dateFrom, dateTo, activityId, componentId, definitionIds = [], clubDistanceMetricIds }, dayScopeMetricIds, builtinCatalog, queryRunner) {
+async function buildRangeContext({ dataWorkspaceType, dataWorkspaceScopeId, dataWorkspaceUserId, athleteWorkspaceAthleteId, athleteIds, dateFrom, dateTo, activityId, componentId, definitionIds = [], clubDistanceMetricIds, selectedClubActivityId }, dayScopeMetricIds, builtinCatalog, queryRunner) {
   const workspaceArgs = { dataWorkspaceType, dataWorkspaceScopeId, dataWorkspaceUserId, athleteWorkspaceAthleteId, dateFrom, dateTo, athleteIds };
   let authorizedActivityIds = await fetchAuthorizedActivityIds(workspaceArgs, queryRunner);
 
@@ -331,7 +371,9 @@ async function buildRangeContext({ dataWorkspaceType, dataWorkspaceScopeId, data
   // activity facts and participant data outside the club dashboard query.
   const clubDistance = dataWorkspaceType === "club" && clubDistanceMetricIds.length && !componentId
     ? [dataWorkspaceScopeId, dateFrom, dateTo, activityId ?? null, athleteIds?.length ? athleteIds : null, clubDistanceMetricIds] : null;
-  const { factRows, activityDT } = await fetchCanonicalFactsForActivities(authorizedActivityIds, queryRunner, clubDistance);
+  const selectedClubActivity = dataWorkspaceType === "club" && activityId && activityId === selectedClubActivityId && !componentId
+    ? { clubId: dataWorkspaceScopeId, activityId, dateFrom, dateTo } : null;
+  const { factRows, activityDT } = await fetchCanonicalFactsForActivities(authorizedActivityIds, queryRunner, clubDistance, selectedClubActivity);
 
   // Build the segment -> canonical component map from the SAME fact rows
   // already fetched (no second round trip) — component_metric_segment_
@@ -366,6 +408,7 @@ async function buildRangeContext({ dataWorkspaceType, dataWorkspaceScopeId, data
     if (grain === "component" && canonicalComponentId == null) continue; // no CONFIRMED canonical link — cannot be safely bucketed
     if (resolvedComponentId && grain === "component" && canonicalComponentId !== resolvedComponentId) continue; // componentId filter — component-grain only, session-level stays visible
     index.get(defId).push({
+      selectedOnly: row.selected_only, selectedClubGps: row.selected_club_gps,
       athleteId: row.athlete_id, canonicalActivityId: row.canonical_activity_id, canonicalParticipantId: row.canonical_participant_id,
       activityId: row.activity_id, componentKey: d.segmentId ?? null, canonicalComponentId,
       grain, grainKey: grain === "component" ? canonicalComponentId : row.activity_id,
@@ -682,14 +725,17 @@ function reduceRows(rows, { groupBy, analyticalAggregation }) {
 // access happens here, only in buildRangeContext above.
 // ------------------------------------------------------------
 
-function queryMetricSeriesFromContext(ctx, { metricDefinitionId, dataScopeLevel, aggregationRolePolicy, coveragePolicy, sourcePolicy, sourceConnectionId, athleteIds, includeClubDistance }) {
+function queryMetricSeriesFromContext(ctx, { metricDefinitionId, dataScopeLevel, aggregationRolePolicy, coveragePolicy, sourcePolicy, sourceConnectionId, athleteIds, includeClubDistance, includeSelectedClubActivity }) {
   if (dataScopeLevel === "day") {
     const facts = ctx.dayLevelFactsByDefinition.get(metricDefinitionId) || [];
     return resolveFactsToRows(facts, { dataScopeLevel, athleteIds, aggregationRolePolicy, coveragePolicy, sourcePolicy, sourceConnectionId });
   }
   const direct = ctx.metricFactsByDefinition.get(metricDefinitionId) || [];
-  const facts = includeClubDistance && dataScopeLevel === "session"
-    ? direct.concat(ctx.clubDistanceFactsByDefinition.get(metricDefinitionId) ?? []) : direct;
+  const borrowed = dataScopeLevel === "session" && (includeClubDistance || includeSelectedClubActivity)
+    ? (ctx.clubDistanceFactsByDefinition.get(metricDefinitionId) ?? []).filter(fact =>
+        fact.selectedOnly ? includeSelectedClubActivity : includeClubDistance)
+    : [];
+  const facts = direct.concat(borrowed);
   return resolveFactsToRows(facts, { dataScopeLevel, athleteIds, aggregationRolePolicy, coveragePolicy, sourcePolicy, sourceConnectionId });
 }
 
@@ -758,7 +804,7 @@ export function mergeFilters(...layers) {
 // the number of widgets), while two widgets with genuinely different
 // local_filter_override values never leak each other's rows.
 // ------------------------------------------------------------
-export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceScopeId, dataWorkspaceUserId, athleteWorkspaceAthleteId, dateFrom, dateTo }, specs, { queryRunner = query, referenceMeasurementsOnly = false, includeClubDistance = false } = {}) {
+export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceScopeId, dataWorkspaceUserId, athleteWorkspaceAthleteId, dateFrom, dateTo }, specs, { queryRunner = query, referenceMeasurementsOnly = false, includeClubDistance = false, selectedClubActivityId = null } = {}) {
   const rangeCache = new Map();
   const ratioCache = new Map();
 
@@ -792,6 +838,9 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
       rangeCache.set(cacheKey, buildRangeContext(
         { dataWorkspaceType, dataWorkspaceScopeId, dataWorkspaceUserId, athleteWorkspaceAthleteId, athleteIds, dateFrom: rDateFrom, dateTo: rDateTo, activityId, componentId,
           definitionIds: [...new Set(specs.filter(s => s.metricDefinitionId).map(s => s.metricDefinitionId))],
+          selectedClubActivityId: !referenceMeasurementsOnly && specs.some(spec =>
+            spec.allowSelectedClubActivity && filterKeyFor(spec.athleteIds, spec.activityId, spec.componentId) === fk)
+            ? selectedClubActivityId : null,
           clubDistanceMetricIds: includeClubDistance && !referenceMeasurementsOnly
             ? [...new Set(specs.filter(s => filterKeyFor(s.athleteIds,s.activityId,s.componentId)===fk
                 && s.allowClubDistance !== false && s.metricDefinitionId && s.dataScopeLevel === "session"
@@ -822,6 +871,8 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
 
     async function runForRange(rDateFrom, rDateTo) {
       const ctx = await contextFor(rDateFrom, rDateTo, spec.athleteIds, spec.activityId, spec.componentId);
+      const includeSelectedClubActivity = !referenceMeasurementsOnly && spec.allowSelectedClubActivity &&
+        Boolean(spec.activityId) && spec.activityId === selectedClubActivityId && !spec.componentId;
       const rows = spec.builtInSeriesKey
         ? queryBuiltInSeriesFromContext(ctx, { key: spec.builtInSeriesKey, athleteIds: effectiveAthleteIds })
         : queryMetricSeriesFromContext(ctx, {
@@ -829,9 +880,11 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
             aggregationRolePolicy: spec.aggregationRolePolicy, coveragePolicy: spec.coveragePolicy,
             sourcePolicy: spec.sourcePolicy, sourceConnectionId: spec.sourceConnectionId, athleteIds: effectiveAthleteIds,
             includeClubDistance:includeClubDistance&&!referenceMeasurementsOnly&&spec.allowClubDistance!==false,
+            includeSelectedClubActivity,
           });
       function customIdentity(athleteId, fact) {
-        if (fact.activityId && activityDimensions && !authorizedActivities.has(fact.activityId)) return null;
+        if (fact.activityId && activityDimensions && !authorizedActivities.has(fact.activityId) &&
+          !(includeSelectedClubActivity && fact.selectedClubGps)) return null;
         const activity = ctx.activityDT[fact.activityId];
         const keys = {
           athlete: athleteId, date: fact.date, week: fact.date ? isoWeekKey(fact.date) : null,
@@ -981,7 +1034,7 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
 // dashboard" cost a small, range-and-filter-bounded number of queries
 // regardless of how many widgets/series it holds.
 // ------------------------------------------------------------
-export async function queryDashboard(dataWorkspaceArgs, widgetsWithSeries, { dateFrom, dateTo }, { defaultFilter, requestFilter, shellFilter = null, shellCohort, queryRunner = query, includeClubDistance = false, includeActivityDescriptions = false } = {}) {
+export async function queryDashboard(dataWorkspaceArgs, widgetsWithSeries, { dateFrom, dateTo }, { defaultFilter, requestFilter, shellFilter = null, shellCohort, queryRunner = query, includeClubDistance = false, includeActivityDescriptions = false, includeSelectedClubActivity = false } = {}) {
   const cohort = shellCohort === undefined ? await resolveShellCohort(dataWorkspaceArgs, shellFilter, queryRunner) : shellCohort;
   const specs = [];
   const placeholders = [];
@@ -1020,10 +1073,11 @@ export async function queryDashboard(dataWorkspaceArgs, widgetsWithSeries, { dat
         groupBy: widget.group_by, analyticalAggregation: series.analytical_aggregation, comparisonPeriod: series.comparison_period,
         athleteIds, activityId, componentId, shellConstrained: cohort !== null,
         allowClubDistance:!widget.presentation_config?.referenceConfig,
+        allowSelectedClubActivity:widget.widget_type === "table" && !widget.presentation_config?.referenceConfig,
       });
     }
   }
-  const results = await runDashboardBatchQuery({ ...dataWorkspaceArgs, dateFrom, dateTo }, specs, { queryRunner, includeClubDistance });
+  const results = await runDashboardBatchQuery({ ...dataWorkspaceArgs, dateFrom, dateTo }, specs, { queryRunner, includeClubDistance, selectedClubActivityId: includeSelectedClubActivity ? requestFilter?.activityId : null });
   const byWidget = new Map();
   for (const item of [...results, ...placeholders]) {
     if (!byWidget.has(item.widgetId)) byWidget.set(item.widgetId, []);
