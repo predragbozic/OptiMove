@@ -310,6 +310,7 @@ async function api(urlPath, { method = "GET", body, cookie } = {}) {
   const json = await res.json().catch(() => ({}));
   return { status: res.status, body: json };
 }
+
 function cookieFor(token) {
   return `optimove_session=${token}`;
 }
@@ -788,7 +789,7 @@ test("§3.6 resolve_series_binding() rejects binding to a metric from ANOTHER cl
 // §4 — Clone.
 // ============================================================
 
-test("§4.1 clone a system template into an active club workspace — widgets/series copy, a hinted series genuinely re-resolves against the NEW workspace", async () => {
+test("§4.1 personal copy of a system template in the active club preserves built-in series", async () => {
   const { adminId, adminCookie } = await makePlatformAdmin("l41");
   const template = await makeDashboardHttp(adminCookie, { ownerScope: "system" });
   const tw = await makeWidgetHttp(adminCookie, template);
@@ -797,7 +798,7 @@ test("§4.1 clone a system template into an active club workspace — widgets/se
   });
   const { clubId, coachCookie } = await makeClubCoach("l41club");
   await makeMetricDefinition({ clubId, adminId, key: "shared-hint-key" }); // exists but the template never hinted at it — just proving isolation
-  const cloned = await api(`/api/training-load/dashboards/${template.id}/clone`, { method: "POST", cookie: coachCookie, body: { ownerScope: "club", ownerClubId: clubId, name: "Cloned" } });
+  const cloned = await api(`/api/training-load/dashboards/${template.id}/clone`, { method: "POST", cookie: coachCookie, body: { ownerScope: "user", name: "Cloned" } });
   assert.equal(cloned.status, 201);
   assert.equal(cloned.body.dashboard.data_workspace_type, "club");
   assert.equal(cloned.body.dashboard.cloned_from_dashboard_id, template.id);
@@ -1150,8 +1151,8 @@ test("§8.1 a system template cannot be queried before it is cloned (409 templat
   const before = await api(`/api/training-load/dashboards/${template.id}/query`, { method: "POST", cookie: adminCookie, body: { dateFrom: "2026-01-01", dateTo: "2026-01-02" } });
   assert.equal(before.status, 409);
   assert.equal(before.body.error, "templateRequiresClone");
-  const { clubId, coachCookie } = await makeClubCoach("l81club");
-  const cloned = await api(`/api/training-load/dashboards/${template.id}/clone`, { method: "POST", cookie: coachCookie, body: { ownerScope: "club", ownerClubId: clubId } });
+  const { coachCookie } = await makeClubCoach("l81club");
+  const cloned = await api(`/api/training-load/dashboards/${template.id}/clone`, { method: "POST", cookie: coachCookie, body: { ownerScope: "user" } });
   assert.equal(cloned.status, 201);
   const after = await api(`/api/training-load/dashboards/${cloned.body.dashboard.id}/query`, { method: "POST", cookie: coachCookie, body: { dateFrom: "2026-01-01", dateTo: "2026-01-02" } });
   assert.equal(after.status, 200);
@@ -1172,7 +1173,7 @@ test("§8.2 Team A vs Team B: the SAME coach managing both teams cannot query Te
 
 // --- Finding #2: ambiguous/unresolved template binding ---
 
-test("§8.3 clone with 2 equally-valid template hint candidates lands as 'ambiguous' — both candidates preserved, nothing auto-picked", async () => {
+test("§8.3 personal copy with 2 equally-valid template hint candidates stays ambiguous", async () => {
   const { adminId, adminCookie } = await makePlatformAdmin("l83");
   const { clubId, coachCookie } = await makeClubCoach("l83club");
   const sharedKey = `ambiguous-key-${uid()}`;
@@ -1187,7 +1188,7 @@ test("§8.3 clone with 2 equally-valid template hint candidates lands as 'ambigu
     method: "POST", cookie: adminCookie,
     body: { expectedWidgetRevision: 1, seriesOrder: 1, templateMetricKeyHints: [{ key: sharedKey }] },
   });
-  const cloned = await api(`/api/training-load/dashboards/${template.id}/clone`, { method: "POST", cookie: coachCookie, body: { ownerScope: "club", ownerClubId: clubId } });
+  const cloned = await api(`/api/training-load/dashboards/${template.id}/clone`, { method: "POST", cookie: coachCookie, body: { ownerScope: "user" } });
   assert.equal(cloned.status, 201);
   const detail = await api(`/api/training-load/dashboards/${cloned.body.dashboard.id}`, { cookie: coachCookie });
   const series = detail.body.widgets[0].series[0];
@@ -1198,16 +1199,16 @@ test("§8.3 clone with 2 equally-valid template hint candidates lands as 'ambigu
   assert.ok(series.template_resolution_candidates.includes(clubMetricId));
 });
 
-test("§8.3b a clone whose hint matches ZERO candidates stays 'unresolved' — visible and fixable, not dropped", async () => {
+test("§8.3b a personal copy with an unmatched hint retains an unresolved series", async () => {
   const { adminCookie } = await makePlatformAdmin("l83z");
-  const { clubId, coachCookie } = await makeClubCoach("l83zclub");
+  const { coachCookie } = await makeClubCoach("l83zclub");
   const template = await makeDashboardHttp(adminCookie, { ownerScope: "system" });
   const tw = await makeWidgetHttp(adminCookie, template);
   await api(`/api/training-load/dashboards/${template.id}/widgets/${tw.widgetId}/series`, {
     method: "POST", cookie: adminCookie,
     body: { expectedWidgetRevision: 1, seriesOrder: 1, templateMetricKeyHints: [{ key: `no-such-metric-${uid()}` }] },
   });
-  const cloned = await api(`/api/training-load/dashboards/${template.id}/clone`, { method: "POST", cookie: coachCookie, body: { ownerScope: "club", ownerClubId: clubId } });
+  const cloned = await api(`/api/training-load/dashboards/${template.id}/clone`, { method: "POST", cookie: coachCookie, body: { ownerScope: "user" } });
   const detail = await api(`/api/training-load/dashboards/${cloned.body.dashboard.id}`, { cookie: coachCookie });
   const series = detail.body.widgets[0].series[0];
   assert.equal(series.resolution_status, "unresolved");
@@ -5415,7 +5416,7 @@ for (const candidateCount of [0, 2]) {
     const numeric = await makeMetricDefinition({ clubId, adminId: coachId, key: candidateCount === 2 ? key : undefined, dailyAggregationMethod: "last", scopeLevels: ["session"] });
     const source = await s2aStored(created.widgetId);
     const cloned = await api(`/api/training-load/dashboards/${template.id}/clone`, {
-      method: "POST", cookie: coachCookie, body: { ownerScope: "club", ownerClubId: clubId },
+      method: "POST", cookie: coachCookie, body: { ownerScope: "user" },
     });
     assert.equal(cloned.status, 201, JSON.stringify(cloned.body));
     const status = candidateCount === 0 ? "unresolved" : "ambiguous";

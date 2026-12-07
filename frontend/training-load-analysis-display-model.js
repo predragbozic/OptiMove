@@ -112,6 +112,10 @@ function buildSeries(definition, results, groupBy, loading, querySkipped) {
     return series;
   }
   const result = results[0];
+  if (result.status === "unresolved") {
+    series.status = "unresolved";
+    return series;
+  }
   // Roles V-6: the server answers a per-athlete widget it may not show with a fixed 'restricted' result, never rows.
   if (result.status === "restricted") {
     series.status = "restricted";

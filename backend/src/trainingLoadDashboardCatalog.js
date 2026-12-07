@@ -20,6 +20,7 @@ import {
   canManageDashboardRow, canViewDashboardRow, dashboardManageBasis, dashboardVisibilitySql, dataWorkspaceMatches,
   resolveDashboardCreateContext, resolveActiveDataWorkspace, dataWorkspaceForActiveWorkspace,
 } from "./trainingLoadDashboardAccess.js";
+import { confirmedTemplateMetricBindings, readDashboardMetricProofs, reviewClubTemplateMetrics } from "./dashboardTemplateMetricReview.js";
 import { resolveTemplateSeriesBatchForWorkspace } from "./trainingLoadDashboardWidgets.js";
 import { isMetricVisibleToDashboard, isSourceConnectionVisibleToDashboard } from "./trainingLoadDashboardAccess.js";
 import { canManageClub, isPlatformAdministrator } from "./authz.js";
@@ -132,7 +133,7 @@ export async function listDashboards(req, dataWorkspace, { includeTemplates = tr
   return { dashboards, canCreateDashboard, clubTemplateScopeId };
 }
 
-export async function getDashboardDetail(req, dataWorkspace, dashboardId) {
+export async function getDashboardDetail(req, dataWorkspace, dashboardId, { includeConfirmation = false } = {}) {
   const dashboard = await fetchVisibleDashboard(req, dataWorkspace, dashboardId);
   const pagesInstalled = await pageSchemaInstalled(query);
   const widgets = await query(
@@ -147,11 +148,14 @@ export async function getDashboardDetail(req, dataWorkspace, dashboardId) {
     const series = await query(
       `select id, widget_id, series_order, metric_definition_id, built_in_series_key, template_metric_key_hints,
               resolution_status, template_resolution_candidates, axis, color, display_label, source_policy,
-              source_connection_id, data_scope_level, analytical_aggregation, aggregation_role_policy, coverage_policy, comparison_period
+              source_connection_id, data_scope_level, analytical_aggregation, aggregation_role_policy, coverage_policy, comparison_period,
+              to_regclass('training_load.dashboard_club_metric_proofs') is not null as metric_proof_storage
        from training_load.dashboard_widget_series where widget_id = any($1::uuid[]) order by widget_id, series_order`,
       [widgetIds],
     );
+    if (includeConfirmation) await readDashboardMetricProofs(query, series.rows);
     for (const s of series.rows) {
+      delete s.metric_proof_storage;
       if (!seriesByWidget.has(s.widget_id)) seriesByWidget.set(s.widget_id, []);
       seriesByWidget.get(s.widget_id).push(s);
     }
@@ -162,6 +166,7 @@ export async function getDashboardDetail(req, dataWorkspace, dashboardId) {
     canPublishSystemTemplate: canPublishSystemTemplate(req, dataWorkspace, dashboard),
     templateDestinations: await dashboardTemplateDestinations(req, dataWorkspace, dashboard),
     canManage: canManageDashboardRow(req, dashboard) && dashboardManageOffered(req, dataWorkspace, dashboard),
+    canReviewClubMetrics: canReviewExistingClubMetrics(req, dataWorkspace, dashboard) && dashboardManageOffered(req, dataWorkspace, dashboard),
     widgets: widgets.rows.map((w) => ({ ...w, series: seriesByWidget.get(w.id) || [] })),
   };
 }
@@ -532,6 +537,11 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
       }
     }
 
+    const reviewRequired = adopt && !publishClub && templateRow.owner_scope === "system";
+    if (!reviewRequired && (body.previewMetrics !== undefined || body.metricConfirmation !== undefined)) {
+      throw httpError(400, "Invalid metric confirmation request.", "invalidRequest");
+    }
+
     if (adopt) {
       // Serialize retries per destination while allowing independent assignments.
       const targetId = (targetBody.ownerClubId ?? targetBody.ownerTeamId).toLowerCase();
@@ -549,7 +559,7 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
       );
       if (existing) {
         await c.query("commit");
-        return { dashboard: existing, cloneReport: [] };
+        return { dashboard: existing, cloneReport: [], alreadyAdded: true };
       }
     }
 
@@ -557,7 +567,8 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     const pagesInstalled = await pageSchemaInstalled(c.query.bind(c));
     const sourcePages = pagesInstalled ? (await c.query('select * from training_load.dashboard_pages where dashboard_id=$1 order by id for share', [templateId])).rows : [];
     const widgets = await c.query('select * from training_load.dashboard_widgets where dashboard_id=$1 order by id for share', [templateId]);
-    const series = await c.query('select * from training_load.dashboard_widget_series where widget_id=any($1::uuid[]) order by id for share', [widgets.rows.map(w => w.id)]);
+    const series = await c.query("select *, to_regclass('training_load.dashboard_club_metric_proofs') is not null as metric_proof_storage from training_load.dashboard_widget_series where widget_id=any($1::uuid[]) order by id for share", [widgets.rows.map(w => w.id)]);
+    if (publishClub || adopt && templateRow.owner_scope === "club") await readDashboardMetricProofs(runQuery, series.rows);
 
     if (publish) {
       if (sourcePages.some(page => page.period_config && !validateContract("periodConfig", page.period_config).valid)
@@ -593,6 +604,24 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     // two disagreeing snapshots.
     const ctx = await resolveDashboardCreateContext(actor, targetBody, workspace);
     if (ctx.error) throw adopt ? httpError(404, "Template not found.") : httpError(ctx.status, ctx.error);
+    let confirmedBindings;
+    let confirmationColumns;
+    if (reviewRequired) {
+      const review = await reviewClubTemplateMetrics(runQuery, templateRow, ctx.ownerClubId, widgets.rows, series.rows);
+      if (body.previewMetrics === true) {
+        await c.query("commit");
+        return { metricReview: review };
+      }
+      if (!body.metricConfirmation) throw httpError(409, "Review the club's metric bindings first.", "metricConfirmationRequired");
+      confirmedBindings = confirmedTemplateMetricBindings(review, body.metricConfirmation);
+      if (!confirmedBindings) throw httpError(409, "Metric choices changed. Review them again.", "staleMetricConfirmation");
+      confirmationColumns = new Map(review.columns.map(column => [column.seriesId, column]));
+      for (const row of series.rows) {
+        if (row.built_in_series_key || row.template_metric_key_hints) continue;
+        const column = confirmationColumns.get(row.id);
+        row.template_metric_key_hints = [{ key: column.sourceKey ?? "unmatched", scopeLevel: row.data_scope_level }];
+      }
+    }
     const name = body?.name || (publish || adopt ? templateRow.name : `${templateRow.name} (copy)`);
     if (typeof name !== "string" || name.trim().length < 1 || name.length > 200) {
       throw httpError(400, "name must be 1-200 characters, not whitespace-only.");
@@ -673,12 +702,13 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
         }];
       }
     }
-    const hintBearingSpecs = series.rows.filter((s) => !preserveBindings && s.template_metric_key_hints).map((s) => ({ sourceSeriesId: s.id, hints: s.template_metric_key_hints, analyticalAggregation: s.analytical_aggregation, aggregationRolePolicy: s.aggregation_role_policy }));
+    const hintBearingSpecs = series.rows.filter((s) => !confirmedBindings && !preserveBindings && s.template_metric_key_hints).map((s) => ({ sourceSeriesId: s.id, hints: s.template_metric_key_hints, analyticalAggregation: s.analytical_aggregation, aggregationRolePolicy: s.aggregation_role_policy }));
     const batchResolved = hintBearingSpecs.length
       ? await resolveTemplateSeriesBatchForWorkspace(c, hintBearingSpecs, { dataWorkspaceType: ctx.dataWorkspaceType, dataWorkspaceScopeId: ctx.dataWorkspaceScopeId, ownerUserId: ctx.ownerUserId })
       : new Map();
 
     const cloneReport = [];
+    const clonedProofs = [];
     for (const s of series.rows) {
       if (pagesInstalled) await c.query("select set_config('optimove.dashboard_page',pg_current_xact_id()::text||':'||$1,true)", [widgetPageMap.get(s.widget_id)]);
       const newWidgetId = widgetIdMap.get(s.widget_id);
@@ -717,18 +747,27 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
         // hint-only unresolved/ambiguous ones. `resolved` came from the
         // ONE batch call above, not a per-series resolution.
         let resolved = batchResolved.get(s.id);
-        if (preserveBindings) {
+        if (confirmedBindings) {
+          const selected = confirmedBindings.get(s.id);
+          resolved = selected ? { status: "resolved", candidateIds: [selected] } : { status: "unresolved", candidateIds: [] };
+        } else if (preserveBindings) {
           const exact = s.metric_definition_id && await isMetricVisibleToDashboard(newDashboard, s.metric_definition_id, runQuery);
           resolved = exact?.visible && exact.def.state === "active"
             ? { status:"resolved", candidateIds:[s.metric_definition_id] }
             : { status:"unresolved", candidateIds:[] };
         }
-        await c.query(
+        const selectedId = resolved.status === "resolved" ? resolved.candidateIds[0] : null;
+        const confirmation = confirmedBindings && selectedId ? {
+          clubId: ctx.ownerClubId, sourceId: s.metric_definition_id, selectedId, scope: s.data_scope_level,
+          proof: confirmationColumns.get(s.id).options.find(option => option.id === selectedId).proof,
+        } : preserveBindings && selectedId && s.club_metric_confirmation?.selectedId === selectedId
+          ? s.club_metric_confirmation : null;
+        const inserted = await c.query(
           `insert into training_load.dashboard_widget_series (widget_id, series_order, metric_definition_id, template_metric_key_hints, resolution_status, template_resolution_candidates, axis, color, display_label, source_policy, source_connection_id, data_scope_level, analytical_aggregation, aggregation_role_policy, coverage_policy, comparison_period, created_by_user_id)
-           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) returning id`,
           [
             newWidgetId, s.series_order,
-            resolved.status === "resolved" ? resolved.candidateIds[0] : null,
+            selectedId,
             // s.template_metric_key_hints was deserialized to a real JS
             // array by pg on the SELECT above — must be re-stringified
             // before being re-inserted as a jsonb value, or `pg` silently
@@ -740,6 +779,7 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
             s.axis, s.color, s.display_label, s.source_policy, s.source_connection_id, s.data_scope_level, s.analytical_aggregation, s.aggregation_role_policy, s.coverage_policy, s.comparison_period, req.user.id,
           ],
         );
+        if (confirmation) clonedProofs.push({ series_id: inserted.rows[0].id, proof: confirmation });
         cloneReport.push({ sourceSeriesId: s.id, resolution: resolved.status });
         continue;
       }
@@ -762,6 +802,11 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
       );
       cloneReport.push({ sourceSeriesId: s.id, resolution: "copied" });
     }
+    if (clonedProofs.length) await runQuery(
+      `insert into training_load.dashboard_club_metric_proofs(series_id, proof)
+       select series_id, proof from jsonb_to_recordset($1::jsonb) as entries(series_id uuid, proof jsonb)`,
+      [JSON.stringify(clonedProofs)],
+    );
     const clonedSeries = widgets.rows.some(w=>w.presentation_config?.schemaVersion===1&&(w.presentation_config?.chartShape||w.presentation_config?.referenceConfig))
       ? (await c.query('select id,widget_id,series_order from training_load.dashboard_widget_series where widget_id=any($1::uuid[])',[[...widgetIdMap.values()]])).rows : [];
     for (const sourceWidget of widgets.rows) {
@@ -846,3 +891,48 @@ export async function clearActiveDashboard(req, dataWorkspace) {
 }
 
 export { httpError };
+
+function canReviewExistingClubMetrics(req, workspace, dashboard) {
+  return dashboard?.status === "active" && dashboard.owner_scope !== "system"
+    && workspace.dataWorkspaceType === "club" && dataWorkspaceMatches(workspace, dashboard)
+    && canManageDashboardRow(req, dashboard);
+}
+
+export async function reviewExistingClubMetrics(req, workspace, dashboardId, body) {
+  const deny = () => httpError(404, "Dashboard not found.", "notFound");
+  return legacyDashboardTransaction(async q => {
+    const read = async lock => (await q("select * from training_load.dashboards where id=$1" + lock, [dashboardId])).rows[0];
+    const initial = await read("");
+    if (!canReviewExistingClubMetrics(req, workspace, initial)) throw deny();
+    const scope = dashboardWorkspaceWriteScope(workspace);
+    const { actor, freshWorkspace } = await authorizeLegacyDashboardActor(q, req, workspace, [scope], deny);
+    const dashboard = await read(" for update");
+    if (!canReviewExistingClubMetrics(actor, freshWorkspace, dashboard)) throw deny();
+
+    const { rows: widgets } = await q(
+      "select * from training_load.dashboard_widgets where dashboard_id=$1 order by id for update", [dashboardId],
+    );
+    const { rows: series } = await q(
+      "select *, to_regclass('training_load.dashboard_club_metric_proofs') is not null as metric_proof_storage from training_load.dashboard_widget_series where widget_id=any($1::uuid[]) order by id for update",
+      [widgets.map(widget => widget.id)],
+    );
+    await readDashboardMetricProofs(q, series);
+    const clubId = freshWorkspace.dataWorkspaceScopeId;
+    const review = await reviewClubTemplateMetrics(q, dashboard, clubId, widgets, series, { existing: true });
+    if (body.previewMetrics === true) return { metricReview: review };
+    const selected = confirmedTemplateMetricBindings(review, body.metricConfirmation);
+    if (!selected) throw httpError(409, "Metric choices changed. Review them again.", "staleMetricConfirmation");
+    const updates = review.columns.flatMap(column => {
+      const selectedId = selected.get(column.seriesId);
+      if (!selectedId) return [];
+      const option = column.options.find(candidate => candidate.id === selectedId);
+      return [{ seriesId: column.seriesId, clubId, selectedId, sourceId: option.sourceId, scope: column.scopeLevel, proof: option.proof, includeDerived: option.includeDerived }];
+    });
+    const changedCount = updates.length ? (await q(
+      "select training_load.confirm_existing_club_dashboard_metrics($1,$2,$3,$4) as count",
+      [dashboardId, clubId, dashboard.revision, JSON.stringify(updates)],
+    )).rows[0].count : 0;
+    if (changedCount) await markDashboardManageWrite(q, actor, [scope]);
+    return { confirmed: true, changedCount };
+  });
+}

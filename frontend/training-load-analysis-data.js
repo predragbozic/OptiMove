@@ -217,6 +217,7 @@ function applyDashboardDetail(detail, { fromCache }) {
   const outsideWorkspace = detail.inActiveWorkspace === false;
   analysis.outsideWorkspace = outsideWorkspace;
   analysis.canPublishSystemTemplate = false;
+  analysis.canReviewClubMetrics = false;
   analysis.templateDestinations = [];
   analysis.dashboard = detail.dashboard;
   if (outsideWorkspace) {
@@ -236,6 +237,7 @@ function applyDashboardDetail(detail, { fromCache }) {
   analysis.canPublishSystemTemplate = !fromCache && detail.canPublishSystemTemplate === true;
   analysis.templateDestinations = !fromCache ? (detail.templateDestinations ?? []) : [];
   analysis.dashboardCanManage = !fromCache && detail.canManage === true;
+  analysis.canReviewClubMetrics = !fromCache && detail.canReviewClubMetrics === true;
   analysis.simplePreview = detail.simplePreview === true;
   analysis.chartShapes = detail.chartShapes === true;
   analysis.pagesAvailable = detail.pagesAvailable === true;
@@ -251,6 +253,7 @@ function applyDashboardDetail(detail, { fromCache }) {
 export async function loadTrainingLoadAnalysis(onPainted) {
   const analysis = state.trainingLoad.analysis;
   analysis.dashboardCanManage = false;
+  analysis.canReviewClubMetrics = false;
   analysis.pageCanManage = false;
   ensureAnalysisPeriod();
   await Promise.all([
@@ -326,6 +329,7 @@ export async function loadDashboardDetail(dashboardId, onPainted) {
   const analysis = state.trainingLoad.analysis;
   const generation = ++detailGeneration;
   analysis.dashboardCanManage = false;
+  analysis.canReviewClubMetrics = false;
   analysis.pageCanManage = false;
   const contextKey = detailContextKey(dashboardId);
   await loadCachedView({
@@ -454,10 +458,17 @@ export async function cloneAnalysisDashboard(templateId, onPainted) {
   }), onPainted);
 }
 
-export async function adoptAnalysisDashboard(templateId, destination, onPainted, { revoke = false } = {}) {
+export async function adoptAnalysisDashboard(templateId, destination, onPainted, { revoke = false, preview = false, metricConfirmation } = {}) {
   const analysis = state.trainingLoad.analysis;
   if (analysis.saving || analysis.dashboard?.id !== templateId) return;
   const workspace = listContextKey();
+  if (preview) {
+    const result = await api(`/api/training-load/dashboards/${encodeURIComponent(templateId)}/clone`, {
+      method: "POST",
+      body: JSON.stringify({ adoptTemplate: true, ownerScope: "club", ownerClubId: destination.id, previewMetrics: true }),
+    });
+    return listContextKey() === workspace && analysis.dashboard?.id === templateId ? result : null;
+  }
   analysis.saving = true;
   analysis.mutationError = "";
   onPainted?.();
@@ -469,7 +480,7 @@ export async function adoptAnalysisDashboard(templateId, destination, onPainted,
       : await api(`/api/training-load/dashboards/${encodeURIComponent(templateId)}/clone`, {
       method: "POST",
       body: JSON.stringify(destination.publishClub ? { publishClubTemplate: true } : destination.scope === "club"
-        ? { adoptTemplate: true, ownerScope: "club", ownerClubId: destination.id }
+        ? { adoptTemplate: true, ownerScope: "club", ownerClubId: destination.id, metricConfirmation }
         : { adoptTemplate: true, ownerScope: "team", ownerTeamId: destination.id }),
     });
     invalidateTrainingLoadAnalysis();
@@ -483,8 +494,10 @@ export async function adoptAnalysisDashboard(templateId, destination, onPainted,
     analysis.selectedDashboardId = selectedId;
     await loadDashboardDetail(selectedId, onPainted);
     if (listContextKey() === workspace && analysis.selectedDashboardId === selectedId) analysis.notice = notice;
-  } catch {
-    if (listContextKey() === workspace) analysis.mutationError = "Could not update the template assignment. Reopen the template and try again.";
+  } catch (error) {
+    if (listContextKey() === workspace) analysis.mutationError = error.status === 409 && metricConfirmation
+      ? "Metric choices changed. Open the review again to see the current choices."
+      : "Could not update the template assignment. Reopen the template and try again.";
   } finally {
     if (listContextKey() === workspace) {
       analysis.saving = false;
@@ -1916,4 +1929,28 @@ async function fetchAnalysisMetricDefinitions(picker, contextKey) {
     picker.error = error.message || "Could not load metric definitions.";
     return [];
   }
+}
+
+export async function reviewExistingAnalysisMetrics(dashboardId, body, onPainted) {
+  const analysis = state.trainingLoad.analysis;
+  const workspace = listContextKey();
+  const current = () => listContextKey() === workspace && analysis.dashboard?.id === dashboardId;
+  if (!current()) return null;
+  const result = await api(`/api/training-load/dashboards/${encodeURIComponent(dashboardId)}/metric-review`, {
+    method: "POST", body: JSON.stringify(body),
+  });
+  if (!current()) return null;
+  if (result.confirmed) {
+    const page = analysis.selectedPageId;
+    invalidateTrainingLoadAnalysis();
+    analysis.selectedPageId = page;
+    resetAnalysisDashboardQuery();
+    await loadDashboardDetail(dashboardId, onPainted);
+    if (current()) await queryAnalysisDashboard(onPainted, { force: true });
+    if (current()) {
+      analysis.notice = "Dashboard metrics confirmed.";
+      onPainted?.();
+    }
+  }
+  return result;
 }

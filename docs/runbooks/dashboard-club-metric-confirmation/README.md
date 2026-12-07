@@ -1,0 +1,5 @@
+# Club dashboard metric confirmation rollout
+
+Run preflight.sql on the unchanged predecessor as the migration role. Verify that the live application uses that role, the two migration slots are free, and the existing dashboard and reference checks pass. Apply the two migrations through the normal runner in filename order. Require all three results from postcheck.sql to be true. Check the Borac report with a club viewer and verify that an unrelated team retains the same access.
+
+If a migration fails, inspect the rolled-back migration transaction before retrying. If both migrations commit and the application needs to be rolled back, restore the previously healthy application build while retaining the additive schema and all stored proofs. The previous application does not depend on these objects and both Page copy routines retain their signatures. Correct the database forward through a reviewed migration. Dropping the proof table after use would discard confirmations and is excluded from this rollout.

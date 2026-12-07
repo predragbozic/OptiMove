@@ -85,3 +85,101 @@ test('the bridge preserves an open filter across query repaints, closes on Escap
    assert.equal(islands.isIslandMounted(tab),false);
  }finally{bridge.disposeDashboardControls();root.remove();}
 });
+
+test("club adoption reviews every metric before sending one confirmation", async () => {
+  const club = { id: "club", scope: "club", name: "Borac" };
+  const calls = [];
+  const dialogPrototype = window.HTMLDialogElement.prototype;
+  dialogPrototype.showModal ??= function () { this.open = true; };
+  dialogPrototype.close ??= function () { this.open = false; };
+  const host = mount("DashboardTemplateDestination", {
+    destinations: [club], busy: false,
+    onAdopt: async (destination, options) => {
+      calls.push({ destination, options });
+      if (options.preview) return { metricReview: { revision: "review", columns: [
+        { seriesId: "distance", widget: "Daily Report", label: "Distance", scopeLevel: "session",
+          suggestedId: "local", options: [{ id: "local", label: "Distance", unit: "m", ownerScope: "club" }] },
+        { seriesId: "speed", widget: "Daily Report", label: "Speed", scopeLevel: "session",
+          suggestedId: null, options: [] },
+      ] } };
+    },
+  });
+  host.querySelector("button").click();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const dialog = host.querySelector("dialog");
+  assert.equal(dialog.open, true);
+  assert.match(dialog.textContent, /Borac/);
+  assert.match(dialog.textContent, /No compatible metric found/);
+  assert.equal(calls.length, 1);
+  dialog.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  assert.deepEqual(calls, [
+    { destination: club, options: { preview: true } },
+    { destination: club, options: { metricConfirmation: { revision: "review", selections: [
+      { seriesId: "distance", metricDefinitionId: "local" },
+      { seriesId: "speed", metricDefinitionId: null },
+    ] } } },
+  ]);
+});
+
+test("existing report review keeps current values as the default and submits one explicit fallback", async () => {
+  const calls = [];
+  const host = mount("ExistingClubMetricReview", {
+    busy: false,
+    onReview: async body => {
+      calls.push(body);
+      if (body.previewMetrics) return { metricReview: { revision: "existing-1", columns: [
+        { seriesId: "distance", currentId: "local", suggestedId: "local", widget: "Daily Report", label: "Distance",
+          scopeLevel: "session", options: [
+            { id: "local", label: "Distance", unit: "m", ownerScope: "club" },
+            { id: "system", label: "Total distance", unit: "m", ownerScope: "system", selectedActivityFallback: true },
+          ] },
+      ] } };
+      return { confirmed: true, changedCount: 1 };
+    },
+  });
+  host.querySelector("button").click();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const dialog = host.querySelector("dialog");
+  const select = dialog.querySelector("select");
+  assert.equal(select.value, "local");
+  assert.match(select.options[3].textContent, /Selected activity/);
+  select.value = "system";
+  select.dispatchEvent(new window.Event("change", { bubbles: true }));
+  await new Promise(resolve => setImmediate(resolve));
+  dialog.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  assert.deepEqual(calls, [
+    { previewMetrics: true },
+    { metricConfirmation: { revision: "existing-1", selections: [{ seriesId: "distance", metricDefinitionId: "system" }] } },
+  ]);
+});
+
+test("existing metric review and its selections survive a dashboard repaint", async () => {
+  const flow = {};
+  const column = {
+    seriesId: "distance", widget: "Daily Report", label: "Distance", scopeLevel: "session",
+    suggestedId: "local", options: [{ id: "local", label: "Club distance", ownerScope: "club" },
+      { id: "system", label: "System distance", ownerScope: "system", selectedActivityFallback: true }],
+  };
+  let respond;
+  let host;
+  const props = {
+    busy: false, flow,
+    onReview: () => new Promise(resolve => { respond = resolve; }),
+    onUpdate: () => islands.mountIsland(host, islands.ExistingClubMetricReview, props),
+  };
+  const repaint = () => {
+    if (host) { islands.unmountIsland(host); host.remove(); }
+    host = mount("ExistingClubMetricReview", props);
+  };
+  repaint();
+  host.querySelector("button").click();
+  repaint();
+  respond({ metricReview: { revision: "after-repaint", columns: [column] } });
+  await new Promise(resolve => setImmediate(resolve));
+  const picker = host.querySelector("dialog select");
+  assert.equal(picker.value, "local");
+  picker.value = "system";
+  picker.dispatchEvent(new window.Event("change", { bubbles: true }));
+  repaint();
+  assert.equal(host.querySelector("dialog select").value, "system");
+});
