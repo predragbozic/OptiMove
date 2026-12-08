@@ -172,6 +172,32 @@ test("V2 table display configuration allows appearance settings", () => {
   assert.equal(config.status, "ready");
 });
 
+test("Borac radar is opt-in and renders after the table using its filtered averages", () => {
+  const metrics = [
+    ["Total distance", "m", 5250, 10500, 10500],
+    ["Distance per minute", "m/min", 46, 92, 115],
+    ["High Metabolic Load Distance", "m", 600, 1200, 1500],
+  ];
+  const makeData = (version, multiplier = 1) => model("athlete", metrics.map(([, unit, first, second, baseline], index) => {
+    const extra = version ? {raw:{fixedReference:{gameBaseline:{value:baseline * multiplier, unit, table:"Game reference", version}}}} : {};
+    return series(index, [row("a", "all", unit, first, extra), row("b", "all", unit, second, extra)]);
+  }));
+  const describeMetric = ({id}) => ({label: metrics[id][0], unit: metrics[id][1]});
+  const render = (data, options) => renderConfiguredDashboardTable(data, athletes, [], describeMetric, options);
+  const enabled = {presentation: {boracGameRadar: true}};
+  assert.doesNotMatch(render(makeData(1)), /optimove-dashboard-chart/);
+  assert.doesNotMatch(render(makeData(null), enabled), /optimove-dashboard-chart/);
+  const html = render(makeData(1), enabled);
+  assert.match(html, /<\/table><\/div><\/div><figure class="tl-analysis-plot">/);
+  assert.match(html, /7875\.0 m<\/td>\s*<td>10500 m<\/td><td>75\.0%/);
+  assert.match(html, /69\.0 m\/min<\/td>\s*<td>115 m\/min<\/td><td>60\.0%/);
+  assert.match(render(makeData(2, 2), enabled), /7875\.0 m<\/td>\s*<td>21000 m<\/td><td>37\.5%/);
+  const repeated = makeData(1);
+  const original = repeated.series[0].current[0];
+  repeated.series[0].current.push({...original, identity:{...original.identity,bucketKey:"another-activity"}});
+  assert.doesNotMatch(render(repeated, enabled), /optimove-dashboard-chart/);
+});
+
 test("team position is displayed after the athlete without changing the grouping", () => {
   const data = model("athlete", [series("distance", [row("a", "all", "m", 42)])]);
   const html = renderConfiguredDashboardTable(data, athletes, [{ key: "athlete", position: 0 }, { key: "position", position: 1 }],

@@ -133,7 +133,7 @@ function validDisplayConfig(value) {
   const appearance = value.tablePresentation;
   return Number.isSafeInteger(value.schemaVersion) && value.schemaVersion >= 1
     && (appearance == null || typeof appearance === 'object' && !Array.isArray(appearance)
-      && Object.entries(appearance).every(([key,enabled])=>['names','icons','units','domains','categories','info'].includes(key)&&typeof enabled==='boolean'))
+      && Object.entries(appearance).every(([key,enabled])=>['names','icons','units','domains','categories','info','boracGameRadar'].includes(key)&&typeof enabled==='boolean'))
     && (criteria == null || typeof criteria === 'object' && !Array.isArray(criteria) && Object.keys(criteria).length <= 12
       && Object.entries(criteria).every(([metric,binding])=>validUuid(metric)&&binding&&typeof binding==='object'
         && Object.keys(binding).every(key=>['tableId','versionId','targetName'].includes(key))&&validUuid(binding.tableId)&&validUuid(binding.versionId)

@@ -393,7 +393,7 @@ function portableTemplateDisplay(config) {
   const dimensions = ["athlete", "date", "week", "activity", "type", "team"];
   const groupKeys = ["athlete", "table"];
   const methods = ["sum", "avg", "min", "max"];
-  const appearanceKeys = ["names", "icons", "units", "domains", "categories", "info"];
+  const appearanceKeys = ["names", "icons", "units", "domains", "categories", "info", "boracGameRadar"];
   const objectEntriesMatch = (value, matches) => value == null || typeof value === "object"
     && !Array.isArray(value) && Object.entries(value).every(matches);
   return [1, 2].includes(schemaVersion)
