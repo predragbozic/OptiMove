@@ -61,6 +61,10 @@ import {
   analysisSeriesLimit,
   analysisEditorIsDirty,
   applyAnalysisPeriodPreset,
+  ensureAnalysisPeriod,
+  persistAnalysisDateSelection,
+  clearAnalysisActivity,
+  setAnalysisDateRange,
   archiveAnalysisDashboard,
   deleteAnalysisDashboard,
   cancelAnalysisLayoutDraft,
@@ -1417,8 +1421,11 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   }
   if (type === "training-load-analysis-period-from" || type === "training-load-analysis-period-to") {
     const a = state.trainingLoad.analysis;
-    if (type.endsWith("from")) a.period.dateFrom = action.value || a.period.dateFrom;
-    else a.period.dateTo = action.value || a.period.dateTo;
+    if (!action.value) return true;
+    const changed = type.endsWith("from") ? "dateFrom" : "dateTo";
+    const period = { ...a.period, [changed]: action.value };
+    if (period.dateFrom > period.dateTo) period[changed === "dateFrom" ? "dateTo" : "dateFrom"] = action.value;
+    setAnalysisDateRange(period);
     renderTrainingLoad();
     await queryAnalysisDashboard(renderTrainingLoad, { force: true });
     renderTrainingLoad();
@@ -1461,11 +1468,14 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const item = bucket?.items.find((i) => i.kind === "activity" && i.activityId === nav.selectedActivityId);
     const a = state.trainingLoad.analysis;
     if (a.pickingActivity && analysisShellFilterPayload()?.organizationOnly && !item) return true;
+    ensureAnalysisPeriod();
     resetAnalysisDashboardQuery();
+    setAnalysisChartDay(null);
     a.runtimeFilter.activityId = nav.selectedActivityId;
     a.runtimeFilter.componentId = "";
     a.selectedActivity = { id: nav.selectedActivityId, name: item?.name || "Activity", date: nav.selectedDate };
     a.componentOptions = (detail.components || []).map((c) => ({ id: c.id, name: c.name }));
+    persistAnalysisDateSelection();
     a.pickingActivity = false;
     setTrainingLoadSection("analysis");
     renderTrainingLoad();
@@ -1475,17 +1485,14 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   }
   if (type === "training-load-analysis-runtime-component-select") {
     state.trainingLoad.analysis.runtimeFilter.componentId = action.value || "";
+    persistAnalysisDateSelection();
     renderTrainingLoad();
     await queryAnalysisDashboard(renderTrainingLoad, { force: true });
     renderTrainingLoad();
     return true;
   }
   if (type === "training-load-analysis-clear-activity") {
-    const a = state.trainingLoad.analysis;
-    a.runtimeFilter.activityId = "";
-    a.runtimeFilter.componentId = "";
-    a.selectedActivity = null;
-    a.componentOptions = [];
+    clearAnalysisActivity();
     renderTrainingLoad();
     await queryAnalysisDashboard(renderTrainingLoad, { force: true });
     renderTrainingLoad();
@@ -1817,7 +1824,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const a=state.trainingLoad.analysis;if(a.queryLoading||!a.widgets.some(w=>w.id===action.dataset.widgetId)||JSON.stringify(a.period)!==action.dataset.boundPeriod||Number(action.dataset.boundGeneration)!==analysisChartInteractionGeneration())return true;
     const from=action.dataset.dateFrom,to=action.dataset.dateTo;
     if(!/^\d{4}-\d{2}-\d{2}$/.test(from??'')||!/^\d{4}-\d{2}-\d{2}$/.test(to??'')||to<from)return true;
-    a.period={...a.period,dateFrom:from,dateTo:to};await queryAnalysisDashboard(renderTrainingLoad,{force:true});return true;
+    setAnalysisDateRange({dateFrom:from,dateTo:to});await queryAnalysisDashboard(renderTrainingLoad,{force:true});return true;
   }
   if(type==='training-load-analysis-clear-chart-day'||type==='training-load-analysis-chart-day'){
     const a=state.trainingLoad.analysis;
@@ -2650,10 +2657,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     if (draft) analysis.organizationFilter = draft;
     analysis.organizationFilterDraft = null;
     if (state.trainingLoad.section === "analysis" && changedOrganization) {
-      analysis.runtimeFilter.activityId = "";
-      analysis.runtimeFilter.componentId = "";
-      analysis.selectedActivity = null;
-      analysis.componentOptions = [];
+      clearAnalysisActivity();
       invalidateTrainingLoadAnalysis();
       analysis.queryResult = null;
     }

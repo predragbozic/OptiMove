@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { state } from './state.js';
 import { currentUserWorkspaceContextParts } from './access.js';
-import { analysisRuntimeFilterPayload, loadDashboardDetail, queryAnalysisDashboard, openAnalysisWidgetEditor } from './training-load-analysis-data.js';
+import { analysisRuntimeFilterPayload, effectiveAnalysisPeriod, loadDashboardDetail, queryAnalysisDashboard, openAnalysisWidgetEditor } from './training-load-analysis-data.js';
 import { createSimpleEditorController } from './training-load-simple-controller.js';
 import { loadTrainingLoadOrgPickerData } from './training-load-data.js';
 
@@ -56,7 +56,7 @@ function closeAndRefresh(model, options) {
 export const simpleEditor = createSimpleEditorController({ request: api, paint,
   getContext: () => ({ identity: currentUserWorkspaceContextParts(), dashboardId: analysis().dashboard?.id,
     ...(analysis().pagesAvailable && analysis().selectedPageId ? { pageId: analysis().selectedPageId, pageDefaultsRevision: analysis().page?.defaults_revision } : {}),
-    period: { ...analysis().period, timeZone: analysis().period.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' },
+    period: { ...effectiveAnalysisPeriod(), timeZone: analysis().period.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' },
     shellFilter: analysisRuntimeFilterPayload().shellFilter,
     runtimeFilter: Object.fromEntries(Object.entries(analysisRuntimeFilterPayload()).filter(([key]) => key !== 'shellFilter')), inheritedAthleteIds: analysisRuntimeFilterPayload().athleteIds ?? analysis().dashboard?.default_filter?.athleteIds ?? null,
     athletes: state.trainingLoad.orgPickerData?.athletes ?? [] }),

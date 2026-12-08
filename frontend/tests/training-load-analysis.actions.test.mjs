@@ -43,7 +43,7 @@ function installFetchMock(responder) {
 }
 
 const { bindTrainingLoadAnalysisLayoutInteractions, handleTrainingLoadAction, handleTrainingLoadAnalysisPointerDown, handleTrainingLoadAnalysisPointerEnd, handleTrainingLoadAnalysisPointerMove } = await import("../training-load-actions.js");
-const { loadDashboardDetail, loadTrainingLoadAnalysis, loadAnalysisMetricDefinitions, queryAnalysisDashboard } = await import("../training-load-analysis-data.js");
+const { analysisDateFilterLabel, ensureAnalysisPeriod, loadDashboardDetail, loadTrainingLoadAnalysis, loadAnalysisMetricDefinitions, queryAnalysisDashboard } = await import("../training-load-analysis-data.js");
 const { renderTrainingLoadAnalysisHtml } = await import("../training-load-analysis-view.js");
 const { emptyTrainingLoadState, state } = await import("../state.js");
 const { clearAllViewCache } = await import("../view-cache.js");
@@ -632,7 +632,7 @@ for (const oldOutcome of ["success", "error"]) {
     installFetchMock(async call => {
       if (call.url.endsWith("/query") && call.body.activityId === activityId) return await new Promise(resolve => { finishOld = resolve; });
       if (call.url.endsWith("/query")) return { status: 200, body: result(42) };
-      if (call.url === "/api/training-load/dashboards?includeTemplates=true&includeArchived=true") return await new Promise(resolve => { finishList = resolve; });
+      if (call.url === "/api/training-load/dashboards?includeTemplates=true&includeArchived=true&activeWorkspaceOnly=true") return await new Promise(resolve => { finishList = resolve; });
       if (call.url === "/api/training-load/dashboards/active") return { status: 200, body: { activeDashboard: { dashboard_id: dashboardId } } };
       if (call.url === `/api/training-load/dashboards/${dashboardId}`) return { status: 200, body: detail() };
       return { status: 404, body: { error: "unexpected" } };
@@ -1485,4 +1485,66 @@ test('a chart period action from a previous workspace/page/filter context never 
 test('switching an Advanced gallery to a non-chart type clears its hidden gallery choice',async()=>{
  const {setEditorWidgetType}=await import('../training-load-analysis-data.js');const d={widgetType:'bar_chart',galleryKind:'combined',series:[]};
  setEditorWidgetType(d,'table');assert.equal(d.galleryKind,'standard');assert.equal(d.widgetType,'table');
+});
+
+test("Dashboard date selection survives reload and labels the effective activity or period", async () => {
+  resetState();
+  const stored = new Map();
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
+    getItem: key => stored.get(key) ?? null,
+    setItem: (key, value) => stored.set(key, value),
+  } });
+  state.currentUser = { id: "coach", activeWorkspace: { type: "club", scopeId: "borac" } };
+  const click = (action, fields = {}) => handleTrainingLoadAction(fakeAction({ action, ...fields }, fields.value), { renderTrainingLoad });
+  const reload = () => {
+    state.trainingLoad = emptyTrainingLoadState();
+    ensureAnalysisPeriod();
+    return state.trainingLoad.analysis;
+  };
+  installFetchMock(async () => ({ status: 200, body: {} }));
+  try {
+    const cal = state.trainingLoad.calendar;
+    const date = "2025-12-06";
+    cal.selectedActivityId = activityId;
+    cal.selectedDate = date;
+    cal.data = { days: [{ date, items: [{ kind: "activity", activityId, name: "GPEXE Official Match" }] }] };
+    cal.activityDetail = { activityId, data: { components: [{ id: widgetId, name: "First half" }] } };
+    await click("training-load-analysis-open-in-analysis");
+    await click("training-load-analysis-runtime-component-select", { value: widgetId });
+    let a = reload();
+    assert.equal(analysisDateFilterLabel(), "6 Dec · GPEXE Official Match");
+    assert.equal(a.runtimeFilter.activityId, activityId);
+    assert.equal(a.runtimeFilter.componentId, widgetId);
+    a.dashboard = dashboard();
+    a.selectedDashboardId = dashboardId;
+    a.widgets = [widget()];
+    await queryAnalysisDashboard(renderTrainingLoad, { force: true });
+    const query = fetchCalls.findLast(call => call.url.endsWith("/query"));
+    assert.equal(query.body.activityId, activityId);
+    assert.equal(query.body.dateFrom, date);
+    assert.equal(query.body.dateTo, date);
+
+    await click("training-load-analysis-period-preset", { preset: "7d" });
+    a = reload();
+    assert.equal(analysisDateFilterLabel(), "Last 7 days");
+    assert.equal(a.runtimeFilter.activityId, "");
+    assert.equal(a.runtimeFilter.componentId, "");
+
+    await click("training-load-analysis-period-from", { value: "2025-12-03" });
+    await click("training-load-analysis-period-to", { value: "2025-12-06" });
+    reload();
+    assert.equal(analysisDateFilterLabel(), "2025-12-03 – 2025-12-06");
+
+    state.currentUser.activeWorkspace = { type: "club", scopeId: "another" };
+    reload();
+    assert.equal(analysisDateFilterLabel(), "Last 28 days");
+    state.currentUser = { id: "another-coach", activeWorkspace: { type: "club", scopeId: "borac" } };
+    reload();
+    assert.equal(analysisDateFilterLabel(), "Last 28 days");
+  } finally {
+    if (storage) Object.defineProperty(globalThis, "sessionStorage", storage);
+    else delete globalThis.sessionStorage;
+    resetState();
+  }
 });
