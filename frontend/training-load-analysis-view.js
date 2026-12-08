@@ -5,7 +5,7 @@ import {chartPickerIllustration} from './training-load-gallery-picker.js';
 import {dashboardDisclosureOpen} from './training-load-dashboard-disclosures.js';
 import {GALLERY_CHOICES} from './training-load-gallery-editor.js';
 import {renderDashboardPages} from './training-load-pages-view.js';
-import { calculationErrors, renderCalculationFormula, renderRatioCoverage, renderTableCalculations } from './training-load-calculation-view.js';
+import { calculationErrors, renderCalculationFormula, renderRatioCoverage, renderTableMetricDetails } from './training-load-calculation-view.js';
 import { analysisChartDay, analysisChartInteractionGeneration, BUILT_IN_FIXED_SCOPE, BUILT_IN_SERIES, analysisEditorDraftFromWidget, analysisEditorPlan, analysisEditorProblem, analysisLayoutLimits, analysisSeriesLimit, analysisWidgetSupportsComparison, metricPanelCanSave } from "./training-load-analysis-data.js";
 import { renderSimpleEditorHtml } from './training-load-simple-view.js';
 import { state } from "./state.js";
@@ -547,16 +547,8 @@ function renderWidgetBodyHtml(widget, results, previewPeriod = null, historyRule
   if (unavailable) return '<p role="status">An input you cannot see is needed. Choose another metric.</p>';
   const renderRatioNotes = () => model.series.map(series => (series.calculation && !definitions.find(d => d.id === series.definition.metric_definition_id)?.calculated ? renderCalculationFormula({ calculation: series.calculation }) : '') + renderRatioCoverage(series, series.definition.data_scope_level)).join('');
   if (widget.widget_type === "table") {
-    const calculationInfo = renderTableCalculations(model.series, ({ definition }) => {
-      const label = seriesLabel(definition);
-      return { label: uuidPattern.test(label) ? "Metric" : label, metric: definitions.find(d => d.id === definition.metric_definition_id) };
-    }, CALCULATED_TEXT.fromNow);
-    const info = renderDashboardTableInfo(calculationInfo);
     const { tableDimensions: dimensions, tableSummaries: summaries, tableCriteria: criteria, tableColumns, tablePresentation } = widget.display_config ?? {};
     const descriptions = Array.isArray(tableColumns) ? tableColumns : dimensions || summaries || criteria || tablePresentation ? defaultTableDescriptions(model.groupBy, dimensions) : null;
-    if (!descriptions && model.series.length === 1 && model.series[0].status === "ready" && ["day", "athlete"].includes(model.groupBy)) {
-      return info + renderDashboardMetricTable(model, state.trainingLoad.orgPickerData?.athletes ?? [], seriesLabel(model.series[0].definition));
-    }
     const describe = series => {
       const label = seriesLabel(series);
       const metric = definitions.find(def => def.id === series.metric_definition_id);
@@ -564,13 +556,22 @@ function renderWidgetBodyHtml(widget, results, previewPeriod = null, historyRule
       const letter = builtin?.icon ?? (metric?.shortLabel || metric?.label || label || "?").slice(0, 1);
       const fallback = `<span class="tl-metric-icon-fallback" aria-hidden="true">${escapeHtml(uuidPattern.test(label) ? "?" : letter)}</span> `;
       const icon = renderMetricIconHtml(metric?.iconUrl, { className: "tl-metric-icon", fallback });
-      return { label, icon, unit: metric?.unit ?? builtin?.unit, domain: metric?.domainLabel, category: metric?.categoryLabel };
+      return { label, icon, unit: metric?.unit ?? builtin?.unit, domain: metric?.domainLabel, category: metric?.categoryLabel, metric };
     };
     const athletes = state.trainingLoad.orgPickerData?.athletes ?? [];
     if (descriptions) {
-      const configured = renderConfiguredDashboardTable(model, athletes, descriptions, describe, { dimensions, summaries, presentation: tablePresentation, historyRule, calculationInfo });
-      return configured ?? (info + renderTableHtml(model, undefined, true));
+      const configured = renderConfiguredDashboardTable(model, athletes, descriptions, describe, { dimensions, summaries, presentation: tablePresentation, historyRule });
+      if (configured !== null) return configured;
     }
+    const metricDetails = renderTableMetricDetails(model.series, definition => {
+      const { label, unit, metric } = describe(definition);
+      return { label: uuidPattern.test(label) ? "Metric" : label, unit: uuidPattern.test(unit ?? "") ? null : unit, metric };
+    }, descriptions && (tablePresentation?.info ?? tablePresentationDefaults.info));
+    const info = renderDashboardTableInfo(metricDetails);
+    if (!descriptions && model.series.length === 1 && model.series[0].status === "ready" && ["day", "athlete"].includes(model.groupBy)) {
+      return info + renderDashboardMetricTable(model, athletes, seriesLabel(model.series[0].definition));
+    }
+    if (descriptions) return info + renderTableHtml(model, undefined, true);
     return info + (renderDashboardPivotTable(model, athletes, describe) ?? renderTableHtml(model, undefined, true));
   }
   const ratioNotes = renderRatioNotes();

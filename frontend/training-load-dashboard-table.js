@@ -1,5 +1,6 @@
 import { escapeAttr, escapeHtml, formatDate } from "./utils.js";
 import { sortAthletes } from "./athlete-list-tools.js";
+import { renderTableMetricDetails } from "./training-load-calculation-view.js";
 
 const uuid = /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i;
 const dateKey = /^\d{4}-\d{2}-\d{2}$/;
@@ -89,7 +90,7 @@ export function renderDashboardTableInfo(content) {
   return content ? `<details class="tl-table-legend"><summary aria-label="Table info and legend">ⓘ Info</summary>${content}</details>` : "";
 }
 
-export function renderConfiguredDashboardTable(model, athletes, descriptions, describeSeries, { dimensions, summaries, presentation, historyRule, calculationInfo = "" } = {}) {
+export function renderConfiguredDashboardTable(model, athletes, descriptions, describeSeries, { dimensions, summaries, presentation, historyRule } = {}) {
   if (model.series.some(series => series.definition.analytical_aggregation === "none")) return null;
   const names = new Map(athletes.map(({ id, name }) => [String(id).toLowerCase(), name]));
   const rows = new Map();
@@ -108,14 +109,18 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
       } else entry.cells[index] = row;
       if (row.status === "value") units.add(unit ?? null);
     }
-    const { label, icon, unit, domain, category } = describeSeries(series.definition);
-    return { index, label: uuid.test(label) ? "Metric" : label, icon, domain, category, unit: units.size === 1 ? [...units][0] : units.size === 0 ? unit : null, mixed: units.size > 1, status: series.status };
+    const { label, icon, unit, domain, category, metric } = describeSeries(series.definition);
+    return { index, label: uuid.test(label) ? "Metric" : label, icon, domain, category, metric, unit: units.size === 1 ? [...units][0] : units.size === 0 ? unit : null, mixed: units.size > 1, status: series.status };
   });
-  if (!rows.size) return renderDashboardTableInfo(calculationInfo) + (model.series.some(series => series.status === "error") ? '<p role="status">Metric data could not be loaded.</p>' : '<p class="muted">No data for this period.</p>');
+  const options = { ...tablePresentationDefaults, ...presentation };
+  const metricDetails = renderTableMetricDetails(model.series, (_, index) => {
+    const { label, unit, metric } = columns[index];
+    return { label, unit: uuid.test(unit ?? "") ? null : unit, metric };
+  }, options.info && rows.size > 0);
+  if (!rows.size) return renderDashboardTableInfo(metricDetails) + (model.series.some(series => series.status === "error") ? '<p role="status">Metric data could not be loaded.</p>' : '<p class="muted">No data for this period.</p>');
   for (const { key, position } of descriptions.slice().sort((a, b) => a.position - b.position)) {
     if (tableDescriptionChoices(model.groupBy, dimensions).includes(key)) columns.splice(position, 0, { key, label: tableDescriptionLabel(key) });
   }
-  const options = { ...tablePresentationDefaults, ...presentation };
   const format = tableNumberFormat(model);
   const text = (row, column) => {
     if (!column.key) return column.status === "ready" ? metricCellText(row.cells[column.index], column.mixed, format) : "Unavailable";
@@ -194,12 +199,11 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
   const totals = summaryRows(sorted, summaries?.table, "Whole table");
   const hasTargets=sorted.some(row=>row.cells.some(cell=>cell?.raw?.fixedReference?.status==="matched"&&!cell.raw.fixedReference.history));
   const legend = options.info ? `
-    <ul>${columns.filter(column=>!column.key).map(column=>`<li>${column.icon??''}${escapeHtml(column.label)}${column.unit?' · '+escapeHtml(column.unit):''}</li>`).join('')}</ul>
     ${hasTargets?'<p>Open the info next to a value to see its fixed target and zone boundaries.</p>':''}
     ${historyRule??''}${historyDetails.length?`<details class="tl-table-history"><summary>History</summary>${historyDetails.join('')}</details>`:''}` : '';
   const headings = (options.domains ? tableHeadingGroups(columns, 'domain') : '')
     + (options.categories ? tableHeadingGroups(columns, 'category') : '');
-  return renderDashboardTableInfo(legend + calculationInfo) + wrapDashboardMetricTable('<table class="tl-analysis-table tl-analysis-pivot-table tl-configured-dashboard-table"><caption>Current period values</caption><thead>' + headings + '<tr>'
+  return renderDashboardTableInfo(metricDetails + legend) + wrapDashboardMetricTable('<table class="tl-analysis-table tl-analysis-pivot-table tl-configured-dashboard-table"><caption>Current period values</caption><thead>' + headings + '<tr>'
     + columns.map(({ key, label, icon, unit }) => {
       const showName=key || options.names || !icon || !options.icons;
       return `<th scope="col"${showName?'':` aria-label="${escapeHtml(label)}"`}>${options.icons?(icon||''):''}${showName?escapeHtml(label):''}${options.units&&unit&&!uuid.test(unit)?' ('+escapeHtml(unit)+')':''}</th>`;

@@ -331,8 +331,8 @@ test("J21: a widget of a calculated variable says from when it has values; one o
       const note = /HMLD: Calculated for sessions imported after this variable was made\. A session imported earlier gets it only if it is corrected or imported again with changed data\./;
       if (calculated && type === "table") {
         const info = body.querySelector(".tl-table-legend");
-        assert.equal(info.querySelector("dt").textContent, "HMLD");
-        assert.match(info.textContent, /Calculated for sessions imported/);
+        assert.equal(info.querySelector(".tl-table-metric-details strong").textContent, "HMLD");
+        assert.match(info.textContent, /Older imports may need correction or re-import/);
         assert.equal(body.querySelector(".tl-calculated-note, .tl-calculated-badge"), null);
         assert.ok(body.querySelector(".tl-dashboard-table-scroll + .tl-analysis-table-wrap"));
       } else if (calculated) assert.match(body.textContent, note, `${type}: the note`);
@@ -357,8 +357,8 @@ test("J21: the note follows the server's flag through the real read of the defin
       const body = rendered().querySelector(".tl-analysis-widget");
       if (expected) {
         const info = body.querySelector('.tl-table-legend');
-        assert.equal(info.querySelector('dt').textContent, label);
-        assert.match(info.textContent, /Calculated for sessions imported after this variable was made/);
+        assert.equal(info.querySelector('.tl-table-metric-details strong').textContent, label);
+        assert.match(info.textContent, /Older imports may need correction or re-import/);
       }
       else assert.doesNotMatch(body.textContent, /Calculated for sessions imported/);
     }

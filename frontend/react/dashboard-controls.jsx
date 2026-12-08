@@ -1,32 +1,74 @@
 import { useEffect, useRef, useState } from "react";
 
+function scrollDashboardTableWithKeyboard(event) {
+  if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const element = event.currentTarget;
+  const max = element.scrollWidth - element.clientWidth;
+  if (max <= 0) return;
+  const step = Math.max(40, Math.round(element.clientWidth / 8));
+  switch (event.key) {
+    case "ArrowLeft": element.scrollLeft -= step; break;
+    case "ArrowRight": element.scrollLeft += step; break;
+    case "Home": element.scrollLeft = 0; break;
+    case "End": element.scrollLeft = max; break;
+    default: return;
+  }
+  event.preventDefault();
+}
+
 export function DashboardTableScroll({ scroller }) {
-  const [range, setRange] = useState({ width: 0, left: 0 });
+  const top = useRef(null);
+  const topWrite = useRef(null);
+  const tableWrite = useRef(null);
+  const [overflow, setOverflow] = useState(0);
   useEffect(() => {
     const table = scroller?.querySelector("table");
     if (!table) return;
     const sync = () => {
-      const width = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
-      const left = Math.max(0, Math.min(width, Math.round(scroller.scrollLeft)));
-      setRange(previous => previous.width === width && previous.left === left ? previous : { width, left });
+      setOverflow(Math.max(0, scroller.scrollWidth - scroller.clientWidth));
     };
-    scroller.addEventListener("scroll", sync, { passive: true });
+    const syncFromTable = () => {
+      const left = scroller.scrollLeft;
+      const fromTop = tableWrite.current === left;
+      tableWrite.current = null;
+      if (!fromTop && top.current && top.current.scrollLeft !== left) {
+        top.current.scrollLeft = left;
+        topWrite.current = top.current.scrollLeft;
+      }
+    };
+    scroller.addEventListener("scroll", syncFromTable, { passive: true });
+    scroller.addEventListener("keydown", scrollDashboardTableWithKeyboard);
     const observer = new ResizeObserver(sync);
     observer.observe(scroller);
     observer.observe(table);
     sync();
     return () => {
       observer.disconnect();
-      scroller.removeEventListener("scroll", sync);
+      scroller.removeEventListener("scroll", syncFromTable);
+      scroller.removeEventListener("keydown", scrollDashboardTableWithKeyboard);
     };
   }, [scroller]);
-  if (!range.width) return null;
-  return <input className="tl-dashboard-table-slider" type="range" min="0" max={range.width}
-    value={range.left} aria-label="Scroll table horizontally"
-    onChange={event => {
-      scroller.scrollLeft = event.currentTarget.valueAsNumber;
-      setRange(previous => ({ ...previous, left: Math.round(scroller.scrollLeft) }));
-    }} />;
+  useEffect(() => {
+    if (top.current && top.current.scrollLeft !== scroller.scrollLeft) {
+      top.current.scrollLeft = scroller.scrollLeft;
+      topWrite.current = top.current.scrollLeft;
+    }
+  }, [overflow, scroller]);
+  if (!overflow) return null;
+  return <div ref={top} className="tl-dashboard-table-top-track" role="region" tabIndex={0}
+    aria-label="Scroll table horizontally"
+    onKeyDown={scrollDashboardTableWithKeyboard}
+    onScroll={event => {
+      const left = event.currentTarget.scrollLeft;
+      const fromTable = topWrite.current === left;
+      topWrite.current = null;
+      if (!fromTable && scroller.scrollLeft !== left) {
+        scroller.scrollLeft = left;
+        tableWrite.current = scroller.scrollLeft;
+      }
+    }}>
+    <div className="tl-dashboard-table-track-spacer" aria-hidden="true" style={{ width: `calc(100% + ${overflow}px)` }} />
+  </div>;
 }
 
 export function DashboardPeriodButton({ label, open, activeFilter, onToggle }) {
