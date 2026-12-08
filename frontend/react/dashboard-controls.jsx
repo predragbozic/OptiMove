@@ -1,5 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 
+export function DashboardTableScroll({ scroller }) {
+  const [range, setRange] = useState({ width: 0, left: 0 });
+  useEffect(() => {
+    const table = scroller?.querySelector("table");
+    if (!table) return;
+    const sync = () => {
+      const width = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+      const left = Math.max(0, Math.min(width, Math.round(scroller.scrollLeft)));
+      setRange(previous => previous.width === width && previous.left === left ? previous : { width, left });
+    };
+    scroller.addEventListener("scroll", sync, { passive: true });
+    const observer = new ResizeObserver(sync);
+    observer.observe(scroller);
+    observer.observe(table);
+    sync();
+    return () => {
+      observer.disconnect();
+      scroller.removeEventListener("scroll", sync);
+    };
+  }, [scroller]);
+  if (!range.width) return null;
+  return <input className="tl-dashboard-table-slider" type="range" min="0" max={range.width}
+    value={range.left} aria-label="Scroll table horizontally"
+    onChange={event => {
+      scroller.scrollLeft = event.currentTarget.valueAsNumber;
+      setRange(previous => ({ ...previous, left: Math.round(scroller.scrollLeft) }));
+    }} />;
+}
+
 export function DashboardPeriodButton({ label, open, activeFilter, onToggle }) {
   return <button type="button" className="plain-button tl-compact-period" aria-expanded={open}
     aria-controls="dashboard-period-panel" onClick={onToggle} aria-label={`Period: ${label}${activeFilter ? ", activity selected" : ""}`}>
