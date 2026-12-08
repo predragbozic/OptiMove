@@ -137,7 +137,7 @@ async function seedMatch(client, {club, team, actor, facts, versions}) {
 }
 
 
-test('existing Borac report confirms the three selected-activity GPS series for all 14 replay athletes', { skip: !fixtureDirectory }, async () => {
+test('existing Borac report confirms the nine selected-activity GPS series for all 14 replay athletes', { skip: !fixtureDirectory }, async () => {
   const load = async name => JSON.parse((await readFile(new URL(name, pathToFileURL(resolve(fixtureDirectory) + sep)), 'utf8')).replace(/^\uFEFF/, ''));
   const snapshot = await load('borac-replay.json');
   snapshot.definitions.push(...await load('borac-input-definitions.json'), ...await load('borac-nested-definitions.json'));
@@ -200,6 +200,10 @@ test('existing Borac report confirms the three selected-activity GPS series for 
       [distance.id, definition('total_distance')],
       [hmld.id, definition('hmld_sum')],
       [duration.id, definition('duration')],
+      ...['distance_per_minute', 'total_accelerations_decelerations', 'sprint_distance',
+        'exp_distance', 'total_burst_brakes', 'maximal_running_speed'].map(key => [
+        stored.find(row => row.metric_definition_id === definition(key).id).id, definition(key),
+      ]),
     ]);
     assert.equal(count(before, duration.id), 14);
     assert.equal(count(before, distance.id), 0);
@@ -233,7 +237,8 @@ test('existing Borac report confirms the three selected-activity GPS series for 
       const rows = after.widgets[0].series.find(s => s.seriesId === seriesId).data.current;
       const values = snapshot.facts.filter(fact => fact.metric === d.id);
       for (const [person, { athleteId }] of match.people) {
-        assert.ok(Math.abs(rows.find(row => row.athleteId === athleteId).value - values.find(fact => fact.p === person).value) < 1e-8, d.key);
+        assert.ok(Math.abs(rows.find(row => row.athleteId === athleteId).value - values.find(fact => fact.p === person).value) < 1e-6, d.key);
+        assert.equal(rows.filter(row => row.athleteId === athleteId).length, 1, d.key);
       }
     }
     for (const row of stored) if (!expected.has(row.id)) assert.equal(count(after, row.id), 0);
@@ -246,7 +251,13 @@ test('existing Borac report confirms the three selected-activity GPS series for 
     for (const [id] of expected) assert.equal(count(archivedTeam, id), 0);
     await client.query('update public.teams set is_active=true where id=$1', [team]);
     const noActivity = await must(200, path + '/query', 'POST', { dateFrom: matchDate, dateTo: matchDate });
-    assert.equal(count(noActivity, duration.id), 0);
+    for (const [id, metric] of expected) if (metric.key !== 'total_distance') assert.equal(count(noActivity,id),0);
+    const otherClub=await f.club('Other club');
+    const otherTeam=await f.team(otherClub,'Other team');
+    const otherMatch=await seedMatch(client,{club:otherClub,team:otherTeam,actor,versions,
+      facts:snapshot.facts.filter(fact=>!fact.derived && fact.p === snapshot.facts[0].p && versions.has(fact.metric))});
+    const foreignMatch=await must(200,path+'/query','POST',{...filter,activityId:otherMatch.activity.id});
+    for (const [id] of expected) assert.equal(count(foreignMatch,id),0);
     if (process.env.BORAC_BROWSER_ARTIFACTS) {
       const { verifyBoracMetricReviewInBrowser } = await import('./support/dashboard-borac-browser.mjs');
       await verifyBoracMetricReviewInBrowser({

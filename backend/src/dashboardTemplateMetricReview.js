@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-const selectedActivityKeys = ['total_distance', 'duration', 'hmld_sum'];
+import { SELECTED_CLUB_GPS_KEYS } from "./dashboardSelectedClubGps.js";
 const legacyActivityMetric = new Map([
   ['total_distance', 'total_distance'],
   ['high_metabolic_load_distance', 'hmld_sum'],
@@ -99,7 +99,7 @@ export async function reviewClubTemplateMetrics(query, template, clubId, widgets
       options: options.map(option => ({
         id: option.id, label: option.label, key: option.key, unit: option.unit,
         ownerScope: option.owner_scope, sourceId: source?.id ?? option.id,
-        selectedActivityFallback: supportsSelectedActivity && option.owner_scope === 'system' && selectedActivityKeys.includes(option.key),
+        selectedActivityFallback: supportsSelectedActivity && option.owner_scope === 'system' && SELECTED_CLUB_GPS_KEYS.includes(option.key),
         includeDerived: existing && supportsSelectedActivity && source?.owner_scope === "club"
           && option.owner_scope === "system" && option.key === "hmld_sum",
         proof: createHash("sha256").update(JSON.stringify([

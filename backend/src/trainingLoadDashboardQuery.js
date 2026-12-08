@@ -1,4 +1,5 @@
 import { activityReadScopeSqlForWorkspace } from "./trainingActivityAccess.js";
+import { SELECTED_CLUB_GPS_RAW_KEYS, SELECTED_CLUB_GPS_FORMULAS } from "./dashboardSelectedClubGps.js";
 import { resolveShellCohort, intersectShellAthletes } from './dashboardShellFilter.js';
 // Training Load Analysis Dashboard — the real, set-based query engine.
 //
@@ -144,7 +145,7 @@ async function fetchCanonicalFactsForActivities(activityIds, queryRunner, clubDi
   if (selectedClubActivity) {
     const { clubId, activityId, dateFrom, dateTo } = selectedClubActivity;
     const index = params.length;
-    params.push(activityId, dateFrom, dateTo);
+    params.push(activityId, dateFrom, dateTo, SELECTED_CLUB_GPS_RAW_KEYS, JSON.stringify(SELECTED_CLUB_GPS_FORMULAS));
     const readScope = activityReadScopeSqlForWorkspace({ type: "club", clubId }, "selected", params);
     selectedActivityPredicate = `or a.id in (
       select selected.id from training.activities selected
@@ -172,8 +173,35 @@ async function fetchCanonicalFactsForActivities(activityIds, queryRunner, clubDi
         join training_load.metric_source_connections c on c.id=e.source_connection_id and c.source_system='gpexe'
         where m.id=(r.detail->>'metricDefinitionId')::uuid and m.owner_scope='system'
           and o.superseded_by_occasion_id is null and o.import_conflict_status is null
-          and ((m.key in ('total_distance','duration') and r.detail->>'isDerived'='false')
-            or (m.key='hmld_sum' and r.detail->>'isDerived'='true'))
+          and (m.key=any($${index + 4}::text[]) and r.detail->>'isDerived'='false'
+            or r.detail->>'isDerived'='true' and exists (
+              select 1 from training_load.metric_definition_versions formula
+              cross join lateral (select $${index + 5}::jsonb->m.key as spec) allowed
+              where formula.id=(r.detail->>'metricDefinitionVersionId')::uuid
+                and formula.metric_definition_id=m.id
+                and r.detail->'computedByRef'->>'formulaVersionId'=formula.id::text
+                and formula.calculation->>'kind'=allowed.spec->>0
+                and (formula.calculation->>'kind'<>'ratio' or formula.calculation->>'scale'='1')
+                and jsonb_array_length(formula.calculation->'inputs')=jsonb_array_length(allowed.spec)-1
+                and jsonb_array_length(r.detail->'computedByRef'->'inputValueIds')=jsonb_array_length(allowed.spec)-1
+                and (select count(distinct value) from jsonb_array_elements_text(formula.calculation->'inputs'))
+                    =jsonb_array_length(allowed.spec)-1
+                and not exists (
+                  select 1 from jsonb_array_elements_text(formula.calculation->'inputs') with ordinality argument(definition_id,position)
+                  where not exists (
+                    select 1 from training_load.metric_values input
+                    join training_load.metric_definitions definition on definition.id=input.metric_definition_id
+                    join training_load.metric_definition_versions capture on capture.id=input.metric_definition_version_id
+                    where input.occasion_id=o.id and input.value_numeric is not null and not input.is_derived
+                      and input.unit_at_capture is not distinct from capture.unit
+                      and definition.owner_scope='system' and definition.id::text=argument.definition_id
+                      and input.id::text=r.detail->'computedByRef'->'inputValueIds'->>((argument.position-1)::int)
+                      and (case when formula.calculation->>'kind'='ratio'
+                        then definition.key=allowed.spec->>(argument.position::int)
+                        else (allowed.spec - 0) ? definition.key end)
+                  )
+                )
+            ))
       )
     )`;
   }
@@ -913,8 +941,10 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
           sourcePolicy: spec.sourcePolicy === 'derived' ? 'all_with_conflicts' : spec.sourcePolicy, sourceConnectionId: spec.sourceConnectionId,
         };
         // Target identity does not include a definition: never resolve different metrics together.
-        const ratioRows = resolveFactsToRows(allFacts.get(spec.metricDefinitionId) ?? [], options);
-        const inputRows = (calculation.inputs ?? []).flatMap(id => resolveFactsToRows(allFacts.get(id) ?? [], options));
+        const factsFor = id => (allFacts.get(id) ?? []).concat(includeSelectedClubActivity && spec.dataScopeLevel === "session"
+          ? (ctx.clubDistanceFactsByDefinition.get(id) ?? []).filter(fact => fact.selectedClubGps) : []);
+        const ratioRows = resolveFactsToRows(factsFor(spec.metricDefinitionId), options);
+        const inputRows = (calculation.inputs ?? []).flatMap(id => resolveFactsToRows(factsFor(id), options));
         const customLabels = new Map();
         const seedFor = f => {
           if (dimensions) {
@@ -923,9 +953,10 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
             customLabels.set(identity.bucketKey, identity.tableLabels);
             return { occasionId: f.occasionId, athleteId: identity.athleteId, bucketKey: identity.bucketKey, instant: f.occasionStart ?? f.startedAt };
           }
-          const bucketKey = groupBy === 'day' ? f.date : groupBy === 'week' ? isoWeekKey(f.date) : groupBy === 'athlete' ? f.athleteId : groupBy === 'cohort' ? 'all'
+          const selectedAthlete = includeSelectedClubActivity && f.selectedClubGps && ['day', 'week', 'athlete'].includes(groupBy);
+          const bucketKey = groupBy === 'day' ? f.date : groupBy === 'week' ? isoWeekKey(f.date) : groupBy === 'athlete' ? (selectedAthlete ? 'all' : f.athleteId) : groupBy === 'cohort' ? 'all'
             : groupBy === 'session' ? (f.grain === 'component' ? f.activityId : f.grain === 'session' ? f.grainKey : null) : f.grain === 'component' ? f.grainKey : null;
-          return bucketKey == null ? null : { occasionId: f.occasionId, athleteId: groupBy === 'athlete' || tableBySession || analyticalAggregation === 'none' ? f.athleteId : null, bucketKey, instant: f.occasionStart ?? f.startedAt };
+          return bucketKey == null ? null : { occasionId: f.occasionId, athleteId: groupBy === 'athlete' || tableBySession || selectedAthlete || analyticalAggregation === 'none' ? f.athleteId : null, bucketKey, instant: f.occasionStart ?? f.startedAt };
         };
         const blockedOccasions = new Set();
         const conflicts = new Map();
@@ -950,7 +981,7 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
           const seed = seedFor(f);
           if (seed) seeds.set(f.occasionId, { ...seed, ratioValueAllowed: eligibleOccasions.has(f.occasionId) });
         }
-        const ratioKey = JSON.stringify([rDateFrom,rDateTo,filterKeyFor(spec.athleteIds,spec.activityId,spec.componentId),spec.metricDefinitionId,spec.dataScopeLevel,analyticalAggregation,groupBy,Boolean(tableBySession),dimensions,spec.sourcePolicy,spec.sourceConnectionId,spec.coveragePolicy]);
+        const ratioKey = JSON.stringify([rDateFrom,rDateTo,filterKeyFor(spec.athleteIds,spec.activityId,spec.componentId),spec.metricDefinitionId,spec.dataScopeLevel,analyticalAggregation,groupBy,Boolean(tableBySession),Boolean(includeSelectedClubActivity),dimensions,spec.sourcePolicy,spec.sourceConnectionId,spec.coveragePolicy]);
         if (!ratioCache.has(ratioKey)) ratioCache.set(ratioKey, queryRatioBuckets(queryRunner, [...seeds.values()], spec.metricDefinitionId, analyticalAggregation, definition.id));
         const result = await ratioCache.get(ratioKey);
         return { ratio: true, calculationKey: result.calculationKey, current: [...result.rows.filter(row => !conflicts.has(rowKey(row))), ...conflicts.values()].map(row => dimensions ? { ...row, tableLabels: customLabels.get(row.bucketKey) } : row), coverage: result.coverage,
