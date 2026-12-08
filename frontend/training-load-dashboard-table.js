@@ -1,5 +1,5 @@
 import { tableTeamGameRadar } from './daily-report-team-radar.js';
-import { renderComponentRadar, radarAxisPresentation } from './daily-report-component-radar.js';
+import { renderComponentRadar, radarAxisPresentation, componentMetricKey } from './daily-report-component-radar.js';
 import { FIXED_ZONE_TONES, fixedZonePercentRange } from "./fixed-reference-zones.js";
 import { escapeAttr, escapeHtml, formatDate } from "./utils.js";
 import { sortAthletes } from "./athlete-list-tools.js";
@@ -152,7 +152,9 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
       if (row.status === "value") units.add(unit ?? null);
     }
     const { label, shortLabel, icon, unit, domain, category, metric } = describeSeries(series.definition);
-    return { index, label: uuid.test(label) ? "Metric" : label, shortLabel: shortLabel && !uuid.test(shortLabel) ? shortLabel : null, icon, domain, category, metric, unit: units.size === 1 ? [...units][0] : units.size === 0 ? unit : null, mixed: units.size > 1, status: series.status, aggregation: series.definition.analytical_aggregation };
+    const {metric_definition_id, built_in_series_key} = series.definition;
+    const binding = metric_definition_id || (built_in_series_key ? componentMetricKey({kind:'builtin',key:built_in_series_key}) : null);
+    return { index, binding, label: uuid.test(label) ? "Metric" : label, shortLabel: shortLabel && !uuid.test(shortLabel) ? shortLabel : null, icon, domain, category, metric, unit: units.size === 1 ? [...units][0] : units.size === 0 ? unit : null, mixed: units.size > 1, status: series.status, aggregation: series.definition.analytical_aggregation };
   });
   const options = { ...tablePresentationDefaults, ...presentation };
   if (options.componentRadar) return model.groupBy === 'component'

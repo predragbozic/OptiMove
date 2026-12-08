@@ -290,16 +290,31 @@ export function invalidateTrainingLoadAnalysis() {
 }
 
 export function resetAnalysisDashboardQuery() {
-  queryGeneration += 1;
   invalidateCacheEntry(DASHBOARD_QUERY_NAMESPACE, queryContextKey());
+  clearAnalysisQueryResult();
+}
+
+function clearAnalysisQueryResult() {
+  queryGeneration += 1;
   const analysis = state.trainingLoad.analysis;
   analysis.queryResult = null;
   analysis.queryLoading = false;
   analysis.queryError = "";
 }
 
+export function reconcileAnalysisQueryContext() {
+  const analysis = state.trainingLoad.analysis;
+  const contextKey = queryContextKey();
+  if (analysis.queryContextKey === contextKey) return;
+  clearAnalysisQueryResult();
+  analysis.queryContextKey = contextKey;
+}
+
 function applyDashboardDetail(detail, { fromCache }) {
   const analysis = state.trainingLoad.analysis;
+  const samePageDashboard = analysis.dashboard?.id === detail.dashboard?.id
+    && analysis.pagesAvailable && analysis.page?.dashboard_id === detail.dashboard?.id
+    && detail.pagesAvailable === true;
   // H2: layout editing belongs to one dashboard - a detail for a DIFFERENT
   // dashboard (create, clone, fallback after a delete) never opens in
   // layout mode. A reload of the same dashboard (save, stale revision)
@@ -337,7 +352,7 @@ function applyDashboardDetail(detail, { fromCache }) {
   analysis.pagesAvailable = detail.pagesAvailable === true;
   if (!analysis.pagesAvailable) { analysis.selectedPageId = null; analysis.page = null; analysis.pages = []; }
   analysis.simpleWorkspaceRequired = detail.simpleWorkspaceRequired === true;
-  analysis.widgets = detail.widgets || [];
+  if (!samePageDashboard) analysis.widgets = detail.widgets || [];
   analysis.selectedDashboardId = detail.dashboard?.id || "";
   analysis.layoutDraft = null;
   analysis.notice = "";
@@ -1342,6 +1357,13 @@ export function removeEditorSeries(draft, key) {
       .flatMap((column, position) => column.key ? [{ key: column.key, position }] : []);
   }
   const [entry] = draft.series.splice(index, 1);
+  const binding = entry.metric?.kind === "metric" ? entry.metric.id : entry.metric?.kind === "builtin" ? "builtin:" + entry.metric.key : null;
+  if (binding && draft.tablePresentation?.componentTableColumns?.[binding]
+    && !draft.series.some(other => sameEditorMetric(other.metric, entry.metric))) {
+    const columns = {...draft.tablePresentation.componentTableColumns};
+    delete columns[binding];
+    draft.tablePresentation = {...draft.tablePresentation, componentTableColumns: columns};
+  }
   if (entry.id && !draft.removedIds.includes(entry.id)) draft.removedIds.push(entry.id);
   return (draft.series[index] || draft.series[index - 1])?.key || "";
 }

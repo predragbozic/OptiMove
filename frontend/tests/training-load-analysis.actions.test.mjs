@@ -369,6 +369,32 @@ test("Reentering a selected dashboard loads its results without waiting for the 
   await opening;
 });
 
+test("Reentering the same dashboard page keeps its result visible and reuses its fresh query", async () => {
+  resetState();
+  const a = state.trainingLoad.analysis;
+  const page = { id: "home", dashboard_id: dashboardId, is_home: true, revision: 1, defaults_revision: 1 };
+  const path = `/api/training-load/dashboards/${dashboardId}`;
+  a.selectedDashboardId = dashboardId;
+  let pageWidget = widget();
+  installFetchMock(async call => {
+    if (call.url === path) return { status: 200, body: { ...detail({ widgets: [] }), pagesAvailable: true } };
+    if (call.url === path + "/pages") return { status: 200, body: { pages: [page] } };
+    if (call.url === path + "/pages/home") return { status: 200, body: { ...detail({ widgets: [pageWidget] }), page, pages: [page] } };
+    if (call.url === path + "/pages/home/query") return { status: 200, body: { widgets: [{ widgetId }] } };
+    return { status: 200, body: { dashboards: [dashboard()], rows: [] } };
+  });
+  await loadTrainingLoadAnalysis(renderTrainingLoad);
+  const paints = [];
+  await loadTrainingLoadAnalysis(() => paints.push({ result: a.queryResult, ids: a.widgets.map(item => item.id) }));
+  assert.ok(paints.length > 0);
+  assert.ok(paints.every(paint => paint.result && paint.ids.includes(widgetId)), "the page never flashes empty");
+  assert.equal(fetchCalls.filter(call => call.url.endsWith("/query")).length, 1);
+
+  pageWidget = { ...pageWidget, revision: pageWidget.revision + 1 };
+  await loadTrainingLoadAnalysis(renderTrainingLoad);
+  assert.equal(fetchCalls.filter(call => call.url.endsWith("/query")).length, 2, "a changed widget must be queried again");
+});
+
 test("a series bound to a catalog metric is labelled with that metric's name, never a generic Metric", () => {
   resetState();
   state.trainingLoad.analysis.dashboard = dashboard();

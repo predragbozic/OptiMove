@@ -3,6 +3,7 @@ import { dashboardUsesOrganizationFilter } from "./access.js";
 import { calendarRpeMissing, calendarRpeOccurrence, scheduleRpeFollowUpOccurrence } from "./training-load-calendar-data.js";
 import {GALLERY_CHOICES} from './training-load-gallery-editor.js';
 import { defaultTableDescriptions, platformDailyReportPositions, tableDescriptionChoices, tablePresentationDefaults, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
+import { canSumComponentMetric, componentMetricKey, isComponentTableMetric, isComponentVolumeUnit } from "./daily-report-component-radar.js";
 import { canManageExternalSchedules } from "./permission-nav.js";
 import { loadReferenceSection, referenceState, referencesMayBeLeft, referenceAction } from "./dashboard-references.js";
 import {formatDate as formatDashboardReportDate} from './utils.js';
@@ -1842,6 +1843,31 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     else d.galleryAdditive=action.checked;
     renderTrainingLoad();return true;
   }
+  if(type==="training-load-analysis-component-table-mode" || type==="training-load-analysis-component-table-metric"){
+    const editor=state.trainingLoad.analysis.editor;
+    const draft=editor?.draft;
+    if(editor?.saving || draft?.widgetType!=="table" || !draft.tablePresentation?.componentRadar)return true;
+    const appearance={...draft.tablePresentation};
+    if(type.endsWith("-mode")){
+      appearance.componentTableCustom=action.value==="custom";
+    }else{
+      const entry=editorSeriesEntry(draft,action.dataset.seriesKey);
+      const key=componentMetricKey(entry?.metric);
+      const definition=state.trainingLoad.analysis.metricPicker.definitions?.find(item=>item.id===entry?.metric?.id);
+      const unit=definition?.unit ?? BUILT_IN_SERIES.find(item=>item.key===entry?.metric?.key)?.unit;
+      if(!key || !["none","average","sum"].includes(action.value)
+        || action.value==="sum" && !canSumComponentMetric(unit,entry.fields.analyticalAggregation))return true;
+      const columns={...appearance.componentTableColumns};
+      const tableOnly=columns[key]?.tableOnly===true;
+      if(action.value==="none" && !tableOnly)delete columns[key];
+      else columns[key]={aggregation:action.value==="none"?null:action.value,tableOnly};
+      appearance.componentTableColumns=columns;
+    }
+    draft.tablePresentation=appearance;
+    editor.tableAppearanceOpen=true;
+    renderTrainingLoad();
+    return true;
+  }
   if(type==="training-load-analysis-table-appearance"){
     const editor=state.trainingLoad.analysis.editor;
     const key=action.dataset.option;
@@ -2050,9 +2076,36 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
         const builtin = tableMetricKind === "builtin" && BUILT_IN_SERIES.some(item => item.key === tableMetricToken);
         const visibleMetric = tableMetricKind === "metric" && definition && !isHiddenInClub(definition);
         if ((!editor.tableMetricReplace && draft.series.length >= analysisSeriesLimit("table")) || (!builtin && !visibleMetric)) return true;
+        const metric = builtin ? { kind: "builtin", key: tableMetricToken } : { kind: "metric", id: tableMetricToken };
+        const key = componentMetricKey(metric);
+        const componentTable = draft.tablePresentation?.componentRadar && draft.tablePresentation.componentTableCustom;
+        const replacing = editor.tableMetricReplace ? editorSeriesEntry(draft, editor.seriesKey) : null;
+        if (componentTable && !editor.tableMetricReplace && !isComponentTableMetric(definition)) return true;
+        if (draft.tablePresentation?.componentRadar && draft.series.some(other => other !== replacing && componentMetricKey(other.metric) === key)) return true;
         entry = editor.tableMetricReplace ? editorSeriesEntry(draft, editor.seriesKey) : editorSeriesEntry(draft, addEditorSeries(draft, { chooseMetric: true }));
         if (!entry) return true;
-        setEditorSeriesMetric(entry, builtin ? { kind: "builtin", key: tableMetricToken } : { kind: "metric", id: tableMetricToken });
+        const oldKey = componentMetricKey(entry.metric);
+        const formerColumn = draft.tablePresentation?.componentTableColumns?.[oldKey];
+        if (editor.tableMetricReplace && formerColumn?.tableOnly && !isComponentTableMetric(definition)) return true;
+        setEditorSeriesMetric(entry, metric);
+        if ((!editor.tableMetricReplace && componentTable) || formerColumn?.tableOnly) {
+          if (definition?.scopeCapabilities?.includes("component")) entry.fields.dataScopeLevel = "component";
+          if (isComponentVolumeUnit(definition?.unit) && definition?.calculation?.kind !== "ratio"
+            && (definition?.allowedAggregations ?? ["sum"]).includes("sum")) {
+            entry.fields.analyticalAggregation = "sum";
+            if (definition.calculation?.kind) entry.fields.aggregationRolePolicy = "all_including_derived";
+          }
+        }
+        if (formerColumn || !editor.tableMetricReplace && componentTable) {
+          const columns = {...draft.tablePresentation.componentTableColumns};
+          if (oldKey) delete columns[oldKey];
+          columns[key] = {
+            aggregation: formerColumn?.aggregation === "sum" && canSumComponentMetric(definition?.unit, entry.fields.analyticalAggregation)
+              ? "sum" : formerColumn?.aggregation === null ? null : "average",
+            tableOnly: formerColumn?.tableOnly ?? true,
+          };
+          draft.tablePresentation = {...draft.tablePresentation, componentTableColumns: columns};
+        }
       }
       if (!entry && !tableMetricMove) return true;
       if (!editor.tableMetricReplace || tableMetricMove) {
