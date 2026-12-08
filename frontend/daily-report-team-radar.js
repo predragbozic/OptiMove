@@ -1,4 +1,5 @@
-export function teamGameRadarModel(metrics) {
+export function teamGameRadarModel(metrics, mode = 'average') {
+  const actualLabel = mode === 'total' ? 'Team total' : 'Team average';
   const axes = metrics.flatMap(({ label, unit, referenceUnit, teamAverage, gameReference }) => {
     const name = label;
     if (!name || !unit || unit !== referenceUnit || !Number.isFinite(teamAverage) || teamAverage < 0
@@ -11,12 +12,12 @@ export function teamGameRadarModel(metrics) {
   const max = Math.ceil(Math.max(100, ...axes.map(axis => axis.percentage)) / 25) * 25;
   const series = [
     { name: 'Game reference', value: axes.map(() => 100), itemStyle: { color: '#3566bd' } },
-    { name: 'Team average', value: axes.map(axis => axis.percentage), itemStyle: { color: '#bb591d' }, areaStyle: { opacity: 0.12 } },
+    { name: actualLabel, value: axes.map(axis => axis.percentage), itemStyle: { color: '#bb591d' }, areaStyle: { opacity: 0.12 } },
   ];
   return {
     axes,
     precision: 1,
-    caption: 'Team average as a percentage of the game reference',
+    caption: actualLabel + ' as a percentage of the game reference',
     interactions: { legend: { toggle: true } },
     option: {
       animation: false,
@@ -30,10 +31,11 @@ export function teamGameRadarModel(metrics) {
 }
 
 
-export function tableTeamGameRadar(columns, rows) {
+export function tableTeamGameRadar(columns, rows, mode = 'average') {
   if (rows.some(row => !row.athleteId) || new Set(rows.map(row => row.athleteId)).size !== rows.length) return null;
   const metrics = columns.flatMap(column => {
     if (column.key || column.mixed || column.status !== 'ready') return [];
+    if (mode === 'total' && (column.aggregation !== 'sum' || !['m', 'count', 'min', 'au'].includes(column.unit))) return [];
     const cells = rows.map(row => row.cells[column.index])
       .filter(cell => cell?.status === 'value' && Number.isFinite(cell.value));
     if (!cells.length) return [];
@@ -43,11 +45,13 @@ export function tableTeamGameRadar(columns, rows) {
       return baseline?.tableId !== reference.tableId || baseline?.version !== reference.version
         || baseline?.value !== reference.value || baseline?.unit !== reference.unit;
     })) return [];
-    const teamAverage = cells.reduce((sum, cell) => sum + cell.value, 0) / cells.length;
+    const sum = cells.reduce((total, cell) => total + cell.value, 0);
+    const teamAverage = mode === 'total' ? sum : sum / cells.length;
     return [{ label: column.shortLabel || column.label, unit: column.unit,
-      referenceUnit: reference.unit, teamAverage, gameReference: reference.value, reference }];
+      referenceUnit: reference.unit, teamAverage,
+      gameReference: reference.value * (mode === 'total' ? cells.length : 1), reference }];
   });
   if (new Set(metrics.map(({reference}) => JSON.stringify([reference.tableId, reference.version]))).size !== 1) return null;
-  const plot = teamGameRadarModel(metrics);
+  const plot = teamGameRadarModel(metrics, mode);
   return plot && { ...plot, reference: metrics[0].reference };
 }

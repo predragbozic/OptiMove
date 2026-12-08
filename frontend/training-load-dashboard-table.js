@@ -74,10 +74,12 @@ export const tableSummaryLabels = { sum: "Total", avg: "Average", min: "Minimum"
 
 export const tablePresentationDefaults = Object.freeze({
   names: true, icons: true, units: true, domains: true, categories: true, info: true, boracGameRadar: false,
+  gameRadarOnly: false, gameRadarTotal: false, widgetHidden: false,
 });
 export const tablePresentationLabels = Object.freeze({
   names: 'Variable names', icons: 'Icons', units: 'Units',
-  domains: 'Domains', categories: 'Categories', info: 'Info & legend', boracGameRadar: 'Radar · Game reference',
+  domains: 'Domains', categories: 'Categories', info: 'Info & legend', boracGameRadar: 'Radar below the table',
+  gameRadarOnly: 'Show only the radar in this widget', widgetHidden: 'Hide widget',
 });
 
 function tableHeadingGroups(columns, field) {
@@ -101,19 +103,21 @@ export function renderDashboardTableInfo(content) {
   return content ? `<details class="tl-table-legend"><summary aria-label="Table info and legend">ⓘ Info</summary>${content}</details>` : "";
 }
 
-function renderBoracRadar(columns, rows) {
-  const plot = tableTeamGameRadar(columns, rows);
+function renderBoracRadar(columns, rows, total = false) {
+  const plot = tableTeamGameRadar(columns, rows, total ? 'total' : 'average');
+  const actual = total ? 'Team total' : 'Team average';
   const values = plot?.axes.map(axis => `<tr><th scope="row">${escapeHtml(axis.name)}</th>
     <td>${axis.teamAverage.toFixed(1)} ${escapeHtml(axis.unit)}</td>
     <td>${axis.gameReference} ${escapeHtml(axis.unit)}</td><td>${axis.percentage.toFixed(1)}%</td></tr>`).join('');
   return `<figure class="tl-analysis-plot">
-    <figcaption>Team average vs. game reference (100%)${plot ? ` · ${escapeHtml(plot.reference.table)} · v${escapeHtml(plot.reference.version)}` : ''}</figcaption>
+    <figcaption>${actual} vs. game reference (100%)${plot ? ` · ${escapeHtml(plot.reference.table)} · v${escapeHtml(plot.reference.version)}` : ''}</figcaption>
+    ${plot && total ? '<p class="muted">The reference total scales with the number of players measured for each metric.</p>' : ''}
     ${plot ? `<optimove-dashboard-chart data-chart="${escapeAttr(JSON.stringify(plot))}">
       <div class="tl-analysis-echarts" aria-hidden="true"></div>
       <p class="muted tl-analysis-chart-failure" role="status" hidden>Chart unavailable. See comparison values.</p>
     </optimove-dashboard-chart>
     <details><summary>Comparison values</summary><div class="tl-analysis-table-wrap"><table>
-      <thead><tr><th>Metric</th><th>Team average</th><th>Game reference</th><th>%</th></tr></thead>
+      <thead><tr><th>Metric</th><th>${actual}</th><th>Game reference</th><th>%</th></tr></thead>
       <tbody>${values}</tbody></table></div></details>`
     : '<p role="status">Choose one activity or one row per athlete and link at least three metrics to an overall game reference.</p>'}
   </figure>`;
@@ -139,9 +143,10 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
       if (row.status === "value") units.add(unit ?? null);
     }
     const { label, shortLabel, icon, unit, domain, category, metric } = describeSeries(series.definition);
-    return { index, label: uuid.test(label) ? "Metric" : label, shortLabel: shortLabel && !uuid.test(shortLabel) ? shortLabel : null, icon, domain, category, metric, unit: units.size === 1 ? [...units][0] : units.size === 0 ? unit : null, mixed: units.size > 1, status: series.status };
+    return { index, label: uuid.test(label) ? "Metric" : label, shortLabel: shortLabel && !uuid.test(shortLabel) ? shortLabel : null, icon, domain, category, metric, unit: units.size === 1 ? [...units][0] : units.size === 0 ? unit : null, mixed: units.size > 1, status: series.status, aggregation: series.definition.analytical_aggregation };
   });
   const options = { ...tablePresentationDefaults, ...presentation };
+  if (options.gameRadarOnly) return renderBoracRadar(columns, [...rows.values()], options.gameRadarTotal);
   const metricDetails = renderTableMetricDetails(model.series, (_, index) => {
     const { label, shortLabel, unit, metric, icon } = columns[index];
     return { label, shortLabel, unit: uuid.test(unit ?? "") ? null : unit, metric, icon };
@@ -266,7 +271,7 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
       const accessibleName = shortLabel ? `${shortLabel} – ${label}${unitText}` : label;
       return `<th scope="col"${cellClass}${iconOnlyClass}${showName && !shortLabel?'':` aria-label="${escapeAttr(accessibleName)}"`}>${options.icons?(icon||''):''}${showName?escapeHtml(shortLabel || label):''}${escapeHtml(unitText)}</th>`;
     }).join('')
-    + '</tr></thead><tbody>' + body + '</tbody>' + (totals ? '<tfoot>' + totals + '</tfoot>' : '') + '</table>') + (options.boracGameRadar ? renderBoracRadar(columns, sorted) : '');
+    + '</tr></thead><tbody>' + body + '</tbody>' + (totals ? '<tfoot>' + totals + '</tfoot>' : '') + '</table>') + (options.boracGameRadar ? renderBoracRadar(columns, sorted, options.gameRadarTotal) : '');
 }
 
 export function renderDashboardPivotTable(model, athletes, describeSeries) {

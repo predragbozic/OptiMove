@@ -605,11 +605,11 @@ function renderWidgetHtml(widget, position) {
       ${renderWidgetMenuHtml(widget)}
       <header class="tl-analysis-widget-head ${layoutMode ? "is-draggable" : ""} ${canEdit() ? "has-menu" : ""}" data-analysis-drag-handle="${layoutMode ? "true" : "false"}">
         <div>
-          <p class="eyebrow">${escapeHtml(widget.presentation_config?.referenceConfig?.mode === "radar" ? "Radar" : widget.widget_type.replace("_", " "))}</p>
+          <p class="eyebrow">${escapeHtml(widget.display_config?.tablePresentation?.gameRadarOnly || widget.presentation_config?.referenceConfig?.mode === "radar" ? "Radar" : widget.widget_type.replace("_", " "))}</p>
           <h3>${escapeHtml(widget.title)}</h3>
         </div>
       </header>
-      <div class="tl-analysis-widget-body" role="region" aria-label="${escapeAttr(widget.title || "Metric")} content" tabindex="0">${renderWidgetBodyHtml(widget, results)}</div>
+      <div class="tl-analysis-widget-body" role="region" aria-label="${escapeAttr(widget.title || "Metric")} content" tabindex="0">${widget.display_config?.tablePresentation?.widgetHidden ? '<p class="muted">Hidden from the report</p>' : renderWidgetBodyHtml(widget, results)}</div>
       ${renderWidgetToolbarHtml(widget, layout, position)}
       ${state.trainingLoad.analysis.editMode && canEdit() ? `<button type="button" class="tl-analysis-resize-handle" data-analysis-resize-handle aria-label="Resize widget" title="Resize widget"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 20h12V8M13 20l7-7M18 20l2-2"/></svg></button>` : ""}
     </article>
@@ -621,7 +621,9 @@ function renderGridHtml() {
   if (a.detailLoading && !a.dashboard) return `<p class="muted training-load-empty tl-analysis-loading" aria-live="polite">Loading dashboard...</p>`;
   if (a.detailError) return `<p class="builder-error" role="alert">${escapeHtml(a.detailError)}</p>${a.outsideWorkspace ? `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-open-workspaces">Switch workspace</button>` : ""}`;
   if (!a.dashboard) return renderEmptyHtml();
-  const widgets = [...(a.widgets || [])].sort((l, r) => Number(layoutFor(l).mobileOrder || 0) - Number(layoutFor(r).mobileOrder || 0));
+  const allWidgets = a.widgets ?? [];
+  const widgets = allWidgets.filter(widget => a.editMode && canEdit() || !widget.display_config?.tablePresentation?.widgetHidden)
+    .sort((l, r) => Number(layoutFor(l).mobileOrder || 0) - Number(layoutFor(r).mobileOrder || 0));
   return `
     <section class="tl-analysis-dashboard-head">
       <div>
@@ -637,6 +639,11 @@ function renderGridHtml() {
         </div>
       ` : ""}
     </section>
+    ${canEdit() && !a.editMode && allWidgets.some(widget => widget.display_config?.tablePresentation?.widgetHidden) ? `<details class="tl-table-legend">
+      <summary>Hidden widgets</summary>
+      ${allWidgets.filter(widget => widget.display_config?.tablePresentation?.widgetHidden).map(widget =>
+        `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-open-advanced" data-widget-id="${escapeAttr(widget.id)}">Settings · ${escapeHtml(widget.title)}</button>`).join("")}
+    </details>` : ""}
     ${!a.dashboard.is_template && a.templateDestinations?.length && !a.editMode ? `<div class="tl-analysis-template-banner" data-dashboard-controls="template"></div>` : ""}
     ${a.dashboard.is_template ? `
       <div class="tl-analysis-template-banner">
@@ -651,6 +658,7 @@ function renderGridHtml() {
     ${widgets.length
       ? `<div class="tl-analysis-grid">${widgets.map((w, index) => renderWidgetHtml(w, { index, total: widgets.length })).join("")}</div>`
       : `<section class="panel tl-analysis-empty">
+          ${allWidgets.length ? '<p>All widgets are hidden. Use Edit layout to find them.</p>' : ''}
           <h3>No metrics yet</h3>
           <p class="muted">${canEdit() ? "Pick a metric (RPE, sRPE, duration or any catalog metric), choose how to show it, and it appears here." : "This dashboard has no widgets."}</p>
           ${canEdit() ? `<div class="tl-analysis-empty-actions"><button type="button" class="plain-button tl-analysis-primary" data-action="training-load-analysis-add-widget" ${pageBusy() ? "disabled" : ""}>Add your first metric</button></div>` : ""}
@@ -1119,8 +1127,13 @@ function renderEditorHtml() {
         ${table ? `<details class="tl-table-group-disclosure" ${editor.tableAppearanceOpen?"open":""}>
           <summary><strong>Table appearance</strong></summary>
           <div class="tl-table-appearance-options">
-          ${Object.entries(tablePresentationLabels).map(([key,label])=>`<label class="tl-table-description-choice">
+          ${Object.entries(tablePresentationLabels).filter(([key]) => key !== 'gameRadarTotal').map(([key,label])=>`<label class="tl-table-description-choice">
             <input type="checkbox" data-action="training-load-analysis-table-appearance" data-option="${key}" ${(draft.tablePresentation?.[key]??tablePresentationDefaults[key])?"checked":""} ${off}> ${label}</label>`).join("")}
+          ${draft.tablePresentation?.gameRadarOnly || draft.tablePresentation?.boracGameRadar ? `<label>Radar aggregation
+            <select data-action="training-load-analysis-table-appearance" data-option="gameRadarTotal" ${off}>
+              ${optionHtml("average", "Average", draft.tablePresentation?.gameRadarTotal ? "total" : "average")}
+              ${optionHtml("total", "Total", draft.tablePresentation?.gameRadarTotal ? "total" : "average")}
+            </select></label>` : ""}
           </div>
         </details>` : ""}
         ${table ? `<details class="tl-table-group-disclosure" data-table-criteria-disclosure ${editor.tableCriteriaOpen?"open":""}>

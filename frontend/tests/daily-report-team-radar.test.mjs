@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { teamGameRadarModel } from '../daily-report-team-radar.js';
+import { tableTeamGameRadar, teamGameRadarModel } from '../daily-report-team-radar.js';
 
 const metric = (label, teamAverage, gameReference, unit = 'm') =>
   ({ label, teamAverage, gameReference, unit, referenceUnit: unit });
@@ -27,4 +27,21 @@ test('keeps measured zero and omits missing, invalid or incompatible references'
   ]);
   assert.deepEqual(model.axes.map(axis => axis.percentage), [0, 1, 2]);
   assert.equal(teamGameRadarModel(valid.slice(0, 2)), null);
+});
+
+test('totals use additive series and scale each reference by its measured athlete count', () => {
+  const columns = ['Distance', 'Sprint', 'Explosive', 'Speed'].map((label, index) => ({
+    label, index, unit: index === 3 ? 'km/h' : 'm', aggregation: index === 3 ? 'max' : 'sum', status: 'ready',
+  }));
+  const cell = (value, unit) => ({value, status:'value',
+    raw:{fixedReference:{gameBaseline:{value:100, unit, version:2, tableId:'reference'}}}});
+  const rows = [
+    {athleteId:'one', cells:[cell(50,'m'),cell(50,'m'),cell(50,'m'),cell(30,'km/h')]},
+    {athleteId:'two', cells:[cell(100,'m'),undefined,cell(100,'m'),cell(28,'km/h')]},
+  ];
+  const total = tableTeamGameRadar(columns, rows, 'total');
+  assert.equal(total.option.series[0].data[1].name,'Team total');
+  assert.deepEqual(total.axes.map(axis => axis.name), ['Distance','Sprint','Explosive']);
+  assert.deepEqual(total.axes.map(axis => [axis.teamAverage, axis.gameReference]), [[150,200],[50,100],[150,200]]);
+  assert.equal(tableTeamGameRadar(columns, rows).axes.length,4);
 });

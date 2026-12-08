@@ -100,6 +100,13 @@ test("saved dashboard table uses the pivot and returns to the raw renderer for a
   const html = renderTrainingLoadAnalysisHtml();
   assert.match(html, /<th scope="col"[^>]*>Athlete<\/th>.*sRPE \(AU\).*Total distance \(m\)/);
   assert.match(html, /<td[^>]*>A &amp; Z<\/td><td[^>]*>3<\/td><td[^>]*>9<\/td>/);
+  const radarCopy = {...widget, id:"radar-widget", title:"Team radar", y:4, mobile_order:2,
+    display_config:{schemaVersion:2,tablePresentation:{gameRadarOnly:true,widgetHidden:true}}};
+  a.widgets = [widget, radarCopy];
+  const hidden = renderTrainingLoadAnalysisHtml();
+  assert.match(hidden, /data-analysis-widget-id="widget"/);
+  assert.doesNotMatch(hidden, /data-analysis-widget-id="radar-widget"/);
+  a.widgets = [widget];
   widget.series[1].analytical_aggregation = "none";
   const raw = renderTrainingLoadAnalysisHtml();
   assert.match(raw, /<th scope="col">Series<\/th><th scope="col">Bucket<\/th>/);
@@ -191,6 +198,9 @@ test("Borac radar is opt-in and renders after the table using its filtered avera
   assert.match(html, /<\/table><\/div><\/div><figure class="tl-analysis-plot">/);
   assert.match(html, /7875\.0 m<\/td>\s*<td>10500 m<\/td><td>75\.0%/);
   assert.match(html, /69\.0 m\/min<\/td>\s*<td>115 m\/min<\/td><td>60\.0%/);
+  const standalone = render(makeData(1), {presentation: {gameRadarOnly: true}});
+  assert.match(standalone, /optimove-dashboard-chart/);
+  assert.doesNotMatch(standalone, /tl-configured-dashboard-table/);
   assert.match(render(makeData(2, 2), enabled), /7875\.0 m<\/td>\s*<td>21000 m<\/td><td>37\.5%/);
   const repeated = makeData(1);
   const original = repeated.series[0].current[0];

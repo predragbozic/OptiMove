@@ -324,6 +324,7 @@ test('table display configuration writes and resets require the dashboard worksp
 });
 
 test('platform legacy table settings can be written and cleared with the dashboard lock', async () => {
+ await q.query('update training_load.dashboard_pages_activation set enabled=true');
  const made = await api('/api/training-load/dashboards',{name:'Platform table settings'});
  assert.equal(made.status,201,made.text);
  const dash = made.body.dashboard;
@@ -335,6 +336,20 @@ test('platform legacy table settings can be written and cleared with the dashboa
  const snapshot = async () => (await q.query('select revision,display_config from training_load.dashboard_widgets where id=$1',[widget.body.widgetId])).rows[0];
  const stored = await snapshot();
  assert.deepEqual(stored.display_config,displayConfig);
+ const page = (await q.query('select id,revision from training_load.dashboard_pages where dashboard_id=$1 and is_home',[dash.id])).rows[0];
+ const copy = await api('/api/training-load/dashboards/'+dash.id+'/pages/'+page.id+'/widgets/'+widget.body.widgetId+'/copy',{
+  requestId:crypto.randomUUID(),requestIssuedAt:new Date().toISOString(),destinationPageId:page.id,
+  expectedWidgetRevision:stored.revision,expectedPageRevision:page.revision});
+ assert.equal(copy.status,200,copy.text);
+ const radarId = copy.body.receipt.widgetId;
+ const radar = (await q.query('select revision,y,display_config from training_load.dashboard_widgets where id=$1',[radarId])).rows[0];
+ assert.deepEqual(radar.display_config,displayConfig);
+ assert.ok(radar.y >= 5);
+ const radarConfig = {schemaVersion:2,tablePresentation:{gameRadarOnly:true,gameRadarTotal:true,widgetHidden:true}};
+ const savedRadar = await api(url+'/'+radarId,{expectedWidgetRevision:radar.revision,title:'Team radar',displayConfig:radarConfig},'PATCH');
+ assert.equal(savedRadar.status,200,savedRadar.text);
+ assert.deepEqual((await q.query('select display_config from training_load.dashboard_widgets where id=$1',[radarId])).rows[0].display_config,radarConfig);
+ assert.deepEqual((await snapshot()).display_config,displayConfig);
  const reset = await api(url+'/'+widget.body.widgetId,{expectedWidgetRevision:stored.revision,displayConfig:{schemaVersion:2}},'PATCH');
  assert.equal(reset.status,200,reset.text);
  assert.deepEqual((await snapshot()).display_config,{schemaVersion:2});
