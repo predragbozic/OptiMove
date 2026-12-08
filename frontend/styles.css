@@ -16130,7 +16130,12 @@ button.tests-assignment-card {
 
 .tl-table-legend .tl-table-metric-details {
   display: grid;
-  gap: .35rem;
+  gap: .4rem;
+  padding: .5rem .75rem;
+  margin: 0;
+  list-style: none;
+  border: 1px solid var(--line, #dfe4e8);
+  border-radius: .5rem;
 }
 
 .tl-table-metric-details p {
@@ -32115,6 +32120,39 @@ body.athlete-questions-prompt-open {
   text-align: start;
   white-space: nowrap;
   overflow-wrap: normal;
+}
+
+.tl-configured-dashboard-table caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.tl-configured-dashboard-table th[scope="col"] {
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+.tl-configured-dashboard-table th.tl-configured-metric-cell {
+  min-width: 7.25rem;
+  width: 7.25rem;
+  max-width: 7.25rem;
+}
+
+.tl-configured-dashboard-table td.tl-configured-metric-cell {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.tl-configured-dashboard-table .tl-configured-athlete-cell {
+  min-width: 9rem;
+  max-width: 12rem;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .tl-table-summary-settings {

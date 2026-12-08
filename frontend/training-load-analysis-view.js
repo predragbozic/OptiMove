@@ -556,7 +556,8 @@ function renderWidgetBodyHtml(widget, results, previewPeriod = null, historyRule
       const letter = builtin?.icon ?? (metric?.shortLabel || metric?.label || label || "?").slice(0, 1);
       const fallback = `<span class="tl-metric-icon-fallback" aria-hidden="true">${escapeHtml(uuidPattern.test(label) ? "?" : letter)}</span> `;
       const icon = renderMetricIconHtml(metric?.iconUrl, { className: "tl-metric-icon", fallback });
-      return { label, icon, unit: metric?.unit ?? builtin?.unit, domain: metric?.domainLabel, category: metric?.categoryLabel, metric };
+      const shortLabel = series.display_label ? null : metric?.shortLabel?.trim();
+      return { label, shortLabel, icon, unit: metric?.unit ?? builtin?.unit, domain: metric?.domainLabel, category: metric?.categoryLabel, metric };
     };
     const athletes = state.trainingLoad.orgPickerData?.athletes ?? [];
     if (descriptions) {

@@ -27,10 +27,10 @@ test("custom rows summarize displayed numeric values including zero at both scop
     series("load", [row("a", "second", "AU", 2, labels)]),
   ]), athletes, [{ key: "athlete", position: 0 }, { key: "type", position: 1 }], describe,
   { dimensions: ["athlete", "type"], summaries: { athlete: ["sum"], table: ["avg", "min", "max"] } });
-  assert.match(html, /A &amp; Z · Total<\/th><td><\/td><td>10<\/td><td>2<\/td>/);
-  assert.match(html, /Whole table · Average<\/th><td><\/td><td>20<\/td><td>2<\/td>/);
-  assert.match(html, /Whole table · Minimum<\/th><td><\/td><td>0<\/td>/);
-  assert.match(html, /Whole table · Maximum<\/th><td><\/td><td>50<\/td>/);
+  assert.match(html, /A &amp; Z · Total<\/th><td><\/td><td class="tl-configured-metric-cell">10<\/td><td class="tl-configured-metric-cell">2<\/td>/);
+  assert.match(html, /Whole table · Average<\/th><td><\/td><td class="tl-configured-metric-cell">20<\/td><td class="tl-configured-metric-cell">2<\/td>/);
+  assert.match(html, /Whole table · Minimum<\/th><td><\/td><td class="tl-configured-metric-cell">0<\/td>/);
+  assert.match(html, /Whole table · Maximum<\/th><td><\/td><td class="tl-configured-metric-cell">50<\/td>/);
 });
 
 test("configured table joins by athlete and session, interleaves columns and keeps missing metrics visible", () => {
@@ -40,8 +40,8 @@ test("configured table joins by athlete and session, interleaves columns and kee
     series("load", [row("a", "two", "AU", 10)]),
   ]), athletes, [{ key: "activity", position: 0 }, { key: "team", position: 2 }], describe);
   assert.match(html, /Activity<\/th>.*Total distance \(m\)<\/th><th scope="col">Team<\/th>.*Load \(AU\)<\/th>/);
-  assert.match(html, /<td>Morning<\/td><td>42<\/td><td>Senior<\/td><td>—<\/td>/);
-  assert.match(html, /<td>Afternoon<\/td><td>75<\/td><td>Senior<\/td><td>10<\/td>/);
+  assert.match(html, /<td>Morning<\/td><td class="tl-configured-metric-cell">42<\/td><td>Senior<\/td><td class="tl-configured-metric-cell">—<\/td>/);
+  assert.match(html, /<td>Afternoon<\/td><td class="tl-configured-metric-cell">75<\/td><td>Senior<\/td><td class="tl-configured-metric-cell">10<\/td>/);
 });
 
 test("day pivot puts metrics in series order with their icons and units and joins sparse rows by athlete and date", () => {
@@ -121,7 +121,28 @@ test("table appearance groups adjacent headers and toggles metric labels, units 
   });
   assert.match(quiet, /aria-label="Total distance"><span aria-hidden="true">D<\/span>/);
   assert.doesNotMatch(quiet, /External load|ⓘ Info| \(m\)/);
-  assert.match(quiet, /<td>42<\/td>/);
+  assert.match(quiet, /<td class="tl-configured-metric-cell">42<\/td>/);
+});
+
+test("configured table uses a short heading and one sourced description in Info", () => {
+  const label = "High Metabolic Load Distance";
+  const metric = {
+    label,
+    description: label + ": >25.5 W/kg. More information for editors.",
+    calculated: true,
+    calculation: { kind: "sum", inputs: [{ name: "Zone 3" }, { name: "Zone 4" }] },
+  };
+  const data = model("session", [series("hmld", [row("a", "one", "m", 42)])]);
+  const rendered = renderConfiguredDashboardTable(data, athletes, [], () => ({ label, shortLabel: "HMLD", unit: "m", metric }));
+  assert.match(rendered, /aria-label="HMLD – High Metabolic Load Distance \(m\)">HMLD \(m\)<\/th>/);
+  assert.match(rendered, /<strong>HMLD<\/strong> – High Metabolic Load Distance · m · &gt;25\.5 W\/kg\./);
+  assert.doesNotMatch(rendered, /More information for editors|Zone 3/);
+  assert.equal((rendered.match(/<strong>HMLD<\/strong>/g) || []).length, 1);
+
+  const alias = renderConfiguredDashboardTable(data, athletes, [], () => ({ label: "Match HMLD", unit: "m", metric }));
+  assert.match(alias, />Match HMLD \(m\)<\/th>/);
+  assert.match(alias, /<strong>Match HMLD<\/strong> – High Metabolic Load Distance · m · &gt;25\.5 W\/kg\./);
+  assert.doesNotMatch(alias, /More information for editors|Zone 3/);
 });
 
 test("historical target details are scoped to table Info", () => {
@@ -132,7 +153,7 @@ test("historical target details are scoped to table Info", () => {
   const html = renderConfiguredDashboardTable(data, athletes, [], describe);
   assert.match(html, /class="tl-table-history"><summary>History<\/summary>/);
   assert.match(html, /A &amp; Z · 2026-11-07 · Training · Total distance · 0 sessions/);
-  assert.match(html, /<td class="tl-fixed-criteria-cell" data-tone="neutral">42<\/td>/);
+  assert.match(html, /<td class="tl-fixed-criteria-cell tl-configured-metric-cell" data-tone="neutral">42<\/td>/);
   const quiet = renderConfiguredDashboardTable(data, athletes, [], describe, { presentation: { info: false } });
   assert.doesNotMatch(quiet, /History|Not enough valid sessions/);
 });
