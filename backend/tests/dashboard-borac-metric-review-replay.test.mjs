@@ -282,11 +282,13 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     assert.deepEqual(platformResult.body.athletePositions, { [namedAthlete]: position.name });
     const platformPage = await one(client, 'select id from training_load.dashboard_pages where dashboard_id=$1 and is_home', [platformReport.dashboard.id]);
     const radarMetrics = [...expected.values()].slice(0,3);
+    let radarTableId;
     await client.query('begin');
     try {
       await client.query("select set_config('optimove.reference_writer',txid_current()::text,true)");
       const {id: tableId} = await one(client, `insert into training_load.dashboard_reference_tables(club_id,name,created_by)
         values($1,'Game Reference – Borac',$2) returning id`, [club,actor]);
+      radarTableId = tableId;
       const policy = Object.fromEntries(radarMetrics.map((metric,index) => [metric.id, {
         sharedZones: GAME_LOAD_ZONES, targets: [{name:'game_reference',when:{},baseline:100+index}],
       }]));
@@ -310,6 +312,45 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     const plotted = platformPageResult.body.widgets[0].series.flatMap(series =>
       series.data?.current?.[0]?.fixedReference?.gameBaseline?.value ?? []);
     assert.deepEqual(plotted.sort((a,b)=>a-b), [100,101,102]);
+    await client.query('begin');
+    try {
+      await client.query("select set_config('optimove.reference_writer',txid_current()::text,true)");
+      await client.query('update training_load.dashboard_reference_tables set archived=true where id=$1',[radarTableId]);
+      await client.query('commit');
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    }
+    const archivedRadar = await server.api(platformCookie,
+      platformPath.replace('/query', '/pages/' + platformPage.id + '/query'), { method:'POST',body:filter });
+    assert.equal(archivedRadar.status,200,archivedRadar.text);
+    assert.ok(archivedRadar.body.widgets[0].series.every(series =>
+      !series.data?.current?.some(row => row.fixedReference?.gameBaseline)));
+    await client.query('begin');
+    try {
+      await client.query("select set_config('optimove.reference_writer',txid_current()::text,true)");
+      const {id: activeTable} = await one(client, `insert into training_load.dashboard_reference_tables(club_id,name,created_by)
+        values($1,'Active Game Reference',$2) returning id`, [club,actor]);
+      const {id: activeVersion} = await one(client, `insert into training_load.dashboard_reference_versions(table_id,version,fixed_thresholds,created_by)
+        select $1,1,fixed_thresholds,$2 from training_load.dashboard_reference_versions where table_id=$3 returning id`,
+        [activeTable,actor,radarTableId]);
+      await client.query(`insert into training_load.dashboard_reference_columns(version_id,definition_id,unit,aggregation,data_level,sort_order)
+        select $1,c.definition_id,c.unit,c.aggregation,c.data_level,c.sort_order from training_load.dashboard_reference_columns c
+        join training_load.dashboard_reference_versions v on v.id=c.version_id where v.table_id=$2`, [activeVersion,radarTableId]);
+      await client.query('update training_load.dashboard_reference_versions set published=true,published_at=now() where id=$1',[activeVersion]);
+      await client.query('update training_load.dashboard_reference_tables set published_version_id=$2 where id=$1',[activeTable,activeVersion]);
+      await client.query('commit');
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    }
+    const activeRadar = await server.api(platformCookie,
+      platformPath.replace('/query', '/pages/' + platformPage.id + '/query'), { method:'POST',body:filter });
+    assert.equal(activeRadar.status,200,activeRadar.text);
+    const activeBaselines = activeRadar.body.widgets[0].series.flatMap(series =>
+      series.data?.current?.[0]?.fixedReference?.gameBaseline ?? []);
+    assert.equal(activeBaselines.length,3);
+    assert.ok(activeBaselines.every(ref=>ref.table==='Active Game Reference'));
     const storedPlatformWidget = await one(client, 'select revision, display_config from training_load.dashboard_widgets where id=$1', [platformReport.widget.id]);
     const disabled = await server.api(platformCookie, platformWidgetPath, { method: 'PATCH', body: {
       expectedWidgetRevision: storedPlatformWidget.revision,
