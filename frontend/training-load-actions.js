@@ -1850,6 +1850,8 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const appearance={...draft.tablePresentation};
     if(type.endsWith("-mode")){
       appearance.componentTableCustom=action.value==="custom";
+      editor.tableMetricPickerOpen=false;
+      editor.tableMetricReplace=false;
     }else{
       const entry=editorSeriesEntry(draft,action.dataset.seriesKey);
       const key=componentMetricKey(entry?.metric);
@@ -2057,9 +2059,11 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const analysis = state.trainingLoad.analysis;
     const editor = analysis.editor;
     if (editor?.draft?.widgetType !== "table" || editor.saving) return true;
+    const componentTable = editor.draft.tablePresentation?.componentRadar && editor.draft.tablePresentation.componentTableCustom;
+    if (componentTable) editor.tableAppearanceOpen = true;
     if (type.endsWith("toggle-catalog")) {
       const replace = action.dataset.replaceMetric === "true";
-      editor.tableMetricPickerOpen = replace || !editor.tableMetricPickerOpen;
+      editor.tableMetricPickerOpen = replace || editor.tableMetricReplace || !editor.tableMetricPickerOpen;
       editor.tableMetricReplace = replace;
       if (editor.tableMetricPickerOpen) analysis.metricPicker.search = "";
     } else {
@@ -2078,7 +2082,6 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
         if ((!editor.tableMetricReplace && draft.series.length >= analysisSeriesLimit("table")) || (!builtin && !visibleMetric)) return true;
         const metric = builtin ? { kind: "builtin", key: tableMetricToken } : { kind: "metric", id: tableMetricToken };
         const key = componentMetricKey(metric);
-        const componentTable = draft.tablePresentation?.componentRadar && draft.tablePresentation.componentTableCustom;
         const replacing = editor.tableMetricReplace ? editorSeriesEntry(draft, editor.seriesKey) : null;
         if (componentTable && !editor.tableMetricReplace && !isComponentTableMetric(definition)) return true;
         if (draft.tablePresentation?.componentRadar && draft.series.some(other => other !== replacing && componentMetricKey(other.metric) === key)) return true;
@@ -2131,7 +2134,8 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     else {
       const mobileButton = doc?.querySelector(".tl-table-open-catalog");
       const selectedRow = doc?.querySelector('.tl-analysis-table-settings .tl-analysis-series-row[aria-pressed="true"]');
-      (mobileButton?.getClientRects().length && !mobileButton.disabled ? mobileButton : selectedRow)?.focus({ preventScroll: true });
+      const tableButton = componentTable && doc?.querySelector(".tl-component-table-settings .tl-table-open-catalog");
+      (tableButton && !tableButton.disabled ? tableButton : mobileButton?.getClientRects().length && !mobileButton.disabled ? mobileButton : selectedRow)?.focus({ preventScroll: true });
     }
     return true;
   }

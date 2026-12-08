@@ -278,7 +278,15 @@ test("Component radar custom table adds a separate component volume series and s
   }));
   a.metricPicker.definitions = [{ id: metricId, label: "Total distance", unit: "m", valueType: "numeric", scopeCapabilities: ["session", "component"] }];
   await act("component-table-mode", {}, "custom");
+  const renderSettings = () => renderTrainingLoadAnalysisHtml().split("<legend>Table below radar</legend>")[1]?.split("</fieldset>")[0] ?? "";
+  assert.match(renderSettings(), /Add metric to table/);
+  assert.doesNotMatch(renderSettings(), /Add metric: Total distance/);
+  a.editor.tableAppearanceOpen = false;
+  await act("table-toggle-catalog");
+  assert.equal(a.editor.tableAppearanceOpen, true);
+  assert.match(renderSettings(), /Add metric: Total distance/);
   await act("table-add-metric", { tableMetricKind: "metric", tableMetricToken: metricId });
+  assert.equal(a.editor.tableMetricPickerOpen, false);
   const added = entryAt(draft(), 1);
   assert.equal(added.fields.dataScopeLevel, "component");
   assert.equal(added.fields.analyticalAggregation, "sum");
