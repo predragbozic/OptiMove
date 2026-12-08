@@ -77,6 +77,19 @@ test('component radar computes a saved session ratio in linked drill buckets onl
   assert.ok(rows.length>0, JSON.stringify(result));
   assert.ok(rows.every(row=>row.bucketKey!==activity.id && row.denominator>0));
   assert.equal(series[0].data_scope_level,'session');
+  await importAt(5192,'2026-09-23',true);
+  const partialPeriod={dateFrom:'2026-09-23',dateTo:'2026-09-23'};
+  const workspace={dataWorkspaceType:'team',dataWorkspaceScopeId:org.teamId};
+  const [zero] = await queryDashboard(workspace,[radar],partialPeriod,{queryRunner:(sql,params)=>client.query(sql,params)});
+  assert.ok(zero.series[0].coverage.leftOutOccasions>0,JSON.stringify(zero));
+  assert.ok(zero.series[0].data.current.every(row=>row.athleteId!==org.athleteIds[0]));
+  const [missing] = await queryDashboard(workspace,[radar],period,{requestFilter:{activityId:activity.id},queryRunner:async(sql,params)=>{
+    const answer=await client.query(sql,params);
+    return {...answer,rows:answer.rows.filter(row=>!(row.detail?.segmentId
+      && row.detail.metricDefinitionId===world.gpexe_time_min.variableId && row.athlete_id===org.athleteIds[0]))};
+  }});
+  assert.ok(missing.series[0].coverage.leftOutOccasions>result.series[0].coverage.leftOutOccasions,JSON.stringify(missing));
+  assert.ok(missing.series[0].data.current.every(row=>row.athleteId!==org.athleteIds[0]));
 });
 test('a Platform athlete table joins measured distance and duration with the ratio for the selected GPEXE activity', async () => {
   const { rows: [activity] } = await client.query(
