@@ -971,6 +971,38 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
         // Target identity does not include a definition: never resolve different metrics together.
         const factsFor = id => (allFacts.get(id) ?? []).concat(includeSelectedClubActivity && spec.dataScopeLevel === "session"
           ? (ctx.clubDistanceFactsByDefinition.get(id) ?? []).filter(fact => fact.selectedClubGps) : []);
+        if (spec.deriveComponentRatio && groupBy === 'component' && !dimensions) {
+          const [numeratorId, denominatorId] = calculation.inputs ?? [];
+          const resolved = id => {
+            const byOccasion = new Map();
+            const unit = ctx.currentDefinitions.get(id)?.unit;
+            for (const fact of resolveFactsToRows(factsFor(id), options).flatMap(row => row.values)) {
+              if (!unit || fact.unit !== unit || fact.grain !== 'component'
+                || !fact.athleteId || !fact.grainKey || !Number.isFinite(fact.value)) continue;
+              byOccasion.set(fact.occasionId, byOccasion.has(fact.occasionId) ? null : fact);
+            }
+            return byOccasion;
+          };
+          const denominators = resolved(denominatorId);
+          const buckets = new Map();
+          for (const numerator of resolved(numeratorId).values()) {
+            if (!numerator) continue;
+            const denominator = denominators.get(numerator.occasionId);
+            if (!denominator || denominator.athleteId !== numerator.athleteId
+              || denominator.grainKey !== numerator.grainKey || denominator.value <= 0 || numerator.value < 0) continue;
+            const key = JSON.stringify([numerator.athleteId,numerator.grainKey]);
+            if (!buckets.has(key)) buckets.set(key, {athleteId:numerator.athleteId,bucketKey:numerator.grainKey,
+              unit:definition.unit,numerator:0,denominator:0,includedOccasions:0,leftOutOccasions:0});
+            const bucket = buckets.get(key);
+            bucket.numerator += numerator.value;
+            bucket.denominator += denominator.value;
+            bucket.includedOccasions++;
+          }
+          const current = [...buckets.values()].map(row => ({...row,
+            value:row.numerator * calculation.scale / row.denominator}));
+          return {ratio:true,current,calculationKey:[calculation.inputs,calculation.scale],calculation:{kind:'ratio',scale:calculation.scale,unit:definition.unit},
+            coverage:{includedOccasions:current.reduce((total,row)=>total+row.includedOccasions,0),leftOutOccasions:0}};
+        }
         const ratioRows = resolveFactsToRows(factsFor(spec.metricDefinitionId), options);
         const inputRows = (calculation.inputs ?? []).flatMap(id => resolveFactsToRows(factsFor(id), options));
         const customLabels = new Map();
@@ -1126,8 +1158,9 @@ export async function queryDashboard(dataWorkspaceArgs, widgetsWithSeries, { dat
       specs.push({
         widgetId: widget.id, seriesId: series.id,
         metricDefinitionId: series.metric_definition_id, builtInSeriesKey: series.built_in_series_key,
-        // Keep the saved catalog scope. For a component radar, the ratio
-        // engine resolves only the paired inputs of the same linked segment.
+        // Preserve the catalog scope and compute the radar's component ratios
+        // from paired facts within the already-authorized query context.
+        deriveComponentRatio: componentRadar && series.analytical_aggregation === "ratio",
         dataScopeLevel: componentRadar && series.analytical_aggregation === "ratio"
           && series.data_scope_level === "session" ? "component" : series.data_scope_level,
         aggregationRolePolicy: series.aggregation_role_policy,
