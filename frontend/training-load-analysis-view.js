@@ -984,6 +984,7 @@ function renderEditorHtml() {
   const override = draft.localFilterOverride || {};
   const key = entry ? `data-series-key="${escapeAttr(entry.key)}"` : "";
   const table = draft.widgetType === "table";
+  const customComponentTable = table && draft.tablePresentation?.componentRadar && draft.tablePresentation.componentTableCustom;
   const descriptions = draft.tableColumns ?? defaultTableDescriptions(draft.groupBy, draft.tableDimensions);
   const orderedColumns = table ? orderedTableEditorColumns(entries, descriptions) : entries.map(item=>({item}));
   const previewBody = analysisEditorPreviewBody(editor);
@@ -1063,7 +1064,7 @@ function renderEditorHtml() {
         <div class="tl-analysis-series-editor">
           <div class="tl-analysis-series-head">
             <h4>${table ? "Table columns" : "Variables"}${table ? "" : ` <small class="muted">${entries.length} / ${cap}</small>`}</h4>
-            ${table ? `<button type="button" class="plain-button compact-button tl-table-open-catalog" data-action="training-load-analysis-table-toggle-catalog" aria-controls="tl-table-metric-catalog" aria-expanded="${Boolean(editor.tableMetricPickerOpen)}" ${saving || entries.length >= cap ? "disabled" : ""}>+ Add metric</button>` : `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-add-series" data-choose-metric="true" data-widget-id="${escapeAttr(widget.id)}" ${saving || entries.length >= cap ? "disabled" : ""}>+ Add variable</button>`}
+            ${table ? (customComponentTable ? "" : `<button type="button" class="plain-button compact-button tl-table-open-catalog" data-action="training-load-analysis-table-toggle-catalog" aria-controls="tl-table-metric-catalog" aria-expanded="${Boolean(editor.tableMetricPickerOpen)}" ${saving || entries.length >= cap ? "disabled" : ""}>+ Add metric</button>`) : `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-add-series" data-choose-metric="true" data-widget-id="${escapeAttr(widget.id)}" ${saving || entries.length >= cap ? "disabled" : ""}>+ Add variable</button>`}
           </div>
           ${table ? `<div class="tl-table-add-descriptions">
             ${tableDescriptionChoices(draft.groupBy,draft.tableDimensions, { position: platformDailyReportPositions(state.currentUser?.activeWorkspace, state.trainingLoad.analysis.dashboard) }).filter(key=>!descriptions.some(item=>item.key===key)).map(key=>
@@ -1120,7 +1121,9 @@ function renderEditorHtml() {
             </details>
           ` : ""}
         </div>
-        ${table ? renderMetricPickerHtml(null, saving || (!editor.tableMetricReplace && entries.length >= cap) ? "disabled" : "", { open: editor.tableMetricPickerOpen, replace: editor.tableMetricReplace }) : entry ? renderMetricPickerHtml(entry, off) : ""}
+        ${table ? (!customComponentTable || editor.tableMetricReplace
+          ? renderMetricPickerHtml(null, saving || (!editor.tableMetricReplace && entries.length >= cap) ? "disabled" : "", { open: editor.tableMetricPickerOpen, replace: editor.tableMetricReplace })
+          : "") : entry ? renderMetricPickerHtml(entry, off) : ""}
         </div>
         ${table ? `<fieldset class="tl-table-description-options tl-table-summary-settings">
           <legend>Table summary</legend>
@@ -1150,7 +1153,13 @@ function renderEditorHtml() {
                 ${optionHtml("custom","Custom metrics",draft.tablePresentation.componentTableCustom?"custom":"radar")}
               </select>
             </label>
-            ${draft.tablePresentation.componentTableCustom ? `<p class="muted">Use Add metric to add table-only metrics.</p>
+            ${customComponentTable ? `<button type="button" class="plain-button compact-button tl-table-open-catalog"
+                data-action="training-load-analysis-table-toggle-catalog" aria-controls="tl-table-metric-catalog"
+                aria-expanded="${Boolean(editor.tableMetricPickerOpen && !editor.tableMetricReplace)}"
+                ${saving || entries.length >= cap ? "disabled" : ""}>+ Add metric to table</button>
+              ${editor.tableMetricPickerOpen && !editor.tableMetricReplace
+                ? renderMetricPickerHtml(null, off, { open: true, replace: false })
+                : ""}
               ${[...new Map(entries.filter(entry => componentMetricKey(entry.metric)).map(entry => [componentMetricKey(entry.metric),entry]))].map(([key,entry]) => {
                 const metric=definitionFor(entry);
                 const label=entry.fields.displayLabel || metric?.label || editorMetricLabel(entry.metric);
