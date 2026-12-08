@@ -1721,7 +1721,13 @@ export function createGpexeRestV1Adapter({
         mapping = null;
       }
       if (mapping === null || mapping.size === 0) return Array.from({ length: parent.drillsCount }, (_, i) => fallback(i));
-      const { tags } = await adapter.listSessionTags();
+      let tags;
+      try {
+        ({ tags } = await adapter.listSessionTags());
+      } catch (error) {
+        if (!(error instanceof SourceAdapterError) || !["source_not_found", "source_unavailable"].includes(error.code)) throw error;
+        return Array.from({ length: parent.drillsCount }, (_, i) => fallback(i));
+      }
       return Array.from({ length: parent.drillsCount }, (_, i) => {
         const tagId = mapping.get(i);
         if (tagId === undefined || !tags.has(tagId) || tags.get(tagId) === null) return fallback(i);

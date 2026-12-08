@@ -139,7 +139,7 @@ function renderActivityPickerHtml() {
   return `
     <div class="tl-analysis-activity-picker">
       <span class="tl-analysis-activity-chip">
-        <strong>${escapeHtml(activity?.name || "Activity")}</strong>
+        <strong>${escapeHtml(activity?.typeLabel || (activity?.name && !/^GPEXE\b/i.test(activity.name) ? activity.name : "Activity"))}</strong>
         <small>${activity?.date ? escapeHtml(formatDate(activity.date)) : ""}</small>
       </span>
       <button type="button" class="plain-button icon-button" data-action="training-load-analysis-clear-activity" aria-label="Clear activity" title="Clear activity">&times;</button>
