@@ -971,6 +971,59 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
         // Target identity does not include a definition: never resolve different metrics together.
         const factsFor = id => (allFacts.get(id) ?? []).concat(includeSelectedClubActivity && spec.dataScopeLevel === "session"
           ? (ctx.clubDistanceFactsByDefinition.get(id) ?? []).filter(fact => fact.selectedClubGps) : []);
+        if (spec.deriveComponentRatio && groupBy === 'component' && !dimensions) {
+          const [numeratorId, denominatorId] = calculation.inputs ?? [];
+          const eligible = new Map();
+          const occasionKey = fact => JSON.stringify([fact.athleteId,fact.grainKey,fact.occasionId]);
+          const resolved = id => {
+            const byOccasion = new Map();
+            const unit = ctx.currentDefinitions.get(id)?.unit;
+            for (const row of resolveFactsToRows(factsFor(id), options)) {
+              const register = (fact, conflicting = false) => {
+                if (!fact.athleteId || !fact.grainKey || fact.grain !== 'component' || !fact.occasionId) return;
+                const key = occasionKey(fact);
+                eligible.set(key,fact);
+                const valid = unit && fact.unit === unit && Number.isFinite(fact.value);
+                byOccasion.set(key, valid && !conflicting && !byOccasion.has(key) ? fact : null);
+              };
+              for (const fact of row.values) register(fact);
+              for (const conflict of row.targetConflicts) for (const fact of conflict.candidates) register(fact,true);
+            }
+            return byOccasion;
+          };
+          const numerators = resolved(numeratorId);
+          const denominators = resolved(denominatorId);
+          const buckets = new Map();
+          for (const [occasion, fact] of eligible) {
+            const key = JSON.stringify([fact.athleteId,fact.grainKey]);
+            if (!buckets.has(key)) buckets.set(key, {athleteId:fact.athleteId,bucketKey:fact.grainKey,
+              unit:definition.unit,numerator:0,denominator:0,includedOccasions:0,leftOutOccasions:0});
+            const bucket = buckets.get(key);
+            const numerator = numerators.get(occasion);
+            const denominator = denominators.get(occasion);
+            if (!numerator || !denominator || denominator.value <= 0 || numerator.value < 0) {
+              bucket.leftOutOccasions++;
+              continue;
+            }
+            bucket.numerator += numerator.value;
+            bucket.denominator += denominator.value;
+            bucket.includedOccasions++;
+          }
+          const current = [];
+          const coverage = {includedOccasions:0,leftOutOccasions:0};
+          for (const row of buckets.values()) {
+            const result = row.numerator * calculation.scale / row.denominator;
+            coverage.leftOutOccasions += row.leftOutOccasions;
+            if (!Number.isFinite(result)) {
+              coverage.leftOutOccasions += row.includedOccasions;
+              continue;
+            }
+            coverage.includedOccasions += row.includedOccasions;
+            current.push({...row,value:Number(result.toFixed(6))});
+          }
+          return {ratio:true,current,calculationKey:[calculation.inputs,calculation.scale],calculation:{kind:'ratio',scale:calculation.scale,unit:definition.unit},
+            coverage};
+        }
         const ratioRows = resolveFactsToRows(factsFor(spec.metricDefinitionId), options);
         const inputRows = (calculation.inputs ?? []).flatMap(id => resolveFactsToRows(factsFor(id), options));
         const customLabels = new Map();
@@ -1116,6 +1169,8 @@ export async function queryDashboard(dataWorkspaceArgs, widgetsWithSeries, { dat
     const athleteIds = intersectShellAthletes(legacyAthleteIds, cohort);
     const activityId = Object.prototype.hasOwnProperty.call(effectiveFilter, "activityId") ? (effectiveFilter.activityId ?? null) : null;
     const componentId = Object.prototype.hasOwnProperty.call(effectiveFilter, "componentId") ? (effectiveFilter.componentId ?? null) : null;
+    const componentRadar = widget.widget_type === "table" && widget.group_by === "component"
+      && widget.display_config?.tablePresentation?.componentRadar === true;
     for (const series of widget.series) {
       if (series.resolution_status !== "resolved") {
         placeholders.push({ widgetId: widget.id, seriesId: series.id, status: series.resolution_status, data: null });
@@ -1124,7 +1179,12 @@ export async function queryDashboard(dataWorkspaceArgs, widgetsWithSeries, { dat
       specs.push({
         widgetId: widget.id, seriesId: series.id,
         metricDefinitionId: series.metric_definition_id, builtInSeriesKey: series.built_in_series_key,
-        dataScopeLevel: series.data_scope_level, aggregationRolePolicy: series.aggregation_role_policy,
+        // Preserve the catalog scope and compute the radar's component ratios
+        // from paired facts within the already-authorized query context.
+        deriveComponentRatio: componentRadar && series.analytical_aggregation === "ratio",
+        dataScopeLevel: componentRadar && series.analytical_aggregation === "ratio"
+          && series.data_scope_level === "session" ? "component" : series.data_scope_level,
+        aggregationRolePolicy: series.aggregation_role_policy,
         coveragePolicy: series.coverage_policy, sourcePolicy: series.source_policy, sourceConnectionId: series.source_connection_id,
         includeActivityDescriptions,
         tableDimensions: widget.widget_type === "table" && widget.display_config?.tableDimensions?.length ? widget.display_config.tableDimensions : null,
