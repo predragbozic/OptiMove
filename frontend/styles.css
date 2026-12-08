@@ -16120,6 +16120,24 @@ button.tests-assignment-card {
   outline-offset: -2px;
 }
 
+.tl-table-sort-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: inherit;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+.tl-table-sort-indicator { opacity: .6; font-size: .7em; }
+.tl-table-sort-indicator::before { content: "↕"; }
+[aria-sort="ascending"] .tl-table-sort-indicator::before { content: "↑"; }
+[aria-sort="descending"] .tl-table-sort-indicator::before { content: "↓"; }
 .tl-dashboard-table-shell .tl-analysis-table-wrap {
   scrollbar-width: none;
 }

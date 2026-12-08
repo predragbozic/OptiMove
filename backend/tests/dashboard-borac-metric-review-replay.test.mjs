@@ -251,9 +251,47 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         return bound ? {...s,id:bound.id,aggregation_role_policy:bound.key==='hmld_sum'?'all_including_derived':s.aggregation_role_policy} : s;
       }),
     },{actor:platformActor,club,platform:true});
+    await client.query("update training_load.dashboards set name='Daily report' where id=$1",[platformReport.dashboard.id]);
+    const columns = [{ key: 'athlete', position: 0 }, { key: 'position', position: 1 }];
+    const platformCookie = await server.cookieFor(platformActor);
+    const platformWidgetPath = dashboardApi + '/' + platformReport.dashboard.id + '/widgets/' + platformReport.widget.id;
+    const initialPlatformWidget = await one(client, 'select revision, display_config from training_load.dashboard_widgets where id=$1', [platformReport.widget.id]);
+    const positionEnabled = await server.api(platformCookie, platformWidgetPath, { method: 'PATCH', body: {
+      expectedWidgetRevision: initialPlatformWidget.revision,
+      displayConfig: { ...initialPlatformWidget.display_config, tableColumns: columns },
+    } });
+    assert.equal(positionEnabled.status, 200, positionEnabled.text);
+    const namedAthlete = [...match.people.values()][0].athleteId;
+    const position = await one(client, "select id, name from public.sport_positions where owner_scope='system' and archived_at is null order by sort_order limit 1");
+    await client.query('begin');
+    try {
+      await client.query("select set_config('optimove.position_actor',$1||':'||pg_current_xact_id()::text,true)",[actor]);
+      await client.query(`insert into public.athlete_positions
+        (athlete_id,club_id,position_id,set_by_user_id,basis,request_key,request_hash)
+        values($1,$2,$3,$4,'club_admin',gen_random_uuid(),repeat('a',64))`,[namedAthlete,club,position.id,actor]);
+      await client.query('commit');
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    }
     const platformPath=dashboardApi+'/'+platformReport.dashboard.id+'/query';
     const platformResult=await server.api(await server.cookieFor(platformActor),platformPath,{method:'POST',body:filter});
     assert.equal(platformResult.status,200,platformResult.text);
+    assert.deepEqual(platformResult.body.athletePositions, { [namedAthlete]: position.name });
+    const platformPage = await one(client, 'select id from training_load.dashboard_pages where dashboard_id=$1 and is_home', [platformReport.dashboard.id]);
+    const platformPageResult = await server.api(await server.cookieFor(platformActor),
+      platformPath.replace('/query', '/pages/' + platformPage.id + '/query'), { method: 'POST', body: filter });
+    assert.equal(platformPageResult.status, 200, platformPageResult.text);
+    assert.deepEqual(platformPageResult.body.athletePositions, { [namedAthlete]: position.name });
+    const storedPlatformWidget = await one(client, 'select revision, display_config from training_load.dashboard_widgets where id=$1', [platformReport.widget.id]);
+    const disabled = await server.api(platformCookie, platformWidgetPath, { method: 'PATCH', body: {
+      expectedWidgetRevision: storedPlatformWidget.revision,
+      displayConfig: { ...storedPlatformWidget.display_config, tableColumns: [columns[0]] },
+    } });
+    assert.equal(disabled.status, 200, disabled.text);
+    const disabledResult = await server.api(platformCookie, platformPath, { method: 'POST', body: filter });
+    assert.equal(disabledResult.status, 200, disabledResult.text);
+    assert.equal(Object.hasOwn(disabledResult.body, 'athletePositions'), false);
     const platformRows=platformResult.body.widgets[0].series.filter(series=>series.data?.current?.length===14);
     assert.equal(platformRows.length,9);
     const keys=series=>series.data.current.map(row=>[row.athleteId,row.bucketKey]).sort();

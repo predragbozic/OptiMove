@@ -399,7 +399,7 @@ function portableTemplateDisplay(config) {
   return [1, 2].includes(schemaVersion)
     && validateContract("displayV2", { schemaVersion: 2, ...standard }).valid
     && (tableColumns == null || Array.isArray(tableColumns) && tableColumns.every(column => column
-      && Object.keys(column).length === 2 && dimensions.includes(column.key) && Number.isInteger(column.position)))
+      && Object.keys(column).length === 2 && (dimensions.includes(column.key) || column.key === "position") && Number.isInteger(column.position)))
     && (tableDimensions == null || Array.isArray(tableDimensions) && tableDimensions.every(value => dimensions.includes(value)))
     && objectEntriesMatch(tableSummaries, ([key, value]) => groupKeys.includes(key) && Array.isArray(value) && value.every(method => methods.includes(method)))
     && objectEntriesMatch(tablePresentation, ([key, value]) => appearanceKeys.includes(key) && typeof value === "boolean");

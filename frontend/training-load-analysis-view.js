@@ -10,7 +10,7 @@ import { analysisChartDay, analysisChartInteractionGeneration, BUILT_IN_FIXED_SC
 import { renderSimpleEditorHtml } from './training-load-simple-view.js';
 import { state } from "./state.js";
 import { viewModuleOpen } from "./view-modules.js";
-import { formatDashboardValue as formatValue, renderDashboardMetricTable, renderDashboardPivotTable, renderConfiguredDashboardTable, renderDashboardTableInfo, wrapDashboardMetricTable, defaultTableDescriptions, tableDescriptionChoices, tableDescriptionLabel, tableSummaryLabels, tablePresentationDefaults, tablePresentationLabels, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
+import { formatDashboardValue as formatValue, renderDashboardMetricTable, renderDashboardPivotTable, renderConfiguredDashboardTable, renderDashboardTableInfo, wrapDashboardMetricTable, defaultTableDescriptions, platformDailyReportPositions, tableDescriptionChoices, tableDescriptionLabel, tableSummaryLabels, tablePresentationDefaults, tablePresentationLabels, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
 import { buildDashboardWidgetDisplayModel } from "./training-load-analysis-display-model.js";
 import { dashboardGroupLabels } from "./training-load-analysis-group-labels.js";
 import { renderDashboardChartPlots } from "./training-load-analysis-echarts-options.js";
@@ -561,7 +561,7 @@ function renderWidgetBodyHtml(widget, results, previewPeriod = null, historyRule
     };
     const athletes = state.trainingLoad.orgPickerData?.athletes ?? [];
     if (descriptions) {
-      const configured = renderConfiguredDashboardTable(model, athletes, descriptions, describe, { dimensions, summaries, presentation: tablePresentation, historyRule });
+      const configured = renderConfiguredDashboardTable(model, athletes, descriptions, describe, { dimensions, summaries, presentation: tablePresentation, historyRule, athletePositions: analysis.queryResult?.athletePositions });
       if (configured !== null) return configured;
     }
     const metricDetails = renderTableMetricDetails(model.series, definition => {
@@ -1048,7 +1048,7 @@ function renderEditorHtml() {
             ${table ? `<button type="button" class="plain-button compact-button tl-table-open-catalog" data-action="training-load-analysis-table-toggle-catalog" aria-controls="tl-table-metric-catalog" aria-expanded="${Boolean(editor.tableMetricPickerOpen)}" ${saving || entries.length >= cap ? "disabled" : ""}>+ Add metric</button>` : `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-add-series" data-choose-metric="true" data-widget-id="${escapeAttr(widget.id)}" ${saving || entries.length >= cap ? "disabled" : ""}>+ Add variable</button>`}
           </div>
           ${table ? `<div class="tl-table-add-descriptions">
-            ${tableDescriptionChoices(draft.groupBy,draft.tableDimensions).filter(key=>!descriptions.some(item=>item.key===key)).map(key=>
+            ${tableDescriptionChoices(draft.groupBy,draft.tableDimensions, { position: platformDailyReportPositions(state.currentUser?.activeWorkspace, state.trainingLoad.analysis.dashboard) }).filter(key=>!descriptions.some(item=>item.key===key)).map(key=>
               `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-table-description" data-column="${key}" data-add="true" ${off}>+ ${tableDescriptionLabel(key)}</button>`).join("")}
           </div>` : ""}
           <div class="tl-analysis-series-list" ${table ? "data-table-metric-list" : ""}>

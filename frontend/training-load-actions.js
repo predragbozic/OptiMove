@@ -1,7 +1,7 @@
 import { dashboardUsesOrganizationFilter } from "./access.js";
 import { calendarRpeMissing, calendarRpeOccurrence, scheduleRpeFollowUpOccurrence } from "./training-load-calendar-data.js";
 import {GALLERY_CHOICES} from './training-load-gallery-editor.js';
-import { defaultTableDescriptions, tableDescriptionChoices, tablePresentationDefaults, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
+import { defaultTableDescriptions, platformDailyReportPositions, tableDescriptionChoices, tablePresentationDefaults, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
 import { canManageExternalSchedules } from "./permission-nav.js";
 import { loadReferenceSection, referenceState, referencesMayBeLeft, referenceAction } from "./dashboard-references.js";
 import {formatDate as formatDashboardReportDate} from './utils.js';
@@ -1893,10 +1893,14 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const editor=state.trainingLoad.analysis.editor;
     if(editor?.draft?.widgetType!=="table"||editor.saving)return true;
     const draft=editor.draft,key=action.dataset.column;
-    if(!tableDescriptionChoices(draft.groupBy,draft.tableDimensions).includes(key))return true;
+    if(!tableDescriptionChoices(draft.groupBy,draft.tableDimensions, { position: platformDailyReportPositions(state.currentUser?.activeWorkspace, state.trainingLoad.analysis.dashboard) }).includes(key))return true;
     const columns=orderedTableEditorColumns(draft.series,draft.tableColumns??defaultTableDescriptions(draft.groupBy,draft.tableDimensions))
       .filter(column=>column.key!==key);
-    if(action.dataset.add==="true"||action.checked)columns.push({key});
+    if (action.dataset.add === "true" || action.checked) {
+      const athleteIndex = columns.findIndex(column => column.key === "athlete");
+      if (key === "position" && athleteIndex >= 0) columns.splice(athleteIndex + 1, 0, { key });
+      else columns.push({ key });
+    }
     draft.tableColumns=columns.flatMap((column,position)=>column.key?[{key:column.key,position}]:[]);
     renderTrainingLoad();
     return true;
@@ -2038,7 +2042,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
       let entry;
       if (tableMetricMove && !tableMetricMove.startsWith("description:")) entry = editorSeriesEntry(draft, tableMetricMove);
       else if (tableMetricMove) {
-        if (!tableDescriptionChoices(draft.groupBy, draft.tableDimensions).includes(tableMetricMove.slice(12))) return true;
+        if (!tableDescriptionChoices(draft.groupBy, draft.tableDimensions, { position: platformDailyReportPositions(state.currentUser?.activeWorkspace, analysis.dashboard) }).includes(tableMetricMove.slice(12))) return true;
       }
       else {
         const definition = analysis.metricPicker.definitions?.find(item => item.id === tableMetricToken);

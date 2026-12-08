@@ -272,3 +272,20 @@ test("Platform dashboard organization selection is isolated from Overview, appli
   assert.equal(analysisShellFilterPayload(), null);
   assert.deepEqual(state.trainingLoad.filter, overview);
 });
+
+test("Platform Daily Report can add and remove Position without changing the athlete grouping", async () => {
+  resetState();
+  state.currentUser.activeWorkspace = { type: "platform" };
+  const analysis = state.trainingLoad.analysis;
+  analysis.dashboard = dashboard({ name: "Daily report" });
+  const draft = { widgetType: "table", groupBy: "athlete", series: [], tableColumns: [{ key: "athlete", position: 0 }] };
+  analysis.editor = { draft };
+  const change = add => handleTrainingLoadAction(fakeAction({
+    action: "training-load-analysis-table-description", column: "position", add,
+  }), { renderTrainingLoad });
+  await change("true");
+  assert.deepEqual(draft.tableColumns, [{ key: "athlete", position: 0 }, { key: "position", position: 1 }]);
+  await change("false");
+  assert.deepEqual(draft.tableColumns, [{ key: "athlete", position: 0 }]);
+  assert.equal(draft.groupBy, "athlete");
+});

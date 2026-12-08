@@ -27,9 +27,18 @@ function metricCellText(row, mixed, format) {
   return formatDashboardValue(row.value, format);
 }
 
-const descriptionLabels = { athlete: "Athlete", date: "Date", week: "Week", activity: "Activity", type: "Activity type", team: "Team" };
+const descriptionLabels = { athlete: "Athlete", position: "Position", date: "Date", week: "Week", activity: "Activity", type: "Activity type", team: "Team" };
 
-export function tableDescriptionChoices(groupBy, dimensions) {
+export function platformDailyReportPositions(workspace, dashboard) {
+  return workspace?.type === "platform" && dashboard?.name?.trim().toLowerCase() === "daily report";
+}
+
+export function tableDescriptionChoices(groupBy, dimensions, { position = false } = {}) {
+  const choices = baseTableDescriptionChoices(groupBy, dimensions);
+  return position && choices.includes("athlete") ? [...choices, "position"] : choices;
+}
+
+function baseTableDescriptionChoices(groupBy, dimensions) {
   if (dimensions?.length) return dimensions;
   if (groupBy === "session") return ["athlete", "activity", "date", "type", "team"];
   if (groupBy === "day") return ["athlete", "date"];
@@ -90,7 +99,7 @@ export function renderDashboardTableInfo(content) {
   return content ? `<details class="tl-table-legend"><summary aria-label="Table info and legend">ⓘ Info</summary>${content}</details>` : "";
 }
 
-export function renderConfiguredDashboardTable(model, athletes, descriptions, describeSeries, { dimensions, summaries, presentation, historyRule } = {}) {
+export function renderConfiguredDashboardTable(model, athletes, descriptions, describeSeries, { dimensions, summaries, presentation, historyRule, athletePositions } = {}) {
   if (model.series.some(series => series.definition.analytical_aggregation === "none")) return null;
   const names = new Map(athletes.map(({ id, name }) => [String(id).toLowerCase(), name]));
   const rows = new Map();
@@ -119,7 +128,9 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
   }, options.info && rows.size > 0);
   if (!rows.size) return renderDashboardTableInfo(metricDetails) + (model.series.some(series => series.status === "error") ? '<p role="status">Metric data could not be loaded.</p>' : '<p class="muted">No data for this period.</p>');
   for (const { key, position } of descriptions.slice().sort((a, b) => a.position - b.position)) {
-    if (tableDescriptionChoices(model.groupBy, dimensions).includes(key)) columns.splice(position, 0, { key, label: tableDescriptionLabel(key) });
+    if (tableDescriptionChoices(model.groupBy, dimensions, { position: Boolean(athletePositions) }).includes(key)) {
+      columns.splice(position, 0, { key, label: tableDescriptionLabel(key) });
+    }
   }
   const format = tableNumberFormat(model);
   const text = (row, column) => {
@@ -128,6 +139,7 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
     const date = model.groupBy === "day" ? row.bucketKey : activity?.date;
     const values = {
       athlete: names.get(String(row.athleteId).toLowerCase()),
+      position: athletePositions?.[row.athleteId],
       date: dateKey.test(date ?? "") ? formatDate(date) : null,
       week: dateKey.test(row.bucketKey ?? "") ? formatDate(row.bucketKey) : null,
       activity: activity?.name,
@@ -135,7 +147,7 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
       team: activity?.team,
     };
     const custom = row.tableLabels?.[column.key];
-    const value = dimensions && column.key !== "athlete"
+    const value = dimensions && !["athlete", "position"].includes(column.key)
       ? (["date","week"].includes(column.key) && dateKey.test(custom ?? "") ? formatDate(custom) : custom?.replaceAll?.("_", " "))
       : values[column.key];
     return value && !uuid.test(value) ? value : "—";
@@ -171,10 +183,18 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
   const historyDetails = [];
   const body = [...athleteRows].map(([id, items]) =>
     items.map(row => '<tr>' + columns.map(column => {
-      const value = escapeHtml(text(row, column));
-      if (column.key) return column.key === "athlete" ? '<td class="tl-configured-athlete-cell">' + value + '</td>' : '<td>' + value + '</td>';
+      const rawValue = text(row, column);
+      const value = escapeHtml(rawValue);
+      const dateColumn = ["date", "week"].includes(column.key);
+      const measurement = row.cells[column.index]?.value;
+      const sortValue = dateColumn && rawValue !== "—"
+        ? row.tableLabels?.[column.key] ?? row.activity?.date ?? row.bucketKey
+        : typeof measurement === "number" && !column.mixed && rawValue !== "—" ? measurement : rawValue;
+      const sortAttr = ` data-sort-value="${escapeAttr(sortValue)}"`;
+      if (column.key) return column.key === "athlete" ? '<td class="tl-configured-athlete-cell">' + value + '</td>'
+        : '<td' + (dateColumn ? sortAttr : '') + '>' + value + '</td>';
       const reference = !column.key && !column.mixed && row.cells[column.index]?.raw?.fixedReference;
-      if (!options.info && reference?.history) return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell" data-tone="${escapeHtml(reference.zone?.tone??'neutral')}">${value}</td>`;
+      if (!options.info && reference?.history) return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${escapeHtml(reference.zone?.tone??'neutral')}">${value}</td>`;
       if (reference?.history) {
         const {history}=reference;
         const measurement=(number,unit)=>`${escapeHtml(formatDashboardValue(number,format))} ${unit}`;
@@ -187,14 +207,14 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
           .filter(part => part && part !== '—' && !uuid.test(part)).join(' · ');
         historyDetails.push(`<details><summary>${escapeHtml(context)} · ${history.included.length} ${history.included.length === 1 ? 'session' : 'sessions'}</summary>
           <p>${escapeHtml(reference.zone?.label ?? '')} ${outcome}</p><p>${sample}</p>${sessions ? `<ul>${sessions}</ul>` : ''}</details>`);
-        return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell" data-tone="${tone}">${value}</td>`;
+        return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${tone}">${value}</td>`;
       }
       if (reference?.status !== 'matched') return '<td class="tl-configured-metric-cell">' + value + '</td>';
       const tone = ['neutral','positive','caution','negative'].includes(reference.zone.tone) ? reference.zone.tone : 'neutral';
-      if (!options.info) return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell" data-tone="${tone}">${value}</td>`;
+      if (!options.info) return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${tone}">${value}</td>`;
       const limit = number => number === null ? 'Open' : `${formatDashboardValue(number, format)} ${reference.unit}`;
       const bands = reference.bands.map(band => `<li>${escapeHtml(band.label)} · ${escapeHtml(limit(band.min))} – ${escapeHtml(limit(band.max))}</li>`).join('');
-      return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell" data-tone="${tone}">${value} <details><summary aria-label="Criteria: ${escapeAttr(reference.zone.label)}">ⓘ</summary><strong>${escapeHtml(reference.zone.label)}</strong><p>${escapeHtml(reference.table)} · v${escapeHtml(reference.version)} · ${escapeHtml(formatDashboardValue(reference.percent,format))}%</p><ul>${bands}</ul></details></td>`;
+      return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${tone}">${value} <details><summary aria-label="Criteria: ${escapeAttr(reference.zone.label)}">ⓘ</summary><strong>${escapeHtml(reference.zone.label)}</strong><p>${escapeHtml(reference.table)} · v${escapeHtml(reference.version)} · ${escapeHtml(formatDashboardValue(reference.percent,format))}%</p><ul>${bands}</ul></details></td>`;
     }).join('') + '</tr>').join('')
     + (id ? summaryRows(items, summaries?.athlete, text(items[0], { key: "athlete" })) : "")).join("");
   const totals = summaryRows(sorted, summaries?.table, "Whole table");

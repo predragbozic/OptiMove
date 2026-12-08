@@ -1,3 +1,4 @@
+import { dailyReportAthletePositions } from "../dashboardAthletePositions.js";
 import {validReferencePreview,referencePreviewWidgets,referencePreviewFingerprint,assertReferenceSource} from '../dashboardReferences/preview.js';
 import { attachReferenceResults } from "../dashboardReferences/query.js";
 import { resolveReferenceContext } from "../dashboardReferences/access.js";
@@ -144,11 +145,11 @@ function validDisplayConfig(value) {
         && summaries[key].length <= 4 && new Set(summaries[key]).size === summaries[key].length
         && summaries[key].every(method => ["sum","avg","min","max"].includes(method))))
     && (columns === undefined
-    || Array.isArray(columns) && columns.length <= 6
+    || Array.isArray(columns) && columns.length <= 7
       && new Set(columns.map(column => column?.key)).size === columns.length
       && new Set(columns.map(column => column?.position)).size === columns.length
       && columns.every(column => column && typeof column === "object" && !Array.isArray(column)
-        && Object.keys(column).length === 2 && ["athlete", "date", "week", "activity", "type", "team"].includes(column.key)
+        && Object.keys(column).length === 2 && ["athlete", "date", "week", "activity", "type", "team", "position"].includes(column.key)
         && Number.isInteger(column.position) && column.position >= 0 && column.position <= 18));
 }
 function validPresentationMode(value, operation) {
@@ -943,7 +944,10 @@ router.post("/:dashboardId/query", async (req, res, next) => {
     const referenceEnabled=process.env.DASHBOARD_REFERENCES_ENABLED==='true';
     const referenceContext=referenceEnabled&&targetWidgets.some(w=>w.presentation_config?.referenceConfig)?await resolveReferenceContext(req):null;
     const referenced=await attachReferenceResults({query,widgets:targetWidgets,results:result,workspace:dataWorkspaceQueryArgs(dataWorkspace),period:{dateFrom:b.dateFrom,dateTo:b.dateTo},defaultFilter:dashboard.default_filter,requestFilter,shellFilter,referenceClubId:referenceContext?.owner.clubId,enabled:referenceEnabled});
-    res.json({ ...(b.referencePreview?{referencePreviewFingerprint:referencePreviewFingerprint({binding:b.referencePreview,period:[b.dateFrom,b.dateTo],filter:requestFilter,shellFilter,results:referenced})}:{}), dashboardRevision: dashboard.revision, widgets: referenced.map((widget) => attachGalleryResult(galleryWidgets.find(w=>w.id===widget.widgetId),{ ...widget, presentation_config: presentationByWidgetId.get(widget.widgetId) })) });
+    const athletePositions = b.referencePreview === undefined ? await dailyReportAthletePositions(query, {
+      req, workspace: dataWorkspace, dashboard, shellFilter, activityId: requestFilter.activityId, widgets: targetWidgets, results: referenced,
+    }) : undefined;
+    res.json({ athletePositions, ...(b.referencePreview?{referencePreviewFingerprint:referencePreviewFingerprint({binding:b.referencePreview,period:[b.dateFrom,b.dateTo],filter:requestFilter,shellFilter,results:referenced})}:{}), dashboardRevision: dashboard.revision, widgets: referenced.map((widget) => attachGalleryResult(galleryWidgets.find(w=>w.id===widget.widgetId),{ ...widget, presentation_config: presentationByWidgetId.get(widget.widgetId) })) });
   } catch (error) {
     respondToServiceError(res, next, error);
   }
