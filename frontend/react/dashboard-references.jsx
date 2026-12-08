@@ -269,7 +269,7 @@ export function ReferenceWorkspace({model,onAction,embedded=false}){
    <div className="tl-reference-heading"><h3>{safeReferenceText(detail.table.name,'Reference table')}</h3><span>{detail.version.published?'✓ Published':'◷ Draft'} · Version {detail.version.number}</span></div>
    {detail.table.archived&&<p>This table is archived. Existing charts keep their published version.</p>}
    {detail.canEdit&&!detail.table.archived&&<div className="tl-reference-setup">
-    {editable && !detail.version.published && referenceNames.some(item=>item.key==="game_reference") && <Button onClick={()=>onAction("gameLoadZones")}>Use six game-load zones</Button>}
+    {editable && Object.values(draft?.fixedThresholds??{}).some(policy=>policy?.targets?.some(rule=>rule.name==="game_reference"&&!rule.history)) && <Button onClick={()=>onAction("gameLoadZones")}>Use six game-load zones</Button>}
     <AddReferenceTarget definitions={model.definitions} draft={draft} referenceNames={referenceNames} editable={editable} onAction={onAction}/>
    </div>}
    {detail.distribution?.canPublishSystemTemplate&&<Button disabled={model.busy||Boolean(model.pending)||model.dirty} onClick={()=>onAction('publishSystem')}>Publish system template</Button>}

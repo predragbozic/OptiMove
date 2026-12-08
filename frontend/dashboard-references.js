@@ -145,11 +145,11 @@ export async function referenceAction(action,value){const s=referenceState();if(
   if(action==='dataLevel'){s.draft.columns.find(c=>c.definitionId===value.id).dataLevel=value.value;fieldDirty();return;}
   if(action==='aggregation'){s.draft.columns.find(c=>c.definitionId===value.id).aggregation=value.value;fieldDirty();return;}
   if(action==='gameLoadZones'){
-   if(!s.canEdit||s.detail?.canEdit===false||s.detail?.version?.published||!s.draft)return true;
+   if(!s.canEdit||s.detail?.canEdit===false||s.detail?.table?.archived||!s.draft)return true;
    for(const [id,value] of Object.entries(s.draft.fixedThresholds)){
-    const policy=namedReferencePolicy(value);
-    s.draft.fixedThresholds[id]={...policy,targets:policy.targets.map(rule=>
-      rule.name==='game_reference' ? {...rule,zones:GAME_LOAD_ZONES.map(zone=>({...zone}))} : rule)};
+    if (!value?.targets?.some(rule=>rule.name==='game_reference' && !rule.history)) continue;
+    s.draft.fixedThresholds[id]={...value,targets:value.targets.map(rule=>
+      rule.name==='game_reference' && !rule.history ? {...rule,zones:GAME_LOAD_ZONES.map(zone=>({...zone}))} : rule)};
    }
    fieldDirty();return true;
   }
