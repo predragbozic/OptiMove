@@ -1,3 +1,4 @@
+import { dashboardOrganizationSql } from "../trainingLoadDashboardQuery.js";
 import crypto from "node:crypto";
 import { insertExternalSchedule, insertExternalTargets, insertNotificationRules } from "../externalScheduleWriter.js";
 import { lockExternalSchedule, lockExternalScheduleWriter, recordExternalScheduleWrite, resolveExternalScheduleWriteScope } from "../externalScheduleWriteAccess.js";
@@ -1654,6 +1655,9 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
         const base = activityParams.length - memberParams.length;
         const shiftedMemberSql = memberSql.replace(/\$(\d+)/g, (_, n) => `$${base + Number(n)}`);
         ownerSql += ` and exists (select 1 from training.activity_participants ap5 join public.athletes a2 on a2.id = ap5.athlete_id where ap5.activity_id = a.id and ap5.merge_status = 'canonical' ${shiftedMemberSql})`;
+      }
+      if (req.query.activityOrganizationOnly === "true" && !view && ["platform", "club"].includes(workspace?.type)) {
+        ownerSql += dashboardOrganizationSql("a", activityParams, { clubIds: clubFilter.ids, teamIds: teamFilter.ids });
       }
       activitySql = ownerSql;
 

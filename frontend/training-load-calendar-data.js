@@ -1,3 +1,4 @@
+import { dashboardUsesOrganizationFilter } from "./access.js";
 import { api } from "./api.js";
 import { currentUserWorkspaceContextParts } from "./access.js";
 import { state } from "./state.js";
@@ -49,8 +50,15 @@ let overviewCoverageGeneration = 0;
 // shows. Folded into both the fetch URL and the cache context key, so a
 // filter change is its own distinct cache entry, exactly like the weekly
 // cache's own (week, filter) key shape.
+function calendarFilterQuery() {
+  const analysis = state.trainingLoad.analysis;
+  if (!analysis.pickingActivity || !dashboardUsesOrganizationFilter()) return trainingLoadFilterQuery();
+  const filter = trainingLoadFilterQuery(analysis.organizationFilter);
+  return filter ? filter + "&activityOrganizationOnly=true" : "";
+}
+
 function calendarContextKey(dateFrom, dateTo) {
-  return buildContextKey([...currentUserWorkspaceContextParts(), dateFrom, dateTo, trainingLoadFilterQuery()]);
+  return buildContextKey([...currentUserWorkspaceContextParts(), dateFrom, dateTo, calendarFilterQuery()]);
 }
 function calendarContextKeyForIdentity(workspaceParts, dateFrom, dateTo) {
   return buildContextKey([...workspaceParts, dateFrom, dateTo, ""]);
@@ -94,7 +102,7 @@ export async function loadTrainingLoadCalendarWeek(onPainted) {
   const result = await loadCachedView({
     namespace: CALENDAR_WEEK_NAMESPACE,
     contextKey,
-    fetcher: () => api(`/api/training-load/calendar?dateFrom=${encodeURIComponent(nav.weekStart)}&dateTo=${encodeURIComponent(weekEnd)}${trainingLoadFilterQuery()}`),
+    fetcher: () => api(`/api/training-load/calendar?dateFrom=${encodeURIComponent(nav.weekStart)}&dateTo=${encodeURIComponent(weekEnd)}${calendarFilterQuery()}`),
     showLoading: () => {
       nav.loading = true;
       onPainted?.();
@@ -146,7 +154,7 @@ export async function loadTrainingLoadCalendarMonth(onPainted) {
   const result = await loadCachedView({
     namespace: CALENDAR_MONTH_NAMESPACE,
     contextKey,
-    fetcher: () => api(`/api/training-load/calendar?dateFrom=${encodeURIComponent(gridStart)}&dateTo=${encodeURIComponent(gridEnd)}${trainingLoadFilterQuery()}`),
+    fetcher: () => api(`/api/training-load/calendar?dateFrom=${encodeURIComponent(gridStart)}&dateTo=${encodeURIComponent(gridEnd)}${calendarFilterQuery()}`),
     showLoading: () => {
       nav.monthLoading = true;
       onPainted?.();
@@ -254,7 +262,7 @@ export async function loadOverviewCoverage(weekStart, onPainted) {
   const result = await loadCachedView({
     namespace: OVERVIEW_COVERAGE_NAMESPACE,
     contextKey,
-    fetcher: () => api(`/api/training-load/calendar?dateFrom=${encodeURIComponent(weekStart)}&dateTo=${encodeURIComponent(weekEnd)}${trainingLoadFilterQuery()}`),
+    fetcher: () => api(`/api/training-load/calendar?dateFrom=${encodeURIComponent(weekStart)}&dateTo=${encodeURIComponent(weekEnd)}${calendarFilterQuery()}`),
     showLoading: () => {
       nav.loading = true;
       onPainted?.();

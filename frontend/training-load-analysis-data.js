@@ -1,3 +1,4 @@
+import { dashboardUsesOrganizationFilter } from "./access.js";
 import {galleryDraftSettings,galleryEditorProblem,gallerySettingsChanged,galleryEditorPresentation} from './training-load-gallery-editor.js';
 import { orderedTableEditorColumns } from './training-load-dashboard-table.js';
 import {loadDashboardPages,pageApiPath} from './training-load-pages-data.js';
@@ -137,9 +138,15 @@ function detailContextKey(dashboardId) {
   return buildContextKey([...currentUserWorkspaceContextParts(), dashboardId, dashboard?.revision || ""]);
 }
 
-export function analysisShellFilterPayload(filter = state.trainingLoad.filter) {
+export function analysisShellFilterPayload(filter) {
+  const organizationMode = dashboardUsesOrganizationFilter();
+  filter ??= organizationMode ? state.trainingLoad.analysis.organizationFilter : state.trainingLoad.filter;
   const shell = Object.fromEntries(["clubIds", "teamIds", "athleteIds"].map(key => [key, [...new Set((filter?.[key] ?? []).map(id => id.toLowerCase()))].sort()]));
-  return Object.values(shell).some(ids => ids.length) ? shell : null;
+  if (!Object.values(shell).some(ids => ids.length)) return null;
+  if (organizationMode && (shell.clubIds.length || shell.teamIds.length)) {
+    return { ...shell, organizationOnly: true };
+  }
+  return shell;
 }
 
 export function analysisRuntimeFilterPayload(filter = state.trainingLoad.analysis.runtimeFilter) {
@@ -394,7 +401,7 @@ export async function queryAnalysisDashboard(onPainted, { force = false } = {}) 
     applyError: (error) => {
       if (generation !== queryGeneration || queryContextKey() !== contextKey) return;
       a.queryLoading = false;
-      const shellCount = Object.values(runtimePayload.shellFilter ?? {}).reduce((n, ids) => n + ids.length, 0);
+      const shellCount = Object.values(runtimePayload.shellFilter ?? {}).reduce((n, ids) => n + (Array.isArray(ids) ? ids.length : 0), 0);
       a.queryError = error.status === 400 && shellCount > 200 ? 'Choose at most 200 clubs, teams and athletes in the filter.' : error.status === 409 && error.message === "dashboardArchived" ? "This dashboard is archived." : (error.message || "Could not run dashboard query.");
       onPainted?.();
     },

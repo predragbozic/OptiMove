@@ -209,8 +209,9 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
       const showName = key || options.names || !icon || !options.icons;
       const unitText = options.units && unit && unit !== (shortLabel || label) && !uuid.test(unit) ? ` (${unit})` : "";
       const cellClass = key === "athlete" ? ' class="tl-configured-athlete-cell"' : !key ? ' class="tl-configured-metric-cell"' : "";
+      const iconOnlyClass = !showName ? ' data-icon-only' : "";
       const accessibleName = shortLabel ? `${shortLabel} – ${label}${unitText}` : label;
-      return `<th scope="col"${cellClass}${showName && !shortLabel?'':` aria-label="${escapeAttr(accessibleName)}"`}>${options.icons?(icon||''):''}${showName?escapeHtml(shortLabel || label):''}${escapeHtml(unitText)}</th>`;
+      return `<th scope="col"${cellClass}${iconOnlyClass}${showName && !shortLabel?'':` aria-label="${escapeAttr(accessibleName)}"`}>${options.icons?(icon||''):''}${showName?escapeHtml(shortLabel || label):''}${escapeHtml(unitText)}</th>`;
     }).join('')
     + '</tr></thead><tbody>' + body + '</tbody>' + (totals ? '<tfoot>' + totals + '</tfoot>' : '') + '</table>');
 }

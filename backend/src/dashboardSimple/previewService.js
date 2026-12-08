@@ -84,7 +84,7 @@ export function createSimplePreviewService({ pool, queryDashboard, admission, to
       if (signal?.aborted) throw previewError('previewAborted', 499);
       const queryWidget = { ...compiled.widget, local_filter_override: compiled.effectiveFilter };
       const results = compiled.effectiveFilter.athleteIds.length
-        ? await queryDashboard(target.workspace, [queryWidget], compiled.resolvedPeriod, { queryRunner, shellCohort: context.shellCohort })
+        ? await queryDashboard(target.workspace, [queryWidget], compiled.resolvedPeriod, { queryRunner, shellFilter: context.shellFilter, shellCohort: context.shellCohort })
         : [{ widgetId: queryWidget.id, series: [{ widgetId: queryWidget.id, seriesId: queryWidget.series[0].id, status: 'ok', data: { current: [], comparison: null, comparisonRange: null } }] }];
       const widgetResult = results[0] && attachGalleryResult(compiled.widget,{ ...results[0], presentation_config: compiled.widget.presentation_config ?? null });
       const contractError = widgetResult?.series?.find(series => ['calculation_changed_in_period', 'aggregation_not_allowed'].includes(series.error));

@@ -289,7 +289,7 @@ function renderTopBarHtml() {
       ${chartDay?`<button type="button" class="plain-button compact-button tl-chart-day-chip" data-action="training-load-analysis-clear-chart-day" aria-label="Clear chart day filter">Chart day · ${escapeHtml(formatDate(chartDay))} ×</button>`:''}
       <section id="dashboard-period-panel" class="tl-compact-filter-panel" aria-label="Period and activity" hidden>
         <div data-dashboard-controls="fields"></div>
-        <div class="tl-compact-activity-filter">${renderActivityPickerHtml()}</div>
+        <div class="tl-compact-activity-filter" role="group" aria-label="Calendar"><strong>Calendar</strong>${renderActivityPickerHtml()}</div>
       </section>
       ${renderLayoutBarHtml()}
     </div>

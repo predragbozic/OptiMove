@@ -1,3 +1,4 @@
+import { dashboardUsesOrganizationFilter } from "./access.js";
 import { calendarRpeMissing, scheduleRpeFollowUpOccurrence } from "./training-load-calendar-data.js";
 import { canManageExternalSchedules } from "./permission-nav.js";
 import { state } from "./state.js";
@@ -1610,7 +1611,9 @@ export function renderTrainingLoadResultsHtml() {
 // ------------------------------------------------------------
 
 function trainingLoadFilterCount() {
-  const { clubIds, teamIds, athleteIds } = state.trainingLoad.filter;
+  const filter = state.trainingLoad.section === "analysis" && dashboardUsesOrganizationFilter()
+    ? state.trainingLoad.analysis.organizationFilter : state.trainingLoad.filter;
+  const { clubIds, teamIds, athleteIds } = filter;
   return clubIds.length + teamIds.length + athleteIds.length;
 }
 
@@ -1874,6 +1877,7 @@ function renderFilterTabPanelHtml() {
 
 export function renderTrainingLoadFilterPickerHtml() {
   const picker = state.trainingLoad.filterPicker;
+  const dashboardOrganization = state.trainingLoad.section === "analysis" && dashboardUsesOrganizationFilter();
   return `
     <div class="builder-athlete-overlay training-load-filter-overlay">
       <button class="builder-athlete-backdrop" type="button" data-action="training-load-filter-cancel" aria-label="Close filter"></button>
@@ -1881,19 +1885,20 @@ export function renderTrainingLoadFilterPickerHtml() {
         <div class="builder-section-panel-head">
           <div>
             <strong>Filter</strong>
-            <p class="muted">Any mix of clubs, teams and individual athletes.</p>
+            ${dashboardOrganization ? "" : '<p class="muted">Any mix of clubs, teams and individual athletes.</p>'}
           </div>
           <div class="builder-athlete-picker-head-actions">
             <button class="plain-button icon-button builder-athlete-picker-cancel" type="button" data-action="training-load-filter-cancel" aria-label="Cancel" title="Cancel">&times;</button>
             <button class="plain-button icon-button builder-athlete-picker-continue" type="button" data-action="training-load-filter-confirm" aria-label="Apply" title="Apply">&#10003;</button>
           </div>
         </div>
+        ${dashboardOrganization ? '<div data-dashboard-controls="organization-filter"></div>' : `
         <div class="training-load-filter-tabs" role="tablist">
           ${FILTER_PICKER_TABS.map((tab) => `
             <button type="button" class="tests-recipient-picker-tab ${picker.tab === tab.id ? "is-active" : ""}" role="tab" aria-selected="${picker.tab === tab.id ? "true" : "false"}" data-action="training-load-filter-set-tab" data-filter-tab="${tab.id}">${tab.label}</button>
           `).join("")}
         </div>
-        ${renderFilterTabPanelHtml()}
+        ${renderFilterTabPanelHtml()}`}
       </section>
     </div>
   `;

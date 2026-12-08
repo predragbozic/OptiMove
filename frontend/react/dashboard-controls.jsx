@@ -80,6 +80,36 @@ export function DashboardPeriodButton({ label, open, activeFilter, onToggle }) {
   </button>;
 }
 
+export function DashboardOrganizationFilter({ workspace, orgData, filter }) {
+  const [clubId, setClubId] = useState(() => filter.clubIds[0] ?? "");
+  const [teamId, setTeamId] = useState(() => filter.teamIds[0] ?? "");
+  if (!orgData) return <p className="muted" role="status">Loading filter options…</p>;
+  const platform = workspace.type === "platform";
+  const activeClubId = platform ? clubId : workspace.scopeId;
+  const teams = (orgData.teams ?? []).filter(team => team.club_id === activeClubId && team.club_active !== false);
+  return <div className="tl-compact-date-range tl-dashboard-org-filter">
+    {platform && <label>Club<select value={clubId} onChange={event => {
+      const id = event.target.value;
+      filter.clubIds = id ? [id] : [];
+      filter.teamIds = [];
+      setClubId(id);
+      setTeamId("");
+    }}>
+      <option value="">All clubs</option>
+      {(orgData.clubs ?? []).map(club => <option key={club.id} value={club.id}>{club.name}</option>)}
+    </select></label>}
+    <label>Team<select value={teams.some(team => team.id === teamId) ? teamId : ""}
+      disabled={!activeClubId} onChange={event => {
+        const id = event.target.value;
+        filter.teamIds = id ? [id] : [];
+        setTeamId(id);
+      }}>
+      <option value="">All teams</option>
+      {teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}
+    </select></label>
+  </div>;
+}
+
 export function DashboardPeriodFields({ presets, selected, dateFrom, dateTo, onClose }) {
   return <div className="tl-compact-period-fields">
     <div className="tl-compact-panel-heading"><strong>Period and activity</strong>

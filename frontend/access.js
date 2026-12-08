@@ -105,6 +105,10 @@ export function isAthleteMode() {
 // view-cache.js's buildContextKey). Centralized here so every call site
 // derives it the exact same way, rather than five slightly different
 // inline reads of state.currentUser.
+export function dashboardUsesOrganizationFilter(user = state.currentUser) {
+  return ["platform", "club"].includes(user?.activeWorkspace?.type);
+}
+
 export function currentUserWorkspaceContextParts(user = state.currentUser) {
   return [user?.id, user?.activeWorkspace?.type, user?.activeWorkspace?.scopeId];
 }

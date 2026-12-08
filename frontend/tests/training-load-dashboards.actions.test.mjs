@@ -238,3 +238,37 @@ test("the compact Dashboards toolbar defers period fields into a hidden panel", 
   assert.match(html, /data-dashboard-controls="fields"/);
   assert.match(html, />Choose activity</);
 });
+
+test("Platform dashboard organization selection is isolated from Overview, applied, and cleared", async () => {
+  resetState();
+  state.currentUser.activeWorkspace = { type: "platform" };
+  state.trainingLoad.section = "overview";
+  const overview = { clubIds: ["legacy-club"], teamIds: ["legacy-1", "legacy-2"], athleteIds: ["legacy-athlete"] };
+  state.trainingLoad.filter = structuredClone(overview);
+  installFetchMock(dashboardsResponder());
+  const run = (action, extra) => handleTrainingLoadAction(fakeAction({ action, ...extra }), { renderTrainingLoad });
+  const { analysisShellFilterPayload } = await import("../training-load-analysis-data.js");
+
+  await run("training-load-section", { section: "analysis" });
+  assert.equal(analysisShellFilterPayload(), null);
+  await run("training-load-filter-open");
+  const { analysis } = state.trainingLoad;
+  assert.deepEqual(analysis.organizationFilterDraft, { clubIds: [], teamIds: [], athleteIds: [] });
+  analysis.organizationFilterDraft.clubIds = ["club-1"];
+  analysis.organizationFilterDraft.teamIds = ["team-1"];
+  assert.equal(analysisShellFilterPayload(), null, "changes remain a draft until Apply");
+  await run("training-load-filter-confirm");
+  assert.deepEqual(analysisShellFilterPayload(), { clubIds: ["club-1"], teamIds: ["team-1"], athleteIds: [], organizationOnly: true });
+
+  await run("training-load-filter-open");
+  analysis.organizationFilterDraft.clubIds = [];
+  analysis.organizationFilterDraft.teamIds = [];
+  await run("training-load-filter-cancel");
+  assert.deepEqual(analysisShellFilterPayload()?.teamIds, ["team-1"]);
+  await run("training-load-filter-open");
+  analysis.organizationFilterDraft.clubIds = [];
+  analysis.organizationFilterDraft.teamIds = [];
+  await run("training-load-filter-confirm");
+  assert.equal(analysisShellFilterPayload(), null);
+  assert.deepEqual(state.trainingLoad.filter, overview);
+});
