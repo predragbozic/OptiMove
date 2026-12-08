@@ -1,11 +1,11 @@
 export function teamGameRadarModel(metrics, mode = 'average') {
   const actualLabel = mode === 'total' ? 'Team total' : 'Team average';
-  const axes = metrics.flatMap(({ label, unit, referenceUnit, teamAverage, gameReference }) => {
+  const axes = metrics.flatMap(({ label, unit, referenceUnit, teamAverage, gameReference, column }) => {
     const name = label;
     if (!name || !unit || unit !== referenceUnit || !Number.isFinite(teamAverage) || teamAverage < 0
       || !Number.isFinite(gameReference) || gameReference <= 0) return [];
     const percentage = teamAverage / gameReference * 100;
-    return Number.isFinite(percentage) ? [{ name, percentage, teamAverage, gameReference, unit }] : [];
+    return Number.isFinite(percentage) ? [{ name, percentage, teamAverage, gameReference, unit, ...(column ? { column } : {}) }] : [];
   });
   if (axes.length < 3) return null;
 
@@ -47,7 +47,7 @@ export function tableTeamGameRadar(columns, rows, mode = 'average') {
     })) return [];
     const sum = cells.reduce((total, cell) => total + cell.value, 0);
     const teamAverage = mode === 'total' ? sum : sum / cells.length;
-    return [{ label: column.shortLabel || column.label, unit: column.unit,
+    return [{ label: column.shortLabel || column.label, unit: column.unit, column,
       referenceUnit: reference.unit, teamAverage,
       gameReference: reference.value * (mode === 'total' ? cells.length : 1), reference }];
   });

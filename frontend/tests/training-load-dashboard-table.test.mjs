@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { normalizeDashboardDisplayConfig } from "../training-load-analysis-display-config.js";
 import { removeEditorSeries } from "../training-load-analysis-data.js";
-import { orderedTableEditorColumns, renderConfiguredDashboardTable, renderDashboardPivotTable } from "../training-load-dashboard-table.js";
+import { orderedTableEditorColumns, renderConfiguredDashboardTable, renderDashboardPivotTable, wrapDashboardMetricTable } from "../training-load-dashboard-table.js";
 import { renderTrainingLoadAnalysisHtml } from "../training-load-analysis-view.js";
 import { emptyTrainingLoadState, state } from "../state.js";
 import { renderComponentRadar } from "../daily-report-component-radar.js";
@@ -33,11 +33,18 @@ test("component report uses named components, averages measured players and keep
     {athleteId:"b",bucketKey:"first",cells:[measured(100),measured(110),measured(100)]},
     {athleteId:"a",bucketKey:"second",cells:[measured(70),measured(80),measured(90)]},
   ];
-  const html = renderComponentRadar(columns,rows,[{id:"first",name:"I pol"},{id:"second",name:"II pol"}]);
+  const components = [{id:"first",name:"I pol"},{id:"second",name:"II pol"}];
+  const html = renderComponentRadar(columns, rows, components, { icons: true, names: false, freezeColumns: 2, freezeHeader: true }, wrapDashboardMetricTable);
   assert.match(html,/optimove-dashboard-chart/);
   assert.match(html,/data:image\/svg\+xml/);
   assert.match(html,/<th scope="row">I pol<\/th><td>2<\/td><td title="2 measured players">90\.0/);
   assert.match(html,/<th scope="row">II pol<\/th>[\s\S]*<td>—<\/td>/);
+  assert.match(html,/data-freeze-columns="2" data-freeze-header/);
+  assert.match(html,/\{metric0\| \}&quot;/);
+  const namesOnly = renderComponentRadar(columns, rows, components, { icons: false, names: true, freezeColumns: 0 }, wrapDashboardMetricTable);
+  assert.doesNotMatch(namesOnly, /data:image\/svg\+xml|data-freeze-header/);
+  assert.match(namesOnly, /data-freeze-columns="0"/);
+  assert.match(namesOnly, /&quot;name&quot;:&quot;Distance per minute&quot;/);
 });
 
 test("custom rows summarize displayed numeric values including zero at both scopes", () => {

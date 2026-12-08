@@ -94,6 +94,7 @@ function installServer(initial, { onCall = () => null, loseResponse = () => fals
       if (body.title !== undefined) w.title = body.title;
       w.widget_type = type;
       if (body.groupBy !== undefined) w.group_by = body.groupBy;
+      if (body.displayConfig !== undefined) w.display_config = body.displayConfig;
       if (body.localFilterOverride !== undefined) w.local_filter_override = body.localFilterOverride;
       w.revision += 1;
       return ok({ widget: { widget_id: w.id, widget_revision: w.revision } });
@@ -257,6 +258,19 @@ test("H3: Title and Label typed per keystroke go into the draft without a re-ren
 });
 
 // -------------------- saving --------------------
+
+test("Table appearance saves numeric freeze columns and the header option", async () => {
+  const { server, draft } = await openEditor(widget());
+  await act("table-appearance", { option: "freezeColumns" }, "2");
+  await handleTrainingLoadAction(
+    { ...fakeAction({ action: "training-load-analysis-table-appearance", option: "freezeHeader" }), checked: true },
+    { renderTrainingLoad },
+  );
+  assert.deepEqual(draft().tablePresentation, { freezeColumns: 2, freezeHeader: true });
+  assert.equal(writes().length, 0);
+  await act("editor-save");
+  assert.deepEqual(server.display_config.tablePresentation, { freezeColumns: 2, freezeHeader: true });
+});
 
 for (const pageSeriesResponse of [false, true]) test(`H3: Save threads widget revisions through all writes and closes (${pageSeriesResponse ? "page" : "legacy"} series response)`, async () => {
   const { a, server, editor, draft } = await openEditor(widget({ series: [row(), row({ id: seriesB, series_order: 2, built_in_series_key: "srpe", analytical_aggregation: "sum" })] }), { pageSeriesResponse });
