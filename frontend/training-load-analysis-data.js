@@ -1708,7 +1708,9 @@ export async function saveAnalysisWidgetEditor(onPainted) {
   const written = (result) => {
     wrote = true;
     editor.serverChanged = true;
-    revision = result?.widgetRevision ?? result?.widget?.widget_revision ?? revision;
+    // Page series deletion and reorder wrap their single SQL output as a number.
+    const returnedRevision = typeof result?.widget === "number" ? result.widget : result?.widget?.widget_revision;
+    revision = result?.widgetRevision ?? returnedRevision ?? revision;
   };
   // POST a series for `entry`; a request that fails without a status may
   // still have committed - remember what existed before, so the rebase can
