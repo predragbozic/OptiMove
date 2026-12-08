@@ -16093,23 +16093,52 @@ button.tests-assignment-card {
   background: var(--surface, #fff);
 }
 
-.tl-dashboard-table-slider {
-  display: block;
-  width: 100%;
-  min-height: 26px;
+.tl-dashboard-table-top-track {
+  overflow-x: scroll;
+  overflow-y: hidden;
+}
+
+.tl-dashboard-table-track-spacer {
+  height: 1px;
+}
+
+.tl-dashboard-table-top-track::-webkit-scrollbar {
+  height: 12px;
+}
+
+.tl-dashboard-table-top-track::-webkit-scrollbar-track {
+  background: var(--bg, #eef1f4);
+}
+
+.tl-dashboard-table-top-track::-webkit-scrollbar-thumb {
+  background: var(--muted, #657285);
+  border-radius: 6px;
+}
+
+.tl-dashboard-table-top-track:focus-visible {
+  outline: 2px solid var(--tl-accent);
+  outline-offset: -2px;
+}
+
+.tl-dashboard-table-shell .tl-analysis-table-wrap {
+  scrollbar-width: none;
+}
+
+.tl-dashboard-table-shell .tl-analysis-table-wrap::-webkit-scrollbar {
+  display: none;
+}
+
+.tl-table-legend .tl-table-metric-details {
+  display: grid;
+  gap: .4rem;
+  padding: .5rem .75rem;
   margin: 0;
-  accent-color: var(--tl-accent);
+  list-style: none;
+  border: 1px solid var(--line, #dfe4e8);
+  border-radius: .5rem;
 }
 
-.tl-table-calculations dt {
-  font-weight: 600;
-}
-
-.tl-table-calculations dd {
-  margin: 0 0 .6rem;
-}
-
-.tl-table-calculations dd p {
+.tl-table-metric-details p {
   margin: .1rem 0;
 }
 
@@ -16118,9 +16147,6 @@ button.tests-assignment-card {
     overflow: visible;
   }
 
-  .tl-dashboard-table-slider {
-    min-height: 44px;
-  }
 }
 
 .tl-analysis-table {
@@ -32094,6 +32120,39 @@ body.athlete-questions-prompt-open {
   text-align: start;
   white-space: nowrap;
   overflow-wrap: normal;
+}
+
+.tl-configured-dashboard-table caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.tl-configured-dashboard-table th[scope="col"] {
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+.tl-configured-dashboard-table th.tl-configured-metric-cell {
+  min-width: 7.25rem;
+  width: 7.25rem;
+  max-width: 7.25rem;
+}
+
+.tl-configured-dashboard-table td.tl-configured-metric-cell {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.tl-configured-dashboard-table .tl-configured-athlete-cell {
+  min-width: 9rem;
+  max-width: 12rem;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .tl-table-summary-settings {

@@ -1907,6 +1907,7 @@ async function fetchAnalysisMetricDefinitions(picker, contextKey) {
       key: d.key,
       label: d.label,
       shortLabel: d.short_label,
+      description: d.description,
       unit: d.unit,
       iconUrl: d.icon_url,
       valueType: d.value_type,

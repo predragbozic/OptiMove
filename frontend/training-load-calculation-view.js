@@ -17,24 +17,44 @@ export function renderCalculationFormula(metric) {
   const formula = calculationFormulaText(metric.calculation);
   return `<span class="tl-calculated-badge">Calculated</span>${formula ? `<details><summary>How it is calculated</summary><p>Current formula: ${escapeHtml(formula)}</p><p>Earlier sessions keep their saved calculation.</p></details>` : ''}`;
 }
-export function renderTableCalculations(series, describe, availabilityText) {
-  const entries = [];
+function briefMetricDescription(metric, label) {
+  if (typeof metric?.description !== 'string') return '';
+  const first = metric.description.trim().split(/\r?\n|(?<=[.!?])\s+(?=\p{Lu})/u)[0];
+  if (!first) return '';
+  const name = metric.label || label;
+  const tail = first.toLowerCase().startsWith(name.toLowerCase()) ? first.slice(name.length) : null;
+  const brief = tail === '' ? '' : tail?.match(/^\s*[:–—-]\s*(.*)$/u)?.[1] ?? first;
+  return brief.trim();
+}
+
+export function renderTableMetricDetails(series, describe, showLegend) {
+  const rows = new Map();
   let hasCalculatedMetric = false;
   let hasFormula = false;
-  for (const entry of series) {
-    const { label, metric } = describe(entry);
-    const formula = calculationFormulaText(metric?.calculation ?? entry.calculation);
+  let hasDescription = false;
+  for (const [index, entry] of series.entries()) {
+    const { label: header, shortLabel, unit, metric } = describe(entry.definition, index);
+    const label = metric?.label && !/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i.test(metric.label) ? metric.label : header;
+    const alias = shortLabel || (header !== label ? header : null);
+    const description = briefMetricDescription(metric, label);
+    const formula = description ? '' : calculationFormulaText(metric?.calculation ?? entry.calculation);
     const coverage = renderRatioCoverage(entry, entry.definition.data_scope_level);
-    if (!formula && !coverage && !metric?.calculated) continue;
     hasCalculatedMetric ||= metric?.calculated === true;
-    hasFormula ||= !!formula;
-    const note = formula ? `<p>${escapeHtml(formula)}</p>` : !coverage ? '<p>Calculated from other metrics.</p>' : '';
-    entries.push(`<dt>${escapeHtml(label)}</dt><dd>${note}${coverage}</dd>`);
+    hasFormula ||= Boolean(formula);
+    hasDescription ||= Boolean(description);
+    const key = JSON.stringify([entry.definition.metric_definition_id ?? entry.definition.built_in_series_key ?? label, unit, alias]);
+    if (!rows.has(key)) rows.set(key, { label, shortLabel: alias, unit, description, formulas: new Set(), coverage: new Set() });
+    const row = rows.get(key);
+    if (formula) row.formulas.add(formula);
+    if (coverage) row.coverage.add(coverage);
   }
-  if (!entries.length) return '';
-  const availability = hasCalculatedMetric ? `<p>${escapeHtml(availabilityText)}</p>` : '';
-  const formulaNote = hasFormula ? '<p>These are the current formulas. Earlier sessions keep their saved calculation.</p>' : '';
-  return `<dl class="tl-table-calculations">${entries.join('')}</dl>${formulaNote}${availability}`;
+  if (!rows.size || (!showLegend && !hasCalculatedMetric && !hasFormula && !hasDescription && ![...rows.values()].some(row => row.coverage.size))) return '';
+  const metrics = [...rows.values()].map(({ label, shortLabel, unit, description, formulas, coverage }) =>
+    `<li><strong>${escapeHtml(shortLabel || label)}</strong>${shortLabel && shortLabel !== label ? ` – ${escapeHtml(label)}` : ''}${unit && unit !== shortLabel && unit !== label ? ` · ${escapeHtml(unit)}` : ''}${description ? ` · ${escapeHtml(description)}` : ''}${[...formulas].map(formula => ` · ${escapeHtml(formula)}`).join('')}${[...coverage].join('')}</li>`).join('');
+  const note = hasCalculatedMetric
+    ? '<p>Older imports may need correction or re-import. Earlier results keep their saved calculation.</p>'
+    : hasFormula ? '<p>Earlier results keep their saved calculation.</p>' : '';
+  return `<ul class="tl-table-metric-details">${metrics}</ul>${note}`;
 }
 
 export function renderRatioCoverage(series, scope) {
