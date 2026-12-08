@@ -139,8 +139,11 @@ test("configured table uses a short heading and one sourced description in Info"
   assert.doesNotMatch(rendered, /More information for editors|Zone 3/);
   assert.equal((rendered.match(/<strong>HMLD<\/strong>/g) || []).length, 1);
 
-  const alias = renderConfiguredDashboardTable(data, athletes, [], () => ({ label: "Match HMLD", unit: "m", metric }));
-  assert.match(alias, />Match HMLD \(m\)<\/th>/);
+  const alias = renderConfiguredDashboardTable(data, athletes, [], () => ({
+    label: "Match HMLD", unit: "m", metric, icon: '<svg class="metric-test-icon"></svg>',
+  }));
+  assert.match(alias, /<span class="tl-table-info-icon" aria-hidden="true"><svg class="metric-test-icon"><\/svg><\/span><div><strong>Match HMLD/);
+  assert.match(alias, /<\/svg>Match HMLD \(m\)<\/th>/);
   assert.match(alias, /<strong>Match HMLD<\/strong> – High Metabolic Load Distance · m · &gt;25\.5 W\/kg\./);
   assert.doesNotMatch(alias, /More information for editors|Zone 3/);
 });

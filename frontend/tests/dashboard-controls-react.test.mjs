@@ -48,7 +48,7 @@ test('period button exposes a single compact accessible trigger and activity ind
 });
 test('period panel retains existing date and preset actions and explicit close',()=>{
  let closed=0;
- const host=mount('DashboardPeriodFields',{presets:[{key:'28d',label:'Last 28 days'},{key:'7d',label:'Last 7 days'}],selected:'7d',dateFrom:'2026-11-01',dateTo:'2026-11-07',onClose:()=>closed++});
+ const host=mount('DashboardPeriodFields',{mode:"period",presets:[{key:'28d',label:'Last 28 days'},{key:'7d',label:'Last 7 days'}],selected:'7d',dateFrom:'2026-11-01',dateTo:'2026-11-07',onClose:()=>closed++});
  assert.equal(host.querySelector('[aria-pressed="true"]').dataset.preset,'7d');
  assert.equal(host.querySelector('[data-action="training-load-analysis-period-from"]').value,'2026-11-01');
  assert.equal(host.querySelector('[data-action="training-load-analysis-period-to"]').value,'2026-11-07');
@@ -71,6 +71,17 @@ test('the bridge preserves an open filter across query repaints, closes on Escap
    assert.equal(root.querySelector('#dashboard-period-panel').hidden,true);
    root.querySelector('.tl-compact-period').click();
    assert.equal(root.querySelector('#dashboard-period-panel').hidden,false);
+   const choices = root.querySelectorAll('.tl-dashboard-date-choices button');
+   assert.deepEqual([...choices].map(button => button.querySelector('strong').textContent), ['Calendar', 'Period']);
+   assert.equal(root.querySelector('.tl-compact-activity-filter').hidden, true);
+   assert.equal(root.querySelector('[data-dashboard-period-content]'), null);
+   choices[0].click();
+   assert.equal(root.querySelector('.tl-compact-activity-filter').hidden, false);
+   assert.equal(root.querySelector('[data-dashboard-period-content]'), null);
+   root.querySelector('[aria-label="Back to date filter"]').click();
+   root.querySelectorAll('.tl-dashboard-date-choices button')[1].click();
+   assert.equal(root.querySelector('.tl-compact-activity-filter').hidden, true);
+   assert.ok(root.querySelector('[data-dashboard-period-content]'));
    bridge.disposeDashboardControls();root.innerHTML=renderTrainingLoadAnalysisHtml();await bridge.mountDashboardControls(root);
    assert.equal(root.querySelector('#dashboard-period-panel').hidden,false,'query repaint does not close the date panel');
    bridge.closeDashboardControlPanel({type:'keydown',key:'Escape',preventDefault(){},stopPropagation(){}});

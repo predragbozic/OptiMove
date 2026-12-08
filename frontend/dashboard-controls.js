@@ -8,6 +8,7 @@ let mounted = [];
 let observer;
 let context;
 let open = false;
+let dateMode = "menu";
 let renderRoot;
 let generation = 0;
 let repaint;
@@ -29,6 +30,7 @@ export function disposeDashboardControls() {
 }
 function setOpen(value,{ focus=false }={}) {
   open=value;
+  dateMode="menu";
   const a=state.trainingLoad.analysis;
   if(value && (a.menu || a.picker?.open)) {
     a.menu=""; if(a.picker) a.picker.open=false;
@@ -42,6 +44,8 @@ function paint(root) {
   const a=state.trainingLoad.analysis;
   const panel=root.querySelector("#dashboard-period-panel");
   if(panel) panel.hidden=!open;
+  const calendarPanel=panel?.querySelector(".tl-compact-activity-filter");
+  if(calendarPanel) calendarPanel.hidden=dateMode!=="calendar";
   const selected=analysisPeriodPresetKey();
   const label=ANALYSIS_PERIOD_PRESETS.find(preset=>preset.key===selected)?.label || "Custom period";
   const busy=Boolean(a.saving||a.pageLoading||a.pageSaving||a.pagePending);
@@ -60,7 +64,11 @@ function paint(root) {
     template:[islands.DashboardTemplateDestination,{destinations:a.templateDestinations??[],busy,onAdopt:(destination,options)=>adoptAnalysisDashboard(a.dashboard.id,destination,repaint,options)}],
     "organization-filter":[islands.DashboardOrganizationFilter,{workspace:state.currentUser?.activeWorkspace,orgData:state.trainingLoad.orgPickerData,filter:a.organizationFilterDraft}],
     period:[islands.DashboardPeriodButton,{label,open,activeFilter:Boolean(a.runtimeFilter?.activityId),onToggle:()=>setOpen(!open,{focus:true})}],
-    fields:[islands.DashboardPeriodFields,{presets:ANALYSIS_PERIOD_PRESETS,selected,dateFrom:a.period.dateFrom,dateTo:a.period.dateTo,onClose:()=>setOpen(false,{focus:true})}],
+    fields:[islands.DashboardPeriodFields,{presets:ANALYSIS_PERIOD_PRESETS,selected,dateFrom:a.period.dateFrom,dateTo:a.period.dateTo,onClose:()=>setOpen(false,{focus:true}),mode:dateMode,onModeChange:mode=>{
+      dateMode=mode;
+      paint(root);
+      panel?.querySelector(mode==="menu" ? ".tl-dashboard-date-choices button" : '[aria-label="Back to date filter"]')?.focus();
+    }}],
     pages:[islands.DashboardPageStrip,{pages:a.pages??[],selectedPageId:a.selectedPageId,page:a.page,busy,canManage:a.pageCanManage,menuOpen:pageMenuOpen,onMenuOpenChange:value=>{pageMenuOpen=value;}}],
   };
   for(const node of root.querySelectorAll(hostSelector)) {
@@ -79,7 +87,7 @@ export async function mountDashboardControls(root, render) {
   if(!root?.querySelector(hostSelector)) { disposeDashboardControls(); open=false; return; }
   renderRoot=root;
   const nextContext=JSON.stringify([...currentUserWorkspaceContextParts(),state.trainingLoad.analysis.selectedDashboardId]);
-  if(context!==nextContext){open=false;context=nextContext;}
+  if(context!==nextContext){open=false;dateMode="menu";context=nextContext;}
   try {
     islandsPromise??=import("./react-build/islands.js");
     islands=await islandsPromise;

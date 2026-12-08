@@ -289,7 +289,7 @@ function renderTopBarHtml() {
       ${chartDay?`<button type="button" class="plain-button compact-button tl-chart-day-chip" data-action="training-load-analysis-clear-chart-day" aria-label="Clear chart day filter">Chart day · ${escapeHtml(formatDate(chartDay))} ×</button>`:''}
       <section id="dashboard-period-panel" class="tl-compact-filter-panel" aria-label="Period and activity" hidden>
         <div data-dashboard-controls="fields"></div>
-        <div class="tl-compact-activity-filter" role="group" aria-label="Calendar"><strong>Calendar</strong>${renderActivityPickerHtml()}</div>
+        <div class="tl-compact-activity-filter" role="group" aria-label="Calendar options" hidden>${renderActivityPickerHtml()}</div>
       </section>
       ${renderLayoutBarHtml()}
     </div>
@@ -565,8 +565,8 @@ function renderWidgetBodyHtml(widget, results, previewPeriod = null, historyRule
       if (configured !== null) return configured;
     }
     const metricDetails = renderTableMetricDetails(model.series, definition => {
-      const { label, unit, metric } = describe(definition);
-      return { label: uuidPattern.test(label) ? "Metric" : label, unit: uuidPattern.test(unit ?? "") ? null : unit, metric };
+      const { label, unit, metric, icon } = describe(definition);
+      return { label: uuidPattern.test(label) ? "Metric" : label, unit: uuidPattern.test(unit ?? "") ? null : unit, metric, icon };
     }, descriptions && (tablePresentation?.info ?? tablePresentationDefaults.info));
     const info = renderDashboardTableInfo(metricDetails);
     if (!descriptions && model.series.length === 1 && model.series[0].status === "ready" && ["day", "athlete"].includes(model.groupBy)) {

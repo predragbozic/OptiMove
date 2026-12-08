@@ -110,10 +110,19 @@ export function DashboardOrganizationFilter({ workspace, orgData, filter }) {
   </div>;
 }
 
-export function DashboardPeriodFields({ presets, selected, dateFrom, dateTo, onClose }) {
+export function DashboardPeriodFields({ presets, selected, dateFrom, dateTo, onClose, mode = "menu", onModeChange }) {
+  const title = mode === "calendar" ? "Calendar" : mode === "period" ? "Period" : "Date filter";
   return <div className="tl-compact-period-fields">
-    <div className="tl-compact-panel-heading"><strong>Period and activity</strong>
-      <button type="button" className="plain-button" onClick={onClose} aria-label="Close period and activity">×</button></div>
+    <div className="tl-compact-panel-heading">
+      {mode !== "menu" && <button type="button" className="plain-button" onClick={() => onModeChange("menu")} aria-label="Back to date filter">‹</button>}
+      <strong>{title}</strong>
+      <button type="button" className="plain-button" onClick={onClose} aria-label="Close period and activity">×</button>
+    </div>
+    {mode === "menu" && <div className="tl-dashboard-date-choices">
+      <button type="button" className="plain-button" onClick={() => onModeChange("calendar")}><strong>Calendar</strong><small>Choose an activity</small></button>
+      <button type="button" className="plain-button" onClick={() => onModeChange("period")}><strong>Period</strong><small>Choose a date range</small></button>
+    </div>}
+    {mode === "period" && <div data-dashboard-period-content>
     <div className="tl-compact-presets" role="group" aria-label="Period presets">{presets.map(preset =>
       <button key={preset.key} type="button" className="plain-button" data-action="training-load-analysis-period-preset"
         data-preset={preset.key} aria-pressed={selected === preset.key}>{preset.label}</button>)}</div>
@@ -121,6 +130,7 @@ export function DashboardPeriodFields({ presets, selected, dateFrom, dateTo, onC
       <label>From<input type="date" key={`from-${dateFrom}`} defaultValue={dateFrom} data-action="training-load-analysis-period-from"/></label>
       <label>To<input type="date" key={`to-${dateTo}`} defaultValue={dateTo} data-action="training-load-analysis-period-to"/></label>
     </div>
+    </div>}
   </div>;
 }
 
