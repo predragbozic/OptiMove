@@ -30,30 +30,24 @@ export function teamGameRadarModel(metrics) {
 }
 
 
-const boracGameReference = new Map([
-  ['totaldistance', ['TotDist', 'm', 10500]],
-  ['distanceperminute', ['m/min', 'm/min', 115]],
-  ['highmetabolicloaddistance', ['HMLD', 'm', 1500]],
-  ['totalaccelerationsdecelerations', ['Acc+Dec', 'count', 125]],
-  ['sprintdistance', ['SprintDist', 'm', 150]],
-  ['explosivedistance', ['ExpDist', 'm', 150]],
-  ['totalburstbrakes', ['Bursts & Brakes', 'count', 80]],
-  ['maximalrunningspeed', ['Speed max', 'km/h', 30]],
-  ['rpe', ['RPE', 'au', 820]],
-]);
-
-export function boracTeamGameRadar(columns, rows) {
+export function tableTeamGameRadar(columns, rows) {
+  if (rows.some(row => !row.athleteId) || new Set(rows.map(row => row.athleteId)).size !== rows.length) return null;
   const metrics = columns.flatMap(column => {
     if (column.key || column.mixed || column.status !== 'ready') return [];
-    const name = column.metric?.label ?? column.label;
-    const reference = boracGameReference.get(name.toLowerCase().replace(/[^a-z]/g, ''));
-    if (!reference) return [];
-    const values = rows.map(row => row.cells[column.index])
-      .filter(cell => cell?.status === 'value' && Number.isFinite(cell.value))
-      .map(cell => cell.value);
-    const [label, referenceUnit, gameReference] = reference;
-    const teamAverage = values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
-    return [{ label, unit: column.unit, referenceUnit, teamAverage, gameReference }];
+    const cells = rows.map(row => row.cells[column.index])
+      .filter(cell => cell?.status === 'value' && Number.isFinite(cell.value));
+    if (!cells.length) return [];
+    const reference = cells[0].raw?.fixedReference?.gameBaseline;
+    if (!reference || cells.some(cell => {
+      const baseline = cell.raw?.fixedReference?.gameBaseline;
+      return baseline?.tableId !== reference.tableId || baseline?.version !== reference.version
+        || baseline?.value !== reference.value || baseline?.unit !== reference.unit;
+    })) return [];
+    const teamAverage = cells.reduce((sum, cell) => sum + cell.value, 0) / cells.length;
+    return [{ label: column.shortLabel || column.label, unit: column.unit,
+      referenceUnit: reference.unit, teamAverage, gameReference: reference.value, reference }];
   });
-  return teamGameRadarModel(metrics);
+  if (new Set(metrics.map(({reference}) => JSON.stringify([reference.tableId, reference.version]))).size !== 1) return null;
+  const plot = teamGameRadarModel(metrics);
+  return plot && { ...plot, reference: metrics[0].reference };
 }

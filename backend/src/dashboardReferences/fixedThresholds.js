@@ -122,6 +122,10 @@ export async function attachFixedReferenceResults(query, widget, result, clubId,
       workspace.dataWorkspaceType==='team'?workspace.dataWorkspaceScopeId:null)) return answer;
     const rules = namedReferenceRules(reference.rules,binding.targetName);
     if (!rules.length) return answer;
+    const overallRules = widget.display_config.tablePresentation?.boracGameRadar
+      ? rules.filter(rule => !rule.history && Object.keys(rule.when).length === 0)
+      : [];
+    const overallBaseline = overallRules.length === 1 ? overallRules[0].baseline : null;
     if (rules[0].history) {
       const history=rules[0].history;
       const current=answer.data.current.filter(row=>row.athleteId&&row.activity?.date&&
@@ -156,7 +160,10 @@ export async function attachFixedReferenceResults(query, widget, result, clubId,
       const profile=profiles.get(row.athleteId);
       const date=row.activity?.date??row.tableLabels?.date??(widget.group_by==='day'?row.bucketKey:undefined);
       const evaluated = evaluateFixedReference({ rules, profile:{...profile,age:ageOnActivityDate(profile?.birthDate,date)}, value:row.value, unit:row.unit, referenceUnit:reference.unit });
-      return { ...row, fixedReference:{ ...evaluated, table:reference.name, version:reference.version } };
+      const gameBaseline = Number.isFinite(overallBaseline) && overallBaseline > 0 && row.unit === reference.unit
+        ? {value:overallBaseline, unit:reference.unit, tableId:reference.id, table:reference.name, version:reference.version}
+        : undefined;
+      return { ...row, fixedReference:{ ...evaluated, table:reference.name, version:reference.version, gameBaseline } };
     }) } };
   }));
   return { ...result, series };

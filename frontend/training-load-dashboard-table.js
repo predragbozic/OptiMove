@@ -1,4 +1,4 @@
-import { boracTeamGameRadar } from './daily-report-team-radar.js';
+import { tableTeamGameRadar } from './daily-report-team-radar.js';
 import { FIXED_ZONE_TONES, fixedZonePercentRange } from "./fixed-reference-zones.js";
 import { escapeAttr, escapeHtml, formatDate } from "./utils.js";
 import { sortAthletes } from "./athlete-list-tools.js";
@@ -77,7 +77,7 @@ export const tablePresentationDefaults = Object.freeze({
 });
 export const tablePresentationLabels = Object.freeze({
   names: 'Variable names', icons: 'Icons', units: 'Units',
-  domains: 'Domains', categories: 'Categories', info: 'Info & legend', boracGameRadar: 'Radar · Borac game reference',
+  domains: 'Domains', categories: 'Categories', info: 'Info & legend', boracGameRadar: 'Radar · Game reference',
 });
 
 function tableHeadingGroups(columns, field) {
@@ -102,12 +102,12 @@ export function renderDashboardTableInfo(content) {
 }
 
 function renderBoracRadar(columns, rows) {
-  const plot = boracTeamGameRadar(columns, rows);
+  const plot = tableTeamGameRadar(columns, rows);
   const values = plot?.axes.map(axis => `<tr><th scope="row">${escapeHtml(axis.name)}</th>
     <td>${axis.teamAverage.toFixed(1)} ${escapeHtml(axis.unit)}</td>
     <td>${axis.gameReference} ${escapeHtml(axis.unit)}</td><td>${axis.percentage.toFixed(1)}%</td></tr>`).join('');
   return `<figure class="tl-analysis-plot">
-    <figcaption>Team average vs. Borac game reference (100%)</figcaption>
+    <figcaption>Team average vs. game reference (100%)${plot ? ` · ${escapeHtml(plot.reference.table)} · v${escapeHtml(plot.reference.version)}` : ''}</figcaption>
     ${plot ? `<optimove-dashboard-chart data-chart="${escapeAttr(JSON.stringify(plot))}">
       <div class="tl-analysis-echarts" aria-hidden="true"></div>
       <p class="muted tl-analysis-chart-failure" role="status" hidden>Chart unavailable. See comparison values.</p>
@@ -115,7 +115,7 @@ function renderBoracRadar(columns, rows) {
     <details><summary>Comparison values</summary><div class="tl-analysis-table-wrap"><table>
       <thead><tr><th>Metric</th><th>Team average</th><th>Game reference</th><th>%</th></tr></thead>
       <tbody>${values}</tbody></table></div></details>`
-    : '<p role="status">At least three metrics with matching game references are needed.</p>'}
+    : '<p role="status">Choose one activity or one row per athlete and link at least three metrics to an overall game reference.</p>'}
   </figure>`;
 }
 

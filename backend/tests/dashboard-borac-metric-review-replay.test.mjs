@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { createPagesDatabase } from './support/dashboard-pages-db.mjs';
 import { writeCalculatedValues } from '../src/calculatedValues.js';
 import { fixtures, startServer } from './support/permission-roles-world.mjs';
+import { GAME_LOAD_ZONES } from '../../frontend/fixed-reference-zones.js';
 
 
 import { performance } from 'node:perf_hooks';
@@ -148,6 +149,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
   let server;
   try {
     process.env.DASHBOARD_PAGES_ENABLED = 'true';
+    process.env.DASHBOARD_REFERENCES_ENABLED = 'true';
     const f = fixtures(client);
     const club = await f.club('Borac replay');
     const team = await f.team(club, 'First team');
@@ -258,7 +260,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     const initialPlatformWidget = await one(client, 'select revision, display_config from training_load.dashboard_widgets where id=$1', [platformReport.widget.id]);
     const positionEnabled = await server.api(platformCookie, platformWidgetPath, { method: 'PATCH', body: {
       expectedWidgetRevision: initialPlatformWidget.revision,
-      displayConfig: { ...initialPlatformWidget.display_config, tableColumns: columns },
+      displayConfig: { ...initialPlatformWidget.display_config, tableColumns: columns, tablePresentation:{boracGameRadar:true} },
     } });
     assert.equal(positionEnabled.status, 200, positionEnabled.text);
     const namedAthlete = [...match.people.values()][0].athleteId;
@@ -279,10 +281,35 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     assert.equal(platformResult.status,200,platformResult.text);
     assert.deepEqual(platformResult.body.athletePositions, { [namedAthlete]: position.name });
     const platformPage = await one(client, 'select id from training_load.dashboard_pages where dashboard_id=$1 and is_home', [platformReport.dashboard.id]);
+    const radarMetrics = [...expected.values()].slice(0,3);
+    await client.query('begin');
+    try {
+      await client.query("select set_config('optimove.reference_writer',txid_current()::text,true)");
+      const {id: tableId} = await one(client, `insert into training_load.dashboard_reference_tables(club_id,name,created_by)
+        values($1,'Game Reference – Borac',$2) returning id`, [club,actor]);
+      const policy = Object.fromEntries(radarMetrics.map((metric,index) => [metric.id, {
+        sharedZones: GAME_LOAD_ZONES, targets: [{name:'game_reference',when:{},baseline:100+index}],
+      }]));
+      const {id: versionId} = await one(client, `insert into training_load.dashboard_reference_versions(table_id,version,fixed_thresholds,created_by)
+        values($1,1,$2,$3) returning id`, [tableId,policy,actor]);
+      for (const [index,metric] of radarMetrics.entries()) {
+        await client.query(`insert into training_load.dashboard_reference_columns(version_id,definition_id,unit,aggregation,data_level,sort_order)
+          values($1,$2,$3,'sum','session',$4)`, [versionId,metric.id,metric.unit,index]);
+      }
+      await client.query('update training_load.dashboard_reference_versions set published=true,published_at=now() where id=$1',[versionId]);
+      await client.query('update training_load.dashboard_reference_tables set published_version_id=$2 where id=$1',[tableId,versionId]);
+      await client.query('commit');
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    }
     const platformPageResult = await server.api(await server.cookieFor(platformActor),
       platformPath.replace('/query', '/pages/' + platformPage.id + '/query'), { method: 'POST', body: filter });
     assert.equal(platformPageResult.status, 200, platformPageResult.text);
     assert.deepEqual(platformPageResult.body.athletePositions, { [namedAthlete]: position.name });
+    const plotted = platformPageResult.body.widgets[0].series.flatMap(series =>
+      series.data?.current?.[0]?.fixedReference?.gameBaseline?.value ?? []);
+    assert.deepEqual(plotted.sort((a,b)=>a-b), [100,101,102]);
     const storedPlatformWidget = await one(client, 'select revision, display_config from training_load.dashboard_widgets where id=$1', [platformReport.widget.id]);
     const disabled = await server.api(platformCookie, platformWidgetPath, { method: 'PATCH', body: {
       expectedWidgetRevision: storedPlatformWidget.revision,
@@ -313,6 +340,13 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     const otherTeam=await f.team(otherClub,'Other team');
     const otherMatch=await seedMatch(client,{club:otherClub,team:otherTeam,actor,versions,
       facts:snapshot.facts.filter(fact=>!fact.derived && fact.p === snapshot.facts[0].p && versions.has(fact.metric))});
+    const foreignPlatform = await server.api(platformCookie,
+      platformPath.replace('/query', '/pages/' + platformPage.id + '/query'),
+      { method:'POST', body:{...filter,activityId:otherMatch.activity.id} });
+    assert.equal(foreignPlatform.status,200,foreignPlatform.text);
+    assert.ok(foreignPlatform.body.widgets[0].series.some(series => series.data?.current?.length));
+    assert.ok(foreignPlatform.body.widgets[0].series.every(series =>
+      !series.data?.current?.some(row => row.fixedReference?.gameBaseline)));
     const teamFilter = teamId => ({ clubIds: [], teamIds: [teamId], athleteIds: [], organizationOnly: true });
     const scopedMatch = await must(200, path + '/query', 'POST', { ...filter, shellFilter: teamFilter(team) });
     for (const [id] of expected) assert.equal(count(scopedMatch, id), 14);
@@ -341,6 +375,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     samples.sort((a, b) => a - b);
     console.log(JSON.stringify({ rows: [...expected.values()].map(d => [d.key, 14]), revoked: revoked.status, beforeQueries: beforeRun.queries, queryCounts, proofCounts, pageQueries: pageRun.queries, pageMs: Math.round(pageRun.duration), samplesMs: samples.map(x => Math.round(x)) }));
   } finally {
+    delete process.env.DASHBOARD_REFERENCES_ENABLED;
     await server?.stop();
     await database.drop();
   }

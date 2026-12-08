@@ -24,6 +24,7 @@ import {pageDatabaseEnabled} from './config.js';
 import {buildGalleryDraft,bindGallerySeries} from './galleryDraft.js';
 import {buildAdvancedPreviewWidget} from './advancedPreview.js';
 import {attachFixedReferenceResults} from '../dashboardReferences/fixedThresholds.js';
+import {attachPlatformGameRadar} from '../dashboardReferences/platformGameRadar.js';
 import {adminWriteKit} from '../sourceMetricMappingService.js';
 import {dashboardManageOffered,dashboardWorkspaceWriteScope,dashboardOwnerWriteScope,lockDashboardManageCeilings,dashboardManageRightsStillHold,lockDashboardActor,markDashboardManageWrite} from '../dashboardManageAccess.js';
 
@@ -242,7 +243,10 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    const referenceEnabled=process.env.DASHBOARD_REFERENCES_ENABLED==='true';
    const referenceContext=referenceEnabled&&selected.some(w=>w.presentation_config?.referenceConfig||w.display_config?.tableCriteria)?await resolveReferenceContext(referenceRequest):null;
    const formatted=await Promise.all(result.map(answer=>attachFixedReferenceResults(q,selected.find(w=>w.id===answer.widgetId),answer,referenceContext?.owner.clubId,target.workspace,canView(target.req.authz,{type:target.workspace.dataWorkspaceType,scopeId:target.workspace.dataWorkspaceScopeId},'calendar'))));
-   const referenced=await attachReferenceResults({query:q,widgets:selected,results:formatted,workspace:target.workspace,period,defaultFilter:page.default_filter,requestFilter:filter,shellFilter,referenceClubId:referenceContext?.owner.clubId,enabled:referenceEnabled});
+   const withRadar=referenceEnabled&&body.referencePreview===undefined?await Promise.all(formatted.map(answer=>
+    attachPlatformGameRadar(q,{req:target.req,workspace:target.workspace,widget:selected.find(w=>w.id===answer.widgetId),
+      result:answer,activityId:filter.activityId,shellFilter}))):formatted;
+   const referenced=await attachReferenceResults({query:q,widgets:selected,results:withRadar,workspace:target.workspace,period,defaultFilter:page.default_filter,requestFilter:filter,shellFilter,referenceClubId:referenceContext?.owner.clubId,enabled:referenceEnabled});
    const athletePositions = body.referencePreview === undefined ? await dailyReportAthletePositions(q, {
     req: target.req, workspace: target.workspace, dashboard: target.dashboard, shellFilter, activityId: filter.activityId,
     widgets: selected, results: referenced,
