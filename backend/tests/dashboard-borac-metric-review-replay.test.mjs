@@ -58,11 +58,11 @@ async function seedMetricDefinitions(client, snapshot, club, actor) {
   return installed;
 }
 
-async function seedReport(client, snapshot, {actor, club, ownerScope='user', team=null, template=false}) {
+async function seedReport(client, snapshot, {actor, club, ownerScope='user', team=null, template=false, platform=false}) {
   const dashboard = await one(client,`select * from training_load.create_dashboard(
     'Daily Report – Borac',null,$1,$2,$3,$4,$5,$6,$7,$8,null)`,[
     ownerScope, ownerScope === 'user' ? actor : null, ownerScope === 'club' ? club : null,
-    ownerScope === 'team' ? team : null, team ? 'team' : 'club', team ?? club, template, actor,
+    ownerScope === 'team' ? team : null, platform ? 'platform' : team ? 'team' : 'club', platform ? null : team ?? club, template, actor,
   ]);
   const w=snapshot.widget;
   const widget=await one(client,`insert into training_load.dashboard_widgets
@@ -241,6 +241,25 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         assert.equal(rows.filter(row => row.athleteId === athleteId).length, 1, d.key);
       }
     }
+    const platformActor=await f.user('boracPlatformSummary');
+    await f.grantPlatform(platformActor);
+    await client.query("insert into public.user_workspace_preferences(user_id,workspace_type) values($1,'platform')",[platformActor]);
+    const platformReport=await seedReport(client,{
+      ...snapshot,
+      series:snapshot.series.map(s => {
+        const bound=expected.get(stored.find(row=>row.series_order===s.series_order)?.id);
+        return bound ? {...s,id:bound.id,aggregation_role_policy:bound.key==='hmld_sum'?'all_including_derived':s.aggregation_role_policy} : s;
+      }),
+    },{actor:platformActor,club,platform:true});
+    const platformPath=dashboardApi+'/'+platformReport.dashboard.id+'/query';
+    const platformResult=await server.api(await server.cookieFor(platformActor),platformPath,{method:'POST',body:filter});
+    assert.equal(platformResult.status,200,platformResult.text);
+    const platformRows=platformResult.body.widgets[0].series.filter(series=>series.data?.current?.length===14);
+    assert.equal(platformRows.length,9);
+    const keys=series=>series.data.current.map(row=>[row.athleteId,row.bucketKey]).sort();
+    for(const series of platformRows) assert.deepEqual(keys(series),keys(platformRows[0]));
+    assert.equal(new Set(keys(platformRows[0]).map(JSON.stringify)).size,14);
+    console.log('Platform report: nine metrics share 14 athlete row keys for the selected match.');
     for (const row of stored) if (!expected.has(row.id)) assert.equal(count(after, row.id), 0);
     const page = await one(client, 'select id from training_load.dashboard_pages where dashboard_id=$1 and is_home', [dashboard.id]);
     const pageRun = await measured(() => must(200, path + '/pages/' + page.id + '/query', 'POST', filter));

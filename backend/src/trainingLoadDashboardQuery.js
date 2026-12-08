@@ -890,6 +890,7 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
     if (spec.shellConstrained && spec.athleteIds.length === 0) return { current: [], comparison: spec.comparisonPeriod ? [] : null, comparisonRange: spec.comparisonPeriod ? shiftDateRange(dateFrom, dateTo, spec.comparisonPeriod) : null };
     const groupBy = spec.groupBy || "day";
     const tableBySession = spec.tableContext && groupBy === "session";
+    const tableByAthlete = Boolean(spec.tableContext && groupBy === "athlete");
     const dimensions = spec.tableDimensions;
     const analyticalAggregation = spec.analyticalAggregation || "sum";
     // The 'athlete' data workspace ALWAYS narrows to that one athlete,
@@ -954,7 +955,7 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
             return { occasionId: f.occasionId, athleteId: identity.athleteId, bucketKey: identity.bucketKey, instant: f.occasionStart ?? f.startedAt };
           }
           const selectedAthlete = includeSelectedClubActivity && f.selectedClubGps && ['day', 'week', 'athlete'].includes(groupBy);
-          const bucketKey = groupBy === 'day' ? f.date : groupBy === 'week' ? isoWeekKey(f.date) : groupBy === 'athlete' ? (selectedAthlete ? 'all' : f.athleteId) : groupBy === 'cohort' ? 'all'
+          const bucketKey = groupBy === 'day' ? f.date : groupBy === 'week' ? isoWeekKey(f.date) : groupBy === 'athlete' ? (tableByAthlete || selectedAthlete ? 'all' : f.athleteId) : groupBy === 'cohort' ? 'all'
             : groupBy === 'session' ? (f.grain === 'component' ? f.activityId : f.grain === 'session' ? f.grainKey : null) : f.grain === 'component' ? f.grainKey : null;
           return bucketKey == null ? null : { occasionId: f.occasionId, athleteId: groupBy === 'athlete' || tableBySession || selectedAthlete || analyticalAggregation === 'none' ? f.athleteId : null, bucketKey, instant: f.occasionStart ?? f.startedAt };
         };
@@ -981,7 +982,7 @@ export async function runDashboardBatchQuery({ dataWorkspaceType, dataWorkspaceS
           const seed = seedFor(f);
           if (seed) seeds.set(f.occasionId, { ...seed, ratioValueAllowed: eligibleOccasions.has(f.occasionId) });
         }
-        const ratioKey = JSON.stringify([rDateFrom,rDateTo,filterKeyFor(spec.athleteIds,spec.activityId,spec.componentId),spec.metricDefinitionId,spec.dataScopeLevel,analyticalAggregation,groupBy,Boolean(tableBySession),Boolean(includeSelectedClubActivity),dimensions,spec.sourcePolicy,spec.sourceConnectionId,spec.coveragePolicy]);
+        const ratioKey = JSON.stringify([rDateFrom,rDateTo,filterKeyFor(spec.athleteIds,spec.activityId,spec.componentId),spec.metricDefinitionId,spec.dataScopeLevel,analyticalAggregation,groupBy,Boolean(tableBySession),tableByAthlete,Boolean(includeSelectedClubActivity),dimensions,spec.sourcePolicy,spec.sourceConnectionId,spec.coveragePolicy]);
         if (!ratioCache.has(ratioKey)) ratioCache.set(ratioKey, queryRatioBuckets(queryRunner, [...seeds.values()], spec.metricDefinitionId, analyticalAggregation, definition.id));
         const result = await ratioCache.get(ratioKey);
         return { ratio: true, calculationKey: result.calculationKey, current: [...result.rows.filter(row => !conflicts.has(rowKey(row))), ...conflicts.values()].map(row => dimensions ? { ...row, tableLabels: customLabels.get(row.bucketKey) } : row), coverage: result.coverage,
