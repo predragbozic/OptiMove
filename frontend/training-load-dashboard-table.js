@@ -1,3 +1,4 @@
+import { boracTeamGameRadar } from './daily-report-team-radar.js';
 import { FIXED_ZONE_TONES, fixedZonePercentRange } from "./fixed-reference-zones.js";
 import { escapeAttr, escapeHtml, formatDate } from "./utils.js";
 import { sortAthletes } from "./athlete-list-tools.js";
@@ -72,11 +73,11 @@ export function orderedTableEditorColumns(series, descriptions) {
 export const tableSummaryLabels = { sum: "Total", avg: "Average", min: "Minimum", max: "Maximum" };
 
 export const tablePresentationDefaults = Object.freeze({
-  names: true, icons: true, units: true, domains: true, categories: true, info: true,
+  names: true, icons: true, units: true, domains: true, categories: true, info: true, boracGameRadar: false,
 });
 export const tablePresentationLabels = Object.freeze({
   names: 'Variable names', icons: 'Icons', units: 'Units',
-  domains: 'Domains', categories: 'Categories', info: 'Info & legend',
+  domains: 'Domains', categories: 'Categories', info: 'Info & legend', boracGameRadar: 'Radar · Borac game reference',
 });
 
 function tableHeadingGroups(columns, field) {
@@ -98,6 +99,24 @@ export function wrapDashboardMetricTable(body, label = "Metric values") {
 
 export function renderDashboardTableInfo(content) {
   return content ? `<details class="tl-table-legend"><summary aria-label="Table info and legend">ⓘ Info</summary>${content}</details>` : "";
+}
+
+function renderBoracRadar(columns, rows) {
+  const plot = boracTeamGameRadar(columns, rows);
+  const values = plot?.axes.map(axis => `<tr><th scope="row">${escapeHtml(axis.name)}</th>
+    <td>${axis.teamAverage.toFixed(1)} ${escapeHtml(axis.unit)}</td>
+    <td>${axis.gameReference} ${escapeHtml(axis.unit)}</td><td>${axis.percentage.toFixed(1)}%</td></tr>`).join('');
+  return `<figure class="tl-analysis-plot">
+    <figcaption>Team average vs. Borac game reference (100%)</figcaption>
+    ${plot ? `<optimove-dashboard-chart data-chart="${escapeAttr(JSON.stringify(plot))}">
+      <div class="tl-analysis-echarts" aria-hidden="true"></div>
+      <p class="muted tl-analysis-chart-failure" role="status" hidden>Chart unavailable. See comparison values.</p>
+    </optimove-dashboard-chart>
+    <details><summary>Comparison values</summary><div class="tl-analysis-table-wrap"><table>
+      <thead><tr><th>Metric</th><th>Team average</th><th>Game reference</th><th>%</th></tr></thead>
+      <tbody>${values}</tbody></table></div></details>`
+    : '<p role="status">At least three metrics with matching game references are needed.</p>'}
+  </figure>`;
 }
 
 export function renderConfiguredDashboardTable(model, athletes, descriptions, describeSeries, { dimensions, summaries, presentation, historyRule, athletePositions } = {}) {
@@ -247,7 +266,7 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
       const accessibleName = shortLabel ? `${shortLabel} – ${label}${unitText}` : label;
       return `<th scope="col"${cellClass}${iconOnlyClass}${showName && !shortLabel?'':` aria-label="${escapeAttr(accessibleName)}"`}>${options.icons?(icon||''):''}${showName?escapeHtml(shortLabel || label):''}${escapeHtml(unitText)}</th>`;
     }).join('')
-    + '</tr></thead><tbody>' + body + '</tbody>' + (totals ? '<tfoot>' + totals + '</tfoot>' : '') + '</table>');
+    + '</tr></thead><tbody>' + body + '</tbody>' + (totals ? '<tfoot>' + totals + '</tfoot>' : '') + '</table>') + (options.boracGameRadar ? renderBoracRadar(columns, sorted) : '');
 }
 
 export function renderDashboardPivotTable(model, athletes, describeSeries) {

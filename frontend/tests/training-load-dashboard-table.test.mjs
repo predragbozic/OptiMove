@@ -172,6 +172,23 @@ test("V2 table display configuration allows appearance settings", () => {
   assert.equal(config.status, "ready");
 });
 
+test("Borac radar is opt-in and renders after the table using its filtered averages", () => {
+  const metrics = [
+    ["Total distance", "m", 5250, 10500],
+    ["Distance per minute", "m/min", 46, 92],
+    ["High Metabolic Load Distance", "m", 600, 1200],
+  ];
+  const data = model("athlete", metrics.map(([, unit, first, second], index) =>
+    series(index, [row("a", "all", unit, first), row("b", "all", unit, second)])));
+  const describeMetric = ({id}) => ({label: metrics[id][0], unit: metrics[id][1]});
+  const render = options => renderConfiguredDashboardTable(data, athletes, [], describeMetric, options);
+  assert.doesNotMatch(render(), /Borac game reference/);
+  const html = render({presentation: {boracGameRadar: true}});
+  assert.match(html, /<\/table><\/div><\/div><figure class="tl-analysis-plot">/);
+  assert.match(html, /7875\.0 m<\/td>\s*<td>10500 m<\/td><td>75\.0%/);
+  assert.match(html, /69\.0 m\/min<\/td>\s*<td>115 m\/min<\/td><td>60\.0%/);
+});
+
 test("team position is displayed after the athlete without changing the grouping", () => {
   const data = model("athlete", [series("distance", [row("a", "all", "m", 42)])]);
   const html = renderConfiguredDashboardTable(data, athletes, [{ key: "athlete", position: 0 }, { key: "position", position: 1 }],

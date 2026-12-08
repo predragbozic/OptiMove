@@ -328,7 +328,7 @@ test('platform legacy table settings can be written and cleared with the dashboa
  assert.equal(made.status,201,made.text);
  const dash = made.body.dashboard;
  const url = '/api/training-load/dashboards/' + dash.id + '/widgets';
- const displayConfig = {schemaVersion:2,tablePresentation:{icons:false}};
+ const displayConfig = {schemaVersion:2,tablePresentation:{icons:false,boracGameRadar:true}};
  const widget = await api(url,{expectedDashboardRevision:dash.revision,widgetType:'table',title:'Platform table',
   widgetOrder:1,x:0,y:0,width:6,height:5,mobileOrder:1,groupBy:'day',displayConfig});
  assert.equal(widget.status,201,widget.text);
@@ -413,7 +413,8 @@ test('platform owner publishes a portable system copy of a live dashboard', asyn
  assert.equal(source.status,201,source.text);
  const dash = source.body.dashboard;
  const widget = await api(base+'/'+dash.id+'/widgets',{expectedDashboardRevision:dash.revision,widgetType:'table',
-  title:'Distance',widgetOrder:0,x:0,y:0,width:6,height:4,mobileOrder:0,groupBy:'day',localFilterOverride:{athleteIds:[athleteId]}});
+  title:'Distance',widgetOrder:0,x:0,y:0,width:6,height:4,mobileOrder:0,groupBy:'day',
+  displayConfig:{schemaVersion:2,tablePresentation:{boracGameRadar:true}},localFilterOverride:{athleteIds:[athleteId]}});
  assert.equal(widget.status,201,widget.text);
  const bound = await api(base+'/'+dash.id+'/widgets/'+widget.body.widgetId+'/series',{
   expectedWidgetRevision:1,seriesOrder:0,metricDefinitionId:metric.id,dataScopeLevel:'session',analyticalAggregation:'sum'});
@@ -436,6 +437,7 @@ test('platform owner publishes a portable system copy of a live dashboard', asyn
  const copy=await api(base+'/'+clubCopy.body.dashboard.id,null,'GET',club);
  assert.equal(copy.body.dashboard.data_workspace_scope_id,world.ids.clubA);
  assert.equal(copy.body.widgets[0].local_filter_override,null);
+ assert.equal(copy.body.widgets[0].display_config.tablePresentation.boracGameRadar,true);
  assert.equal(copy.body.widgets[0].series[0].metric_definition_id,metric.id);
 });
 
