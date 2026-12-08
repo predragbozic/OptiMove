@@ -212,10 +212,7 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
       }
       if (reference?.status !== 'matched') return '<td class="tl-configured-metric-cell">' + value + '</td>';
       const tone = FIXED_ZONE_TONES.includes(reference.zone.tone) ? reference.zone.tone : 'neutral';
-      if (!options.info) return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${tone}">${value}</td>`;
-      const limit = number => number === null ? 'Open' : `${formatDashboardValue(number, format)} ${reference.unit}`;
-      const bands = reference.bands.map(band => `<li>${escapeHtml(band.label)} · ${escapeHtml(limit(band.min))} – ${escapeHtml(limit(band.max))}</li>`).join('');
-      return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${tone}">${value} <details><summary aria-label="Criteria: ${escapeAttr(reference.zone.label)}">ⓘ</summary><strong>${escapeHtml(reference.zone.label)}</strong><p>${escapeHtml(reference.table)} · v${escapeHtml(reference.version)} · ${escapeHtml(formatDashboardValue(reference.percent,format))}%</p><ul>${bands}</ul></details></td>`;
+      return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${tone}">${value}</td>`;
     }).join('') + '</tr>').join('')
     + (id ? summaryRows(items, summaries?.athlete, text(items[0], { key: "athlete" })) : "")).join("");
   const totals = summaryRows(sorted, summaries?.table, "Whole table");
