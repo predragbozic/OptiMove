@@ -1,3 +1,26 @@
+export const FIXED_ZONE_TONES = Object.freeze([
+  'neutral', 'positive', 'caution', 'negative',
+  'recovery', 'low', 'moderate', 'high', 'very-high', 'maximal',
+]);
+
+export const GAME_LOAD_ZONES = Object.freeze([
+  { label: 'Recovery', tone: 'recovery', lower: 0, upper: 25, lowerInclusive: false },
+  { label: 'Low', tone: 'low', lower: 25, upper: 40 },
+  { label: 'Moderate', tone: 'moderate', lower: 40, upper: 57.5 },
+  { label: 'High', tone: 'high', lower: 57.5, upper: 72.5 },
+  { label: 'Very high', tone: 'very-high', lower: 72.5, upper: 85, upperInclusive: true },
+  { label: 'Maximal', tone: 'maximal', lower: 85, upper: null, lowerInclusive: false },
+].map(Object.freeze));
+
+export function fixedZonePercentRange(band) {
+  const { lower, upper, lowerInclusive, upperInclusive } = band;
+  if (lower === upper && lower !== null) return `= ${lower}%`;
+  if (lower === null && upper === null) return 'Any value';
+  if (lower === null) return `${upperInclusive ? '≤' : '<'} ${upper}%`;
+  if (upper === null) return `${lowerInclusive ? '≥' : '>'} ${lower}%`;
+  return `${lowerInclusive ? '≥' : '>'} ${lower}% to ${upperInclusive ? '≤' : '<'} ${upper}%`;
+}
+
 export const DEFAULT_REFERENCE_NAMES = Object.freeze([
   {key:'normal',name:'Normal'}, {key:'rtp',name:'RTP'}, {key:'prep',name:'Prep'},
 ]);
