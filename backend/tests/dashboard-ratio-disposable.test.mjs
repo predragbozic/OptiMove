@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import pg from 'pg';
 import { queryRatioBuckets } from '../src/dashboardRatios.js';
+import { renderConfiguredDashboardTable } from '../../frontend/training-load-dashboard-table.js';
 import { createGpexeDisposableDb, createGpexePilotOrg, GPEXE_TEST_MIGRATIONS } from './_gpexe-disposable-db.mjs';
 import { platformAdmin, ensureMappedSystem, bindTeam, activateOn } from './support/mapped-world.mjs';
 import { makeBundle, standardAthletes } from './_gpexe-fixtures.mjs';
@@ -55,6 +56,44 @@ test('ratio created through the admin API pools exact inputs, includes zero and 
   const r=result.data.current[0]; assert.equal(r.numerator,200);assert.equal(r.denominator,50);assert.equal(r.value,4);
   assert.deepEqual(result.coverage,{includedOccasions:3,leftOutOccasions:0});assert.equal(result.calculation.kind,'ratio');
 });
+test('a Platform athlete table joins measured distance and duration with the ratio for the selected GPEXE activity', async () => {
+  const { rows: [activity] } = await client.query(
+    "select id from training.activities where owner_scope='team' and owner_team_id=$1 and occurred_local_date='2026-09-14'",
+    [org.teamId],
+  );
+  assert.ok(activity, 'fixture has a canonical team-owned activity');
+  const spec = { ...reviewSpec(), groupBy: 'athlete', tableContext: true, activityId: activity.id };
+  const measured = (seriesId, metricDefinitionId) => ({ ...spec, seriesId, metricDefinitionId, analyticalAggregation: 'sum',
+    aggregationRolePolicy: 'standalone_and_source_rollup' });
+  const workspace = { dataWorkspaceType: 'platform', dataWorkspaceScopeId: null, dateFrom: '2026-09-13', dateTo: '2026-09-14' };
+  const series = [measured('distance', world.gpexe_total_distance.variableId), measured('duration', world.gpexe_time_min.variableId), spec];
+  // Chart and table run in the same batch and must keep their own bucket identities.
+  const chart = { ...spec, widgetId: 'chart', tableContext: false };
+  const batch = await run(workspace, [...series, chart], { queryRunner: (sql, params) => client.query(sql, params) });
+  const result = batch.slice(0, 3);
+  assert.deepEqual(batch[3].data.current.map(row => row.bucketKey).sort(), [...org.athleteIds].sort());
+  const key = row => [row.athleteId, row.bucketKey];
+  const keys = result.map(metric => {
+    assert.equal(metric.status, 'ok', JSON.stringify(metric));
+    assert.equal(metric.data.current.length, 3);
+    return metric.data.current.map(key).sort();
+  });
+  assert.deepEqual(keys[1], keys[0]);
+  assert.deepEqual(keys[2], keys[0]);
+  const [distance, duration, intensity] = result.map(metric => metric.data.current.find(row => row.athleteId === org.athleteIds[0]).value);
+  assert.deepEqual([distance, duration, intensity], [100, 10, 10]);
+  const html = renderConfiguredDashboardTable({
+    groupBy: 'athlete', config: { effective: { numberFormat: { maximumFractionDigits: 3 } } },
+    series: result.map((metric, index) => ({
+      definition: { id: metric.seriesId, analytical_aggregation: series[index].analyticalAggregation }, status: 'ready',
+      current: metric.data.current.map(row => ({ status: 'value', reasons: [], identity: row, value: row.value })),
+    })),
+  }, org.athleteIds.map((id, index) => ({ id, name: ['Alex', 'Bo', 'Cam'][index] })),
+  [{ key: 'athlete', position: 0 }], definition => ({ label: definition.id, icon: '' }));
+  assert.equal((html.match(/>Alex<\/td>/g) ?? []).length, 1);
+  assert.match(html, /<td[^>]*>Alex<\/td><td[^>]*>100<\/td><td[^>]*>10<\/td><td[^>]*>10<\/td>/);
+});
+
 test('club dashboard reads GPEXE session distance from its active team', async () => {
   const distance = { metricDefinitionId: world.gpexe_total_distance.variableId, analyticalAggregation: 'sum',
     aggregationRolePolicy: 'standalone_and_source_rollup' };
