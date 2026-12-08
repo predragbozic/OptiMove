@@ -195,4 +195,5 @@ test("Info lists shared load ranges once even when each player has a different t
   assert.equal((html.match(/aria-label="Load zones"/g) ?? []).length, 1);
   assert.match(html, /&gt; 85%/);
   assert.equal((html.match(/<td[^>]*data-tone="maximal"/g) ?? []).length, 2);
+  assert.doesNotMatch(html, /aria-label="Criteria:/);
 });
