@@ -5,6 +5,7 @@ import { removeEditorSeries } from "../training-load-analysis-data.js";
 import { orderedTableEditorColumns, renderConfiguredDashboardTable, renderDashboardPivotTable } from "../training-load-dashboard-table.js";
 import { renderTrainingLoadAnalysisHtml } from "../training-load-analysis-view.js";
 import { emptyTrainingLoadState, state } from "../state.js";
+import { renderComponentRadar } from "../daily-report-component-radar.js";
 
 const athletes = [{ id: "a", name: "A & Z" }, { id: "b", name: "B" }];
 const describe = ({ id }) => id === "distance"
@@ -18,6 +19,25 @@ const series = (id, current, analytical_aggregation = "sum") => ({
 });
 const model = (groupBy, series) => ({
   groupBy, series, config: { effective: { numberFormat: { maximumFractionDigits: 3 } } },
+});
+
+test("component report uses named components, averages measured players and keeps missing data blank", () => {
+  const columns = ["Distance per minute", "HMLD per minute", "Sprint per minute", "Duration"].map((label,index) => ({
+    label,index,unit:index===3?"min":"m/min",status:"ready",metric:{iconUrl:"icon:chart-radar"},
+  }));
+  const measured = value => ({value,status:"value",raw:{fixedReference:{gameBaseline:{
+    tableId:"borac",table:"Game reference",version:2,value:100,unit:"m/min",
+  }}}});
+  const rows = [
+    {athleteId:"a",bucketKey:"first",cells:[measured(80),measured(90),measured(100),measured(48)]},
+    {athleteId:"b",bucketKey:"first",cells:[measured(100),measured(110),measured(100)]},
+    {athleteId:"a",bucketKey:"second",cells:[measured(70),measured(80),measured(90)]},
+  ];
+  const html = renderComponentRadar(columns,rows,[{id:"first",name:"I pol"},{id:"second",name:"II pol"}]);
+  assert.match(html,/optimove-dashboard-chart/);
+  assert.match(html,/data:image\/svg\+xml/);
+  assert.match(html,/<th scope="row">I pol<\/th><td>2<\/td><td title="2 measured players">90\.0/);
+  assert.match(html,/<th scope="row">II pol<\/th>[\s\S]*<td>—<\/td>/);
 });
 
 test("custom rows summarize displayed numeric values including zero at both scopes", () => {

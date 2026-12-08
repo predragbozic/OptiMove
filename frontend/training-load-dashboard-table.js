@@ -1,4 +1,5 @@
 import { tableTeamGameRadar } from './daily-report-team-radar.js';
+import { renderComponentRadar } from './daily-report-component-radar.js';
 import { FIXED_ZONE_TONES, fixedZonePercentRange } from "./fixed-reference-zones.js";
 import { escapeAttr, escapeHtml, formatDate } from "./utils.js";
 import { sortAthletes } from "./athlete-list-tools.js";
@@ -74,12 +75,13 @@ export const tableSummaryLabels = { sum: "Total", avg: "Average", min: "Minimum"
 
 export const tablePresentationDefaults = Object.freeze({
   names: true, icons: true, units: true, domains: true, categories: true, info: true, boracGameRadar: false,
-  gameRadarOnly: false, gameRadarTotal: false, widgetHidden: false,
+  gameRadarOnly: false, gameRadarTotal: false, widgetHidden: false, componentRadar: false,
 });
 export const tablePresentationLabels = Object.freeze({
   names: 'Variable names', icons: 'Icons', units: 'Units',
   domains: 'Domains', categories: 'Categories', info: 'Info & legend', boracGameRadar: 'Radar below the table',
   gameRadarOnly: 'Show only the radar in this widget', widgetHidden: 'Hide widget',
+  componentRadar: 'Component intensity radar and averages',
 });
 
 function tableHeadingGroups(columns, field) {
@@ -123,7 +125,7 @@ function renderBoracRadar(columns, rows, total = false) {
   </figure>`;
 }
 
-export function renderConfiguredDashboardTable(model, athletes, descriptions, describeSeries, { dimensions, summaries, presentation, historyRule, athletePositions } = {}) {
+export function renderConfiguredDashboardTable(model, athletes, descriptions, describeSeries, { dimensions, summaries, presentation, historyRule, athletePositions, components = [] } = {}) {
   if (model.series.some(series => series.definition.analytical_aggregation === "none")) return null;
   const names = new Map(athletes.map(({ id, name }) => [String(id).toLowerCase(), name]));
   const rows = new Map();
@@ -146,6 +148,9 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
     return { index, label: uuid.test(label) ? "Metric" : label, shortLabel: shortLabel && !uuid.test(shortLabel) ? shortLabel : null, icon, domain, category, metric, unit: units.size === 1 ? [...units][0] : units.size === 0 ? unit : null, mixed: units.size > 1, status: series.status, aggregation: series.definition.analytical_aggregation };
   });
   const options = { ...tablePresentationDefaults, ...presentation };
+  if (options.componentRadar) return model.groupBy === 'component'
+    ? renderComponentRadar(columns, [...rows.values()], components)
+    : '<p class="muted">Set the rows to Athlete and segment to compare component intensities.</p>';
   if (options.gameRadarOnly) return renderBoracRadar(columns, [...rows.values()], options.gameRadarTotal);
   const metricDetails = renderTableMetricDetails(model.series, (_, index) => {
     const { label, shortLabel, unit, metric, icon } = columns[index];

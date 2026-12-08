@@ -564,7 +564,7 @@ function renderWidgetBodyHtml(widget, results, previewPeriod = null, historyRule
     };
     const athletes = state.trainingLoad.orgPickerData?.athletes ?? [];
     if (descriptions) {
-      const configured = renderConfiguredDashboardTable(model, athletes, descriptions, describe, { dimensions, summaries, presentation: tablePresentation, historyRule, athletePositions: analysis.queryResult?.athletePositions });
+      const configured = renderConfiguredDashboardTable(model, athletes, descriptions, describe, { dimensions, summaries, presentation: tablePresentation, historyRule, athletePositions: analysis.queryResult?.athletePositions, components: analysis.componentOptions ?? [] });
       if (configured !== null) return configured;
     }
     const metricDetails = renderTableMetricDetails(model.series, definition => {
@@ -605,7 +605,7 @@ function renderWidgetHtml(widget, position) {
       ${renderWidgetMenuHtml(widget)}
       <header class="tl-analysis-widget-head ${layoutMode ? "is-draggable" : ""} ${canEdit() ? "has-menu" : ""}" data-analysis-drag-handle="${layoutMode ? "true" : "false"}">
         <div>
-          <p class="eyebrow">${escapeHtml(widget.display_config?.tablePresentation?.gameRadarOnly || widget.presentation_config?.referenceConfig?.mode === "radar" ? "Radar" : widget.widget_type.replace("_", " "))}</p>
+          <p class="eyebrow">${escapeHtml(widget.display_config?.tablePresentation?.componentRadar || widget.display_config?.tablePresentation?.gameRadarOnly || widget.presentation_config?.referenceConfig?.mode === "radar" ? "Radar" : widget.widget_type.replace("_", " "))}</p>
           <h3>${escapeHtml(widget.title)}</h3>
         </div>
       </header>

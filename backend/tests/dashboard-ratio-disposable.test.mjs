@@ -56,6 +56,28 @@ test('ratio created through the admin API pools exact inputs, includes zero and 
   const r=result.data.current[0]; assert.equal(r.numerator,200);assert.equal(r.denominator,50);assert.equal(r.value,4);
   assert.deepEqual(result.coverage,{includedOccasions:3,leftOutOccasions:0});assert.equal(result.calculation.kind,'ratio');
 });
+test('component radar computes a saved session ratio in linked drill buckets only', async () => {
+  const { queryDashboard } = await import('../src/trainingLoadDashboardQuery.js');
+  const created=await api('/api/training-load/sources/metrics/variables',{
+    requestKey:crypto.randomUUID(), label:'Session-only radar intensity', unit:'m/min', levels:['session'],
+    calculation:{kind:'ratio',scale:1,inputs:[world.gpexe_total_distance.variableId,world.gpexe_time_min.variableId]},
+  });
+  assert.equal(created.status,201,JSON.stringify(created));
+  const {rows:[activity]} = await client.query(
+    "select id from training.activities where owner_team_id=$1 and occurred_local_date='2026-09-14'",[org.teamId]);
+  const series = [{id:'rate',metric_definition_id:created.body.variable.id,resolution_status:'resolved',
+    data_scope_level:'session',analytical_aggregation:'ratio',aggregation_role_policy:'all_including_derived'}];
+  const widget = {id:'ordinary',widget_type:'table',group_by:'component',series};
+  const radar = {...widget,id:'radar',display_config:{tablePresentation:{componentRadar:true}}};
+  const period={dateFrom:'2026-09-14',dateTo:'2026-09-14'};
+  const [ordinary,result] = await queryDashboard({dataWorkspaceType:'team',dataWorkspaceScopeId:org.teamId},
+    [widget,radar],period,{requestFilter:{activityId:activity.id},queryRunner:(sql,params)=>client.query(sql,params)});
+  assert.deepEqual(ordinary.series[0].data.current,[]);
+  const rows=result.series[0].data.current;
+  assert.ok(rows.length>0, JSON.stringify(result));
+  assert.ok(rows.every(row=>row.bucketKey!==activity.id && row.denominator>0));
+  assert.equal(series[0].data_scope_level,'session');
+});
 test('a Platform athlete table joins measured distance and duration with the ratio for the selected GPEXE activity', async () => {
   const { rows: [activity] } = await client.query(
     "select id from training.activities where owner_scope='team' and owner_team_id=$1 and occurred_local_date='2026-09-14'",

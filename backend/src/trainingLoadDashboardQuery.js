@@ -1116,6 +1116,8 @@ export async function queryDashboard(dataWorkspaceArgs, widgetsWithSeries, { dat
     const athleteIds = intersectShellAthletes(legacyAthleteIds, cohort);
     const activityId = Object.prototype.hasOwnProperty.call(effectiveFilter, "activityId") ? (effectiveFilter.activityId ?? null) : null;
     const componentId = Object.prototype.hasOwnProperty.call(effectiveFilter, "componentId") ? (effectiveFilter.componentId ?? null) : null;
+    const componentRadar = widget.widget_type === "table" && widget.group_by === "component"
+      && widget.display_config?.tablePresentation?.componentRadar === true;
     for (const series of widget.series) {
       if (series.resolution_status !== "resolved") {
         placeholders.push({ widgetId: widget.id, seriesId: series.id, status: series.resolution_status, data: null });
@@ -1124,7 +1126,11 @@ export async function queryDashboard(dataWorkspaceArgs, widgetsWithSeries, { dat
       specs.push({
         widgetId: widget.id, seriesId: series.id,
         metricDefinitionId: series.metric_definition_id, builtInSeriesKey: series.built_in_series_key,
-        dataScopeLevel: series.data_scope_level, aggregationRolePolicy: series.aggregation_role_policy,
+        // Keep the saved catalog scope. For a component radar, the ratio
+        // engine resolves only the paired inputs of the same linked segment.
+        dataScopeLevel: componentRadar && series.analytical_aggregation === "ratio"
+          && series.data_scope_level === "session" ? "component" : series.data_scope_level,
+        aggregationRolePolicy: series.aggregation_role_policy,
         coveragePolicy: series.coverage_policy, sourcePolicy: series.source_policy, sourceConnectionId: series.source_connection_id,
         includeActivityDescriptions,
         tableDimensions: widget.widget_type === "table" && widget.display_config?.tableDimensions?.length ? widget.display_config.tableDimensions : null,

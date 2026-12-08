@@ -122,7 +122,7 @@ export async function attachFixedReferenceResults(query, widget, result, clubId,
       workspace.dataWorkspaceType==='team'?workspace.dataWorkspaceScopeId:null)) return answer;
     const rules = namedReferenceRules(reference.rules,binding.targetName);
     if (!rules.length) return answer;
-    const overallRules = (widget.display_config.tablePresentation?.boracGameRadar || widget.display_config.tablePresentation?.gameRadarOnly)
+    const overallRules = (widget.display_config.tablePresentation?.boracGameRadar || widget.display_config.tablePresentation?.gameRadarOnly || widget.display_config.tablePresentation?.componentRadar)
       ? rules.filter(rule => !rule.history && Object.keys(rule.when).length === 0)
       : [];
     const overallBaseline = overallRules.length === 1 ? overallRules[0].baseline : null;

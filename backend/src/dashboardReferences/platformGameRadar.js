@@ -6,7 +6,7 @@ import { validFixedReferencePolicy } from './fixedThresholds.js';
 export async function attachPlatformGameRadar(query, { req, workspace, widget, result, activityId, shellFilter }) {
   if (workspace.dataWorkspaceType !== 'platform' || !isPlatformAdministrator(req.authz)
     || !dashboardNamedAthletesAllowed(req, workspace) || widget?.widget_type !== 'table'
-    || !(widget.display_config?.tablePresentation?.boracGameRadar || widget.display_config?.tablePresentation?.gameRadarOnly)
+    || !(widget.display_config?.tablePresentation?.boracGameRadar || widget.display_config?.tablePresentation?.gameRadarOnly || widget.display_config?.tablePresentation?.componentRadar)
     || Object.hasOwn(widget.local_filter_override ?? {}, 'activityId') || widget.local_filter_override?.componentId
     || !activityId || !result?.series.some(series => series.data?.current?.some(row => row.athleteId))) return result;
 
