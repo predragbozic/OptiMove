@@ -1011,7 +1011,7 @@ function renderEditorHtml() {
       <button class="builder-athlete-backdrop" type="button" data-action="training-load-analysis-close-editor" aria-label="Close" ${off}></button>
       <section class="panel tl-analysis-modal tl-analysis-editor${table ? " tl-analysis-table-settings" : ""}" role="dialog" aria-modal="true" aria-label="Widget settings">
         <div class="tl-overlay-head">
-          <div><strong>Widget settings</strong><p class="muted">Nothing is saved until you choose Save changes.</p></div>
+          <div><strong>Widget settings</strong><p class="muted">Changes apply when you choose Save changes.</p></div>
           <button type="button" class="plain-button icon-button" data-action="training-load-analysis-close-editor" aria-label="Close" ${off}>&times;</button>
         </div>
         <div class="tl-analysis-editor-grid">
@@ -1185,7 +1185,7 @@ function renderEditorHtml() {
         </section>` : ""}
         <div class="tl-analysis-modal-actions tl-editor-footer">
           ${editor.error ? `<p class="builder-error" role="alert">${escapeHtml(editor.error)}</p>` : problem ? `<p class="builder-error" role="alert">${escapeHtml(problem)}</p>` : ""}
-          ${editor.serverChanged ? `<p class="muted tl-editor-server-note">Some changes are already saved - closing keeps them.</p>` : ""}
+          ${editor.serverChanged && dirty && !saving ? `<p class="muted tl-editor-server-note">Some changes are already saved - closing keeps them.</p>` : ""}
           <div class="tl-editor-footer-row">
             <span class="tl-editor-status ${dirty ? "is-dirty" : ""}" aria-live="polite">${saving ? "Saving..." : dirty ? "Unsaved changes" : "No changes"}</span>
             <button type="button" class="plain-button compact-button" data-action="training-load-analysis-close-editor" ${off}>${editor.serverChanged ? "Close" : "Cancel"}</button>

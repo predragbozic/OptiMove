@@ -16120,6 +16120,21 @@ button.tests-assignment-card {
   outline-offset: -2px;
 }
 
+.tl-radar-touch-track { display: none; }
+
+@media (pointer: coarse) {
+  .tl-radar-desktop-track { display: none; }
+  .tl-radar-touch-track {
+    display: block;
+    width: 100%;
+    min-height: 44px;
+    margin: 0;
+    accent-color: var(--tl-accent, #147d75);
+    touch-action: pan-y;
+    cursor: ew-resize;
+  }
+}
+
 .tl-table-sort-button {
   display: inline-flex;
   align-items: center;
