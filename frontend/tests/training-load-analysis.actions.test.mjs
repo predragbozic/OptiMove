@@ -1490,8 +1490,8 @@ test('switching an Advanced gallery to a non-chart type clears its hidden galler
 test("Dashboard date selection survives reload and labels the effective activity or period", async () => {
   resetState();
   const stored = new Map();
-  const storage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
-  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
     getItem: key => stored.get(key) ?? null,
     setItem: (key, value) => stored.set(key, value),
   } });
@@ -1499,6 +1499,10 @@ test("Dashboard date selection survives reload and labels the effective activity
   const click = (action, fields = {}) => handleTrainingLoadAction(fakeAction({ action, ...fields }, fields.value), { renderTrainingLoad });
   const reload = () => {
     state.trainingLoad = emptyTrainingLoadState();
+    const user = state.currentUser;
+    state.currentUser = null;
+    ensureAnalysisPeriod();
+    state.currentUser = user;
     ensureAnalysisPeriod();
     return state.trainingLoad.analysis;
   };
@@ -1543,8 +1547,8 @@ test("Dashboard date selection survives reload and labels the effective activity
     reload();
     assert.equal(analysisDateFilterLabel(), "Last 28 days");
   } finally {
-    if (storage) Object.defineProperty(globalThis, "sessionStorage", storage);
-    else delete globalThis.sessionStorage;
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
     resetState();
   }
 });

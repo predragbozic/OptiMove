@@ -1,7 +1,7 @@
 import { state } from "./state.js";
 import { adoptAnalysisDashboard, reviewExistingAnalysisMetrics, analysisPeriodPresetKey, analysisDateFilterLabel, ANALYSIS_PERIOD_PRESETS } from "./training-load-analysis-data.js";
 import { reportHandlerError } from "./app-errors-capture.js";
-import { currentUserWorkspaceContextParts } from "./access.js";
+import { currentUserWorkspaceContextParts, dashboardOrganizationFilterLabel } from "./access.js";
 let islandsPromise;
 let islands;
 let mounted = [];
@@ -62,6 +62,11 @@ function paint(root) {
       onUpdate:()=>{ if (flow === metricReviewFlow && renderRoot?.isConnected) paint(renderRoot); },
     }],
     template:[islands.DashboardTemplateDestination,{destinations:a.templateDestinations??[],busy,onAdopt:(destination,options)=>adoptAnalysisDashboard(a.dashboard.id,destination,repaint,options)}],
+    "organization-trigger":[islands.DashboardOrganizationButton,{
+      label: dashboardOrganizationFilterLabel(),
+      count: a.organizationFilter.clubIds.length + a.organizationFilter.teamIds.length,
+      open: state.trainingLoad.filterPicker.open,
+    }],
     "organization-filter":[islands.DashboardOrganizationFilter,{workspace:state.currentUser?.activeWorkspace,orgData:state.trainingLoad.orgPickerData,filter:a.organizationFilterDraft}],
     period:[islands.DashboardPeriodButton,{label,open,activeFilter:Boolean(a.runtimeFilter?.activityId),onToggle:()=>setOpen(!open,{focus:true})}],
     fields:[islands.DashboardPeriodFields,{presets:ANALYSIS_PERIOD_PRESETS,selected,dateFrom:a.period.dateFrom,dateTo:a.period.dateTo,onClose:()=>setOpen(false,{focus:true}),mode:dateMode,onModeChange:mode=>{

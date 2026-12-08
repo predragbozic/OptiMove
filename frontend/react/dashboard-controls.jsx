@@ -74,6 +74,13 @@ export function DashboardTableScroll({ scroller }) {
   </div>;
 }
 
+export function DashboardOrganizationButton({ label, count, open }) {
+  return <button type="button" className={`plain-button compact-button training-load-filter-button tl-compact-organization${count ? " is-active" : ""}`}
+    data-action="training-load-filter-open" aria-haspopup="dialog" aria-expanded={open}>
+    {label}{count ? ` (${count})` : ""}
+  </button>;
+}
+
 export function DashboardPeriodButton({ label, open, activeFilter, onToggle }) {
   return <button type="button" className="plain-button tl-compact-period" aria-expanded={open}
     aria-controls="dashboard-period-panel" onClick={onToggle} aria-label={`Period: ${label}${activeFilter ? ", activity selected" : ""}`}>

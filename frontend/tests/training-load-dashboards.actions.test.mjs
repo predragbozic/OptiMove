@@ -289,3 +289,17 @@ test("Platform Daily Report can add and remove Position without changing the ath
   assert.deepEqual(draft.tableColumns, [{ key: "athlete", position: 0 }]);
   assert.equal(draft.groupBy, "athlete");
 });
+
+test("Platform and club Dashboard organization controls sit beside the period and replace the shell Filter", () => {
+  resetState();
+  state.trainingLoad.section = "analysis";
+  for (const [type, label] of [["platform", "Clubs &amp; Teams"], ["club", "Teams"]]) {
+    state.currentUser.activeWorkspace = { type, scopeId: "test-scope" };
+    const html = renderTrainingLoadCoachHtml();
+    assert.match(html, /data-dashboard-controls="period"[^>]*><\/div>\s*<div[^>]*data-dashboard-controls="organization-trigger"/);
+    assert.doesNotMatch(html, /data-action="training-load-filter-open"/);
+    state.trainingLoad.filterPicker.open = true;
+    assert.ok(renderTrainingLoadCoachHtml().includes('aria-label="' + label + '"'));
+    state.trainingLoad.filterPicker.open = false;
+  }
+});

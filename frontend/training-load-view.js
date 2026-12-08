@@ -1,4 +1,4 @@
-import { dashboardUsesOrganizationFilter } from "./access.js";
+import { dashboardOrganizationFilterLabel, dashboardUsesOrganizationFilter } from "./access.js";
 import { calendarRpeMissing, scheduleRpeFollowUpOccurrence } from "./training-load-calendar-data.js";
 import { canManageExternalSchedules } from "./permission-nav.js";
 import { state } from "./state.js";
@@ -1760,7 +1760,7 @@ export function renderTrainingLoadCoachHtml() {
             ? `<button type="button" class="training-load-tab ${space === "dataConfig" ? "is-active" : ""}" role="tab" aria-selected="${space === "dataConfig" ? "true" : "false"}" data-action="training-load-section" data-section="${space === "dataConfig" ? section : "variables"}">${renderTrainingLoadTabIcon("dataConfig")}<span>Data configuration</span></button>`
             : ""}
         </div>
-        ${space === "dataConfig" || section === "imports" || viewOnly ? ""
+        ${space === "dataConfig" || section === "imports" || viewOnly || (section === "analysis" && dashboardUsesOrganizationFilter()) ? ""
           // Imports (manager, 2026-11-15): the filter does nothing there, so there is no control and no line about it.
           : `<button type="button" class="plain-button compact-button training-load-filter-button ${count ? "is-active" : ""}" data-action="training-load-filter-open">Filter${count ? ` (${count})` : ""}</button>`}
       </div>
@@ -1878,13 +1878,14 @@ function renderFilterTabPanelHtml() {
 export function renderTrainingLoadFilterPickerHtml() {
   const picker = state.trainingLoad.filterPicker;
   const dashboardOrganization = state.trainingLoad.section === "analysis" && dashboardUsesOrganizationFilter();
+  const title = dashboardOrganization ? dashboardOrganizationFilterLabel() : "Filter";
   return `
     <div class="builder-athlete-overlay training-load-filter-overlay">
       <button class="builder-athlete-backdrop" type="button" data-action="training-load-filter-cancel" aria-label="Close filter"></button>
-      <section class="panel builder-athlete-picker training-load-filter-picker" role="dialog" aria-modal="true" aria-label="Filter by Club, Team, or Athletes">
+      <section class="panel builder-athlete-picker training-load-filter-picker" role="dialog" aria-modal="true" aria-label="${dashboardOrganization ? escapeAttr(title) : "Filter by Club, Team, or Athletes"}">
         <div class="builder-section-panel-head">
           <div>
-            <strong>Filter</strong>
+            <strong>${escapeHtml(title)}</strong>
             ${dashboardOrganization ? "" : '<p class="muted">Any mix of clubs, teams and individual athletes.</p>'}
           </div>
           <div class="builder-athlete-picker-head-actions">

@@ -1,17 +1,17 @@
 // Manager, 2026-11-15: Imports shows no Club/Team/Athletes Filter (it does nothing there) and no line about it; Overview,
-// Activities and Athletes keep the working Filter, and Dashboards keeps its disabled one with its note.
+// Activities and Athletes keep the working Filter, and Platform and Club Dashboards place their organization filter in the Dashboard toolbar.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const src = readFileSync(new URL("../training-load-view.js", import.meta.url), "utf8");
 // Roles V-1: a view workspace (viewOnly) gets no Filter either.
-const start = src.indexOf('${space === "dataConfig" || section === "imports" || viewOnly ? ""');
+const start = src.indexOf('${space === "dataConfig" || section === "imports" || viewOnly ||');
 const block = src.slice(start, src.indexOf("renderDataAnalysisSubNavHtml(section)", start));
 
 test("the Filter: none on Imports or Data configuration, working on Dashboards, working everywhere else", () => {
   assert.ok(start > 0, "the shell's filter control is chosen in one place");
-  assert.match(block, /^\$\{space === "dataConfig" \|\| section === "imports" \|\| viewOnly \? ""/, "Imports, Data configuration and a view workspace get nothing");
+  assert.match(block, /^\$\{space === "dataConfig" \|\| section === "imports" \|\| viewOnly \|\| \(section === "analysis" && dashboardUsesOrganizationFilter\(\)\) \? ""/, "Imports, Data configuration and a view workspace get nothing");
   assert.match(block, /: `<button type="button" class="plain-button compact-button training-load-filter-button \$\{count \? "is-active" : ""\}" data-action="training-load-filter-open">Filter/, "every other section: the working Filter");
   assert.doesNotMatch(block, /disabled aria-disabled="true"|not available for Dashboards/);
   assert.doesNotMatch(src, /filters do not apply to Imports/, "no line about Imports");
