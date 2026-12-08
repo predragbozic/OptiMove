@@ -133,9 +133,10 @@ function dateSelectionKey() {
 export function persistAnalysisDateSelection() {
   const key = dateSelectionKey();
   if (!key) return;
+  state.trainingLoad.analysis.restoredDateSelectionKey = key;
   const { period, periodPreset, selectedActivity, componentOptions, runtimeFilter } = state.trainingLoad.analysis;
   try {
-    globalThis.sessionStorage?.setItem(key, JSON.stringify({
+    globalThis.localStorage?.setItem(key, JSON.stringify({
       period, periodPreset, selectedActivity, componentOptions, componentId: runtimeFilter.componentId,
     }));
   } catch {}
@@ -165,10 +166,13 @@ function validFilterDate(value) {
 
 export function ensureAnalysisPeriod() {
   const a = state.trainingLoad.analysis;
-  if (a.period.dateFrom && a.period.dateTo) return;
+  const hasPeriod = Boolean(a.period.dateFrom && a.period.dateTo);
   const key = dateSelectionKey();
+  if (hasPeriod && (!key || a.restoredDateSelectionKey === key)) return;
+  if (key) a.restoredDateSelectionKey = key;
   let saved;
-  try { if (key) saved = JSON.parse(globalThis.sessionStorage?.getItem(key) || "null"); } catch {}
+  try { if (key) saved = JSON.parse(globalThis.localStorage?.getItem(key) || "null"); } catch {}
+  if (!saved && hasPeriod) return;
   const preset = ANALYSIS_PERIOD_PRESETS.find(entry => entry.key === saved?.periodPreset);
   const range = saved?.period;
   const validRange = validFilterDate(range?.dateFrom) && validFilterDate(range?.dateTo) && range.dateFrom <= range.dateTo;

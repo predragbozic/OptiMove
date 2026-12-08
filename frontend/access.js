@@ -109,6 +109,10 @@ export function dashboardUsesOrganizationFilter(user = state.currentUser) {
   return ["platform", "club"].includes(user?.activeWorkspace?.type);
 }
 
+export function dashboardOrganizationFilterLabel(user = state.currentUser) {
+  return user?.activeWorkspace?.type === "platform" ? "Clubs & Teams" : "Teams";
+}
+
 export function currentUserWorkspaceContextParts(user = state.currentUser) {
   return [user?.id, user?.activeWorkspace?.type, user?.activeWorkspace?.scopeId];
 }

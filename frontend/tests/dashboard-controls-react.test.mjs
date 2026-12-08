@@ -241,3 +241,14 @@ test('dashboard table headers sort text and numeric values, preserving totals an
   cleanup();
   assert.equal(table.querySelector('button'), null);
 });
+
+test("organization trigger uses the workspace label and existing dialog action", () => {
+  const host = mount("DashboardOrganizationButton", { label: "Clubs & Teams", count: 2, open: false });
+  const button = host.querySelector("button");
+  assert.equal(button.textContent.trim(), "Clubs & Teams (2)");
+  assert.equal(button.dataset.action, "training-load-filter-open");
+  assert.equal(button.getAttribute("aria-haspopup"), "dialog");
+  islands.mountIsland(host, islands.DashboardOrganizationButton, { label: "Teams", count: 0, open: true });
+  assert.equal(button.textContent.trim(), "Teams");
+  assert.equal(button.getAttribute("aria-expanded"), "true");
+});

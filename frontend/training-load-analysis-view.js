@@ -1,3 +1,4 @@
+import { dashboardUsesOrganizationFilter } from "./access.js";
 import {namedReferenceRules} from './fixed-reference-zones.js';
 import {analysisEditorCanPreview,analysisEditorPreviewBody,metricPanelCanPreview,metricPanelPreviewBody} from './training-load-analysis-data.js';
 import {referenceChartModel,referenceReason} from './dashboard-reference-model.js';
@@ -281,10 +282,12 @@ function renderDashboardMenuHtml() {
 
 function renderTopBarHtml() {
   const chartDay=analysisChartDay();
+  const showOrganization = dashboardUsesOrganizationFilter();
   return `
-    <div class="tl-analysis-topbar tl-analysis-topbar-compact">
+    <div class="tl-analysis-topbar tl-analysis-topbar-compact${showOrganization ? " tl-analysis-topbar-organizations" : ""}">
       <div class="tl-compact-dashboard-picker">${renderDashboardPickerHtml()}</div>
       <div data-dashboard-controls="period" class="tl-compact-period-host"></div>
+      ${showOrganization ? '<div class="tl-compact-organization-host" data-dashboard-controls="organization-trigger"></div>' : ""}
       <div class="tl-compact-dashboard-menu">${renderDashboardMenuHtml()}</div>
       ${chartDay?`<button type="button" class="plain-button compact-button tl-chart-day-chip" data-action="training-load-analysis-clear-chart-day" aria-label="Clear chart day filter">Chart day · ${escapeHtml(formatDate(chartDay))} ×</button>`:''}
       <section id="dashboard-period-panel" class="tl-compact-filter-panel" aria-label="Period and activity" hidden>
