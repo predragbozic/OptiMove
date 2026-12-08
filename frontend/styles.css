@@ -16082,6 +16082,47 @@ button.tests-assignment-card {
   overflow: auto;
 }
 
+.tl-dashboard-table-shell {
+  min-width: 0;
+}
+
+.tl-dashboard-table-scroll {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface, #fff);
+}
+
+.tl-dashboard-table-slider {
+  display: block;
+  width: 100%;
+  min-height: 26px;
+  margin: 0;
+  accent-color: var(--tl-accent);
+}
+
+.tl-table-calculations dt {
+  font-weight: 600;
+}
+
+.tl-table-calculations dd {
+  margin: 0 0 .6rem;
+}
+
+.tl-table-calculations dd p {
+  margin: .1rem 0;
+}
+
+@media (max-width: 720px) {
+  .tl-analysis-widget-table .tl-analysis-widget-body {
+    overflow: visible;
+  }
+
+  .tl-dashboard-table-slider {
+    min-height: 44px;
+  }
+}
+
 .tl-analysis-table {
   width: 100%;
   min-width: 480px;

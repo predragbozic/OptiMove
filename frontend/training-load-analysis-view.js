@@ -5,12 +5,12 @@ import {chartPickerIllustration} from './training-load-gallery-picker.js';
 import {dashboardDisclosureOpen} from './training-load-dashboard-disclosures.js';
 import {GALLERY_CHOICES} from './training-load-gallery-editor.js';
 import {renderDashboardPages} from './training-load-pages-view.js';
-import { calculationErrors, renderCalculationFormula, renderRatioCoverage } from './training-load-calculation-view.js';
+import { calculationErrors, renderCalculationFormula, renderRatioCoverage, renderTableCalculations } from './training-load-calculation-view.js';
 import { analysisChartDay, analysisChartInteractionGeneration, BUILT_IN_FIXED_SCOPE, BUILT_IN_SERIES, analysisEditorDraftFromWidget, analysisEditorPlan, analysisEditorProblem, analysisLayoutLimits, analysisSeriesLimit, analysisWidgetSupportsComparison, metricPanelCanSave } from "./training-load-analysis-data.js";
 import { renderSimpleEditorHtml } from './training-load-simple-view.js';
 import { state } from "./state.js";
 import { viewModuleOpen } from "./view-modules.js";
-import { formatDashboardValue as formatValue, renderDashboardMetricTable, renderDashboardPivotTable, renderConfiguredDashboardTable, defaultTableDescriptions, tableDescriptionChoices, tableDescriptionLabel, tableSummaryLabels, tablePresentationDefaults, tablePresentationLabels, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
+import { formatDashboardValue as formatValue, renderDashboardMetricTable, renderDashboardPivotTable, renderConfiguredDashboardTable, renderDashboardTableInfo, wrapDashboardMetricTable, defaultTableDescriptions, tableDescriptionChoices, tableDescriptionLabel, tableSummaryLabels, tablePresentationDefaults, tablePresentationLabels, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
 import { buildDashboardWidgetDisplayModel } from "./training-load-analysis-display-model.js";
 import { dashboardGroupLabels } from "./training-load-analysis-group-labels.js";
 import { renderDashboardChartPlots } from "./training-load-analysis-echarts-options.js";
@@ -485,10 +485,10 @@ function safeAthleteName(id) {
 function safeTableValue(value, model) {
   return value !== null && typeof value === "object" || uuidPattern.test(String(value)) ? "Unavailable" : formatValue(value, model);
 }
-function renderTableHtml(model, groupLabels = dashboardGroupLabels(model)) {
+function renderTableHtml(model, groupLabels = dashboardGroupLabels(model), topScroll = false) {
   if (!model.series.length) return `<p class="muted">Add series to build a table.</p>`;
-  return `
-    <div class="tl-analysis-table-wrap" role="region" aria-label="${escapeAttr(model.title || "Metric")} values" tabindex="0">
+  const label = `${model.title || "Metric"} values`;
+  const body = `
       <table class="tl-analysis-table">
         <caption>Current period values</caption>
         <thead><tr><th scope="col">Series</th><th scope="col">Bucket</th><th scope="col">Value</th><th scope="col">Unit</th><th scope="col">Status</th></tr></thead>
@@ -511,8 +511,8 @@ function renderTableHtml(model, groupLabels = dashboardGroupLabels(model)) {
           }).join("")}
         </tbody>
       </table>
-    </div>
   `;
+  return topScroll ? wrapDashboardMetricTable(body, label) : `<div class="tl-analysis-table-wrap" role="region" aria-label="${escapeAttr(label)}" tabindex="0">${body}</div>`;
 }
 
 function renderChartHtml(model) {
@@ -545,14 +545,17 @@ function renderWidgetBodyHtml(widget, results, previewPeriod = null, historyRule
   const definitions = state.trainingLoad.analysis.metricPicker.definitions ?? [];
   const unavailable = widget.series.some(series => definitions.find(d => d.id === series.metric_definition_id)?.calculation?.inputs?.some(input => input.definitionId === null));
   if (unavailable) return '<p role="status">An input you cannot see is needed. Choose another metric.</p>';
-  const ratioNotes = model.series.map(series => (series.calculation && !definitions.find(d => d.id === series.definition.metric_definition_id)?.calculated ? renderCalculationFormula({ calculation: series.calculation }) : '') + renderRatioCoverage(series, series.definition.data_scope_level)).join('');
-  if (model.series.length === 1 && model.series[0].calculation?.kind === 'ratio' && model.series[0].coverage?.includedOccasions === 0 && !model.series[0].current.length) return ratioNotes + calculatedNoteHtml(widget);
-  if (widget.widget_type === "kpi") return renderKpiHtml(model) + calculatedNoteHtml(widget) + ratioNotes;
+  const renderRatioNotes = () => model.series.map(series => (series.calculation && !definitions.find(d => d.id === series.definition.metric_definition_id)?.calculated ? renderCalculationFormula({ calculation: series.calculation }) : '') + renderRatioCoverage(series, series.definition.data_scope_level)).join('');
   if (widget.widget_type === "table") {
+    const calculationInfo = renderTableCalculations(model.series, ({ definition }) => {
+      const label = seriesLabel(definition);
+      return { label: uuidPattern.test(label) ? "Metric" : label, metric: definitions.find(d => d.id === definition.metric_definition_id) };
+    }, CALCULATED_TEXT.fromNow);
+    const info = renderDashboardTableInfo(calculationInfo);
     const { tableDimensions: dimensions, tableSummaries: summaries, tableCriteria: criteria, tableColumns, tablePresentation } = widget.display_config ?? {};
     const descriptions = Array.isArray(tableColumns) ? tableColumns : dimensions || summaries || criteria || tablePresentation ? defaultTableDescriptions(model.groupBy, dimensions) : null;
     if (!descriptions && model.series.length === 1 && model.series[0].status === "ready" && ["day", "athlete"].includes(model.groupBy)) {
-      return renderDashboardMetricTable(model, state.trainingLoad.orgPickerData?.athletes ?? [], seriesLabel(model.series[0].definition)) + calculatedNoteHtml(widget) + ratioNotes;
+      return info + renderDashboardMetricTable(model, state.trainingLoad.orgPickerData?.athletes ?? [], seriesLabel(model.series[0].definition));
     }
     const describe = series => {
       const label = seriesLabel(series);
@@ -564,9 +567,15 @@ function renderWidgetBodyHtml(widget, results, previewPeriod = null, historyRule
       return { label, icon, unit: metric?.unit ?? builtin?.unit, domain: metric?.domainLabel, category: metric?.categoryLabel };
     };
     const athletes = state.trainingLoad.orgPickerData?.athletes ?? [];
-    const pivot = descriptions ? renderConfiguredDashboardTable(model, athletes, descriptions, describe, { dimensions, summaries, presentation: tablePresentation, historyRule }) : renderDashboardPivotTable(model, athletes, describe);
-    return (pivot ?? renderTableHtml(model)) + calculatedNoteHtml(widget) + ratioNotes;
+    if (descriptions) {
+      const configured = renderConfiguredDashboardTable(model, athletes, descriptions, describe, { dimensions, summaries, presentation: tablePresentation, historyRule, calculationInfo });
+      return configured ?? (info + renderTableHtml(model, undefined, true));
+    }
+    return info + (renderDashboardPivotTable(model, athletes, describe) ?? renderTableHtml(model, undefined, true));
   }
+  const ratioNotes = renderRatioNotes();
+  if (model.series.length === 1 && model.series[0].calculation?.kind === 'ratio' && model.series[0].coverage?.includedOccasions === 0 && !model.series[0].current.length) return ratioNotes + calculatedNoteHtml(widget);
+  if (widget.widget_type === "kpi") return renderKpiHtml(model) + calculatedNoteHtml(widget) + ratioNotes;
   return renderChartHtml(model) + calculatedNoteHtml(widget) + ratioNotes;
 }
 

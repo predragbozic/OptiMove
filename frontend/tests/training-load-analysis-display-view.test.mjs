@@ -329,7 +329,13 @@ test("J21: a widget of a calculated variable says from when it has values; one o
       analysis.metricPicker.definitions = [{ id: "def-hmld", label: "HMLD", calculated }];
       const body = rendered().querySelector(".tl-analysis-widget");
       const note = /HMLD: Calculated for sessions imported after this variable was made\. A session imported earlier gets it only if it is corrected or imported again with changed data\./;
-      if (calculated) assert.match(body.textContent, note, `${type}: the note`);
+      if (calculated && type === "table") {
+        const info = body.querySelector(".tl-table-legend");
+        assert.equal(info.querySelector("dt").textContent, "HMLD");
+        assert.match(info.textContent, /Calculated for sessions imported/);
+        assert.equal(body.querySelector(".tl-calculated-note, .tl-calculated-badge"), null);
+        assert.ok(body.querySelector(".tl-dashboard-table-scroll + .tl-analysis-table-wrap"));
+      } else if (calculated) assert.match(body.textContent, note, `${type}: the note`);
       else assert.doesNotMatch(body.textContent, /Calculated for sessions imported/, `${type}: no note`);
     }
   }
@@ -349,7 +355,11 @@ test("J21: the note follows the server's flag through the real read of the defin
       await loadAnalysisMetricDefinitions();
       analysis.widgets[0].series = [{ id: "series-1", metric_definition_id: def, resolution_status: "resolved", source_policy: "all_with_conflicts" }];
       const body = rendered().querySelector(".tl-analysis-widget");
-      if (expected) assert.match(body.textContent, new RegExp(`${label}: Calculated for sessions imported after this variable was made`));
+      if (expected) {
+        const info = body.querySelector('.tl-table-legend');
+        assert.equal(info.querySelector('dt').textContent, label);
+        assert.match(info.textContent, /Calculated for sessions imported after this variable was made/);
+      }
       else assert.doesNotMatch(body.textContent, /Calculated for sessions imported/);
     }
   } finally {

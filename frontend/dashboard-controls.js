@@ -63,7 +63,10 @@ function paint(root) {
     pages:[islands.DashboardPageStrip,{pages:a.pages??[],selectedPageId:a.selectedPageId,page:a.page,busy,canManage:a.pageCanManage,menuOpen:pageMenuOpen,onMenuOpenChange:value=>{pageMenuOpen=value;}}],
   };
   for(const node of root.querySelectorAll(hostSelector)) {
-    const [Component,model]=props[node.dataset.dashboardControls]??[];
+    const kind = node.dataset.dashboardControls;
+    const [Component,model] = kind === "table-scroll"
+      ? [islands.DashboardTableScroll, { scroller: node.nextElementSibling }]
+      : props[kind] ?? [];
     if(!Component) continue;
     islands.mountIsland(node,Component,model,{name:"dashboard_controls"});
     if(!mounted.includes(node)) mounted.push(node);
