@@ -339,6 +339,36 @@ test("Analysis load selects active dashboard and queries it through the single b
   assert.deepEqual(fetchCalls.find((c) => c.url.endsWith("/query")).body.athleteIds, undefined);
 });
 
+test("Reentering a selected dashboard loads its results without waiting for the dashboard list", { timeout: 2000 }, async () => {
+  resetState();
+  state.trainingLoad.analysis.selectedDashboardId = dashboardId;
+  let finishIndex;
+  const pendingIndex = new Promise(resolve => { finishIndex = resolve; });
+  let queryStarted;
+  const pendingQuery = new Promise(resolve => { queryStarted = resolve; });
+  installFetchMock(async call => {
+    if (call.url.startsWith("/api/training-load/dashboards?")) {
+      await pendingIndex;
+      return { status: 200, body: { dashboards: [dashboard()] } };
+    }
+    if (call.url.endsWith("/active")) return { status: 200, body: { activeDashboard: null } };
+    if (call.url.endsWith("/query")) {
+      queryStarted();
+      return { status: 200, body: { widgets: [] } };
+    }
+    if (call.url.endsWith(dashboardId)) return { status: 200, body: detail() };
+    return { status: 200, body: { rows: [] } };
+  });
+  const opening = loadTrainingLoadAnalysis(renderTrainingLoad);
+  try {
+    await pendingQuery;
+    assert.equal(state.trainingLoad.analysis.listLoading, true);
+  } finally {
+    finishIndex();
+  }
+  await opening;
+});
+
 test("a series bound to a catalog metric is labelled with that metric's name, never a generic Metric", () => {
   resetState();
   state.trainingLoad.analysis.dashboard = dashboard();

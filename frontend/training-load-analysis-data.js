@@ -350,10 +350,24 @@ export async function loadTrainingLoadAnalysis(onPainted) {
   analysis.canReviewClubMetrics = false;
   analysis.pageCanManage = false;
   ensureAnalysisPeriod();
-  await Promise.all([
+  const selectedId = analysis.selectedDashboardId;
+  const contextKey = listContextKey();
+  const refreshIndex = Promise.all([
     loadDashboards(onPainted),
     loadActiveDashboard(onPainted),
   ]);
+  if (selectedId) {
+    const refreshSelected = async () => {
+      await loadDashboardDetail(selectedId, onPainted);
+      if (state.trainingLoad.analysis === analysis && listContextKey() === contextKey && analysis.selectedDashboardId === selectedId) {
+        await queryAnalysisDashboard(onPainted);
+      }
+    };
+    await Promise.all([refreshIndex, refreshSelected()]);
+    return;
+  }
+  await refreshIndex;
+  if (state.trainingLoad.analysis !== analysis || listContextKey() !== contextKey) return;
   await selectFallbackDashboard(onPainted);
 }
 
@@ -1708,6 +1722,7 @@ export async function saveAnalysisWidgetEditor(onPainted) {
   let nextOrder = rows.reduce((max, row) => Math.max(max, Number(row.series_order || 0)), 0) + 1;
   let wrote = false;
   let saved = false;
+  let verifySave = false;
   const written = (result) => {
     wrote = true;
     editor.serverChanged = true;
@@ -1822,13 +1837,13 @@ export async function saveAnalysisWidgetEditor(onPainted) {
     // No status = the request itself failed after it may have committed;
     // 409/404 = the dashboard or widget changed elsewhere - reload either way.
     if (error.status === undefined || error.status === 409 || error.status === 404) wrote = true;
+    verifySave = error.status === undefined || error.status === 409 && error.message === "staleRevision";
     if (error.userFacing) editor.error = error.message;
     else if (error.status === undefined) editor.error = "Could not confirm whether the last change was saved - the dashboard was reloaded. Check the widget, then save again or close.";
     else if (error.status === 409 && error.message === "staleRevision") editor.error = "The widget changed on the server. Reloaded the latest version - your remaining changes are still here; check them and save again.";
     else if (error.status === 409) editor.error = "This dashboard can't be edited right now (archived or a template). Close the editor.";
     else editor.error = "The server refused one of the changes (a setting that doesn't fit this metric or widget type). What was saved so far is kept; the rest is still here - adjust it and save again.";
   }
-  editor.saving = false;
   if (wrote) {
     invalidateTrainingLoadAnalysis();
     await loadDashboards(onPainted);
@@ -1837,18 +1852,22 @@ export async function saveAnalysisWidgetEditor(onPainted) {
       await queryAnalysisDashboard(onPainted, { force: true });
     }
   }
-  if (saved) {
-    if (a.editor === editor) a.editor = closedAnalysisWidgetEditor();
-    a.notice = "Widget settings saved.";
-  } else if (a.editor === editor) {
+  if (!saved && a.editor === editor) {
     const reloaded = (a.widgets || []).find((w) => w.id === editor.widgetId);
     if (reloaded) {
       if (rebaseAnalysisEditorDraft(reloaded, draft, editor.base)) editor.serverChanged = true;
       editor.base = analysisEditorDraftFromWidget(reloaded);
       if (!editorSeriesEntry(draft, editor.seriesKey)) editor.seriesKey = draft.series[0]?.key || "";
+      saved = verifySave && !a.detailError && (!a.pagesAvailable || !a.pageError)
+        && reloaded.revision > widget.revision && !analysisEditorPlan(reloaded, draft).length;
     } else {
       editor.error = "This widget no longer exists - close the editor.";
     }
+  }
+  editor.saving = false;
+  if (saved) {
+    if (a.editor === editor) a.editor = closedAnalysisWidgetEditor();
+    a.notice = "Widget settings saved.";
   }
   onPainted?.();
   return saved;

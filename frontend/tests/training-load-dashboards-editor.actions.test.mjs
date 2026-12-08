@@ -355,24 +355,36 @@ test("7i-B2: a series is not bound to a variable the club hides, unless it is th
   assert.deepEqual(entryAt(draft(), 0).metric, { kind: "metric", id: "def-shown" });
 });
 
-test("H3: an add whose response is LOST is recognised after the reload - Save again never posts a second copy", async () => {
-  let lose = true;
-  const { server, editor, draft } = await openEditor(widget(), {
-    loseResponse: (call) => call.method === "POST" && call.url.endsWith("/series") && lose,
+test("H3: a lost add response is confirmed by the reload and closes without a second write", async () => {
+  const { a, server, editor, draft } = await openEditor(widget(), {
+    loseResponse: (call) => call.method === "POST" && call.url.endsWith("/series"),
   });
   await act("add-series", { widgetId });
   await act("series-bind-builtin", { seriesKey: entryAt(draft(), 1).key, builtInKey: "srpe" });
   await act("editor-save");
   assert.equal(server.series.length, 2, "the POST committed");
-  assert.equal(editor().open, true);
-  assert.match(editor().error, /Could not confirm whether the last change was saved/);
-  assert.equal(entryAt(draft(), 1).id, server.series[1].id, "the reload adopted the landed series");
-  lose = false;
-  calls.length = 0;
-  await act("editor-save");
-  assert.equal(writes().filter((c) => c.method === "POST").length, 0, "no second POST");
-  assert.equal(server.series.length, 2);
+  assert.equal(writes().filter((c) => c.method === "POST").length, 1);
   assert.equal(editor().open, false, "nothing is left to save - the editor closes");
+  assert.equal(a.notice, "Widget settings saved.");
+});
+
+test("H3: a lost appearance save response only reports success if the server has the new settings", async () => {
+  for (const committed of [true, false]) {
+    const isPatch = call => call.method === "PATCH" && call.url === WIDGET_URL;
+    const { a, server, editor } = await openEditor(widget(), {
+      loseResponse: call => committed && isPatch(call),
+      onCall: call => !committed && isPatch(call) ? "network" : null,
+    });
+    await act("table-appearance", { option: "freezeColumns" }, "2");
+    await act("editor-save");
+    assert.equal(editor().open, !committed);
+    if (committed) {
+      assert.equal(server.display_config.tablePresentation.freezeColumns, 2);
+      assert.equal(a.notice, "Widget settings saved.");
+    } else {
+      assert.match(editor().error, /Could not confirm/);
+    }
+  }
 });
 
 test("H3: a refusal half-way keeps what was saved, rebases the rest and offers Save again - which finishes without repeating the saved steps", async () => {

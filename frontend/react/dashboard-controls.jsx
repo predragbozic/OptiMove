@@ -19,6 +19,7 @@ function scrollDashboardTableWithKeyboard(event) {
 
 export function DashboardTableScroll({ scroller }) {
   const top = useRef(null);
+  const touchTrack = useRef(null);
   const topWrite = useRef(null);
   const tableWrite = useRef(null);
   const [overflow, setOverflow] = useState(0);
@@ -35,6 +36,7 @@ export function DashboardTableScroll({ scroller }) {
     };
     const syncFromTable = () => {
       const left = scroller.scrollLeft;
+      if (touchTrack.current) touchTrack.current.value = String(Math.round(left));
       const fromTop = tableWrite.current === left;
       tableWrite.current = null;
       if (!fromTop && top.current && top.current.scrollLeft !== left) {
@@ -59,13 +61,15 @@ export function DashboardTableScroll({ scroller }) {
     };
   }, [scroller]);
   useEffect(() => {
+    if (touchTrack.current) touchTrack.current.value = String(Math.round(scroller.scrollLeft));
     if (top.current && top.current.scrollLeft !== scroller.scrollLeft) {
       top.current.scrollLeft = scroller.scrollLeft;
       topWrite.current = top.current.scrollLeft;
     }
   }, [overflow, scroller]);
   if (!overflow) return null;
-  return <div ref={top} className="tl-dashboard-table-top-track" role="region" tabIndex={0}
+  const componentAverages = scroller.getAttribute("aria-label") === "Component averages";
+  return <><div ref={top} className={`tl-dashboard-table-top-track${componentAverages ? " tl-radar-desktop-track" : ""}`} role="region" tabIndex={0}
     aria-label="Scroll table horizontally"
     onKeyDown={scrollDashboardTableWithKeyboard}
     onScroll={event => {
@@ -78,7 +82,12 @@ export function DashboardTableScroll({ scroller }) {
       }
     }}>
     <div className="tl-dashboard-table-track-spacer" aria-hidden="true" style={{ width: `calc(100% + ${overflow}px)` }} />
-  </div>;
+  </div>
+    {componentAverages && <input type="range" ref={touchTrack} className="tl-radar-touch-track"
+      aria-label="Scroll component averages horizontally"
+      min={0} max={overflow} step={1} defaultValue={0}
+      onInput={event => { scroller.scrollLeft = event.currentTarget.valueAsNumber; }} />}
+  </>;
 }
 
 export function DashboardOrganizationButton({ label, count, open }) {
