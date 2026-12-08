@@ -75,24 +75,24 @@ export async function verifyBoracMetricReviewInBrowser({ server, cookie, matchDa
         assert.equal(refreshedReply.status(), 200, await refreshedReply.text());
         const refreshedData = await refreshedReply.json();
         const resultWidget = refreshedData.widgets.find(item => item.widgetId === widget.id);
-        assert.equal(resultWidget.series.filter(item => item.data?.current?.length === 14).length, 3);
+        assert.equal(resultWidget.series.filter(item => item.data?.current?.length === 14).length, 9);
         await page.getByText("Dashboard metrics confirmed.", { exact: true }).waitFor();
         const widgetOnScreen = page.locator('[data-analysis-widget-id="' + widget.id + '"]').first();
         await widgetOnScreen.locator("table tbody tr").nth(13).waitFor({ state: "attached" });
         const displayed = await widgetOnScreen.locator("table").first().evaluate(table => {
           const headings = [...table.querySelectorAll("thead th")].map(cell => cell.textContent);
-          const columns = ["Duration", "TotDist", "HMLD"].map(label => headings.findIndex(heading => heading.includes(label)));
+          const columns = ["Duration", "TotDist", "m/min", "HMLD", "ACC+DEC", "SprintDist", "ExpDist", "Burst & Brakes", "SpeedMax"].map(label => headings.findIndex(heading => heading.includes(label)));
           const rows = [...table.querySelectorAll("tbody tr")];
           return { columns, rowCount: rows.length, numericCounts: columns.map(index =>
             rows.filter(row => /\d/.test(row.children[index]?.textContent ?? "")).length) };
         });
         assert.ok(displayed.columns.every(index => index >= 0), JSON.stringify(displayed));
         assert.equal(displayed.rowCount, 14);
-        assert.deepEqual(displayed.numericCounts, [14, 14, 14]);
+        assert.deepEqual(displayed.numericCounts, Array(9).fill(14));
         await page.screenshot({ path: join(artifacts, "borac-report-" + width + ".png") });
         assert.equal(confirmPosts, 1);
         assert.deepEqual(pageErrors, []);
-        console.log(JSON.stringify({ browser: browser.version(), viewport: width, confirmPosts, metricsWith14Values: 3, renderedRows: displayed.rowCount, numericCounts: displayed.numericCounts }));
+        console.log(JSON.stringify({ browser: browser.version(), viewport: width, confirmPosts, metricsWith14Values: 9, renderedRows: displayed.rowCount, numericCounts: displayed.numericCounts }));
       } catch (error) {
         await page.screenshot({ path: join(artifacts, "borac-failure-" + width + ".png") }).catch(() => {});
         console.error(JSON.stringify({ viewport: width, pageErrors, dashboardStatus: await page.locator('[role="alert"]').allTextContents(), dialogCount: await page.locator("dialog").count() }));
