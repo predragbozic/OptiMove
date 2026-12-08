@@ -460,7 +460,10 @@ export async function loadDashboardDetail(dashboardId, onPainted) {
 
 export async function queryAnalysisDashboard(onPainted, { force = false } = {}) {
   const a = state.trainingLoad.analysis;
-  if (!a.selectedDashboardId || !a.dashboard || a.detailError || a.dashboard.status === "archived" || a.dashboard.is_template) return;
+  if (!a.selectedDashboardId || !a.dashboard || a.detailError || a.dashboard.status === "archived" || a.dashboard.is_template) {
+    onPainted?.();
+    return;
+  }
   ensureAnalysisPeriod();
   if(a.chartDay && !analysisChartDay())setAnalysisChartDay(null);
   const generation = ++queryGeneration;

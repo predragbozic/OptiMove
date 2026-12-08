@@ -584,6 +584,29 @@ test("Analysis dashboard selection and runtime filters use the selected dashboar
   assert.equal(state.trainingLoad.analysis.runtimeFilter.componentId, componentId);
 });
 
+test("Returning to a recent dashboard period uses cached values and repaints once", async () => {
+  resetState();
+  const analysis = state.trainingLoad.analysis;
+  analysis.dashboard = dashboard();
+  analysis.selectedDashboardId = dashboardId;
+  analysis.widgets = [widget()];
+  analysis.period = { dateFrom: "2026-10-01", dateTo: "2026-10-07" };
+  installFetchMock(async () => ({ status: 200, body: { widgets: [] } }));
+  await queryAnalysisDashboard(renderTrainingLoad);
+
+  let paints = 0;
+  const changeEndDate = value => handleTrainingLoadAction(
+    { dataset: { action: "training-load-analysis-period-to" }, value },
+    { renderTrainingLoad: () => { paints += 1; } },
+  );
+  await changeEndDate("2026-10-14");
+  assert.equal(paints, 2, "a new period paints loading and then results");
+  paints = 0;
+  await changeEndDate("2026-10-07");
+  assert.equal(paints, 1, "a recent period paints the cached result directly");
+  assert.equal(fetchCalls.filter(call => call.url.endsWith("/query")).length, 2);
+});
+
 test("Analysis clears a failed context error when restoring cached values and accepting a refresh", async () => {
   resetState();
   const analysis = state.trainingLoad.analysis;

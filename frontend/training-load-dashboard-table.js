@@ -1,5 +1,5 @@
 import { tableTeamGameRadar } from './daily-report-team-radar.js';
-import { renderComponentRadar } from './daily-report-component-radar.js';
+import { renderComponentRadar, radarAxisPresentation } from './daily-report-component-radar.js';
 import { FIXED_ZONE_TONES, fixedZonePercentRange } from "./fixed-reference-zones.js";
 import { escapeAttr, escapeHtml, formatDate } from "./utils.js";
 import { sortAthletes } from "./athlete-list-tools.js";
@@ -76,6 +76,7 @@ export const tableSummaryLabels = { sum: "Total", avg: "Average", min: "Minimum"
 export const tablePresentationDefaults = Object.freeze({
   names: true, icons: true, units: true, domains: true, categories: true, info: true, boracGameRadar: false,
   gameRadarOnly: false, gameRadarTotal: false, widgetHidden: false, componentRadar: false,
+  freezeColumns: 1, freezeHeader: false,
 });
 export const tablePresentationLabels = Object.freeze({
   names: 'Variable names', icons: 'Icons', units: 'Units',
@@ -97,16 +98,22 @@ function tableHeadingGroups(columns, field) {
   return '<tr class="tl-table-heading-groups">' + groups.map(({label,span}) =>
     `<th ${label?'scope="colgroup"':''} colspan="${span}">${escapeHtml(label)}</th>`).join('') + '</tr>';
 }
-export function wrapDashboardMetricTable(body, label = "Metric values") {
-  return `<div class="tl-dashboard-table-shell"><div class="tl-dashboard-table-scroll" data-dashboard-controls="table-scroll"></div><div class="tl-analysis-table-wrap" role="region" aria-label="${escapeAttr(label)}" tabindex="0">${body}</div></div>`;
+export function wrapDashboardMetricTable(body, label = "Metric values", presentation = {}) {
+  const { freezeColumns, freezeHeader } = { ...tablePresentationDefaults, ...presentation };
+  return `<div class="tl-dashboard-table-shell" data-freeze-columns="${[0,1,2].includes(freezeColumns) ? freezeColumns : 1}"${freezeHeader ? ' data-freeze-header' : ''}><div class="tl-dashboard-table-scroll" data-dashboard-controls="table-scroll"></div><div class="tl-analysis-table-wrap" role="region" aria-label="${escapeAttr(label)}" tabindex="0">${body}</div></div>`;
 }
 
 export function renderDashboardTableInfo(content) {
   return content ? `<details class="tl-table-legend"><summary aria-label="Table info and legend">ⓘ Info</summary>${content}</details>` : "";
 }
 
-function renderBoracRadar(columns, rows, total = false) {
+function renderBoracRadar(columns, rows, options) {
+  const total = options.gameRadarTotal;
   const plot = tableTeamGameRadar(columns, rows, total ? 'total' : 'average');
+  if (plot) {
+    const { indicator, rich } = radarAxisPresentation(plot.axes.map(axis => axis.column), plot.option.radar.indicator[0].max, options);
+    Object.assign(plot.option.radar, { indicator, axisName: { rich } });
+  }
   const actual = total ? 'Team total' : 'Team average';
   const values = plot?.axes.map(axis => `<tr><th scope="row">${escapeHtml(axis.name)}</th>
     <td>${axis.teamAverage.toFixed(1)} ${escapeHtml(axis.unit)}</td>
@@ -149,9 +156,9 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
   });
   const options = { ...tablePresentationDefaults, ...presentation };
   if (options.componentRadar) return model.groupBy === 'component'
-    ? renderComponentRadar(columns, [...rows.values()], components)
+    ? renderComponentRadar(columns, [...rows.values()], components, options, wrapDashboardMetricTable)
     : '<p class="muted">Set the rows to Athlete and segment to compare component intensities.</p>';
-  if (options.gameRadarOnly) return renderBoracRadar(columns, [...rows.values()], options.gameRadarTotal);
+  if (options.gameRadarOnly) return renderBoracRadar(columns, [...rows.values()], options);
   const metricDetails = renderTableMetricDetails(model.series, (_, index) => {
     const { label, shortLabel, unit, metric, icon } = columns[index];
     return { label, shortLabel, unit: uuid.test(unit ?? "") ? null : unit, metric, icon };
@@ -276,7 +283,7 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
       const accessibleName = shortLabel ? `${shortLabel} – ${label}${unitText}` : label;
       return `<th scope="col"${cellClass}${iconOnlyClass}${showName && !shortLabel?'':` aria-label="${escapeAttr(accessibleName)}"`}>${options.icons?(icon||''):''}${showName?escapeHtml(shortLabel || label):''}${escapeHtml(unitText)}</th>`;
     }).join('')
-    + '</tr></thead><tbody>' + body + '</tbody>' + (totals ? '<tfoot>' + totals + '</tfoot>' : '') + '</table>') + (options.boracGameRadar ? renderBoracRadar(columns, sorted, options.gameRadarTotal) : '');
+    + '</tr></thead><tbody>' + body + '</tbody>' + (totals ? '<tfoot>' + totals + '</tfoot>' : '') + '</table>', "Metric values", options) + (options.boracGameRadar ? renderBoracRadar(columns, sorted, options) : '');
 }
 
 export function renderDashboardPivotTable(model, athletes, describeSeries) {

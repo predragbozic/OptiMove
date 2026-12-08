@@ -1285,12 +1285,9 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     return true;
   }
   if (type === "training-load-analysis-period-preset") {
-    const a = state.trainingLoad.analysis;
     closeAnalysisPopovers();
     if (!applyAnalysisPeriodPreset(action.dataset.preset)) { renderTrainingLoad(); return true; }
-    renderTrainingLoad();
-    await queryAnalysisDashboard(renderTrainingLoad, { force: true });
-    renderTrainingLoad();
+    await queryAnalysisDashboard(renderTrainingLoad);
     return true;
   }
   if (type === "training-load-analysis-new-dashboard" || type === "training-load-analysis-rename-dashboard") {
@@ -1427,9 +1424,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const period = { ...a.period, [changed]: action.value };
     if (period.dateFrom > period.dateTo) period[changed === "dateFrom" ? "dateTo" : "dateFrom"] = action.value;
     setAnalysisDateRange(period);
-    renderTrainingLoad();
-    await queryAnalysisDashboard(renderTrainingLoad, { force: true });
-    renderTrainingLoad();
+    await queryAnalysisDashboard(renderTrainingLoad);
     return true;
   }
   // 3B3 UX slice: "Choose activity" hands off to the existing Calendar ->
@@ -1487,16 +1482,12 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   if (type === "training-load-analysis-runtime-component-select") {
     state.trainingLoad.analysis.runtimeFilter.componentId = action.value || "";
     persistAnalysisDateSelection();
-    renderTrainingLoad();
-    await queryAnalysisDashboard(renderTrainingLoad, { force: true });
-    renderTrainingLoad();
+    await queryAnalysisDashboard(renderTrainingLoad);
     return true;
   }
   if (type === "training-load-analysis-clear-activity") {
     clearAnalysisActivity();
-    renderTrainingLoad();
-    await queryAnalysisDashboard(renderTrainingLoad, { force: true });
-    renderTrainingLoad();
+    await queryAnalysisDashboard(renderTrainingLoad);
     return true;
   }
   // -------------------- Dashboards UX H1: guided "Add metric" panel --------------------
@@ -1825,7 +1816,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const a=state.trainingLoad.analysis;if(a.queryLoading||!a.widgets.some(w=>w.id===action.dataset.widgetId)||JSON.stringify(a.period)!==action.dataset.boundPeriod||Number(action.dataset.boundGeneration)!==analysisChartInteractionGeneration())return true;
     const from=action.dataset.dateFrom,to=action.dataset.dateTo;
     if(!/^\d{4}-\d{2}-\d{2}$/.test(from??'')||!/^\d{4}-\d{2}-\d{2}$/.test(to??'')||to<from)return true;
-    setAnalysisDateRange({dateFrom:from,dateTo:to});await queryAnalysisDashboard(renderTrainingLoad,{force:true});return true;
+    setAnalysisDateRange({dateFrom:from,dateTo:to});await queryAnalysisDashboard(renderTrainingLoad);return true;
   }
   if(type==='training-load-analysis-clear-chart-day'||type==='training-load-analysis-chart-day'){
     const a=state.trainingLoad.analysis;
@@ -1834,7 +1825,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
       ||Number(action.dataset.boundGeneration)!==analysisChartInteractionGeneration()
       ||!/^\d{4}-\d{2}-\d{2}$/.test(date??'')||date<a.period.dateFrom||date>a.period.dateTo))return true;
     setAnalysisChartDay(type==='training-load-analysis-chart-day'?date:null);
-    await queryAnalysisDashboard(renderTrainingLoad,{force:true});
+    await queryAnalysisDashboard(renderTrainingLoad);
     return true;
   }
   if(type==='training-load-reference-open'){await referenceAction('openBinding',action.dataset.widgetId);return true;}
@@ -1856,7 +1847,8 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const key=action.dataset.option;
     if(editor?.draft?.widgetType!=="table"||editor.saving||!Object.hasOwn(tablePresentationDefaults,key))return true;
     const next={...editor.draft.tablePresentation};
-    const enabled=key==="gameRadarTotal"?action.value==="total":action.checked;
+    const enabled=key==="freezeColumns" ? Number(action.value) : key==="gameRadarTotal" ? action.value==="total" : action.checked;
+    if(key==="freezeColumns" && ![0,1,2].includes(enabled))return true;
     next[key]=enabled;
     if(enabled===tablePresentationDefaults[key])delete next[key];
     editor.draft.tablePresentation=Object.keys(next).length?next:null;

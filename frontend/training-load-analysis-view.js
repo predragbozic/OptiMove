@@ -1129,6 +1129,12 @@ function renderEditorHtml() {
           <div class="tl-table-appearance-options">
           ${Object.entries(tablePresentationLabels).filter(([key]) => key !== 'gameRadarTotal').map(([key,label])=>`<label class="tl-table-description-choice">
             <input type="checkbox" data-action="training-load-analysis-table-appearance" data-option="${key}" ${(draft.tablePresentation?.[key]??tablePresentationDefaults[key])?"checked":""} ${off}> ${label}</label>`).join("")}
+          <label>Freeze columns
+            <select data-action="training-load-analysis-table-appearance" data-option="freezeColumns" ${off}>
+              ${[0,1,2].map(value => optionHtml(String(value), String(value), String(draft.tablePresentation?.freezeColumns ?? tablePresentationDefaults.freezeColumns))).join("")}
+            </select>
+          </label>
+          <label><input type="checkbox" data-action="training-load-analysis-table-appearance" data-option="freezeHeader" ${draft.tablePresentation?.freezeHeader ? "checked" : ""} ${off}> Freeze header rows</label>
           ${draft.tablePresentation?.gameRadarOnly || draft.tablePresentation?.boracGameRadar ? `<label>Radar aggregation
             <select data-action="training-load-analysis-table-appearance" data-option="gameRadarTotal" ${off}>
               ${optionHtml("average", "Average", draft.tablePresentation?.gameRadarTotal ? "total" : "average")}

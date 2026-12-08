@@ -16146,6 +16146,43 @@ button.tests-assignment-card {
   display: none;
 }
 
+.tl-dashboard-table-shell:not([data-freeze-columns="0"]) .tl-analysis-table
+  > :is(thead, tbody, tfoot) > tr:not(.tl-table-heading-groups) > :is(th, td):first-child:not([colspan]:not([colspan="1"])),
+.tl-dashboard-table-shell[data-freeze-columns="2"] .tl-analysis-table
+  > :is(thead, tbody, tfoot) > tr:not(.tl-table-heading-groups) > :is(th, td):first-child:not([colspan]:not([colspan="1"])) + :is(th, td):not([colspan]:not([colspan="1"])) {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  box-shadow: 1px 0 var(--line, #dce2e7);
+}
+
+.tl-dashboard-table-shell:not([data-freeze-columns="0"]) .tl-analysis-table
+  > :is(thead, tbody, tfoot) > tr:not(.tl-table-heading-groups) > :is(th, td):first-child:not([colspan]:not([colspan="1"])):not(.tl-fixed-criteria-cell[data-tone]),
+.tl-dashboard-table-shell[data-freeze-columns="2"] .tl-analysis-table
+  > :is(thead, tbody, tfoot) > tr:not(.tl-table-heading-groups) > :is(th, td):first-child:not([colspan]:not([colspan="1"])) + :is(th, td):not([colspan]:not([colspan="1"])):not(.tl-fixed-criteria-cell[data-tone]) {
+  background-color: var(--surface, #fff);
+}
+
+.tl-dashboard-table-shell[data-freeze-columns="2"] .tl-analysis-table
+  > :is(thead, tbody, tfoot) > tr:not(.tl-table-heading-groups) > :is(th, td):first-child:not([colspan]:not([colspan="1"])) + :is(th, td):not([colspan]:not([colspan="1"])) {
+  inset-inline-start: var(--tl-first-column-width, 0px);
+}
+
+.tl-dashboard-table-shell:not([data-freeze-columns="0"]) .tl-analysis-table > thead > tr:not(.tl-table-heading-groups) > th:first-child,
+.tl-dashboard-table-shell[data-freeze-columns="2"] .tl-analysis-table > thead > tr:not(.tl-table-heading-groups) > th:nth-child(2) {
+  background-color: var(--surface-alt, #f4f4f4);
+}
+
+.tl-dashboard-table-shell[data-freeze-header] > .tl-analysis-table-wrap {
+  max-block-size: min(65vh, 36rem);
+}
+
+.tl-dashboard-table-shell[data-freeze-header] .tl-analysis-table > thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+}
+
 .tl-table-legend .tl-table-metric-details {
   display: grid;
   gap: .4rem;

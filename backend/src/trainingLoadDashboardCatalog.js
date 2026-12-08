@@ -393,7 +393,7 @@ function portableTemplateDisplay(config) {
   const dimensions = ["athlete", "date", "week", "activity", "type", "team"];
   const groupKeys = ["athlete", "table"];
   const methods = ["sum", "avg", "min", "max"];
-  const appearanceKeys = ["names", "icons", "units", "domains", "categories", "info", "boracGameRadar", "gameRadarOnly", "gameRadarTotal", "widgetHidden", "componentRadar"];
+  const appearanceKeys = ["names", "icons", "units", "domains", "categories", "info", "boracGameRadar", "gameRadarOnly", "gameRadarTotal", "widgetHidden", "componentRadar", "freezeHeader"];
   const objectEntriesMatch = (value, matches) => value == null || typeof value === "object"
     && !Array.isArray(value) && Object.entries(value).every(matches);
   return [1, 2].includes(schemaVersion)
@@ -402,7 +402,7 @@ function portableTemplateDisplay(config) {
       && Object.keys(column).length === 2 && (dimensions.includes(column.key) || column.key === "position") && Number.isInteger(column.position)))
     && (tableDimensions == null || Array.isArray(tableDimensions) && tableDimensions.every(value => dimensions.includes(value)))
     && objectEntriesMatch(tableSummaries, ([key, value]) => groupKeys.includes(key) && Array.isArray(value) && value.every(method => methods.includes(method)))
-    && objectEntriesMatch(tablePresentation, ([key, value]) => appearanceKeys.includes(key) && typeof value === "boolean");
+    && objectEntriesMatch(tablePresentation, ([key, value]) => key === "freezeColumns" ? [0,1,2].includes(value) : appearanceKeys.includes(key) && typeof value === "boolean");
 }
 
 function checkCloneTemplate(req, workspace, template, publish, publishClub) {

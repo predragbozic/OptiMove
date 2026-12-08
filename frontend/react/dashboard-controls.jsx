@@ -25,8 +25,13 @@ export function DashboardTableScroll({ scroller }) {
   useEffect(() => {
     const table = scroller?.querySelector("table");
     if (!table) return;
+    const freezeSecond = scroller.parentElement?.dataset.freezeColumns === "2";
+    const firstColumn = table.tHead?.rows[table.tHead.rows.length - 1]?.cells[0];
     const sync = () => {
       setOverflow(Math.max(0, scroller.scrollWidth - scroller.clientWidth));
+      if (freezeSecond && firstColumn) {
+        scroller.style.setProperty("--tl-first-column-width", `${firstColumn.getBoundingClientRect().width}px`);
+      }
     };
     const syncFromTable = () => {
       const left = scroller.scrollLeft;
@@ -43,10 +48,12 @@ export function DashboardTableScroll({ scroller }) {
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(sync) : null;
     observer?.observe(scroller);
     observer?.observe(table);
+    if (freezeSecond && firstColumn) observer?.observe(firstColumn);
     sync();
     return () => {
       disposeSorting();
       observer?.disconnect();
+      if (freezeSecond) scroller.style.removeProperty("--tl-first-column-width");
       scroller.removeEventListener("scroll", syncFromTable);
       scroller.removeEventListener("keydown", scrollDashboardTableWithKeyboard);
     };

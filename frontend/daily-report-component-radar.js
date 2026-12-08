@@ -57,17 +57,24 @@ function chartIcon(icon) {
   } catch { return null; }
 }
 
-export function renderComponentRadar(columns, rows, components) {
+export function radarAxisPresentation(columns, max, { icons, names }) {
+  const rich = {};
+  const indicator = columns.map((column, index) => {
+    const label = column.shortLabel || column.label;
+    const icon = icons && chartIcon(metricIcon(column));
+    const name = names ? label : '';
+    if (!icon) return {name: icons ? label : name, max};
+    rich['metric'+index] = {height:22,width:22,backgroundColor:{image:icon}};
+    return {name:'{metric'+index+'| }'+(name ? ' '+name : ''),max};
+  });
+  return { indicator, rich };
+}
+
+export function renderComponentRadar(columns, rows, components, options, wrapTable) {
   const { groups, axes } = componentRadarModel(columns, rows, components);
   if (!groups.length) return '<p class="muted">Choose an activity with measured components.</p>';
   const max = Math.ceil(Math.max(100, ...axes.flatMap(axis => axis.percentages)) / 25) * 25;
-  const rich = {};
-  const indicator = axes.map(({column}, index) => {
-    const icon = chartIcon(metricIcon(column));
-    if (!icon) return {name:column.shortLabel || column.label, max};
-    rich['metric'+index] = {height:22,width:22,backgroundColor:{image:icon}};
-    return {name:'{metric'+index+'| }',max};
-  });
+  const { indicator, rich } = radarAxisPresentation(axes.map(axis => axis.column), max, options);
   const plot = axes.length < 3 ? null : {
     precision:1,
     option:{ animation:false, tooltip:{renderMode:'richText'}, legend:{type:'scroll',bottom:0},
@@ -85,10 +92,10 @@ export function renderComponentRadar(columns, rows, components) {
       <p class="muted tl-analysis-chart-failure" role="status" hidden>Chart unavailable. See component averages.</p>
     </optimove-dashboard-chart>` : '<p class="muted">At least three common intensity metrics with a game reference are needed.</p>'}
   </figure>
-  <div class="tl-analysis-table-wrap" role="region" aria-label="Component averages" tabindex="0"><table class="tl-analysis-table">
+  ${wrapTable(`<table class="tl-analysis-table">
     <caption>Component averages</caption><thead><tr><th scope="col">Component</th><th scope="col">Players</th>${columns.map(({label,unit,metric}) =>
-      `<th scope="col">${renderMetricIconHtml(metricIcon({metric}),{className:'tl-metric-icon'})} ${escapeHtml(label)}${unit ? ' ('+escapeHtml(unit)+')' : ''}</th>`).join('')}</tr></thead>
+      `<th scope="col" aria-label="${escapeAttr(label)}">${options.icons ? renderMetricIconHtml(metricIcon({metric}),{className:'tl-metric-icon'}) : ''} ${options.names || !options.icons || !metricIcon({metric}) ? escapeHtml(label) : ''}${options.units && unit ? ' ('+escapeHtml(unit)+')' : ''}</th>`).join('')}</tr></thead>
     <tbody>${groups.map(group=>`<tr><th scope="row">${escapeHtml(group.name)}</th><td>${group.players}</td>${group.values.map(item=>
       item ? `<td title="${item.count} measured players">${item.average.toFixed(1)}</td>` : '<td>—</td>').join('')}</tr>`).join('')}</tbody>
-  </table></div>`;
+  </table>`, "Component averages", options)}`;
 }
