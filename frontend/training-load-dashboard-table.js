@@ -114,8 +114,8 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
   });
   const options = { ...tablePresentationDefaults, ...presentation };
   const metricDetails = renderTableMetricDetails(model.series, (_, index) => {
-    const { label, shortLabel, unit, metric } = columns[index];
-    return { label, shortLabel, unit: uuid.test(unit ?? "") ? null : unit, metric };
+    const { label, shortLabel, unit, metric, icon } = columns[index];
+    return { label, shortLabel, unit: uuid.test(unit ?? "") ? null : unit, metric, icon };
   }, options.info && rows.size > 0);
   if (!rows.size) return renderDashboardTableInfo(metricDetails) + (model.series.some(series => series.status === "error") ? '<p role="status">Metric data could not be loaded.</p>' : '<p class="muted">No data for this period.</p>');
   for (const { key, position } of descriptions.slice().sort((a, b) => a.position - b.position)) {

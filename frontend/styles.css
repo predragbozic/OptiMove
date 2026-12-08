@@ -16138,9 +16138,25 @@ button.tests-assignment-card {
   border-radius: .5rem;
 }
 
-.tl-table-metric-details p {
-  margin: .1rem 0;
+.tl-table-metric-details > li {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr);
+  align-items: start;
+  gap: .45rem;
+  font-size: .8125rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
+
+.tl-table-info-icon {
+  display: grid;
+  place-items: center;
+  min-height: 1.2rem;
+}
+
+.tl-table-info-icon > * { margin: 0; }
+.tl-table-metric-details strong { font-weight: 650; }
+.tl-table-metric-details p { margin: .2rem 0 0; }
 
 @media (max-width: 720px) {
   .tl-analysis-widget-table .tl-analysis-widget-body {
@@ -31735,7 +31751,22 @@ body.athlete-questions-prompt-open {
 .tl-dashboard-org-filter select { min-width: 0; width: 100%; min-height: 44px; border: 0; border-radius: 12px; padding-inline: 12px; background: var(--surface-alt, #f4f4f4); color: inherit; font-size: 16px; }
 .tl-dashboard-org-filter select:focus-visible { outline: 2px solid var(--tl-accent, #087d72); }
 .tl-compact-activity-filter { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line,#dce2e7); }
-.tl-compact-activity-filter > strong { display: block; margin-block-end: 6px; }
+.tl-dashboard-date-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.tl-dashboard-date-choices > .plain-button {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  min-height: 56px;
+  text-align: start;
+  white-space: normal;
+}
+.tl-dashboard-date-choices small { color: var(--muted); }
+.tl-compact-panel-heading > strong { flex: 1; }
 .tl-compact-activity-filter > .plain-button { min-height: 44px; }
 .tl-dashboard-pages { padding: 0; margin: 2px 0 10px; border: 0; border-bottom: 1px solid var(--line,#dce2e7); border-radius: 0; }
 .tl-compact-page-row { display: flex; align-items: center; gap: 4px; min-width: 0; }

@@ -50,7 +50,7 @@ export function renderTableMetricDetails(series, describe, showLegend) {
   }
   if (!rows.size || (!showLegend && !hasCalculatedMetric && !hasFormula && !hasDescription && ![...rows.values()].some(row => row.coverage.size))) return '';
   const metrics = [...rows.values()].map(({ label, shortLabel, unit, description, icon, formulas, coverage }) =>
-    `<li>${icon ?? ''}<strong>${escapeHtml(shortLabel || label)}</strong>${shortLabel && shortLabel !== label ? ` – ${escapeHtml(label)}` : ''}${unit && unit !== shortLabel && unit !== label ? ` · ${escapeHtml(unit)}` : ''}${description ? ` · ${escapeHtml(description)}` : ''}${[...formulas].map(formula => ` · ${escapeHtml(formula)}`).join('')}${[...coverage].join('')}</li>`).join('');
+    `<li><span class="tl-table-info-icon" aria-hidden="true">${icon ?? ''}</span><div><strong>${escapeHtml(shortLabel || label)}</strong>${shortLabel && shortLabel !== label ? ` – ${escapeHtml(label)}` : ''}${unit && unit !== shortLabel && unit !== label ? ` · ${escapeHtml(unit)}` : ''}${description ? ` · ${escapeHtml(description)}` : ''}${[...formulas].map(formula => ` · ${escapeHtml(formula)}`).join('')}${[...coverage].join('')}</div></li>`).join('');
   const note = hasCalculatedMetric
     ? '<p>Older imports may need correction or re-import. Earlier results keep their saved calculation.</p>'
     : hasFormula ? '<p>Earlier results keep their saved calculation.</p>' : '';
