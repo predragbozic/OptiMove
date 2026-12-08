@@ -70,7 +70,7 @@ function widget(overrides = {}) {
 // server); `loseResponse(call)` makes a request COMMIT and then fail without
 // a status (a lost response).
 let calls;
-function installServer(initial, { onCall = () => null, loseResponse = () => false } = {}) {
+function installServer(initial, { onCall = () => null, loseResponse = () => false, pageSeriesResponse = false } = {}) {
   const w = structuredClone(initial);
   let nextId = 1;
   calls = [];
@@ -150,6 +150,7 @@ function installServer(initial, { onCall = () => null, loseResponse = () => fals
         Object.assign(s, candidate);
       }
       w.revision += 1;
+      if (pageSeriesResponse && call.method === "DELETE") return ok({ widget: w.revision });
       return ok({ seriesId: s.id, widgetRevision: w.revision });
     }
     return refuse(404, "notFound");
@@ -257,8 +258,8 @@ test("H3: Title and Label typed per keystroke go into the draft without a re-ren
 
 // -------------------- saving --------------------
 
-test("H3: Save applies the difference in a trigger-safe order with the returned widget revision threaded through, then ONE reload + query, and closes", async () => {
-  const { a, server, editor, draft } = await openEditor(widget({ series: [row(), row({ id: seriesB, series_order: 2, built_in_series_key: "srpe", analytical_aggregation: "sum" })] }));
+for (const pageSeriesResponse of [false, true]) test(`H3: Save threads widget revisions through all writes and closes (${pageSeriesResponse ? "page" : "legacy"} series response)`, async () => {
+  const { a, server, editor, draft } = await openEditor(widget({ series: [row(), row({ id: seriesB, series_order: 2, built_in_series_key: "srpe", analytical_aggregation: "sum" })] }), { pageSeriesResponse });
   const keyA = entryAt(draft(), 0).key;
   await act("delete-series", { seriesKey: entryAt(draft(), 1).key });
   await act("series-aggregation", { seriesKey: keyA }, "max");
