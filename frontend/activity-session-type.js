@@ -37,7 +37,7 @@ function wordsOf(key) {
 
 export function sessionTypeLabelOf(key, r = roster()) {
   if (!key) return "";
-  const found = (r.types?.list?.types || []).find((t) => t.key === key);
+  const found = (r?.types?.list?.types || []).find((t) => t.key === key);
   return found ? found.label : wordsOf(key);
 }
 

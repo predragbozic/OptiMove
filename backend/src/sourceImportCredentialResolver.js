@@ -400,7 +400,7 @@ export function openImportSource(facts, { fetchImpl = fetchForImport ?? globalTh
           }
         },
       } : null;
-      const bundlePlan = checkBundle === null ? {} : { bundleDrillLabels: false, bundleMaxSpeedFromDetails: checkBundle.maxSpeedFromDetails !== false };
+      const bundlePlan = checkBundle === null ? {} : { bundleMaxSpeedFromDetails: checkBundle.maxSpeedFromDetails !== false };
       adapter = createSourceAdapter({ sourceSystem: facts.sourceSystem, hostKey: facts.hostKey, catalogRow: facts.catalogRow, credential: token, boundSourceTeamId: facts.sourceTeamId, fetchImpl: trackedFetch, timeoutMs, attempts: 1, rateLimit, ...bundlePlan, ...(observeFields ? { observeFields } : {}), ...(pinnedFields ? { pinnedFields } : {}), ...(sleepForImport ? { sleep: sleepForImport } : {}) });
     } catch (error) {
       if (error?.code === "adapter_not_available") throw fail("adapter_not_available");
@@ -632,7 +632,7 @@ async function withRateLimitDiagnostic(operation) {
 // before each, the bound team enforced, and the drill rules of the owner
 // (2026-10-03): an incomplete drill set stops the run before the session is
 // recorded; an empty, successfully read `players` is a valid empty drill. The
-// adapter's extra fields (`drillsStatus`, `drillLabels`) are stripped so the
+// adapter's completeness field (`drillsStatus`) is stripped so the
 // stored snapshot keeps the F1 bundle contract. `meter` times every
 // re-validation (a check's timing; it never throws).
 export function importClientFor(source, { meter = NOOP_CHECK_METER } = {}) {
@@ -675,8 +675,7 @@ export function importClientFor(source, { meter = NOOP_CHECK_METER } = {}) {
       // of one session); a bundle read across the end of its binding, a
       // Reconnect or a state change is dropped here, before it is recorded.
       await stillUsable();
-      const { drillsStatus, drillLabels, ...stored } = bundle;
-      void drillLabels;
+      const { drillsStatus, ...stored } = bundle;
       if (!drillsStatus || drillsStatus.complete !== true) {
         // Every incomplete drill set keeps its reason for an administrator:
         // the closed-grammar line after DIAGNOSTIC_MARK (drillSetDiagnostic).

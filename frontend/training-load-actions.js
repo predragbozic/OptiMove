@@ -1,3 +1,4 @@
+import { sessionTypeLabelOf } from "./activity-session-type.js";
 import { dashboardUsesOrganizationFilter } from "./access.js";
 import { calendarRpeMissing, calendarRpeOccurrence, scheduleRpeFollowUpOccurrence } from "./training-load-calendar-data.js";
 import {GALLERY_CHOICES} from './training-load-gallery-editor.js';
@@ -1473,7 +1474,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     setAnalysisChartDay(null);
     a.runtimeFilter.activityId = nav.selectedActivityId;
     a.runtimeFilter.componentId = "";
-    a.selectedActivity = { id: nav.selectedActivityId, name: item?.name || "Activity", date: nav.selectedDate };
+    a.selectedActivity = { id: nav.selectedActivityId, name: item?.name || "Activity", typeLabel: sessionTypeLabelOf(item?.activityTypeKey ?? detail.activity?.activityTypeKey, nav.roster), date: nav.selectedDate };
     a.componentOptions = (detail.components || []).map((c) => ({ id: c.id, name: c.name }));
     persistAnalysisDateSelection();
     a.pickingActivity = false;

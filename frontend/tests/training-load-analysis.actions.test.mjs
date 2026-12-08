@@ -1512,12 +1512,12 @@ test("Dashboard date selection survives reload and labels the effective activity
     const date = "2025-12-06";
     cal.selectedActivityId = activityId;
     cal.selectedDate = date;
-    cal.data = { days: [{ date, items: [{ kind: "activity", activityId, name: "GPEXE Official Match" }] }] };
+    cal.data = { days: [{ date, items: [{ kind: "activity", activityId, name: "GPEXE Official Match", activityTypeKey: "match" }] }] };
     cal.activityDetail = { activityId, data: { components: [{ id: widgetId, name: "First half" }] } };
     await click("training-load-analysis-open-in-analysis");
     await click("training-load-analysis-runtime-component-select", { value: widgetId });
     let a = reload();
-    assert.equal(analysisDateFilterLabel(), "6 Dec · GPEXE Official Match");
+    assert.equal(analysisDateFilterLabel(), "Match · 6 Dec");
     assert.equal(a.runtimeFilter.activityId, activityId);
     assert.equal(a.runtimeFilter.componentId, widgetId);
     a.dashboard = dashboard();

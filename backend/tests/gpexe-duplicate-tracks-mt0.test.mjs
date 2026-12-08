@@ -114,3 +114,17 @@ test("6. G2: a created row field kept by the check and equal on both tracks keep
   const plan = buildGpexeImportPlan(bundleWithDuplicate({ tweak: (b) => { for (const r of rowsOf(b, 106)) r.g2_hsr = 10; } }), { metricSpecs: oracle });
   assert.deepEqual(plan.participants.find((x) => x.gpexeAthleteId === "106").duplicateTracks, { count: 2, usedTrackId: "9206", ignoredTrackIds: ["9207"] });
 });
+
+test("drill labels follow confirmed source tags by index without changing the measurements", () => {
+  const bundle = makeBundle({ athletes: standardAthletes(), detailsDrills: [0, 1] });
+  const baseline = buildGpexeImportPlan(bundle, { metricSpecs: oracle });
+  bundle.drillLabels = [
+    { drillIndex: 1, label: "II pol", labelEvidence: "drill_tags" },
+    { drillIndex: 0, label: " I pol ", labelEvidence: "drill_tags" },
+  ];
+  const labeled = buildGpexeImportPlan(bundle, { metricSpecs: oracle });
+  assert.deepEqual(labeled.segments.map(({ label }) => label), ["I pol", "II pol"]);
+  assert.deepEqual(labeled.participants, baseline.participants);
+  bundle.drillLabels.push({ drillIndex: 0, label: "Other tag", labelEvidence: "drill_tags" });
+  assert.equal(buildGpexeImportPlan(bundle, { metricSpecs: oracle }).segments[0].label, "Drill 1");
+});

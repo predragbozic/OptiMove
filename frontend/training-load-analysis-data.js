@@ -202,11 +202,12 @@ export function effectiveAnalysisPeriod() {
 
 export function analysisDateFilterLabel(a = state.trainingLoad.analysis) {
   if (a.runtimeFilter.activityId) {
-    const { date, name } = a.selectedActivity ?? {};
+    const { date, name, typeLabel } = a.selectedActivity ?? {};
     const day = validFilterDate(date) ? new Intl.DateTimeFormat("en-GB", {
       day: "numeric", month: "short", timeZone: "UTC",
     }).format(new Date(date + "T00:00:00Z")) : "";
-    return [day, name || "Activity"].filter(Boolean).join(" · ");
+    const label = typeLabel || (name && !/^GPEXE\b/i.test(name) ? name : "Activity");
+    return [label, day].filter(Boolean).join(" · ");
   }
   if (analysisChartDay()) return analysisChartDay();
   const preset = ANALYSIS_PERIOD_PRESETS.find(entry => entry.key === analysisPeriodPresetKey(a.period));

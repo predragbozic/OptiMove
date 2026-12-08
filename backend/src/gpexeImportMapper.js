@@ -582,9 +582,16 @@ export function buildGpexeImportPlan(bundle, { metricSpecs, teamTimezone = null,
   const timezone = mixed ? teamTimezone : [...timezones][0];
 
   const segments = [];
+  const drillLabels = new Map();
+  for (const entry of Array.isArray(bundle.drillLabels) ? bundle.drillLabels : []) {
+    const label = typeof entry?.label === "string" ? entry.label.trim() : "";
+    if (entry?.labelEvidence === "drill_tags" && Number.isInteger(entry.drillIndex) && label && label.length <= 80 && !/[\r\n\t]/.test(label)) {
+      drillLabels.set(entry.drillIndex, drillLabels.has(entry.drillIndex) ? null : label);
+    }
+  }
   for (let drillIndex = 0; drillIndex < drillsCount; drillIndex += 1) {
     if (participants.some((p) => p.results.some((r) => r.drillIndex === drillIndex))) {
-      segments.push({ drillIndex, order: drillIndex + 1, label: `Drill ${drillIndex + 1}` });
+      segments.push({ drillIndex, order: drillIndex + 1, label: drillLabels.get(drillIndex) ?? `Drill ${drillIndex + 1}` });
     }
   }
 
