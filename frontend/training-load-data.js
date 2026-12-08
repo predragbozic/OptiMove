@@ -77,8 +77,7 @@ function clampSelectedDateToWeek(selectedDate, data) {
   return data.weekStart;
 }
 
-export function trainingLoadFilterQuery() {
-  const { clubIds, teamIds, athleteIds } = state.trainingLoad.filter;
+export function trainingLoadFilterQuery({ clubIds, teamIds, athleteIds } = state.trainingLoad.filter) {
   const parts = [];
   if (clubIds.length) parts.push(`clubIds=${clubIds.map(encodeURIComponent).join(",")}`);
   if (teamIds.length) parts.push(`teamIds=${teamIds.map(encodeURIComponent).join(",")}`);

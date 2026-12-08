@@ -1,3 +1,4 @@
+import { dashboardUsesOrganizationFilter } from "./access.js";
 import { calendarRpeMissing, calendarRpeOccurrence, scheduleRpeFollowUpOccurrence } from "./training-load-calendar-data.js";
 import {GALLERY_CHOICES} from './training-load-gallery-editor.js';
 import { defaultTableDescriptions, tableDescriptionChoices, tablePresentationDefaults, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
@@ -11,7 +12,7 @@ import { closeImportsOverlays } from "./gpexe-period-data.js";
 import { applyRpeChangeAnswer, rpeChangeFormFields, rpeChangeIsUnchanged, rpeChangeRequestBody } from "./rpe-answer-change.js";
 import { handleGpexeImportAction } from "./gpexe-import-actions.js";
 import { simpleEditor, openSimpleEditor, leaveSimpleEditor, handleSimpleEditorAction } from './training-load-simple-actions.js';
-import { analysisEditorPlan, previewAnalysisMetricPanel, previewAnalysisWidgetEditor } from './training-load-analysis-data.js';
+import { analysisEditorPlan, analysisShellFilterPayload, previewAnalysisMetricPanel, previewAnalysisWidgetEditor } from './training-load-analysis-data.js';
 import {api} from './api.js';
 import {
   clearGpexeIdentities, closeGpexeCandidate, importsUnloadShouldWarn, loadGpexeImports, reloadGpexeCandidates } from "./gpexe-import-data.js";
@@ -164,6 +165,7 @@ export function setTrainingLoadSection(asked) {
   // Leaving Imports drops the GPEXE names and dates of birth it held.
   if (state.trainingLoad.section === "imports" && section !== "imports") clearGpexeIdentities();
   state.trainingLoad.section = section;
+  if (section !== "today") state.trainingLoad.analysis.pickingActivity = false;
   if (section === "today" || section === "results" || section === "analysis" || section === "overview" || section === "imports") {
     state.trainingLoad.lastDataAnalysisSection = section;
   }
@@ -1431,6 +1433,12 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   if (type === "training-load-analysis-choose-activity") {
     if (!releaseAnalysisLayoutDraft()) { renderTrainingLoad(); return true; }
     state.trainingLoad.analysis.pickingActivity = true;
+    if (analysisShellFilterPayload()?.organizationOnly) {
+      const nav = state.trainingLoad.calendar;
+      nav.data = null;
+      nav.selectedActivityId = null;
+      nav.activityDetail = { activityId: null, data: null, loading: false, error: "" };
+    }
     setTrainingLoadSection("today");
     renderTrainingLoad();
     await loadTrainingLoadCalendarWeek(renderTrainingLoad);
@@ -1452,6 +1460,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const bucket = nav.data?.days.find((d) => d.date === nav.selectedDate);
     const item = bucket?.items.find((i) => i.kind === "activity" && i.activityId === nav.selectedActivityId);
     const a = state.trainingLoad.analysis;
+    if (a.pickingActivity && analysisShellFilterPayload()?.organizationOnly && !item) return true;
     resetAnalysisDashboardQuery();
     a.runtimeFilter.activityId = nav.selectedActivityId;
     a.runtimeFilter.componentId = "";
@@ -2609,6 +2618,12 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     // silently-empty "No clubs/teams/athletes available" that looks like
     // a real, final answer.
     state.trainingLoad.filterSnapshotAtOpen = { ...state.trainingLoad.filter, clubIds: [...state.trainingLoad.filter.clubIds], teamIds: [...state.trainingLoad.filter.teamIds], athleteIds: [...state.trainingLoad.filter.athleteIds] };
+    if (state.trainingLoad.section === "analysis" && dashboardUsesOrganizationFilter()) {
+      const { organizationFilter } = state.trainingLoad.analysis;
+      state.trainingLoad.analysis.organizationFilterDraft = {
+        clubIds: [...organizationFilter.clubIds], teamIds: [...organizationFilter.teamIds], athleteIds: [],
+      };
+    }
     state.trainingLoad.filterPicker.open = true;
     renderTrainingLoad();
     await loadTrainingLoadOrgPickerData().catch(() => {});
@@ -2616,6 +2631,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     return true;
   }
   if (type === "training-load-filter-cancel") {
+    state.trainingLoad.analysis.organizationFilterDraft = null;
     if (state.trainingLoad.filterSnapshotAtOpen) state.trainingLoad.filter = state.trainingLoad.filterSnapshotAtOpen;
     state.trainingLoad.filterSnapshotAtOpen = null;
     state.trainingLoad.filterPicker.open = false;
@@ -2623,6 +2639,20 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     return true;
   }
   if (type === "training-load-filter-confirm") {
+    const { analysis } = state.trainingLoad;
+    const draft = analysis.organizationFilterDraft;
+    const changedOrganization = draft &&
+      ["clubIds", "teamIds"].some(key => JSON.stringify(draft[key]) !== JSON.stringify(analysis.organizationFilter[key]));
+    if (draft) analysis.organizationFilter = draft;
+    analysis.organizationFilterDraft = null;
+    if (state.trainingLoad.section === "analysis" && changedOrganization) {
+      analysis.runtimeFilter.activityId = "";
+      analysis.runtimeFilter.componentId = "";
+      analysis.selectedActivity = null;
+      analysis.componentOptions = [];
+      invalidateTrainingLoadAnalysis();
+      analysis.queryResult = null;
+    }
     state.trainingLoad.filterSnapshotAtOpen = null;
     state.trainingLoad.filterPicker.open = false;
     // Correction: Confirm used to re-fetch only the currently-open sub-tab -

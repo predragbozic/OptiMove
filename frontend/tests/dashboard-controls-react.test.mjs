@@ -183,3 +183,25 @@ test("existing metric review and its selections survive a dashboard repaint", as
   repaint();
   assert.equal(host.querySelector("dialog select").value, "system");
 });
+
+test('organization controls show only teams of the selected or active club', async () => {
+  const orgData = {
+    clubs: [{ id: 'borac', name: 'Borac' }, { id: 'other', name: 'Other' }],
+    teams: [{ id: 'first', club_id: 'borac', name: 'First team' }, { id: 'foreign', club_id: 'other', name: 'Foreign team' }],
+  };
+  const newFilter = () => ({ clubIds: [], teamIds: [], athleteIds: [] });
+  const filter = newFilter();
+  const platform = mount('DashboardOrganizationFilter', { orgData, filter, workspace: { type: 'platform' } });
+  const [club, team] = platform.querySelectorAll('select');
+  assert.equal(team.disabled, true);
+  club.value = 'borac';
+  club.dispatchEvent(new Event('change', { bubbles: true }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual([...team.options].map(option => option.value), ['', 'first']);
+  team.value = 'first';
+  team.dispatchEvent(new Event('change', { bubbles: true }));
+  assert.deepEqual(filter.teamIds, ['first']);
+  const scoped = mount('DashboardOrganizationFilter', { orgData, filter: newFilter(), workspace: { type: 'club', scopeId: 'borac' } });
+  assert.equal(scoped.querySelectorAll('select').length, 1);
+  assert.deepEqual([...scoped.querySelector('select').options].map(option => option.value), ['', 'first']);
+});

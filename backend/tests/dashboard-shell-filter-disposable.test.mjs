@@ -117,3 +117,23 @@ test('current active membership changes a historical shell result; legacy runtim
   assert.ok(rows(await read(d,shell('athleteIds',[own]),{athleteIds:[]})).length);
   assertEmptyOk(await read(d,shell('athleteIds',[own]),{athleteIds:[foreignAthlete]}));
 });
+
+test('dashboard organization filter follows activity ownership for an athlete on two teams', async () => {
+  actor = world.accounts.find(account => account.role === 'platform_admin');
+  await workspace('platform');
+  const { clubA, clubB, teamA, teamA2, athleteIds: [athlete] } = world.ids;
+  await db.query("insert into public.athlete_memberships (athlete_id, club_id, team_id, membership_type, status) values ($1,$2,$3,'team','active')", [athlete, clubA, teamA2]);
+  await activity('team', teamA2, athlete);
+  await activity('team', teamA2, athlete);
+  const d = await dashboard();
+  const selected = (clubId, teamId) => ({
+    ...empty(), clubIds: [clubId], teamIds: [teamId], athleteIds: [athlete], organizationOnly: true,
+  });
+  const first = await read(d, selected(clubA, teamA));
+  const second = await read(d, selected(clubA, teamA2));
+  assert.equal(first.status, 200, first.text);
+  assert.equal(second.status, 200, second.text);
+  assert.deepEqual(rows(first).map(row => row.value), [1]);
+  assert.deepEqual(rows(second).map(row => row.value), [2]);
+  assertEmptyOk(await read(d, selected(clubB, teamA)));
+});

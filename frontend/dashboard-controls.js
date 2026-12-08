@@ -58,6 +58,7 @@ function paint(root) {
       onUpdate:()=>{ if (flow === metricReviewFlow && renderRoot?.isConnected) paint(renderRoot); },
     }],
     template:[islands.DashboardTemplateDestination,{destinations:a.templateDestinations??[],busy,onAdopt:(destination,options)=>adoptAnalysisDashboard(a.dashboard.id,destination,repaint,options)}],
+    "organization-filter":[islands.DashboardOrganizationFilter,{workspace:state.currentUser?.activeWorkspace,orgData:state.trainingLoad.orgPickerData,filter:a.organizationFilterDraft}],
     period:[islands.DashboardPeriodButton,{label,open,activeFilter:Boolean(a.runtimeFilter?.activityId),onToggle:()=>setOpen(!open,{focus:true})}],
     fields:[islands.DashboardPeriodFields,{presets:ANALYSIS_PERIOD_PRESETS,selected,dateFrom:a.period.dateFrom,dateTo:a.period.dateTo,onClose:()=>setOpen(false,{focus:true})}],
     pages:[islands.DashboardPageStrip,{pages:a.pages??[],selectedPageId:a.selectedPageId,page:a.page,busy,canManage:a.pageCanManage,menuOpen:pageMenuOpen,onMenuOpenChange:value=>{pageMenuOpen=value;}}],

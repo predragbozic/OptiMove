@@ -1,3 +1,4 @@
+import { dashboardOrganizationSql } from '../trainingLoadDashboardQuery.js';
 import { pageSchemaInstalled } from '../dashboardPages/config.js';
 import { normalizeShellFilter, resolveShellCohort } from '../dashboardShellFilter.js';
 import { createHash } from 'node:crypto';
@@ -73,6 +74,9 @@ export async function loadPreviewContext(queryRunner, target, envelope, existing
   } else if (workspace.dataWorkspaceType === 'athlete') {
     visibilityParams.push(workspace.athleteWorkspaceAthleteId);
     visibility = 'exists(select 1 from training.activity_participants participant where participant.activity_id=activity.id and participant.athlete_id=$2 and participant.merge_status=\'canonical\')';
+  }
+  if (shellFilter?.organizationOnly && ['platform', 'club'].includes(workspace.dataWorkspaceType)) {
+    visibility += dashboardOrganizationSql('activity', visibilityParams, shellFilter);
   }
   const visibleActivityIds = candidates.length ? (await queryRunner(`select activity.id from training.activities activity where activity.id=any($1::uuid[]) and activity.lifecycle_state<>'superseded' and (${visibility})`, visibilityParams)).rows.map(row => row.id) : [];
   const selection = envelope.draft.advancedFilter?.component;

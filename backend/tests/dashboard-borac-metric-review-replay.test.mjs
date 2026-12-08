@@ -275,6 +275,16 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     const otherTeam=await f.team(otherClub,'Other team');
     const otherMatch=await seedMatch(client,{club:otherClub,team:otherTeam,actor,versions,
       facts:snapshot.facts.filter(fact=>!fact.derived && fact.p === snapshot.facts[0].p && versions.has(fact.metric))});
+    const teamFilter = teamId => ({ clubIds: [], teamIds: [teamId], athleteIds: [], organizationOnly: true });
+    const scopedMatch = await must(200, path + '/query', 'POST', { ...filter, shellFilter: teamFilter(team) });
+    for (const [id] of expected) assert.equal(count(scopedMatch, id), 14);
+    const outsideTeam = await must(200, path + '/query', 'POST', { ...filter, shellFilter: teamFilter(otherTeam) });
+    for (const [id] of expected) assert.equal(count(outsideTeam, id), 0);
+    const calendarUrl = `/api/training-load/calendar?dateFrom=${matchDate}&dateTo=${matchDate}&activityOrganizationOnly=true&teamIds=`;
+    const scopedCalendar = await must(200, calendarUrl + team, 'GET');
+    const foreignCalendar = await must(200, calendarUrl + otherTeam, 'GET');
+    assert.ok(scopedCalendar.days.flatMap(day => day.items).some(item => item.activityId === match.activity.id));
+    assert.ok(!foreignCalendar.days.flatMap(day => day.items).some(item => item.activityId === match.activity.id || item.activityId === otherMatch.activity.id));
     const foreignMatch=await must(200,path+'/query','POST',{...filter,activityId:otherMatch.activity.id});
     for (const [id] of expected) assert.equal(count(foreignMatch,id),0);
     if (process.env.BORAC_BROWSER_ARTIFACTS) {
