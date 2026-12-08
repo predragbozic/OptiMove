@@ -109,6 +109,8 @@ function presetRange(days) {
 // "custom" whenever From/To don't match a preset exactly - the preset menu
 // label is derived from the real dates, never stored separately.
 export function analysisPeriodPresetKey(period = state.trainingLoad.analysis.period) {
+  const selected = state.trainingLoad.analysis;
+  if (period === selected.period && selected.periodPreset !== undefined) return selected.periodPreset || "custom";
   const match = ANALYSIS_PERIOD_PRESETS.find((p) => {
     const range = presetRange(p.days);
     return range.dateFrom === period.dateFrom && range.dateTo === period.dateTo;
@@ -119,14 +121,94 @@ export function analysisPeriodPresetKey(period = state.trainingLoad.analysis.per
 export function applyAnalysisPeriodPreset(key) {
   const preset = ANALYSIS_PERIOD_PRESETS.find((p) => p.key === key);
   if (!preset) return false;
-  state.trainingLoad.analysis.period = presetRange(preset.days);
+  setAnalysisDateRange(presetRange(preset.days), key);
   return true;
 }
 
+function dateSelectionKey() {
+  const [userId, workspaceType] = currentUserWorkspaceContextParts();
+  return userId && workspaceType ? "dashboard:date:" + listContextKey() : null;
+}
+
+export function persistAnalysisDateSelection() {
+  const key = dateSelectionKey();
+  if (!key) return;
+  const { period, periodPreset, selectedActivity, componentOptions, runtimeFilter } = state.trainingLoad.analysis;
+  try {
+    globalThis.sessionStorage?.setItem(key, JSON.stringify({
+      period, periodPreset, selectedActivity, componentOptions, componentId: runtimeFilter.componentId,
+    }));
+  } catch {}
+}
+
+export function clearAnalysisActivity() {
+  const a = state.trainingLoad.analysis;
+  a.runtimeFilter.activityId = "";
+  a.runtimeFilter.componentId = "";
+  a.selectedActivity = null;
+  a.componentOptions = [];
+  persistAnalysisDateSelection();
+}
+
+export function setAnalysisDateRange(period, preset = null) {
+  const a = state.trainingLoad.analysis;
+  a.period = period;
+  a.periodPreset = preset;
+  setAnalysisChartDay(null);
+  clearAnalysisActivity();
+}
+
+function validFilterDate(value) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && Number.isFinite(Date.parse(value));
+}
+
 export function ensureAnalysisPeriod() {
-  const analysis = state.trainingLoad.analysis;
-  if (analysis.period.dateFrom && analysis.period.dateTo) return;
-  analysis.period = presetRange(28);
+  const a = state.trainingLoad.analysis;
+  if (a.period.dateFrom && a.period.dateTo) return;
+  const key = dateSelectionKey();
+  let saved;
+  try { if (key) saved = JSON.parse(globalThis.sessionStorage?.getItem(key) || "null"); } catch {}
+  const preset = ANALYSIS_PERIOD_PRESETS.find(entry => entry.key === saved?.periodPreset);
+  const range = saved?.period;
+  const validRange = validFilterDate(range?.dateFrom) && validFilterDate(range?.dateTo) && range.dateFrom <= range.dateTo;
+  a.period = preset ? presetRange(preset.days)
+    : validRange ? range : presetRange(28);
+  a.periodPreset = preset?.key ?? (validRange ? null : "28d");
+  const activity = saved?.selectedActivity;
+  if (typeof activity?.id === "string" && activity.id && typeof activity.name === "string" && validFilterDate(activity.date)) {
+    a.selectedActivity = activity;
+    a.componentOptions = Array.isArray(saved.componentOptions)
+      ? saved.componentOptions.filter(item => typeof item?.id === "string" && typeof item.name === "string") : [];
+    a.runtimeFilter.activityId = activity.id;
+    a.runtimeFilter.componentId = a.componentOptions.some(item => item.id === saved.componentId) ? saved.componentId : "";
+  }
+}
+
+function analysisSingleDay(a = state.trainingLoad.analysis) {
+  return a.runtimeFilter.activityId && a.selectedActivity?.id === a.runtimeFilter.activityId
+    ? a.selectedActivity.date : analysisChartDay();
+}
+
+export function effectiveAnalysisPeriod() {
+  const { period } = state.trainingLoad.analysis;
+  const day = analysisSingleDay();
+  return day ? { ...period, dateFrom: day, dateTo: day } : period;
+}
+
+export function analysisDateFilterLabel(a = state.trainingLoad.analysis) {
+  if (a.runtimeFilter.activityId) {
+    const { date, name } = a.selectedActivity ?? {};
+    const day = validFilterDate(date) ? new Intl.DateTimeFormat("en-GB", {
+      day: "numeric", month: "short", timeZone: "UTC",
+    }).format(new Date(date + "T00:00:00Z")) : "";
+    return [day, name || "Activity"].filter(Boolean).join(" · ");
+  }
+  if (analysisChartDay()) return analysisChartDay();
+  const preset = ANALYSIS_PERIOD_PRESETS.find(entry => entry.key === analysisPeriodPresetKey(a.period));
+  if (preset) return preset.label;
+  const { dateFrom, dateTo } = a.period;
+  return dateFrom && dateTo ? (dateFrom === dateTo ? dateFrom : dateFrom + " – " + dateTo) : "Period";
 }
 
 function listContextKey() {
@@ -190,7 +272,7 @@ export function setAnalysisChartDay(date) {
 }
 
 function queryContextKey(runtimePayload = analysisRuntimeFilterPayload()) {
-  return buildContextKey([baseQueryContextKey(runtimePayload), analysisChartDay() || ""]);
+  return buildContextKey([baseQueryContextKey(runtimePayload), analysisSingleDay() || ""]);
 }
 
 export function invalidateTrainingLoadAnalysis() {
@@ -378,8 +460,8 @@ export async function queryAnalysisDashboard(onPainted, { force = false } = {}) 
   if(a.chartDay && !analysisChartDay())setAnalysisChartDay(null);
   const generation = ++queryGeneration;
   const runtimePayload = analysisRuntimeFilterPayload();
-  const chartDay=analysisChartDay();
-  const requestBody = JSON.stringify({ dateFrom: chartDay ?? a.period.dateFrom, dateTo: chartDay ?? a.period.dateTo, ...runtimePayload });
+  const { dateFrom, dateTo } = effectiveAnalysisPeriod();
+  const requestBody = JSON.stringify({ dateFrom, dateTo, ...runtimePayload });
   const contextKey = queryContextKey(runtimePayload);
   if (a.queryContextKey !== contextKey) { a.queryResult = null; a.queryError = ""; a.queryContextKey = contextKey; }
   await loadCachedView({
@@ -729,10 +811,9 @@ export function metricPanelCanPreview(panel) {
 }
 
 export function metricPanelPreviewBody(panel) {
-  const { period } = state.trainingLoad.analysis;
-  const chartDay = analysisChartDay();
+  const { dateFrom, dateTo } = effectiveAnalysisPeriod();
   return JSON.stringify({
-    dateFrom: chartDay ?? period.dateFrom, dateTo: chartDay ?? period.dateTo,
+    dateFrom, dateTo,
     ...analysisRuntimeFilterPayload(),
     ...(panel.galleryDraft ? {galleryDraft:{...panel.galleryDraft,title:panel.title.trim(),groupBy:panel.groupBy}} : {
     metricPreview: {
@@ -1471,9 +1552,9 @@ export function analysisEditorPreviewBody(editor = state.trainingLoad.analysis.e
     const draftWithIds = { ...draft, series: draft.series.map((entry, index) => ({ ...entry, id: series[index].draftId })) };
     chartShape = galleryEditorPresentation(widget, draftWithIds).chartShape;
   }
-  const chartDay = analysisChartDay();
+  const { dateFrom, dateTo } = effectiveAnalysisPeriod();
   return JSON.stringify({
-    dateFrom: chartDay ?? a.period.dateFrom, dateTo: chartDay ?? a.period.dateTo,
+    dateFrom, dateTo,
     ...analysisRuntimeFilterPayload(),
     advancedPreview: {
       widgetId: widget.id, expectedWidgetRevision: widget.revision,

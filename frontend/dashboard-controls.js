@@ -1,5 +1,5 @@
 import { state } from "./state.js";
-import { adoptAnalysisDashboard, reviewExistingAnalysisMetrics, analysisPeriodPresetKey, ANALYSIS_PERIOD_PRESETS } from "./training-load-analysis-data.js";
+import { adoptAnalysisDashboard, reviewExistingAnalysisMetrics, analysisPeriodPresetKey, analysisDateFilterLabel, ANALYSIS_PERIOD_PRESETS } from "./training-load-analysis-data.js";
 import { reportHandlerError } from "./app-errors-capture.js";
 import { currentUserWorkspaceContextParts } from "./access.js";
 let islandsPromise;
@@ -47,7 +47,7 @@ function paint(root) {
   const calendarPanel=panel?.querySelector(".tl-compact-activity-filter");
   if(calendarPanel) calendarPanel.hidden=dateMode!=="calendar";
   const selected=analysisPeriodPresetKey();
-  const label=ANALYSIS_PERIOD_PRESETS.find(preset=>preset.key===selected)?.label || "Custom period";
+  const label=analysisDateFilterLabel(a);
   const busy=Boolean(a.saving||a.pageLoading||a.pageSaving||a.pagePending);
   const nextPageContext=JSON.stringify([context,a.selectedPageId]);
   if(pageMenuContext!==nextPageContext){pageMenuOpen=false;pageMenuContext=nextPageContext;}
