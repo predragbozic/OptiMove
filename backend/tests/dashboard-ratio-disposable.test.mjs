@@ -76,6 +76,18 @@ test('component radar computes a saved session ratio in linked drill buckets onl
   const rows=result.series[0].data.current;
   assert.ok(rows.length>0, JSON.stringify(result));
   assert.ok(rows.every(row=>row.bucketKey!==activity.id && row.denominator>0));
+  const volumeId = world.gpexe_total_distance.variableId;
+  const custom = {...radar,
+    display_config:{tablePresentation:{componentRadar:true,componentTableCustom:true,
+      componentTableColumns:{[volumeId]:{aggregation:'sum',tableOnly:true}}}},
+    series:[...series,{id:'volume',metric_definition_id:volumeId,resolution_status:'resolved',
+      data_scope_level:'component',analytical_aggregation:'sum',aggregation_role_policy:'standalone_and_source_rollup'}],
+  };
+  const [withVolume] = await queryDashboard({dataWorkspaceType:'team',dataWorkspaceScopeId:org.teamId},
+    [custom],period,{requestFilter:{activityId:activity.id},queryRunner:(sql,params)=>client.query(sql,params)});
+  assert.deepEqual(withVolume.series.find(item=>item.seriesId==='rate').data.current, rows);
+  const volumeRows = withVolume.series.find(item=>item.seriesId==='volume').data.current;
+  assert.ok(volumeRows.length>0 && volumeRows.every(row=>row.bucketKey!==activity.id && row.unit==='m'));
   assert.equal(series[0].data_scope_level,'session');
   await importAt(5192,'2026-09-23',true);
   const partialPeriod={dateFrom:'2026-09-23',dateTo:'2026-09-23'};

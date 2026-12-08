@@ -272,6 +272,23 @@ test("Table appearance saves numeric freeze columns and the header option", asyn
   assert.deepEqual(server.display_config.tablePresentation, { freezeColumns: 2, freezeHeader: true });
 });
 
+test("Component radar custom table adds a separate component volume series and saves team sum", async () => {
+  const { a, draft, server } = await openEditor(widget({
+    group_by: "component", display_config: { schemaVersion: 2, tablePresentation: { componentRadar: true } },
+  }));
+  a.metricPicker.definitions = [{ id: metricId, label: "Total distance", unit: "m", valueType: "numeric", scopeCapabilities: ["session", "component"] }];
+  await act("component-table-mode", {}, "custom");
+  await act("table-add-metric", { tableMetricKind: "metric", tableMetricToken: metricId });
+  const added = entryAt(draft(), 1);
+  assert.equal(added.fields.dataScopeLevel, "component");
+  assert.equal(added.fields.analyticalAggregation, "sum");
+  await act("component-table-metric", { seriesKey: added.key }, "sum");
+  await act("editor-save");
+  assert.deepEqual(server.display_config.tablePresentation.componentTableColumns[metricId], { aggregation: "sum", tableOnly: true });
+  assert.equal(server.series.length, 2);
+  assert.equal(server.series.find(item => item.id === seriesA).built_in_series_key, "rpe");
+});
+
 for (const pageSeriesResponse of [false, true]) test(`H3: Save threads widget revisions through all writes and closes (${pageSeriesResponse ? "page" : "legacy"} series response)`, async () => {
   const { a, server, editor, draft } = await openEditor(widget({ series: [row(), row({ id: seriesB, series_order: 2, built_in_series_key: "srpe", analytical_aggregation: "sum" })] }), { pageSeriesResponse });
   const keyA = entryAt(draft(), 0).key;

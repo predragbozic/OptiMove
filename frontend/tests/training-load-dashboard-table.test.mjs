@@ -23,28 +23,37 @@ const model = (groupBy, series) => ({
 
 test("component report uses named components, averages measured players and keeps missing data blank", () => {
   const columns = ["Distance per minute", "HMLD per minute", "Sprint per minute", "Duration"].map((label,index) => ({
-    label,index,unit:index===3?"min":"m/min",status:"ready",metric:{iconUrl:"icon:chart-radar"},
+    label,index,binding:String(index),unit:index===3?"min":"m/min",status:"ready",aggregation:index===3?"sum":"ratio",metric:{iconUrl:"icon:chart-radar"},
   }));
   const measured = value => ({value,status:"value",raw:{fixedReference:{gameBaseline:{
     tableId:"borac",table:"Game reference",version:2,value:100,unit:"m/min",
   }}}});
   const rows = [
     {athleteId:"a",bucketKey:"first",cells:[measured(80),measured(90),measured(100),measured(48)]},
-    {athleteId:"b",bucketKey:"first",cells:[measured(100),measured(110),measured(100)]},
+    {athleteId:"b",bucketKey:"first",cells:[measured(100),measured(110),measured(100),measured(52)]},
     {athleteId:"a",bucketKey:"second",cells:[measured(70),measured(80),measured(90)]},
   ];
   const components = [{id:"first",name:"I pol"},{id:"second",name:"II pol"}];
   const html = renderComponentRadar(columns, rows, components, { icons: true, names: false, freezeColumns: 2, freezeHeader: true }, wrapDashboardMetricTable);
   assert.match(html,/optimove-dashboard-chart/);
   assert.match(html,/data:image\/svg\+xml/);
-  assert.match(html,/<th scope="row">I pol<\/th><td>2<\/td><td title="2 measured players">90\.0/);
-  assert.match(html,/<th scope="row">II pol<\/th>[\s\S]*<td>—<\/td>/);
+  assert.match(html,/<th scope="row">I pol<\/th><td>90\.0/);
+  assert.doesNotMatch(html, /scope="col">Players|aria-label="Duration/);
   assert.match(html,/data-freeze-columns="2" data-freeze-header/);
   assert.match(html,/\{metric0\| \}&quot;/);
   const namesOnly = renderComponentRadar(columns, rows, components, { icons: false, names: true, freezeColumns: 0 }, wrapDashboardMetricTable);
   assert.doesNotMatch(namesOnly, /data:image\/svg\+xml|data-freeze-header/);
   assert.match(namesOnly, /data-freeze-columns="0"/);
   assert.match(namesOnly, /&quot;name&quot;:&quot;Distance per minute&quot;/);
+  const custom = renderComponentRadar(columns, rows, components, {
+    icons: true, names: false, componentTableCustom: true,
+    componentTableColumns: { "3": { aggregation: "sum", tableOnly: true }, "0": { aggregation: "average", tableOnly: false } },
+  }, wrapDashboardMetricTable);
+  assert.equal(custom.match(/data-chart="([^"]+)/)?.[1], html.match(/data-chart="([^"]+)/)?.[1]);
+  assert.match(custom, /Distance per minute, m\/min, Average per player/);
+  assert.match(custom, /Duration, min, Team sum/);
+  assert.match(custom, /<th scope="row">I pol<\/th><td>90\.0<\/td><td>100\.0<\/td>/);
+  assert.match(custom, /<th scope="row">II pol<\/th><td>70\.0<\/td><td>—<\/td>/);
 });
 
 test("custom rows summarize displayed numeric values including zero at both scopes", () => {

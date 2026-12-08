@@ -1,4 +1,5 @@
 import { dashboardUsesOrganizationFilter } from "./access.js";
+import { canSumComponentMetric, componentMetricKey, isComponentTableMetric } from "./daily-report-component-radar.js";
 import {namedReferenceRules} from './fixed-reference-zones.js';
 import {analysisEditorCanPreview,analysisEditorPreviewBody,metricPanelCanPreview,metricPanelPreviewBody} from './training-load-analysis-data.js';
 import {referenceChartModel,referenceReason} from './dashboard-reference-model.js';
@@ -893,9 +894,15 @@ function editorMetricLabel(metric, displayLabel = "") {
 }
 
 function renderMetricPickerHtml(entry, disabled = "", tablePicker = null) {
-  const picker = state.trainingLoad.analysis.metricPicker;
+  const { metricPicker: picker, editor } = state.trainingLoad.analysis;
+  const appearance = editor?.draft?.tablePresentation;
+  const replacement = editor?.draft?.series.find(item => item.key === editor.seriesKey);
+  const componentOnly = tablePicker && appearance?.componentRadar && (tablePicker.replace
+    ? appearance.componentTableColumns?.[componentMetricKey(replacement?.metric)]?.tableOnly
+    : appearance.componentTableCustom);
   const search = picker.search.trim().toLowerCase();
-  const definitions = pickable(picker.definitions, { chosen: [entry?.metric?.kind === "metric" ? entry.metric.id : null] }).filter((d) => !search || `${d.label} ${d.key} ${d.unit || ""} ${d.domainLabel || ""}`.toLowerCase().includes(search));
+  const definitions = pickable(picker.definitions, { chosen: [entry?.metric?.kind === "metric" ? entry.metric.id : null] })
+    .filter(d => (!componentOnly || isComponentTableMetric(d)) && (!search || `${d.label} ${d.key} ${d.unit || ""} ${d.domainLabel || ""}`.toLowerCase().includes(search)));
   const groups = new Map();
   for (const d of definitions) {
     const key = d.domainLabel || d.categoryLabel || "Other";
@@ -904,7 +911,7 @@ function renderMetricPickerHtml(entry, disabled = "", tablePicker = null) {
   }
   const isBuiltIn = (key) => entry.metric?.kind === "builtin" && entry.metric.key === key;
   const isMetric = (id) => entry.metric?.kind === "metric" && entry.metric.id === id;
-  const builtIns = BUILT_IN_SERIES.filter(b => !search || `${b.label} ${b.unit || ""}`.toLowerCase().includes(search));
+  const builtIns = componentOnly ? [] : BUILT_IN_SERIES.filter(b => !search || `${b.label} ${b.unit || ""}`.toLowerCase().includes(search));
   if (tablePicker) {
     const row = (metric, kind) => {
       const label = kind === "builtin" ? metric.label : pickerName(metric, picker.definitions);
@@ -1135,6 +1142,28 @@ function renderEditorHtml() {
             </select>
           </label>
           <label><input type="checkbox" data-action="training-load-analysis-table-appearance" data-option="freezeHeader" ${draft.tablePresentation?.freezeHeader ? "checked" : ""} ${off}> Freeze header rows</label>
+          ${draft.tablePresentation?.componentRadar ? `<fieldset class="tl-table-description-options tl-component-table-settings">
+            <legend>Table below radar</legend>
+            <label>Metrics
+              <select data-action="training-load-analysis-component-table-mode" ${off}>
+                ${optionHtml("radar","Same as radar",draft.tablePresentation.componentTableCustom?"custom":"radar")}
+                ${optionHtml("custom","Custom metrics",draft.tablePresentation.componentTableCustom?"custom":"radar")}
+              </select>
+            </label>
+            ${draft.tablePresentation.componentTableCustom ? `<p class="muted">Use Add metric to add table-only metrics.</p>
+              ${[...new Map(entries.filter(entry => componentMetricKey(entry.metric)).map(entry => [componentMetricKey(entry.metric),entry]))].map(([key,entry]) => {
+                const metric=definitionFor(entry);
+                const label=entry.fields.displayLabel || metric?.label || editorMetricLabel(entry.metric);
+                const method=draft.tablePresentation.componentTableColumns?.[key]?.aggregation ?? "none";
+                return `<label>${escapeHtml(label)}
+                  <select data-action="training-load-analysis-component-table-metric" data-series-key="${escapeAttr(entry.key)}" ${off}>
+                    ${optionHtml("none","Do not show",method)}
+                    ${optionHtml("average","Average per player",method)}
+                    ${canSumComponentMetric(metric?.unit,entry.fields.analyticalAggregation)?optionHtml("sum","Team sum",method):""}
+                  </select>
+                </label>`;
+              }).join("")}` : ""}
+          </fieldset>` : ""}
           ${draft.tablePresentation?.gameRadarOnly || draft.tablePresentation?.boracGameRadar ? `<label>Radar aggregation
             <select data-action="training-load-analysis-table-appearance" data-option="gameRadarTotal" ${off}>
               ${optionHtml("average", "Average", draft.tablePresentation?.gameRadarTotal ? "total" : "average")}

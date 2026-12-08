@@ -32555,6 +32555,9 @@ body.athlete-questions-prompt-open {
 }
 
 .tl-table-appearance-options { display: flex; flex-wrap: wrap; gap: .35rem 1rem; padding-block: .4rem; }
+.tl-component-table-settings { flex: 1 0 100%; min-width: 0; }
+.tl-component-table-settings > label { display: grid; gap: .25rem; white-space: normal; margin-block: .5rem; }
+.tl-component-table-settings select { max-width: 100%; }
 .tl-table-appearance-options label { min-height: 44px; }
 .tl-table-heading-groups th { background: var(--surface, #fff); color: var(--muted); }
 .tl-table-legend { margin-block: .35rem; }

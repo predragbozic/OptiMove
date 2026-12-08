@@ -3,6 +3,12 @@ import { escapeAttr, escapeHtml } from './utils.js';
 
 const rates = new Set(['m/min', 'count/min', 'km/h']);
 const value = cell => cell?.status === 'value' && Number.isFinite(cell.value);
+const volumeUnits = new Set(['m', 'km', 'count', 'min', 's', 'au', 'j', 'kj', 'kg']);
+export const componentMetricKey = metric => metric?.kind === 'metric' ? metric.id : metric?.kind === 'builtin' ? 'builtin:' + metric.key : null;
+export const isComponentVolumeUnit = unit => volumeUnits.has(unit?.toLowerCase());
+export const canSumComponentMetric = (unit, aggregation) => aggregation === 'sum' && isComponentVolumeUnit(unit);
+export const isComponentTableMetric = definition => definition?.scopeCapabilities?.includes('component')
+  && !['text', 'boolean'].includes(definition.valueType);
 const axisIcons = {
   distance_per_minute: 'icon:route',
   hmld_per_minute: 'icon:speed-dial',
@@ -21,19 +27,19 @@ export function componentRadarModel(columns, rows, components) {
   }
   const groups = [...selected.values()].filter(group => group.rows.length).map(group => ({
     name: group.name,
-    players: new Set(group.rows.map(row => row.athleteId)).size,
     values: columns.map(column => {
       if (column.key || column.mixed || column.status !== 'ready') return null;
       const cells = group.rows.map(row => row.cells[column.index]).filter(value);
       if (!cells.length) return null;
-      const average = cells.reduce((sum, cell) => sum + cell.value, 0) / cells.length;
+      const sum = cells.reduce((total, cell) => total + cell.value, 0);
+      const average = sum / cells.length;
       const ref = cells[0].raw?.fixedReference?.gameBaseline;
       const sameReference = ref?.unit === column.unit && ref.value > 0 && cells.every(cell => {
         const candidate = cell.raw?.fixedReference?.gameBaseline;
         return candidate?.tableId === ref.tableId && candidate?.version === ref.version
           && candidate?.value === ref.value && candidate?.unit === ref.unit;
       });
-      return { average, count: cells.length, reference: sameReference ? ref : null };
+      return { average, sum, count: cells.length, reference: sameReference ? ref : null };
     }),
   }));
   const axes = columns.flatMap((column, index) => {
@@ -71,8 +77,11 @@ export function radarAxisPresentation(columns, max, { icons, names }) {
 }
 
 export function renderComponentRadar(columns, rows, components, options, wrapTable) {
-  const { groups, axes } = componentRadarModel(columns, rows, components);
-  if (!groups.length) return '<p class="muted">Choose an activity with measured components.</p>';
+  const settings = options.componentTableColumns ?? {};
+  const radarColumns = columns.filter(column => settings[column.binding]?.tableOnly !== true);
+  const radarRows = radarColumns.length === columns.length ? rows : rows.filter(row => radarColumns.some(column => row.cells[column.index]));
+  const { groups, axes } = componentRadarModel(radarColumns, radarRows, components);
+  if (!groups.length && !options.componentTableCustom) return '<p class="muted">Choose an activity with measured components.</p>';
   const max = Math.ceil(Math.max(100, ...axes.flatMap(axis => axis.percentages)) / 25) * 25;
   const { indicator, rich } = radarAxisPresentation(axes.map(axis => axis.column), max, options);
   const plot = axes.length < 3 ? null : {
@@ -85,17 +94,34 @@ export function renderComponentRadar(columns, rows, components, options, wrapTab
       ]}],
     },
   };
-  return `<figure class="tl-analysis-plot">
+  const tableColumns = options.componentTableCustom
+    ? columns.filter(column => settings[column.binding]?.aggregation)
+    : axes.map(axis => axis.column);
+  const chart = `<figure class="tl-analysis-plot">
     <figcaption>Component intensity vs. game reference (100%)${plot ? ' · '+escapeHtml(axes[0].reference.table) : ''}</figcaption>
     ${plot ? `<optimove-dashboard-chart data-chart="${escapeAttr(JSON.stringify(plot))}">
       <div class="tl-analysis-echarts" aria-hidden="true"></div>
       <p class="muted tl-analysis-chart-failure" role="status" hidden>Chart unavailable. See component averages.</p>
     </optimove-dashboard-chart>` : '<p class="muted">At least three common intensity metrics with a game reference are needed.</p>'}
-  </figure>
-  ${wrapTable(`<table class="tl-analysis-table">
-    <caption>Component averages</caption><thead><tr><th scope="col">Component</th><th scope="col">Players</th>${columns.map(({label,unit,metric}) =>
-      `<th scope="col" aria-label="${escapeAttr(label)}">${options.icons ? renderMetricIconHtml(metricIcon({metric}),{className:'tl-metric-icon'}) : ''} ${options.names || !options.icons || !metricIcon({metric}) ? escapeHtml(label) : ''}${options.units && unit ? ' ('+escapeHtml(unit)+')' : ''}</th>`).join('')}</tr></thead>
-    <tbody>${groups.map(group=>`<tr><th scope="row">${escapeHtml(group.name)}</th><td>${group.players}</td>${group.values.map(item=>
-      item ? `<td title="${item.count} measured players">${item.average.toFixed(1)}</td>` : '<td>—</td>').join('')}</tr>`).join('')}</tbody>
-  </table>`, "Component averages", options)}`;
+  </figure>`;
+  if (!tableColumns.length) return chart + '<p class="muted">No component table metrics are available.</p>';
+  const modelColumns = options.componentTableCustom ? columns : radarColumns;
+  const selected = tableColumns.map(column => ({
+    ...column,
+    position: modelColumns.indexOf(column),
+    method: options.componentTableCustom && settings[column.binding]?.aggregation === 'sum'
+      && canSumComponentMetric(column.unit, column.aggregation) ? 'sum' : 'average',
+  }));
+  const tableGroups = options.componentTableCustom ? componentRadarModel(columns, rows, components).groups : groups;
+  if (!tableGroups.length) return chart + '<p class="muted">Choose an activity with measured components.</p>';
+  return chart + wrapTable(`<table class="tl-analysis-table">
+    <caption>${options.componentTableCustom ? 'Component metrics' : 'Component averages'}</caption><thead><tr><th scope="col">Component</th>${selected.map(({label,unit,metric,method}) => {
+      const summary = options.componentTableCustom ? (method === 'sum' ? 'Team sum' : 'Average per player') : '';
+      return `<th scope="col" aria-label="${escapeAttr([label, unit, summary].filter(Boolean).join(', '))}">${options.icons ? renderMetricIconHtml(metricIcon({metric}),{className:'tl-metric-icon'}) : ''} ${options.names || !options.icons || !metricIcon({metric}) ? escapeHtml(label) : ''}${options.units && unit ? ' ('+escapeHtml(unit)+')' : ''}${summary ? `<br><small>${summary}</small>` : ''}</th>`;
+    }).join('')}</tr></thead>
+    <tbody>${tableGroups.map(group=>`<tr><th scope="row">${escapeHtml(group.name)}</th>${selected.map(({position,method})=>{
+      const item = group.values[position];
+      return item ? `<td>${item[method].toFixed(1)}</td>` : '<td>—</td>';
+    }).join('')}</tr>`).join('')}</tbody>
+  </table>`, "Component averages", options);
 }

@@ -387,13 +387,23 @@ function canPublishSystemTemplate(req, workspace, dashboard) {
     && dashboard.owner_scope === "user" && dashboard.owner_user_id === req.user?.id;
 }
 
+export function validComponentTableColumns(value) {
+  return value != null && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).length <= 20
+    && Object.entries(value).every(([key, entry]) =>
+      (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(key) || /^builtin:[a-z][a-z0-9_]{0,40}$/.test(key))
+      && entry != null && typeof entry === "object" && !Array.isArray(entry)
+      && Object.keys(entry).length === 2 && typeof entry.tableOnly === "boolean"
+      && ["average", "sum", null].includes(entry.aggregation));
+}
+
 function portableTemplateDisplay(config) {
   if (config == null) return true;
   const { schemaVersion, tableColumns, tableDimensions, tableSummaries, tablePresentation, ...standard } = config;
   const dimensions = ["athlete", "date", "week", "activity", "type", "team"];
   const groupKeys = ["athlete", "table"];
   const methods = ["sum", "avg", "min", "max"];
-  const appearanceKeys = ["names", "icons", "units", "domains", "categories", "info", "boracGameRadar", "gameRadarOnly", "gameRadarTotal", "widgetHidden", "componentRadar", "freezeHeader"];
+  const appearanceKeys = ["names", "icons", "units", "domains", "categories", "info", "boracGameRadar", "gameRadarOnly", "gameRadarTotal", "widgetHidden", "componentRadar", "freezeHeader", "componentTableCustom"];
   const objectEntriesMatch = (value, matches) => value == null || typeof value === "object"
     && !Array.isArray(value) && Object.entries(value).every(matches);
   return [1, 2].includes(schemaVersion)
@@ -402,7 +412,8 @@ function portableTemplateDisplay(config) {
       && Object.keys(column).length === 2 && (dimensions.includes(column.key) || column.key === "position") && Number.isInteger(column.position)))
     && (tableDimensions == null || Array.isArray(tableDimensions) && tableDimensions.every(value => dimensions.includes(value)))
     && objectEntriesMatch(tableSummaries, ([key, value]) => groupKeys.includes(key) && Array.isArray(value) && value.every(method => methods.includes(method)))
-    && objectEntriesMatch(tablePresentation, ([key, value]) => key === "freezeColumns" ? [0,1,2].includes(value) : appearanceKeys.includes(key) && typeof value === "boolean");
+    && objectEntriesMatch(tablePresentation, ([key, value]) => key === "componentTableColumns" ? validComponentTableColumns(value)
+      : key === "freezeColumns" ? [0,1,2].includes(value) : appearanceKeys.includes(key) && typeof value === "boolean");
 }
 
 function checkCloneTemplate(req, workspace, template, publish, publishClub) {
