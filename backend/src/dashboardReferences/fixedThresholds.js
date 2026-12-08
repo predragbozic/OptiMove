@@ -1,10 +1,10 @@
 import { referenceTableVisible } from './distribution.js';
 import {calculateDistanceHistory,readDistanceHistory,readHistoryMatchDays,validDistanceHistory} from './distanceHistory.js';
 import { referenceUuid } from './contract.js';
-import { fixedZoneBands, fixedZoneForValue, fixedZoneIssues, namedReferenceRules } from '../../../frontend/fixed-reference-zones.js';
+import { FIXED_ZONE_TONES, fixedZoneBands, fixedZoneForValue, fixedZoneIssues, namedReferenceRules } from '../../../frontend/fixed-reference-zones.js';
 
 const selectors = ['sportId', 'positionId', 'birthYear', 'sex', 'age'];
-const tones = new Set(['neutral', 'positive', 'caution', 'negative']);
+const tones = new Set(FIXED_ZONE_TONES);
 const number = value => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1e15;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const equal = (left, right) => typeof left === 'string' && typeof right === 'string'

@@ -2,7 +2,7 @@ import { dashboardDisclosureOpen } from '../training-load-dashboard-disclosures.
 import { safeReferenceText,formatReferenceValue,referenceReason,referenceChartModel,referenceDisplayAxes,referenceNextStep } from '../dashboard-reference-model.js';
 import { ReferenceTables } from './reference-tables.jsx';
 import { useEffect, useId, useRef, useState } from 'react';
-import { availableReferenceNames, referenceNameInUse, fixedZoneBands, fixedZoneForValue, fixedZoneIssues, namedReferencePolicy, referenceKindsForMetric, referenceMetricChoices } from '../fixed-reference-zones.js';
+import { FIXED_ZONE_TONES, availableReferenceNames, referenceNameInUse, fixedZoneBands, fixedZoneForValue, fixedZoneIssues, namedReferencePolicy, referenceKindsForMetric, referenceMetricChoices } from '../fixed-reference-zones.js';
 const Button=({children,...props})=><button type="button" className="plain-button" {...props}>{children}</button>;
 function FixedZonePreview({rule,unit,issues}) {
  const [sample,setSample]=useState('');
@@ -165,7 +165,7 @@ function FixedThresholds({columns, policies, positions, sports, editable, onChan
         }} disabled={!editable}/></label>
         {!exact&&<><label>Upper operator<select aria-label="Upper operator" value={zone.upperInclusive?'lte':'lt'} onChange={event=>edit('upperInclusive',event.target.value==='lte')} disabled={!editable}><option value="lt">&lt;</option><option value="lte">≤</option></select></label>
         <label>Upper %<input type="number" step="any" value={zone.upper??''} onChange={event=>edit('upper',number(event.target.value))} disabled={!editable}/></label></>}
-        <label>Color<select value={zone.tone} onChange={event=>edit('tone',event.target.value)} disabled={!editable}>{['neutral','positive','caution','negative'].map(tone=><option key={tone}>{tone}</option>)}</select></label>
+        <label>Color<select value={zone.tone} onChange={event=>edit('tone',event.target.value)} disabled={!editable}>{FIXED_ZONE_TONES.map(tone=><option key={tone}>{tone}</option>)}</select></label>
         {editable&&<Button aria-label="Remove zone" onClick={()=>setZones(zones.filter((_,i)=>i!==zoneIndex))}>×</Button>}
        </div>;
       })}
@@ -269,6 +269,7 @@ export function ReferenceWorkspace({model,onAction,embedded=false}){
    <div className="tl-reference-heading"><h3>{safeReferenceText(detail.table.name,'Reference table')}</h3><span>{detail.version.published?'✓ Published':'◷ Draft'} · Version {detail.version.number}</span></div>
    {detail.table.archived&&<p>This table is archived. Existing charts keep their published version.</p>}
    {detail.canEdit&&!detail.table.archived&&<div className="tl-reference-setup">
+    {editable && Object.values(draft?.fixedThresholds??{}).some(policy=>policy?.targets?.some(rule=>rule.name==="game_reference"&&!rule.history)) && <Button onClick={()=>onAction("gameLoadZones")}>Use six game-load zones</Button>}
     <AddReferenceTarget definitions={model.definitions} draft={draft} referenceNames={referenceNames} editable={editable} onAction={onAction}/>
    </div>}
    {detail.distribution?.canPublishSystemTemplate&&<Button disabled={model.busy||Boolean(model.pending)||model.dirty} onClick={()=>onAction('publishSystem')}>Publish system template</Button>}

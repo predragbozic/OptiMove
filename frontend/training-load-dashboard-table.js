@@ -1,3 +1,4 @@
+import { FIXED_ZONE_TONES, fixedZonePercentRange } from "./fixed-reference-zones.js";
 import { escapeAttr, escapeHtml, formatDate } from "./utils.js";
 import { sortAthletes } from "./athlete-list-tools.js";
 import { renderTableMetricDetails } from "./training-load-calculation-view.js";
@@ -202,7 +203,7 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
         const sample=`${history.included.length} of ${history.required} required sessions`;
         const outcome=history.status==='available'?`Target ${measurement(history.target,'m')} · ${measurement(history.metersPerMinute,'m/min')}`:
           ({insufficientHistory:'Not enough valid sessions',missingCurrentMinutes:'No comparable playing time for this session',noPositiveReference:'No positive historical distance'})[history.status];
-        const tone=['neutral','positive','caution','negative'].includes(reference.zone?.tone)?reference.zone.tone:'neutral';
+        const tone=FIXED_ZONE_TONES.includes(reference.zone?.tone)?reference.zone.tone:'neutral';
         const context = [text(row, { key: 'athlete' }), row.activity?.date ?? row.bucketKey, row.activity?.name, column.label]
           .filter(part => part && part !== '—' && !uuid.test(part)).join(' · ');
         historyDetails.push(`<details><summary>${escapeHtml(context)} · ${history.included.length} ${history.included.length === 1 ? 'session' : 'sessions'}</summary>
@@ -210,7 +211,7 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
         return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${tone}">${value}</td>`;
       }
       if (reference?.status !== 'matched') return '<td class="tl-configured-metric-cell">' + value + '</td>';
-      const tone = ['neutral','positive','caution','negative'].includes(reference.zone.tone) ? reference.zone.tone : 'neutral';
+      const tone = FIXED_ZONE_TONES.includes(reference.zone.tone) ? reference.zone.tone : 'neutral';
       if (!options.info) return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${tone}">${value}</td>`;
       const limit = number => number === null ? 'Open' : `${formatDashboardValue(number, format)} ${reference.unit}`;
       const bands = reference.bands.map(band => `<li>${escapeHtml(band.label)} · ${escapeHtml(limit(band.min))} – ${escapeHtml(limit(band.max))}</li>`).join('');
@@ -218,9 +219,25 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
     }).join('') + '</tr>').join('')
     + (id ? summaryRows(items, summaries?.athlete, text(items[0], { key: "athlete" })) : "")).join("");
   const totals = summaryRows(sorted, summaries?.table, "Whole table");
-  const hasTargets=sorted.some(row=>row.cells.some(cell=>cell?.raw?.fixedReference?.status==="matched"&&!cell.raw.fixedReference.history));
+  const legendGroups = new Map();
+  if (options.info) for (const row of sorted) for (const cell of row.cells) {
+    const ref = cell?.raw?.fixedReference;
+    if (!ref?.bands?.length || ref.history) continue;
+    const bands = ref.bands
+      .map(({ label, tone, lower, upper, lowerInclusive, upperInclusive }) => ({ label, tone, lower, upper, lowerInclusive, upperInclusive }))
+      .sort((a,b)=>(a.lower ?? -Infinity)-(b.lower ?? -Infinity));
+    const key = JSON.stringify([ref.table, ref.version, bands]);
+    if (!legendGroups.has(key)) legendGroups.set(key, { table: ref.table, bands });
+  }
+  const loadLegend = [...legendGroups.values()].map(({ table, bands }) => `
+    <section class="tl-game-load-legend" aria-label="Load zones">
+      <strong>Load zones · ${escapeHtml(table)}</strong>
+      <p>Each value is compared with the reference for the player’s position when available.</p>
+      <ul>${bands.map(band => `
+        <li><span class="tl-fixed-criteria-cell tl-game-load-swatch" data-tone="${FIXED_ZONE_TONES.includes(band.tone) ? band.tone : 'neutral'}" aria-hidden="true"></span><span>${escapeHtml(band.label)}</span><span>${escapeHtml(fixedZonePercentRange(band))}</span></li>`).join('')}</ul>
+    </section>`).join('');
   const legend = options.info ? `
-    ${hasTargets?'<p>Open the info next to a value to see its fixed target and zone boundaries.</p>':''}
+    ${loadLegend}
     ${historyRule??''}${historyDetails.length?`<details class="tl-table-history"><summary>History</summary>${historyDetails.join('')}</details>`:''}` : '';
   const headings = (options.domains ? tableHeadingGroups(columns, 'domain') : '')
     + (options.categories ? tableHeadingGroups(columns, 'category') : '');

@@ -182,3 +182,17 @@ test("team position is displayed after the athlete without changing the grouping
     () => ({ label: "Distance", unit: "m" }), { athletePositions: { a: "Centre back" } });
   assert.doesNotMatch(removed, />Position<|Centre back/);
 });
+
+test("Info lists shared load ranges once even when each player has a different target", () => {
+  const zone = { label: "Maximal", tone: "maximal", lower: 85, upper: null, lowerInclusive: false, upperInclusive: false };
+  const result = baseline => ({ fixedReference: { status: "matched", table: "Game Reference – Borac", version: 1,
+    percent: 90, unit: "m", zone, bands: [{ ...zone, min: baseline * 0.85, max: null }] } });
+  const data = model("athlete", [series("distance", [
+    row("a", "all", "m", 9000, { raw: result(10000) }),
+    row("b", "all", "m", 9900, { raw: result(11000) }),
+  ])]);
+  const html = renderConfiguredDashboardTable(data, athletes, [], describe);
+  assert.equal((html.match(/aria-label="Load zones"/g) ?? []).length, 1);
+  assert.match(html, /&gt; 85%/);
+  assert.equal((html.match(/<td[^>]*data-tone="maximal"/g) ?? []).length, 2);
+});

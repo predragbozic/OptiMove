@@ -32387,6 +32387,16 @@ body.athlete-questions-prompt-open {
 .tl-fixed-criteria-cell[data-tone="positive"] { background: #e5f5eb; }
 .tl-fixed-criteria-cell[data-tone="caution"] { background: #fff4dc; }
 .tl-fixed-criteria-cell[data-tone="negative"] { background: #fceaea; }
+.tl-fixed-criteria-cell[data-tone="recovery"] { background: #659447; color: #111b0d; }
+.tl-fixed-criteria-cell[data-tone="low"] { background: #a9d18e; color: #14220d; }
+.tl-fixed-criteria-cell[data-tone="moderate"] { background: #ffe188; color: #2e2409; }
+.tl-fixed-criteria-cell[data-tone="high"] { background: #f4ac62; color: #321b0a; }
+.tl-fixed-criteria-cell[data-tone="very-high"] { background: #eda5ac; color: #351017; }
+.tl-fixed-criteria-cell[data-tone="maximal"] { background: #db4349; color: #150405; }
+.tl-game-load-legend p { margin: 4px 0 8px; }
+.tl-game-load-legend ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.tl-game-load-legend li { display: grid; grid-template-columns: 14px minmax(75px, max-content) 1fr; gap: 8px; align-items: center; }
+.tl-game-load-swatch { width: 12px; height: 12px; border: 1px solid #0003; border-radius: 3px; }
 .tl-fixed-criteria-cell details { display: inline-block; vertical-align: top; }
 .tl-fixed-criteria-cell summary { cursor: pointer; }
 .tl-reference-fixed fieldset { margin-block: .75rem; }

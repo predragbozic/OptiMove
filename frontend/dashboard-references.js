@@ -1,4 +1,4 @@
-import {DEFAULT_REFERENCE_NAMES,availableReferenceNames,hiddenReferenceNameKey,referenceNameInUse} from './fixed-reference-zones.js';
+import {GAME_LOAD_ZONES,DEFAULT_REFERENCE_NAMES,availableReferenceNames,hiddenReferenceNameKey,referenceNameInUse} from './fixed-reference-zones.js';
 import { namedReferencePolicy, referenceKindsForMetric, referenceMetricChoices } from './fixed-reference-zones.js';
 import {pageApiPath} from './training-load-pages-data.js';
 import {api} from './api.js';
@@ -144,6 +144,15 @@ export async function referenceAction(action,value){const s=referenceState();if(
   }
   if(action==='dataLevel'){s.draft.columns.find(c=>c.definitionId===value.id).dataLevel=value.value;fieldDirty();return;}
   if(action==='aggregation'){s.draft.columns.find(c=>c.definitionId===value.id).aggregation=value.value;fieldDirty();return;}
+  if(action==='gameLoadZones'){
+   if(!s.canEdit||s.detail?.canEdit===false||s.detail?.table?.archived||!s.draft)return true;
+   for(const [id,value] of Object.entries(s.draft.fixedThresholds)){
+    if (!value?.targets?.some(rule=>rule.name==='game_reference' && !rule.history)) continue;
+    s.draft.fixedThresholds[id]={...value,targets:value.targets.map(rule=>
+      rule.name==='game_reference' && !rule.history ? {...rule,zones:GAME_LOAD_ZONES.map(zone=>({...zone}))} : rule)};
+   }
+   fieldDirty();return true;
+  }
   if(action==='fixedThresholds'){
    s.draft.fixedThresholds[value.id]=value.rules;
    s.dirty=JSON.stringify(s.draft)!==JSON.stringify(payloadFromDetail(s.detail));s.error='';paint();return;

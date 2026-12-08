@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ageOnActivityDate, evaluateFixedReference, validFixedReferencePolicy, validFixedReferenceRules } from '../src/dashboardReferences/fixedThresholds.js';
-import { availableReferenceNames, hiddenReferenceNameKey, namedReferenceRules, referenceNameInUse } from '../../frontend/fixed-reference-zones.js';
+import { GAME_LOAD_ZONES, availableReferenceNames, hiddenReferenceNameKey, namedReferenceRules, referenceNameInUse } from '../../frontend/fixed-reference-zones.js';
 
 const zones = [
   { lower: null, upper: 80, label: 'Below target', tone: 'caution' },
@@ -88,4 +88,12 @@ test('default reference names are version-local and protected when in use',()=>{
   assert.equal(referenceNameInUse(draft,'normal'),true);
   assert.equal(referenceNameInUse(draft,'rtp'),true);
   assert.equal(referenceNameInUse(draft,'prep'),false);
+});
+
+test('game load zones mirror the report thresholds and leave zero without a color', () => {
+  const rules = [{ when: {}, baseline: 100, zones: GAME_LOAD_ZONES }];
+  assert.equal(validFixedReferenceRules(rules), true);
+  for (const [value, tone] of [[0, undefined], [1, 'recovery'], [25, 'low'], [40, 'moderate'], [57.5, 'high'], [72.5, 'very-high'], [85, 'very-high'], [85.01, 'maximal']]) {
+    assert.equal(evalDistance(rules, value).zone?.tone, tone);
+  }
 });
