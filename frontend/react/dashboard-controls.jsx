@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { mountDashboardTableSorting } from "../dashboard-table-sort.js";
 
 function scrollDashboardTableWithKeyboard(event) {
   if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -38,12 +39,14 @@ export function DashboardTableScroll({ scroller }) {
     };
     scroller.addEventListener("scroll", syncFromTable, { passive: true });
     scroller.addEventListener("keydown", scrollDashboardTableWithKeyboard);
-    const observer = new ResizeObserver(sync);
-    observer.observe(scroller);
-    observer.observe(table);
+    const disposeSorting = mountDashboardTableSorting(table);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(sync) : null;
+    observer?.observe(scroller);
+    observer?.observe(table);
     sync();
     return () => {
-      observer.disconnect();
+      disposeSorting();
+      observer?.disconnect();
       scroller.removeEventListener("scroll", syncFromTable);
       scroller.removeEventListener("keydown", scrollDashboardTableWithKeyboard);
     };

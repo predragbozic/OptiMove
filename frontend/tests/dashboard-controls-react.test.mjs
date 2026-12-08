@@ -216,3 +216,28 @@ test('organization controls show only teams of the selected or active club', asy
   assert.equal(scoped.querySelectorAll('select').length, 1);
   assert.deepEqual([...scoped.querySelector('select').options].map(option => option.value), ['', 'first']);
 });
+
+test('dashboard table headers sort text and numeric values, preserving totals and missing values', async () => {
+  const { mountDashboardTableSorting } = await import('../dashboard-table-sort.js');
+  const host = document.createElement('div');
+  host.innerHTML = '<table><thead><tr><th>Athlete</th><th>Position</th><th>Distance</th></tr></thead><tbody>'
+    + '<tr><td>Cara</td><td>Forward</td><td data-sort-value="20">20 <details>Criteria</details></td></tr>'
+    + '<tr><td>Ana</td><td>Back</td><td>3</td></tr><tr><td>Bojan</td><td>—</td><td>—</td></tr>'
+    + '</tbody><tfoot><tr><td>Total</td><td></td><td>23</td></tr></tfoot></table>';
+  const table = host.querySelector('table');
+  const cleanup = mountDashboardTableSorting(table);
+  const order = () => [...table.tBodies[0].rows].map(row => row.cells[0].textContent);
+  const [athlete, position, distance] = table.querySelectorAll('thead button');
+  athlete.click();
+  assert.deepEqual(order(), ['Ana', 'Bojan', 'Cara']);
+  position.click();
+  assert.deepEqual(order(), ['Ana', 'Cara', 'Bojan']);
+  distance.click();
+  assert.deepEqual(order(), ['Cara', 'Ana', 'Bojan']);
+  distance.click();
+  assert.deepEqual(order(), ['Ana', 'Cara', 'Bojan']);
+  assert.equal(distance.parentElement.getAttribute('aria-sort'), 'ascending');
+  assert.equal(table.tFoot.rows[0].cells[2].textContent, '23');
+  cleanup();
+  assert.equal(table.querySelector('button'), null);
+});

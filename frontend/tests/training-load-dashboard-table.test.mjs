@@ -156,7 +156,7 @@ test("historical target details are scoped to table Info", () => {
   const html = renderConfiguredDashboardTable(data, athletes, [], describe);
   assert.match(html, /class="tl-table-history"><summary>History<\/summary>/);
   assert.match(html, /A &amp; Z · 2026-11-07 · Training · Total distance · 0 sessions/);
-  assert.match(html, /<td class="tl-fixed-criteria-cell tl-configured-metric-cell" data-tone="neutral">42<\/td>/);
+  assert.match(html, /<td class="tl-fixed-criteria-cell tl-configured-metric-cell" data-sort-value="42" data-tone="neutral">42<\/td>/);
   const quiet = renderConfiguredDashboardTable(data, athletes, [], describe, { presentation: { info: false } });
   assert.doesNotMatch(quiet, /History|Not enough valid sessions/);
 });
@@ -170,4 +170,15 @@ test("removing a metric preserves the order of surviving table columns", () => {
 test("V2 table display configuration allows appearance settings", () => {
   const config = normalizeDashboardDisplayConfig({ widget_type: "table", display_config: { schemaVersion: 2, tablePresentation: { icons: false } } });
   assert.equal(config.status, "ready");
+});
+
+test("team position is displayed after the athlete without changing the grouping", () => {
+  const data = model("athlete", [series("distance", [row("a", "all", "m", 42)])]);
+  const html = renderConfiguredDashboardTable(data, athletes, [{ key: "athlete", position: 0 }, { key: "position", position: 1 }],
+    () => ({ label: "Distance", unit: "m" }), { athletePositions: { a: "Centre back" } });
+  assert.match(html, /Athlete<\/th><th scope="col">Position<\/th>/);
+  assert.match(html, /<td>Centre back<\/td>/);
+  const removed = renderConfiguredDashboardTable(data, athletes, [{ key: "athlete", position: 0 }],
+    () => ({ label: "Distance", unit: "m" }), { athletePositions: { a: "Centre back" } });
+  assert.doesNotMatch(removed, />Position<|Centre back/);
 });

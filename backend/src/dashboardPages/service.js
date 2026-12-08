@@ -1,3 +1,4 @@
+import { dailyReportAthletePositions } from "../dashboardAthletePositions.js";
 import {validReferencePreview,referencePreviewWidgets,referencePreviewFingerprint,assertReferenceSource} from '../dashboardReferences/preview.js';
 import { attachReferenceResults } from "../dashboardReferences/query.js";
 import { resolveReferenceContext } from "../dashboardReferences/access.js";
@@ -242,7 +243,11 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    const referenceContext=referenceEnabled&&selected.some(w=>w.presentation_config?.referenceConfig||w.display_config?.tableCriteria)?await resolveReferenceContext(referenceRequest):null;
    const formatted=await Promise.all(result.map(answer=>attachFixedReferenceResults(q,selected.find(w=>w.id===answer.widgetId),answer,referenceContext?.owner.clubId,target.workspace,canView(target.req.authz,{type:target.workspace.dataWorkspaceType,scopeId:target.workspace.dataWorkspaceScopeId},'calendar'))));
    const referenced=await attachReferenceResults({query:q,widgets:selected,results:formatted,workspace:target.workspace,period,defaultFilter:page.default_filter,requestFilter:filter,shellFilter,referenceClubId:referenceContext?.owner.clubId,enabled:referenceEnabled});
-   return {...(body.referencePreview?{referencePreviewFingerprint:referencePreviewFingerprint({binding:body.referencePreview,period,filter,shellFilter,results:referenced})}:{}),dashboardRevision:target.dashboard.revision,pageId:page.id,pageRevision:page.revision,defaultsRevision:page.defaults_revision,resolvedPeriod:period,widgets:referenced.map(w=>attachGalleryResult(galleryWidgets.find(x=>x.id===w.widgetId),{...w,presentation_config:selected.find(x=>x.id===w.widgetId)?.presentation_config}))};
+   const athletePositions = body.referencePreview === undefined ? await dailyReportAthletePositions(q, {
+    req: target.req, workspace: target.workspace, dashboard: target.dashboard, shellFilter, activityId: filter.activityId,
+    widgets: selected, results: referenced,
+   }) : undefined;
+   return {athletePositions,...(body.referencePreview?{referencePreviewFingerprint:referencePreviewFingerprint({binding:body.referencePreview,period,filter,shellFilter,results:referenced})}:{}),dashboardRevision:target.dashboard.revision,pageId:page.id,pageRevision:page.revision,defaultsRevision:page.defaults_revision,resolvedPeriod:period,widgets:referenced.map(w=>attachGalleryResult(galleryWidgets.find(x=>x.id===w.widgetId),{...w,presentation_config:selected.find(x=>x.id===w.widgetId)?.presentation_config}))};
   });
  }
  async function status({req,dashboardId,requestId}){
