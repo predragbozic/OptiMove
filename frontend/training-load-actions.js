@@ -1856,8 +1856,9 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const key=action.dataset.option;
     if(editor?.draft?.widgetType!=="table"||editor.saving||!Object.hasOwn(tablePresentationDefaults,key))return true;
     const next={...editor.draft.tablePresentation};
-    next[key]=action.checked;
-    if(action.checked===tablePresentationDefaults[key])delete next[key];
+    const enabled=key==="gameRadarTotal"?action.value==="total":action.checked;
+    next[key]=enabled;
+    if(enabled===tablePresentationDefaults[key])delete next[key];
     editor.draft.tablePresentation=Object.keys(next).length?next:null;
     editor.tableAppearanceOpen=true;
     renderTrainingLoad();
