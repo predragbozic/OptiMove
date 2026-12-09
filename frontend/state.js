@@ -713,6 +713,7 @@ export const emptyTrainingLoadAnalysisState = (overrides = {}) => ({
   selectedActivity: null,
   componentOptions: [],
   pickingActivity: false,
+  activityCandidateId: "",
   metricPicker: { search: "", definitions: null, loading: false, error: "" },
   // Dashboards UX H3: the advanced widget editor. `draft` holds every staged
   // change (nothing is sent before Save) - see the H3 section of
@@ -1093,6 +1094,7 @@ export const emptyTrainingLoadState = (overrides = {}) => ({
     // the SAME selectedDate/weekStart stay authoritative — collapsing
     // back to week mode never loses or resets the current selection.
     monthMode: false,
+    editActivityOpen: false,
     // The calendar month currently shown in month mode (YYYY-MM-01) —
     // independent of weekStart, since the selected week does not have to
     // be the first week of the shown month.
