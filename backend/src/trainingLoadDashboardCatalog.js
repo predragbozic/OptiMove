@@ -1,3 +1,7 @@
+import { recordVariableManageUse } from './variableManageFirstUse.js';
+import { referenceCanWrite } from './dashboardReferences/access.js';
+import { publishedReferenceOffer, clubReferenceChoices, resolveClubReference, systemReferenceChoices, selectSystemReference, currentReferenceMetricUnits } from './dashboardReferences/templateOffer.js';
+import { namedReferenceRules } from '../../frontend/fixed-reference-zones.js';
 import {remapGalleryPresentation} from './dashboardGallery/remap.js';
 import { validateContract } from "./dashboardSimple/schema.js";
 import { pageSchemaInstalled } from './dashboardPages/config.js';
@@ -164,6 +168,7 @@ export async function getDashboardDetail(req, dataWorkspace, dashboardId, { incl
     dashboard,
     inActiveWorkspace: dashboard.is_template || dataWorkspaceMatches(dataWorkspace, dashboard),
     canPublishSystemTemplate: canPublishSystemTemplate(req, dataWorkspace, dashboard),
+    systemReferenceChoices: canPublishSystemTemplate(req, dataWorkspace, dashboard) ? await systemReferenceChoices(query) : [],
     templateDestinations: await dashboardTemplateDestinations(req, dataWorkspace, dashboard),
     canManage: canManageDashboardRow(req, dashboard) && dashboardManageOffered(req, dataWorkspace, dashboard),
     canReviewClubMetrics: canReviewExistingClubMetrics(req, dataWorkspace, dashboard) && dashboardManageOffered(req, dataWorkspace, dashboard),
@@ -483,7 +488,29 @@ async function dashboardTemplateDestinations(req, workspace, template) {
     [template.id, teams.map(team => team.id)],
   )).rows;
   const byTeam = new Map(assignments.map(({ owner_team_id, id, revision }) => [owner_team_id, { id, revision }]));
-  return teams.map(team => ({ ...team, scope: "team", assignment: byTeam.get(team.id) ?? null }));
+  const { rows: references } = await dashboardReferenceView(query,req,clubId) ? await query(
+    `select id,name,to_jsonb(t)->>'owner_team_id' as team_id
+     from training_load.dashboard_reference_tables t
+     where club_id=$1 and not archived and published_version_id is not null
+       and to_jsonb(t)->>'owner_team_id'=any($2::text[])
+       and ($4::boolean or public.user_has_permission($5,'variables.view','team',(to_jsonb(t)->>'owner_team_id')::uuid))
+       and exists(select 1 from training_load.dashboard_widgets
+         where dashboard_id=$3 and display_config->'tableCriteria'<>'{}'::jsonb)
+     order by name,id`, [clubId, teams.map(team => team.id), template.id, isPlatformAdministrator(req.authz), req.user.id],
+  ) : {rows:[]};
+  return teams.map(team => ({ ...team, scope: "team", assignment: byTeam.get(team.id) ?? null,
+    referenceTables: references.filter(reference => reference.team_id === team.id) }));
+}
+
+async function dashboardReferenceView(runQuery, actor, clubId, teamId = null) {
+  if (process.env.DASHBOARD_REFERENCES_ENABLED !== "true") return false;
+  if (isPlatformAdministrator(actor.authz)) return true;
+  const {rows:[rights]} = await runQuery(
+    `select public.user_has_permission($1,'variables.view','club',$2) and
+      ($3::uuid is null or public.user_has_permission($1,'variables.view','team',$3)) allowed`,
+    [actor.user.id,clubId,teamId],
+  );
+  return rights?.allowed === true;
 }
 
 export async function cloneDashboard(req, dataWorkspace, templateId, body) {
@@ -548,9 +575,20 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
       }
     }
 
+    const referenceTableId = body.referenceTableId;
+    if (referenceTableId !== undefined && (typeof referenceTableId !== "string"
+      || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(referenceTableId)
+      || !adopt || templateRow.owner_scope !== "club" || targetBody.ownerScope !== "team")) {
+      throw httpError(400, "Invalid team reference table.", "invalidRequest");
+    }
     const reviewRequired = adopt && !publishClub && templateRow.owner_scope === "system";
-    if (!reviewRequired && (body.previewMetrics !== undefined || body.metricConfirmation !== undefined)) {
+    if (!reviewRequired && (body.previewMetrics !== undefined || body.metricConfirmation !== undefined || body.clubReference !== undefined)) {
       throw httpError(400, "Invalid metric confirmation request.", "invalidRequest");
+    }
+
+    if (body.clubReference !== undefined && !await dashboardReferenceView(runQuery,actor,targetBody.ownerClubId)
+      || referenceTableId && !await dashboardReferenceView(runQuery,actor,templateRow.owner_club_id,targetBody.ownerTeamId)) {
+      throw httpError(404, "Reference not found.");
     }
 
     if (adopt) {
@@ -581,9 +619,20 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     const series = await c.query("select *, to_regclass('training_load.dashboard_club_metric_proofs') is not null as metric_proof_storage from training_load.dashboard_widget_series where widget_id=any($1::uuid[]) order by id for share", [widgets.rows.map(w => w.id)]);
     if (publishClub || adopt && templateRow.owner_scope === "club") await readDashboardMetricProofs(runQuery, series.rows);
 
+    const selectedReferenceId = body.systemReferenceTemplateId;
+    if (selectedReferenceId !== undefined && (!publish || typeof selectedReferenceId !== "string" ||
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(selectedReferenceId))) {
+      throw httpError(400, "Invalid system reference.", "invalidRequest");
+    }
+    const selectedReference = selectedReferenceId
+      ? await selectSystemReference(runQuery,selectedReferenceId,widgets.rows,series.rows) : null;
+    if (selectedReferenceId && !selectedReference) throw httpError(409, "No dashboard metric matches this system reference.", "templateNotPortable");
+    const referenceOffer = publish && !selectedReference ? await publishedReferenceOffer(runQuery, widgets.rows) : null;
     if (publish) {
       if (sourcePages.some(page => page.period_config && !validateContract("periodConfig", page.period_config).valid)
-        || widgets.rows.some(widget => !portableTemplateDisplay(widget.display_config)
+        || widgets.rows.some(widget => !portableTemplateDisplay((referenceOffer || selectedReference) && widget.display_config?.tableCriteria
+          ? Object.fromEntries(Object.entries(widget.display_config).filter(([key]) => key !== "tableCriteria"))
+          : widget.display_config)
           || widget.presentation_config && (!validateContract("presentationV1", widget.presentation_config).valid
             || widget.presentation_config.referenceConfig || widget.presentation_config.tableFormatting?.rules?.length))
         || series.rows.some(row => row.source_connection_id)) {
@@ -615,17 +664,52 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     // two disagreeing snapshots.
     const ctx = await resolveDashboardCreateContext(actor, targetBody, workspace);
     if (ctx.error) throw adopt ? httpError(404, "Template not found.") : httpError(ctx.status, ctx.error);
+    const offeredWidgets = reviewRequired ? widgets.rows.filter(widget => widget.display_config?.systemReferenceOffer) : [];
+    const offerId = offeredWidgets[0]?.display_config.systemReferenceOffer.id;
+    const mayViewReference = offerId && await dashboardReferenceView(runQuery,actor,ctx.ownerClubId);
+    const mayImportReference = mayViewReference && await referenceCanWrite(runQuery, {
+      owner: { scope:"club", clubId:ctx.ownerClubId },
+      workspace: { type:"club" }, view:"admin", userId:req.user.id,
+      basis:isPlatformAdministrator(actor.authz) ? "platform_admin" : "club_admin",
+    });
+    let acceptedReference;
     let confirmedBindings;
     let confirmationColumns;
     if (reviewRequired) {
       const review = await reviewClubTemplateMetrics(runQuery, templateRow, ctx.ownerClubId, widgets.rows, series.rows);
       if (body.previewMetrics === true) {
+        const { rows: [offer] } = mayViewReference ? await runQuery(
+          'select id,name from training_load.dashboard_reference_system_templates where id=$1', [offerId],
+        ) : { rows: [] };
+        const referenceMetricIds = [...new Set(offeredWidgets.flatMap(widget => Object.keys(widget.display_config.systemReferenceOffer.targets)))];
+        const referenceChoices = offer ? await clubReferenceChoices(runQuery, ctx.ownerClubId) : null;
         await c.query("commit");
-        return { metricReview: review };
+        return { metricReview: { ...review, ...(offer ? { referenceOffer: offer, referenceChoices, mayImportReference, referenceMetricIds } : {}) } };
       }
       if (!body.metricConfirmation) throw httpError(409, "Review the club's metric bindings first.", "metricConfirmationRequired");
       confirmedBindings = confirmedTemplateMetricBindings(review, body.metricConfirmation);
       if (!confirmedBindings) throw httpError(409, "Metric choices changed. Review them again.", "staleMetricConfirmation");
+      const selection = body.clubReference;
+      if (selection !== undefined && (!offerId || typeof selection !== "string" ||
+          (selection !== "system" && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(selection)))) {
+        throw httpError(400, "Invalid club reference.", "invalidRequest");
+      }
+      if (selection === "system" && !mayImportReference) throw httpError(403, "Reference authoring access required.");
+      if (selection) {
+        const rules = offeredWidgets.flatMap(widget => Object.entries(widget.display_config.systemReferenceOffer.targets));
+        // A club's distinct metric is not interchangeable with a system
+        // metric merely because their names agree.
+        for (const widget of offeredWidgets) for (const metricId of Object.keys(widget.display_config.systemReferenceOffer.targets)) {
+          if (!series.rows.some(row => row.widget_id === widget.id && row.metric_definition_id === metricId && confirmedBindings.get(row.id) === metricId)) {
+            throw httpError(409, "Select the matching system metrics to use this reference.", "incompatibleClubReference");
+          }
+        }
+        acceptedReference = await resolveClubReference(runQuery, {
+          owner:ctx.ownerClubId, actorId:req.user.id, selection, offerId, dashboardTemplateId:templateId, rules,
+        });
+        if (!acceptedReference) throw httpError(409, "The reference does not cover the dashboard metrics.", "incompatibleClubReference");
+        if (selection === "system" && !isPlatformAdministrator(actor.authz)) await recordVariableManageUse(c);
+      }
       confirmationColumns = new Map(review.columns.map(column => [column.seriesId, column]));
       for (const row of series.rows) {
         if (row.built_in_series_key || row.template_metric_key_hints) continue;
@@ -675,10 +759,76 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     }
     const widgetPageMap = new Map(widgets.rows.map(w => [w.id, pageIdMap.get(w.page_id)]));
     const widgetIdMap = new Map();
+    const preserveBindings = publishClub || (adopt && templateRow.owner_scope === "club");
+    const referenceBindings = widgets.rows.flatMap(widget => Object.entries(widget.display_config?.tableCriteria ?? {}));
+    if (adopt && !publishClub && templateRow.owner_scope === "club" && !referenceTableId && referenceBindings.length) {
+      const currentUnits = await currentReferenceMetricUnits(runQuery,referenceBindings.map(([id]) => id));
+      const { rows: pinned } = await runQuery(
+        `select distinct b.metric,b.version,c.unit from jsonb_to_recordset($1::jsonb) b(metric uuid,version uuid,"tableId" uuid)
+         join training_load.dashboard_reference_tables t on t.id=b."tableId" and t.club_id=$2 and t.owner_team_id is null
+         join training_load.dashboard_reference_versions v on v.id=b.version and v.table_id=t.id and v.published
+         join training_load.dashboard_reference_columns c on c.version_id=v.id and c.definition_id=b.metric`,
+        [JSON.stringify(referenceBindings.map(([metric,binding]) => ({metric,version:binding.versionId,tableId:binding.tableId}))),templateRow.owner_club_id],
+      );
+      const units = new Map(pinned.map(row => [`${row.metric}/${row.version}`,row.unit]));
+      if (!referenceBindings.every(([metric,binding]) => currentUnits.get(metric) &&
+        units.get(`${metric}/${binding.versionId}`) === currentUnits.get(metric))) {
+        throw httpError(409, "The club reference does not cover the dashboard metrics.", "incompatibleTeamReference");
+      }
+    }
+    let teamReference;
+    if (referenceTableId) {
+      const { rows } = await runQuery(
+        `select t.id,v.id as version_id,v.fixed_thresholds,c.definition_id,c.unit
+         from training_load.dashboard_reference_tables t
+         join training_load.dashboard_reference_versions v on v.id=t.published_version_id and v.table_id=t.id and v.published
+         join training_load.dashboard_reference_columns c on c.version_id=v.id
+         where t.id=$1 and t.club_id=$2 and t.owner_team_id=$3 and not t.archived for share of t`,
+        [referenceTableId,templateRow.owner_club_id,targetBody.ownerTeamId],
+      );
+      const columns = new Map(rows.map(row => [row.definition_id, row]));
+      const currentUnits = await currentReferenceMetricUnits(runQuery,referenceBindings.map(([id]) => id));
+      for (const [metricId,binding] of referenceBindings) {
+        const column = columns.get(metricId);
+        const { rows: [original] } = await runQuery(
+          `select c.unit from training_load.dashboard_reference_columns c
+           join training_load.dashboard_reference_versions v on v.id=c.version_id
+           join training_load.dashboard_reference_tables t on t.id=v.table_id
+           where t.club_id=$1 and t.id=$2 and v.id=$3 and v.published and c.definition_id=$4`,
+          [templateRow.owner_club_id,binding.tableId,binding.versionId,metricId],
+        );
+        if (!column || !original || !currentUnits.get(metricId) || column.unit !== currentUnits.get(metricId) || column.unit !== original.unit ||
+            !namedReferenceRules(column.fixed_thresholds?.[metricId], binding.targetName).length) {
+          throw httpError(409, "The team reference does not cover the dashboard metrics.", "incompatibleTeamReference");
+        }
+      }
+      if (!referenceBindings.length || !rows.length) throw httpError(409, "The team reference is unavailable.", "incompatibleTeamReference");
+      teamReference = {tableId: rows[0].id, versionId: rows[0].version_id};
+    }
     for (const w of widgets.rows) {
-      const display = adopt && w.display_config?.tableCriteria
+      let display = adopt && !preserveBindings && w.display_config?.tableCriteria
         ? Object.fromEntries(Object.entries(w.display_config).filter(([key]) => key !== "tableCriteria"))
-        : w.display_config;
+        : teamReference && w.display_config?.tableCriteria ? {...w.display_config,tableCriteria:Object.fromEntries(
+          Object.entries(w.display_config.tableCriteria).map(([metricId,binding]) => [metricId, {...binding,...teamReference}]),
+        )} : w.display_config;
+      if (publish && selectedReference?.targets.has(w.id)) {
+        const { tableCriteria: _criteria, ...portable } = display ?? { schemaVersion:2 };
+        display = { ...portable, systemReferenceOffer:{id:selectedReference.id, targets:selectedReference.targets.get(w.id)} };
+      } else if (publish && referenceOffer && w.display_config?.tableCriteria) {
+        const { tableCriteria, ...portable } = display;
+        display = { ...portable, systemReferenceOffer: { id:referenceOffer.id, targets:Object.fromEntries(
+          Object.entries(tableCriteria).map(([id,binding]) => [id,binding.targetName ?? (namedReferenceRules(referenceOffer.structure.fixedThresholds[id],"normal").length ? "normal"
+            : referenceOffer.structure.fixedThresholds[id]?.targets?.[0]?.name ?? "normal")]),
+        ) } };
+      } else if (publish && selectedReference && display?.tableCriteria) {
+        const { tableCriteria: _criteria, ...portable } = display;
+        display = portable;
+      } else if (adopt && w.display_config?.systemReferenceOffer) {
+        const { systemReferenceOffer, ...portable } = display;
+        display = acceptedReference ? { ...portable, tableCriteria:Object.fromEntries(
+          Object.entries(systemReferenceOffer.targets).map(([id,targetName]) => [id,{...acceptedReference,targetName}]),
+        ) } : portable;
+      }
       if (pagesInstalled) await c.query("select set_config('optimove.dashboard_page',pg_current_xact_id()::text||':'||$1,true)", [widgetPageMap.get(w.id)]);
       const nw = await c.query(
         `insert into training_load.dashboard_widgets (dashboard_id, widget_type, title, widget_order, x, y, width, height, mobile_order, group_by, state, display_config, local_filter_override, presentation_config${pagesInstalled ? ", page_id" : ""})
@@ -697,7 +847,6 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     // many series/hints it holds.
     // Within the same club, keep the exact metric when it is available. A shared
     // label or key does not identify the original variable's underlying facts.
-    const preserveBindings = publishClub || (adopt && templateRow.owner_scope === "club");
     if (preserveBindings) {
       const metricIds = [...new Set(series.rows.map(row => row.metric_definition_id).filter(Boolean))];
       const { rows: metrics } = metricIds.length ? await runQuery(
@@ -758,7 +907,9 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
         // hint-only unresolved/ambiguous ones. `resolved` came from the
         // ONE batch call above, not a per-series resolution.
         let resolved = batchResolved.get(s.id);
-        if (confirmedBindings) {
+        if (publish) {
+          resolved = { status:"resolved", candidateIds:[s.metric_definition_id] };
+        } else if (confirmedBindings) {
           const selected = confirmedBindings.get(s.id);
           resolved = selected ? { status: "resolved", candidateIds: [selected] } : { status: "unresolved", candidateIds: [] };
         } else if (preserveBindings) {

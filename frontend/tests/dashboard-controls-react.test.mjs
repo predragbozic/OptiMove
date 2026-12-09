@@ -252,3 +252,26 @@ test("organization trigger uses the workspace label and existing dialog action",
   assert.equal(button.textContent.trim(), "Teams");
   assert.equal(button.getAttribute("aria-expanded"), "true");
 });
+
+test("Borac assignment defaults to the club reference and offers First team’s own table", () => {
+  const first = { id: "first", scope: "team", name: "First team", referenceTables: [{ id: "team-table", name: "First team reference" }] };
+  const sibling = { id: "academy", scope: "team", name: "Academy", referenceTables: [] };
+  const calls = [];
+  const host = mount("DashboardTemplateDestination", {
+    destinations: [first, sibling], busy: false,
+    onAdopt: (destination, options) => calls.push([destination.id, options.referenceTableId]),
+  });
+  const choose = (select, value) => {
+    select.value = value;
+    select.dispatchEvent(new window.Event("change", { bubbles: true }));
+  };
+  choose(host.querySelector("select"), first.id);
+  assert.equal(host.querySelectorAll("select")[1].selectedOptions[0].textContent, "Use club reference");
+  host.querySelector("button").click();
+  choose(host.querySelectorAll("select")[1], "team-table");
+  host.querySelector("button").click();
+  choose(host.querySelector("select"), sibling.id);
+  assert.equal(host.querySelectorAll("select").length, 1);
+  host.querySelector("button").click();
+  assert.deepEqual(calls, [[first.id, undefined], [first.id, "team-table"], [sibling.id, undefined]]);
+});

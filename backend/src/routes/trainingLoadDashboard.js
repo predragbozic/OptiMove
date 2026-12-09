@@ -126,6 +126,7 @@ function validNullableLabelString(value, maxLength) {
 function validDisplayConfig(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   if (!Object.prototype.hasOwnProperty.call(value, "schemaVersion")) return false;
+  if (Object.hasOwn(value, "systemReferenceOffer")) return false;
   const columns = value.tableColumns;
   const dimensions = value.tableDimensions;
   const summaries = value.tableSummaries;
@@ -412,7 +413,7 @@ router.post("/", async (req, res, next) => {
   }
 });
 
-const CLONE_DASHBOARD_KEYS = ["name", "ownerScope", "ownerClubId", "ownerTeamId", "isTemplate", "publishSystemTemplate", "publishClubTemplate", "adoptTemplate", "previewMetrics", "metricConfirmation"];
+const CLONE_DASHBOARD_KEYS = ["name", "ownerScope", "ownerClubId", "ownerTeamId", "isTemplate", "publishSystemTemplate", "publishClubTemplate", "adoptTemplate", "previewMetrics", "metricConfirmation", "referenceTableId", "clubReference", "systemReferenceTemplateId"];
 router.post("/:dashboardId/clone", async (req, res, next) => {
   try {
     if (!validUuid(req.params.dashboardId)) return res.status(400).json({ error: "invalidRequest", message: "Invalid dashboardId." });

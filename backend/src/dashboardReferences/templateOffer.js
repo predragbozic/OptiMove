@@ -1,0 +1,126 @@
+import { validFixedReferencePolicy } from './fixedThresholds.js';
+import { createHash, randomUUID } from 'node:crypto';
+import { namedReferencePolicy, namedReferenceRules } from '../../../frontend/fixed-reference-zones.js';
+
+export async function currentReferenceMetricUnits(query, metricIds) {
+  if (!metricIds.length) return new Map();
+  const { rows } = await query(
+    `select d.id,v.unit from training_load.metric_definitions d
+     join training_load.metric_definition_versions v on v.id=d.current_version_id
+     where d.id=any($1::uuid[]) and d.state='active' and v.value_type='numeric'
+     order by d.id for share of d,v`, [[...new Set(metricIds)]],
+  );
+  return new Map(rows.map(row => [row.id,row.unit]));
+}
+
+function compatibleUnits(structure, metricId, currentUnits) {
+  const unit = currentUnits.get(metricId);
+  return Boolean(unit) && structure.columns.some(column => column.definitionId === metricId && column.unit === unit);
+}
+
+export async function publishedReferenceOffer(query, widgets) {
+  const bindings = widgets.flatMap(widget => Object.entries(widget.display_config?.tableCriteria ?? {}));
+  if (!bindings.length) return null;
+  const versionId = bindings[0][1].versionId;
+  if (!bindings.every(([, binding]) => binding.versionId === versionId && binding.tableId === bindings[0][1].tableId)) return null;
+  const { rows: [offer] } = await query(
+    `select s.id,s.name,s.structure from training_load.dashboard_reference_system_templates s
+     join training_load.dashboard_reference_versions v on v.id=s.source_version_id
+     where v.id=$1 and v.table_id=$2`,
+    [versionId, bindings[0][1].tableId],
+  );
+  if (!offer || !bindings.every(([id,binding]) => validFixedReferencePolicy(offer.structure.fixedThresholds?.[id]) && namedReferenceRules(
+    offer.structure.fixedThresholds?.[id], binding.targetName,
+  ).length)) return null;
+  const currentUnits = await currentReferenceMetricUnits(query, bindings.map(([id]) => id));
+  return bindings.every(([id]) => compatibleUnits(offer.structure,id,currentUnits)) ? offer : null;
+}
+
+export async function clubReferenceChoices(query, clubId) {
+  const { rows } = await query(
+    `select id,name from training_load.dashboard_reference_tables
+     where club_id=$1 and owner_team_id is null and not archived and published_version_id is not null
+     order by name,id`, [clubId],
+  );
+  return rows;
+}
+
+export async function resolveClubReference(query, { owner, actorId, selection, offerId, dashboardTemplateId, rules }) {
+
+  const { rows: [offer] } = await query(
+    'select name,structure from training_load.dashboard_reference_system_templates where id=$1 for share', [offerId],
+  );
+  if (!offer || !rules.every(([id,name]) => validFixedReferencePolicy(offer.structure.fixedThresholds?.[id])
+    && namedReferenceRules(offer.structure.fixedThresholds[id],name).length)) return null;
+  const currentUnits = await currentReferenceMetricUnits(query,rules.map(([id]) => id));
+  if (!rules.every(([id]) => compatibleUnits(offer.structure,id,currentUnits))) return null;
+  if (selection === 'system') {
+    const mutate = async (action, table, payload) => {
+      const request = randomUUID();
+      const hash = createHash('sha256').update(request).digest('hex');
+      const { rows: [row] } = await query(
+        'select training_load.mutate_dashboard_reference($1,$2,$3,$4,$5,$6,$7,$8) receipt',
+        [actorId,owner,request,hash,table?.id ?? null,table?.revision ?? null,action,payload],
+      );
+      return row.receipt;
+    };
+    const table = await mutate('create',null,{name:`${offer.name.slice(0,120)} (system ${dashboardTemplateId})`});
+    const draft = await mutate('draft',table,offer.structure);
+    const published = await mutate('publish',draft,{});
+    // The reference writer has locked and marked this transaction. This
+    // copy is pinned by the dashboard and must not affect auto-discovery.
+    await query(
+      'update training_load.dashboard_reference_tables set dashboard_template_reference=true where id=$1 and club_id=$2',
+      [published.id,owner],
+    );
+    return {tableId:published.id,versionId:published.publishedVersionId};
+  }
+  const { rows: [result] } = await query(
+    `select t.id,v.id version_id,v.fixed_thresholds, (select jsonb_object_agg(definition_id,unit)
+       from training_load.dashboard_reference_columns where version_id=v.id) units from training_load.dashboard_reference_tables t
+     join training_load.dashboard_reference_versions v on v.id=t.published_version_id and v.table_id=t.id and v.published
+     where t.id=$1 and t.club_id=$2 and t.owner_team_id is null and not t.archived for share of t`, [selection,owner],
+  );
+  const reference = result;
+  const units = new Map(offer.structure.columns.map(column => [column.definitionId,column.unit]));
+  if (!reference || !rules.every(([id,name]) => units.has(id) && reference.units?.[id] === units.get(id)
+    && validFixedReferencePolicy(reference.fixed_thresholds?.[id])
+    && namedReferenceRules(reference.fixed_thresholds[id],name).length)) return null;
+  return {tableId:reference.id,versionId:reference.version_id};
+}
+
+export async function systemReferenceChoices(query) {
+  const { rows: [schema] } = await query(
+    "select to_regclass('training_load.dashboard_reference_system_templates') is not null installed",
+  );
+  if (!schema?.installed) return [];
+  const { rows } = await query(
+    `select id,name from training_load.dashboard_reference_system_templates
+     where structure->'fixedThresholds'<>'{}'::jsonb order by name,id`,
+  );
+  return rows;
+}
+
+export async function selectSystemReference(query,id,widgets,series) {
+  const { rows: [offer] } = await query(
+    'select id,structure from training_load.dashboard_reference_system_templates where id=$1 for share',[id],
+  );
+  if (!offer) return null;
+  const currentUnits = await currentReferenceMetricUnits(query,series.map(row => row.metric_definition_id).filter(Boolean));
+  const targets = new Map();
+  for (const widget of widgets.filter(widget => widget.widget_type === 'table')) {
+    const matching = {};
+    for (const row of series.filter(row => row.widget_id===widget.id)) {
+      const metric = row.metric_definition_id;
+      const policy = offer.structure.fixedThresholds?.[metric];
+      if (!validFixedReferencePolicy(policy)) continue;
+      if (!compatibleUnits(offer.structure,metric,currentUnits)) return null;
+      const names = [...new Set(namedReferencePolicy(policy).targets.map(target => target.name))];
+      const selected = names.includes('game_reference') ? 'game_reference' : names.includes('normal') ? 'normal'
+        : names.length===1 ? names[0] : null;
+      if (selected) matching[metric] = selected;
+    }
+    if (Object.keys(matching).length) targets.set(widget.id,matching);
+  }
+  return targets.size ? {id:offer.id,targets} : null;
+}

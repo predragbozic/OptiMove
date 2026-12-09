@@ -150,6 +150,17 @@ test('published targets bind through the real widget route, replay once, and sta
  assert.equal(adoptedDraft.body.columns[0].definition_id,definition);
  assert.equal(adoptedDraft.body.rows[0].position_id,position);
  assert.deepEqual(adoptedDraft.body.cells,[]);
+ await q.query(await readFile(new URL('../../migrations_v2/202701151236_training_load_system_reference_values.sql',import.meta.url),'utf8'));
+ assert.equal((await post(admin,systemPath,{...publishTemplate,includeValues:true})).status,404);
+ const valuesTemplate=await post(platform,systemPath,{...publishTemplate,includeValues:true});
+ assert.equal(valuesTemplate.status,201,valuesTemplate.text);
+ assert.equal(valuesTemplate.body.id,promoted.body.id);
+ const importedValues=await post(admin,adoptPath,{requestId:key(),name:'Reference with system values'});
+ assert.equal(importedValues.status,201,importedValues.text);
+ const importedDraft=await srv.api(admin.cookie,R+'/'+importedValues.body.id);
+ const sourceVersion=await srv.api(admin.cookie,R+'/'+made.body.id+'/versions/'+publishTemplate.versionId);
+ assert.ok(sourceVersion.body.cells.length>0);
+ assert.deepEqual(importedDraft.body.cells,sourceVersion.body.cells);
  const put=(actor,teamId,body)=>srv.api(actor.cookie,adoptedPath+'/teams/'+teamId,{method:'PUT',body});
  assert.equal((await put(admin,team,{expectedRevision:adopted.body.revision,versionId:adoptedDraft.body.version.id})).status,409);
  const filled=await srv.api(admin.cookie,adoptedPath+'/draft',{method:'PATCH',body:{requestId:key(),expectedRevision:adopted.body.revision,draft}});

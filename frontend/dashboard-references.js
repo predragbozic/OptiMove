@@ -86,9 +86,9 @@ export async function referenceAction(action,value){const s=referenceState();if(
   }
   if(action==='publishSystem'){
    if(s.dirty||!s.detail?.distribution?.canPublishSystemTemplate||
-      !globalThis.confirm('Offer this structure as a system reference template?'))return;
+      !globalThis.confirm('Publish this reference table and its numeric values as a system template for clubs?'))return;
    await perform({kind:'publishSystem',method:'POST',path:`${R}/${encodeURIComponent(s.detail.table.id)}/system-template`,
-    body:{versionId:s.detail.distribution.publishedVersionId}});
+    body:{versionId:s.detail.distribution.publishedVersionId,includeValues:true}});
    return;
   }
   if(action==='assignTeam'){

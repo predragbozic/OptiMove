@@ -262,6 +262,10 @@ function renderDashboardMenuHtml() {
           ${menuItemHtml({ action: "training-load-analysis-print", label: "Export page as PDF" })}
           ${canEditDashboard() ? menuItemHtml({ action: "training-load-analysis-rename-dashboard", label: "Rename" }) : ""}
           ${a.canPublishSystemTemplate && !a.detailLoading && !a.detailError ? menuItemHtml({ action: "training-load-analysis-publish-system-template", label: "Publish as system template" }) : ""}
+          ${a.canPublishSystemTemplate && !a.detailLoading && !a.detailError ? (a.systemReferenceChoices ?? []).map(reference => menuItemHtml({
+            action: "training-load-analysis-publish-system-template",
+            label: `Publish with ${escapeHtml(reference.name)}`, dataset: { "system-reference-template-id": reference.id },
+          })).join("") : ""}
           ${!readOnlyView() && a.dashboard.status !== "archived" && !a.dashboard.is_template ? `
             ${isActive
               ? menuItemHtml({ action: "training-load-analysis-set-active", label: "Active dashboard", disabled: true })

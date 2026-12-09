@@ -326,6 +326,7 @@ function applyDashboardDetail(detail, { fromCache }) {
   const outsideWorkspace = detail.inActiveWorkspace === false;
   analysis.outsideWorkspace = outsideWorkspace;
   analysis.canPublishSystemTemplate = false;
+  analysis.systemReferenceChoices = [];
   analysis.canReviewClubMetrics = false;
   analysis.templateDestinations = [];
   analysis.dashboard = detail.dashboard;
@@ -344,6 +345,7 @@ function applyDashboardDetail(detail, { fromCache }) {
     try { globalThis.localStorage?.setItem("dashboard:last:" + listContextKey(), detail.dashboard.id); } catch {}
   }
   analysis.canPublishSystemTemplate = !fromCache && detail.canPublishSystemTemplate === true;
+  analysis.systemReferenceChoices = detail.systemReferenceChoices ?? [];
   analysis.templateDestinations = !fromCache ? (detail.templateDestinations ?? []) : [];
   analysis.dashboardCanManage = !fromCache && detail.canManage === true;
   analysis.canReviewClubMetrics = !fromCache && detail.canReviewClubMetrics === true;
@@ -565,11 +567,11 @@ export async function createAnalysisDashboard({ name, description = "", clubTemp
   }), onPainted);
 }
 
-export async function publishAnalysisSystemTemplate(dashboardId, onPainted) {
+export async function publishAnalysisSystemTemplate(dashboardId, onPainted, systemReferenceTemplateId) {
   const result = await mutateDashboard(async () => {
     await api(`/api/training-load/dashboards/${encodeURIComponent(dashboardId)}/clone`, {
       method: "POST",
-      body: JSON.stringify({ publishSystemTemplate: true }),
+      body: JSON.stringify({ publishSystemTemplate: true, systemReferenceTemplateId }),
     });
     return { published: true };
   }, onPainted, { reloadDetail: false });
@@ -584,7 +586,7 @@ export async function cloneAnalysisDashboard(templateId, onPainted) {
   }), onPainted);
 }
 
-export async function adoptAnalysisDashboard(templateId, destination, onPainted, { revoke = false, preview = false, metricConfirmation } = {}) {
+export async function adoptAnalysisDashboard(templateId, destination, onPainted, { revoke = false, preview = false, metricConfirmation, referenceTableId, clubReference } = {}) {
   const analysis = state.trainingLoad.analysis;
   if (analysis.saving || analysis.dashboard?.id !== templateId) return;
   const workspace = listContextKey();
@@ -606,8 +608,8 @@ export async function adoptAnalysisDashboard(templateId, destination, onPainted,
       : await api(`/api/training-load/dashboards/${encodeURIComponent(templateId)}/clone`, {
       method: "POST",
       body: JSON.stringify(destination.publishClub ? { publishClubTemplate: true } : destination.scope === "club"
-        ? { adoptTemplate: true, ownerScope: "club", ownerClubId: destination.id, metricConfirmation }
-        : { adoptTemplate: true, ownerScope: "team", ownerTeamId: destination.id }),
+        ? { adoptTemplate: true, ownerScope: "club", ownerClubId: destination.id, metricConfirmation, clubReference }
+        : { adoptTemplate: true, ownerScope: "team", ownerTeamId: destination.id, referenceTableId }),
     });
     invalidateTrainingLoadAnalysis();
     if (listContextKey() !== workspace) return;
