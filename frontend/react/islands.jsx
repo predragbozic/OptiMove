@@ -20,3 +20,4 @@ export { InstallHomeReminder, ProgramPushInvite } from "./program-push-invite.js
 export { DataConfigSearch } from "./data-config-search.jsx";
 export { ActivityAttendanceControl, ActivityMetricsControls, ActivityMetricChoices, ActivityCalendarNavigation } from "./activity-metrics-controls.jsx";
 export { ClubStorageAllocations } from "./club-storage-allocations.jsx";
+export { ActivitySwitchCalendar } from "./activity-switch-calendar.jsx";

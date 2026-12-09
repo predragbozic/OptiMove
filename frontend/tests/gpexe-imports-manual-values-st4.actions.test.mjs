@@ -220,7 +220,7 @@ test("4. an athlete the server does not list cannot be chosen; a viewer who may 
   assert.doesNotMatch(html(), /values entered or corrected on the roster/);
 });
 
-test("5. an unconfirmed approval with GPEXE's values keeps that choice across a closed and reopened review: the plain import (roster values kept) is never offered in its place, and the retry sends the same choice after a new review", async () => {
+test("5. an unconfirmed approval with GPEXE's values keeps that choice across a closed and reopened review: the plain import (roster values kept) is never offered in its place, and the import cannot be repeated while pending", async () => {
   manualValues = { athletes: [{ athleteId: "ath-1", kind: "entry", choice: "keep", replaceAvailable: true }] };
   await openReview({ onApprove: async () => ({ status: 503, body: { error: "import_outcome_unknown", message: "unknown", verify: { candidateId: "cand-1", approvalId: "ap-9" } } }) });
   await useGpexe("ath-1");
@@ -235,12 +235,15 @@ test("5. an unconfirmed approval with GPEXE's values keeps that choice across a 
   await act("training-load-gpexe-verify");
   assert.equal(gx().detail.outcome.verified, "not_visible_yet");
   const page = html();
-  assert.deepEqual(useBoxes(page), [["ath-1", true]]);
+  assert.deepEqual(useBoxes(page), [], "an inconclusive result has no editable manual replacement");
   assert.doesNotMatch(page, /data-action="training-load-gpexe-approve"/, "no plain Import while the choice waits for a new review");
-  assert.match(page, />Review your choice</);
+  assert.doesNotMatch(page, /data-action="training-load-gpexe-subset-review"/);
+  assert.match(page, /data-action="training-load-gpexe-verify"/);
+  const before = approvals().length;
   await act("training-load-gpexe-subset-review");
   await act("training-load-gpexe-approve");
-  assert.deepEqual(approvals().at(-1).body.replaceManualAthleteIds, ["ath-1"], "the retry carries the same choice");
+  assert.equal(approvals().length, before);
+  assert.deepEqual(gx().detail.useGpexe, ["ath-1"]);
 });
 
 test("6. a refusal that means the choice no longer fits offers Update the review, never the same request again: subset_blocked and manual_replace_unavailable at the review, invalid_manual_choice at the import", async () => {

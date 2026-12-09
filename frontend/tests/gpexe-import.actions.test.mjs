@@ -451,7 +451,7 @@ test("approve: changes to imported results are listed, and nothing is sent until
   assert.match(html, /<td>Distance<\/td><td>3,000 m<\/td><td>3,100 m<\/td><td>3,100 m<\/td>/);
   assert.match(html, /I accept the 1 change to results that were already imported\./);
   // The checkbox sits in the same (sticky) bar as the button, so the button never scrolls away from it.
-  assert.match(html, /<div class="gpexe-approve-bar">\s*<label class="gpexe-accept">[\s\S]*?<\/label>\s*<button[^>]*training-load-gpexe-approve/);
+  assert.match(html, /<div class="gpexe-approve-bar">[\s\S]*?<label class="gpexe-accept">[\s\S]*?<\/label>\s*<button[^>]*training-load-gpexe-approve/);
 
   await approve();
   assert.equal(approveCalls().length, 0, "not accepted: nothing sent");
@@ -516,9 +516,10 @@ test("approve: after a 503 import_outcome_unknown, approval 404 + candidate pend
     resetState();
   platformView(); // P2: Technical details are the platform admin's only (owner 2026-11-13, O1)
     let approvals = 0;
+    let resultVisible = scenario === "imported";
     installFetchMock(gpexeServer({
       teamStatus: { [TEAM_A]: { enabled: true } },
-      onCandidate: () => ({ status: 200, body: { candidate: candidateDetail((scenario === "imported" && approvals > 0) || approvals > 1 ? { summary: { status: "imported", approvalBlockers: ["already_imported"] }, approval: { id: "appr-9", approvedAt: "2026-09-18T10:00:00Z", basis: "team_grant", import: { counts: { created: 4 } } } } : {}) } }),
+      onCandidate: () => ({ status: 200, body: { candidate: candidateDetail(resultVisible && approvals > 0 ? { summary: { status: "imported", approvalBlockers: ["already_imported"] }, approval: { id: "appr-9", approvedAt: "2026-09-18T10:00:00Z", basis: "team_grant", import: { counts: { created: 4 } } } } : {}) } }),
       onApprove: () => {
         approvals += 1;
         // The first approval's answer is lost (503); the server imports a
@@ -527,7 +528,7 @@ test("approve: after a 503 import_outcome_unknown, approval 404 + candidate pend
           ? { status: 503, body: { error: "import_outcome_unknown", message: "The database did not confirm the import, and it could not be verified yet.", verify } }
           : { status: 409, body: { error: "already_imported", message: "This candidate has already been imported." } };
       },
-      onApproval: () => (scenario === "imported"
+      onApproval: () => (resultVisible
         ? { status: 200, body: { approval: { id: "appr-9", candidateId: "cand-1", approvedAt: "2026-09-18T10:00:00Z", basis: "team_grant" } } }
         : { status: 404, body: { error: "notFound" } }),
     }));
@@ -552,13 +553,13 @@ test("approve: after a 503 import_outcome_unknown, approval 404 + candidate pend
       assert.match(html, /The import is not visible yet; we are still checking the result\./);
       assert.ok(!/it was not imported/i.test(html));
       assert.match(html, /data-action="training-load-gpexe-verify"[^>]*>Check again/);
-      // Approving again is offered and safe: here the first approval did
-      // commit after all, and the server refuses a second one.
-      assert.match(html, /data-action="training-load-gpexe-approve"/);
+      assert.doesNotMatch(html, /data-action="training-load-gpexe-approve"/);
       await approve();
-      assert.equal(approveCalls().length, 2);
+      assert.equal(approveCalls().length, 1);
+      resultVisible = true;
+      await handleTrainingLoadAction(fakeAction({ action: "training-load-gpexe-verify" }), { renderTrainingLoad: render });
       html = renderTrainingLoadCoachHtml();
-      assert.match(html, /class="gpexe-success" role="status"><p><strong>Already imported\.<\/strong> Nothing more was written\./, "already imported is a success, not a refusal");
+      assert.match(html, /Checked: the import is in OptiMove/);
       assert.ok(!/class="gpexe-refused"/.test(html));
       assert.ok(!/data-action="training-load-gpexe-approve"/.test(html));
       assert.equal(state.trainingLoad.gpexe.uncertain["cand-1"], undefined, "the outcome is final now");
@@ -816,7 +817,8 @@ test("approve: after a lost answer a still-pending candidate is never 'checked: 
   const html = renderTrainingLoadCoachHtml();
   assert.ok(!/it was not imported/.test(html), "a single read after a lost answer proves nothing");
   assert.match(html, /The import is not visible yet; we are still checking the result\./);
-  assert.match(html, /data-action="training-load-gpexe-approve"/, "approving again is offered: the server refuses a duplicate");
+  assert.doesNotMatch(html, /data-action="training-load-gpexe-approve"/);
+  assert.match(html, /data-action="training-load-gpexe-verify"/);
   assert.equal(state.trainingLoad.gpexe.detail.outcome.verified, "not_visible_yet");
 });
 
@@ -2835,14 +2837,14 @@ test("J20-A2 M1/H2: chips with counts (Needs you by default), the three value co
   assert.match(html, /data-filter="not_linked"[^>]*aria-pressed="false">Not linked <span class="gpexe-chip-count">1<\/span>/);
   assert.match(html, /data-filter="no_data"[^>]*>No GPS <span class="gpexe-chip-count">2<\/span>/);
   assert.match(html, /data-filter="all"[^>]*>All athletes <span class="gpexe-chip-count">4<\/span>/);
-  assert.match(html, /<th scope="col" role="columnheader">Duration<\/th><th scope="col" role="columnheader">Total distance<\/th><th scope="col" role="columnheader">Max running speed<\/th>/);
+  assert.match(html, /data-action="training-load-gpexe-review-metrics"[^>]*aria-expanded="false"/);
   const fine = html.slice(html.indexOf('<details class="gpexe-fine"'), html.indexOf("</details>", html.indexOf('<details class="gpexe-fine"')));
   assert.match(fine, /1 athlete is fine/);
   assert.ok(!/ open>/.test(fine.slice(0, 40)), "folded by default");
-  assert.match(fine, /data-label="Total distance" role="cell">3,000 m<\/td>/, "a mapped value, from the mapping");
-  assert.match(fine, /data-label="Duration" role="cell">-<\/td>/, "a value that is missing is a dash");
+  assert.match(fine, /<dt>Total distance<\/dt><dd>3,000 m<\/dd>/, "a mapped value, from the mapping");
+  assert.match(fine, /<dt>Duration<\/dt><dd>-<\/dd>/, "a value that is missing is a dash");
   const problem = html.slice(html.indexOf('class="gpexe-values-wrap"'), html.indexOf('<details class="gpexe-fine"'));
-  assert.match(problem, /is-needs_link[\s\S]*data-label="Duration" role="cell">74 min<\/td>[\s\S]*data-label="Total distance" role="cell">5,230 m<\/td>[\s\S]*data-label="Max running speed" role="cell">29\.5 km\/h<\/td>/, "an unlinked athlete shows the helper values");
+  assert.match(problem, /is-needs_link[\s\S]*<dt>Duration<\/dt><dd>74 min<\/dd>[\s\S]*<dt>Total distance<\/dt><dd>5,230 m<\/dd>[\s\S]*<dt>Max running speed<\/dt><dd>29\.5 km\/h<\/dd>/, "an unlinked athlete shows the helper values");
   await act("training-load-gpexe-review-filter", { filter: "no_data" });
   html = renderTrainingLoadCoachHtml();
   assert.deepEqual(reviewRows(html).slice(0, 2).map((r) => r.status), ["no_record", "no_record"]);
@@ -2859,7 +2861,7 @@ test("J20-A2 M2/L1: the heading is plain words and a DD.MM.YYYY date (the raw GP
   await openImports();
   await openCandidate();
   let html = renderTrainingLoadCoachHtml();
-  assert.match(html, /<h3>[A-Z][a-z ]+ · \d\d\.\d\d\.\d{4} \d\d:\d\d<\/h3>/, (html.match(/<h3>[^<]*<\/h3>/g) || []).join(" | "));
+  assert.match(html, /<h3>[A-Z][a-z ]+<\/h3><p class="muted">\d\d\.\d\d\.\d{4} \d\d:\d\d<\/p>/, (html.match(/<h3>[^<]*<\/h3>/g) || []).join(" | "));
   assert.ok(!/GPEXE session name/.test(html));
   resetState();
   platformView(); // P2: Technical details are the platform admin's only (owner 2026-11-13, O1)

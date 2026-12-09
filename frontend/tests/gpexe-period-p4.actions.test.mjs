@@ -397,7 +397,8 @@ test("P4 13: the click that ends a drag is the only one swallowed - a later keyb
 test("P4 14: nothing of the removed day filter or the From/To fields is left in the frontend", async () => {
   const fs = await import("node:fs");
   const path = await import("node:path");
-  const dir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+  const { fileURLToPath } = await import("node:url");
+  const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const code = [...fs.readdirSync(dir).filter((f) => f.endsWith(".js")).map((f) => path.join(dir, f)), path.join(dir, "styles.css")];
   const tests = fs.readdirSync(path.join(dir, "tests")).filter((f) => f.endsWith(".mjs") && f !== "gpexe-period-p4.actions.test.mjs").map((f) => path.join(dir, "tests", f));
   const inCode = ["training-load-gpexe-cal-", "calendarToggled", "calendarFiltered", "imports-cal-", "imports-calendar", "data-gpexe-field", ".imports-banner .imports-dates"];

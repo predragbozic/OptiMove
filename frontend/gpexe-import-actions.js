@@ -5,7 +5,7 @@ import { validEstimateMinutes } from "./activity-estimate.js";
 // chosen for a link) have no data-action; the button that uses them reads
 // them when it is pressed.
 import { choiceReviewOf, importableAthleteCount, keptLinkPick, leaveOutIds, leaveOutOffered, sessionTypeChoice, stateAthleteIds, useGpexeIds } from "./gpexe-import-view.js";
-import { choiceValue, chooseState, chosenStateCount, prepareStateKeys, retryStates, saveImportStates } from "./gpexe-import-states-data.js";
+import { choiceValue, chooseState, chosenStateCount, prepareStateKeys, retryStates, saveImportStates, statesLockedOf } from "./gpexe-import-states-data.js";
 import { state } from "./state.js";
 import { groupItems, nextInGroup, reviewMustStay } from "./gpexe-attention-groups.js";
 import { fixMustStay, fixWriteInFlight, newFix, noteFixSteps, skipFixAthlete } from "./gpexe-fix-data.js";
@@ -420,10 +420,9 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
   }
   if (type === "training-load-gpexe-subset-review") {
     const candidate = gx.detail?.candidate;
-    // Offered like the boxes, or (after an unconfirmed answer) for the set that was sent: the review is how a retry is made.
-    const retrying = gx.detail?.outcome?.kind === "unknown" && gx.detail.outcome.verified === "not_visible_yet" && ((gx.detail.leaveOut || []).length > 0 || Boolean(gx.detail.typeChoice) || (gx.detail.useGpexe || []).length > 0);
+    if (gx.detail?.outcome?.kind === "unknown") return true;
     const choosing = useGpexeIds(candidate, gx.detail).length > 0 && gx.status?.viewer?.canApprove === true;
-    if (!candidate || !(leaveOutOffered(candidate, gx.detail, gx.status) || choosing || (retrying && candidate.status === "pending" && gx.status?.viewer?.canApprove === true))) return true;
+    if (!candidate || !(leaveOutOffered(candidate, gx.detail, gx.status) || choosing)) return true;
     const ids = leaveOutIds(candidate, gx.detail);
     // ST-4: GPEXE's values over roster values are part of the same reviewed choice.
     const replace = useGpexeIds(candidate, gx.detail);
@@ -449,7 +448,7 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
   }
   if (type === "training-load-gpexe-approve") {
     const candidate = gx.detail?.candidate;
-    if (!candidate) return true;
+    if (!candidate || gx.detail?.outcome?.kind === "unknown") return true;
     // J20-B: with athletes left out only the reviewed subset is approved - never the whole session behind their backs.
     const leave = leaveOutIds(candidate, gx.detail);
     const replace = useGpexeIds(candidate, gx.detail);
@@ -487,10 +486,26 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     renderTrainingLoad();
     const pane = globalThis.document?.querySelector?.(selector);
     if (pane && Number.isFinite(top)) pane.scrollTop = top;
+    const candidates = pane?.querySelectorAll?.("[data-action]") || [];
+    [...candidates].find(control => control.dataset.action === action.dataset.action
+      && control.dataset.athleteId === action.dataset.athleteId
+      && control.dataset.gpexeAthleteId === action.dataset.gpexeAthleteId
+      && control.dataset.filter === action.dataset.filter)?.focus?.({preventScroll:true});
   };
+  if (type === "training-load-gpexe-review-metrics") {
+    const detail = gx.detail;
+    const id = action.dataset.gpexeAthleteId;
+    if (!id || !detail?.candidate?.preview?.athletes?.some(row => String(row.gpexeAthleteId) === id)) return true;
+    const expanded = new Set(detail.expandedReviewMetrics || []);
+    if (expanded.has(id)) expanded.delete(id); else expanded.add(id);
+    detail.expandedReviewMetrics = [...expanded];
+    repaintAttendance();
+    return true;
+  }
   if (["training-load-gpexe-attendance-select", "training-load-gpexe-attendance-all", "training-load-gpexe-attendance-clear", "training-load-gpexe-attendance-bulk"].includes(type)) {
     const detail = gx.detail;
     if (!detail) return true;
+    if (detail.approving || statesLockedOf(detail)) return true;
     const allowed = new Set(stateAthleteIds(detail.candidate, detail).map(String));
     const selected = new Set((detail.attendanceSelection || []).filter(id => allowed.has(id)));
     if (type.endsWith("-all")) {
@@ -688,7 +703,7 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
   }
   if (type === "training-load-gpexe-review-filter") {
     gx.reviewFilter = action.dataset.filter || "";
-    renderTrainingLoad();
+    repaintAttendance();
     return true;
   }
   if (type === "training-load-gpexe-link-pick") {

@@ -789,7 +789,7 @@ async function refreshDetailCandidate(detail, generation) {
 export async function verifyGpexeApproval(render) {
   const gx = g();
   const detail = gx.detail;
-  if (detail?.outcome?.kind !== "unknown") return;
+  if (detail?.outcome?.kind !== "unknown" || detail.verifying) return;
   const verify = detail.outcome.verify;
   const candidateId = verify?.candidateId || detail.id;
   const generation = gx.generation;

@@ -2646,6 +2646,37 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     renderTrainingLoad();
     return true;
   }
+  if (type === "training-load-calendar-switch-open" || type === "training-load-calendar-switch-cancel") {
+    const cal = state.trainingLoad.calendar;
+    if (state.trainingLoad.analysis.pickingActivity || !cal.selectedActivityId) return true;
+    cal.activitySwitchDraft = type.endsWith("-open") ? { selectedDate: cal.selectedDate, monthMode: false, candidate: null, retry: 0, answer: null } : null;
+    renderTrainingLoad();
+    if (!cal.activitySwitchDraft) document.querySelector('[data-action="training-load-calendar-switch-open"]')?.focus({ preventScroll: true });
+    return true;
+  }
+  if (type === "training-load-calendar-switch-confirm") {
+    const cal = state.trainingLoad.calendar;
+    if (!cal.activitySwitchDraft || !action.dataset.activityId || !action.dataset.date || state.trainingLoad.analysis.pickingActivity) return true;
+    if (action.dataset.activityId === cal.selectedActivityId && action.dataset.date === cal.selectedDate) {
+      return handleTrainingLoadAction({ dataset: { action: "training-load-calendar-switch-cancel" } }, { renderTrainingLoad, openWeeklyPlanForAthleteOnDate });
+    }
+    if (!rosterMayBeLeft() || sessionUndoSending()) return true;
+    const date = action.dataset.date;
+    const weekStart = weekMondayIso(date);
+    cal.activitySwitchDraft = null;
+    cal.selectedDate = date;
+    const moved = cal.weekStart !== weekStart;
+    if (moved) {
+      cal.weekStart = weekStart;
+      cal.data = null;
+      syncDataAnalysisSharedWeek(weekStart, "calendar");
+    }
+    await Promise.all([
+      handleTrainingLoadAction({ dataset: { action: "training-load-calendar-select-activity", activityId: action.dataset.activityId } }, { renderTrainingLoad, openWeeklyPlanForAthleteOnDate }),
+      moved ? loadTrainingLoadCalendarWeek(renderTrainingLoad) : null,
+    ]);
+    return true;
+  }
   if (type === "training-load-calendar-edit-activity") {
     const nav = state.trainingLoad.calendar;
     if (!nav.selectedActivityId || nav.roster.activityId !== nav.selectedActivityId
@@ -2679,6 +2710,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
       resetActivityRoster(activityId);
       cal.editActivityOpen = false;
     }
+    cal.activitySwitchDraft = null;
     cal.selectedActivityId = activityId;
     cal.selectedComponentId = null;
     cal.activityDetailTab = "overview";

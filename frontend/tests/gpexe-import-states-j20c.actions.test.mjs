@@ -154,7 +154,7 @@ test("1. the chooser sits on the rows without a GPEXE record (with the reasons, 
   assert.match(page, /data-filter="needs"[^>]*aria-pressed="true">Needs you <span class="gpexe-chip-count">2<\/span>/, "with the chooser the no-data rows need a person");
   await openReview({ canApprove: false });
   assert.deepEqual(choosers(), []);
-  assert.ok(!/data-filter="needs"/.test(html()), "without the chooser they do not");
+  assert.match(html(), /data-filter="needs"[^>]*>Needs you <span class="gpexe-chip-count">0<\/span>/);
 });
 
 test("2. a choice is kept in the browser (ids, kinds and reasons only); the button and the question name the states; the keys exist before the approval is sent", async () => {
