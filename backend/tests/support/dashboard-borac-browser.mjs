@@ -105,3 +105,42 @@ export async function verifyBoracMetricReviewInBrowser({ server, cookie, matchDa
     await browser.close();
   }
 }
+export async function verifyPlatformSystemReferenceInBrowser({server,platformCookie,sourceVersionId,artifacts}) {
+  const world={baseUrl:server.base,accounts:[{role:'platform_admin',sessionToken:platformCookie.slice('optimove_session='.length)}]};
+  await mkdir(artifacts,{recursive:true});
+  const browser=await launch();
+  try {
+    for(const width of [1280,390]){
+      const {page,context,pageErrors}=await openAs(browser,world,'platform_admin',width);
+      page.setDefaultTimeout(12_000);
+      try {
+        await openTrainingLoad(page);
+        await page.getByRole('tab',{name:'Data configuration',exact:true}).click();
+        await page.getByRole('button',{name:'Reference tables →',exact:true}).click();
+        await page.getByRole('heading',{name:'System reference tables'}).waitFor();
+        await page.getByRole('button',{name:'Add reference table'}).click();
+        const name='GPEXE starter browser '+width;
+        await page.getByLabel('Table name',{exact:true}).fill(name);
+        await page.getByLabel('GPS system',{exact:true}).selectOption('gpexe');
+        await page.getByLabel('Starting values',{exact:true}).selectOption(sourceVersionId);
+        const created=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/training-load/reference-tables' && response.request().method()==='POST');
+        const create=page.getByRole('button',{name:'Create table',exact:true});
+        if(width<600) await create.tap(); else await create.click();
+        const createdReply=await created;
+        assert.equal(createdReply.status(),201,await createdReply.text());
+        await page.getByRole('heading',{name,exact:true}).waitFor();
+        await page.getByText('Numeric values by position',{exact:true}).click();
+        await page.getByRole('region',{name:'Reference values'}).getByRole('spinbutton',{name:'Target',exact:true}).first().waitFor();
+        const publish=page.getByRole('button',{name:'Publish version',exact:true});
+        if(width<600) await publish.tap(); else await publish.click();
+        await page.getByText(/Published.*Version 1/).waitFor();
+        await page.screenshot({path:join(artifacts,'system-reference-'+width+'.png')});
+        assert.deepEqual(pageErrors,[]);
+        console.log(JSON.stringify({browser:browser.version(),viewport:width,systemReferencePublished:name}));
+      } catch (error) {
+        await page.screenshot({path:join(artifacts,'system-reference-failed-'+width+'.png')}).catch(()=>{});
+        throw error;
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); }
+}

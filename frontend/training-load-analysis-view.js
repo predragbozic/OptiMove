@@ -264,7 +264,7 @@ function renderDashboardMenuHtml() {
           ${a.canPublishSystemTemplate && !a.detailLoading && !a.detailError ? menuItemHtml({ action: "training-load-analysis-publish-system-template", label: "Publish as system template" }) : ""}
           ${a.canPublishSystemTemplate && !a.detailLoading && !a.detailError ? (a.systemReferenceChoices ?? []).map(reference => menuItemHtml({
             action: "training-load-analysis-publish-system-template",
-            label: `Publish with ${escapeHtml(reference.name)}`, dataset: { "system-reference-template-id": reference.id },
+            label: `Publish with ${escapeHtml(reference.name)}${reference.sourceLabel ? ' · ' + escapeHtml(reference.sourceLabel) : ''}`, dataset: { "system-reference-template-id": reference.id },
           })).join("") : ""}
           ${!readOnlyView() && a.dashboard.status !== "archived" && !a.dashboard.is_template ? `
             ${isActive

@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {stageVariablesManageForTest,reviseFixtureRole,takeFixtureCeilings} from './support/variables-manage-grants.mjs';
 import assert from 'node:assert/strict';
 import pg from 'pg';
@@ -145,7 +146,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
   snapshot.definitions.push(...await load('borac-input-definitions.json'), ...await load('borac-nested-definitions.json'));
   snapshot.facts.push(...await load('borac-input-facts.json'), ...await load('borac-nested-facts.json'));
   snapshot.series = await load('borac-all-series.json');
-  const database = await createPagesDatabase({ through: '202701151236', label: 'borac_metric_review' });
+  const database = await createPagesDatabase({ through: '202701151237', label: 'borac_metric_review' });
   const client = database.client;
   let server;
   try {
@@ -298,7 +299,8 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         values($1,'Game Reference – Borac',$2) returning id`, [club,actor]);
       radarTableId = tableId;
       const policy = Object.fromEntries(radarMetrics.map((metric,index) => [metric.id, {
-        sharedZones: GAME_LOAD_ZONES, targets: [{name:'game_reference',when:{},baseline:100+index}],
+        sharedZones: GAME_LOAD_ZONES, targets: [{name:'game_reference',when:{},baseline:100+index},
+          {name:'game_reference',when:{positionId:position.id},baseline:150+index}],
       }]));
       const {id: versionId} = await one(client, `insert into training_load.dashboard_reference_versions(table_id,version,fixed_thresholds,created_by)
         values($1,1,$2,$3) returning id`, [tableId,policy,actor]);
@@ -306,6 +308,10 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         await client.query(`insert into training_load.dashboard_reference_columns(version_id,definition_id,unit,aggregation,data_level,sort_order)
           values($1,$2,$3,'sum','session',$4)`, [versionId,metric.id,metric.unit,index]);
       }
+      const numericPosition=await one(client,"select id from public.sport_positions where owner_scope='system' and archived_at is null and id<>$1 order by sort_order limit 1",[position.id]);
+      await client.query('insert into training_load.dashboard_reference_rows values($1,$2,0)',[versionId,numericPosition.id]);
+      await client.query("insert into training_load.dashboard_reference_value_kinds values($1,'target','Target',0)",[versionId]);
+      await client.query("insert into training_load.dashboard_reference_cells values($1,$2,$3,'target',99)",[versionId,numericPosition.id,radarMetrics[0].id]);
       await client.query('update training_load.dashboard_reference_versions set published=true,published_at=now() where id=$1',[versionId]);
       await client.query('update training_load.dashboard_reference_tables set published_version_id=$2 where id=$1',[tableId,versionId]);
       await client.query('commit');
@@ -320,8 +326,60 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     const plotted = platformPageResult.body.widgets[0].series.flatMap(series =>
       series.data?.current?.[0]?.fixedReference?.gameBaseline?.value ?? []);
     assert.deepEqual(plotted.sort((a,b)=>a-b), [100,101,102]);
-    await client.query("select training_load.publish_reference_system_values($1,$2,$3,published_version_id) from training_load.dashboard_reference_tables where id=$3",[platformActor,club,radarTableId]);
-    const systemReference = await one(client,'select id from training_load.dashboard_reference_system_templates where name=$1',['Game Reference – Borac']);
+    const referenceApi='/api/training-load/reference-tables';
+    const platformReference=(route,method='GET',body)=>server.api(platformCookie,referenceApi+route,{method,body});
+    const sourceVersion=await one(client,'select published_version_id id from training_load.dashboard_reference_tables where id=$1',[radarTableId]);
+    const legacy={id:'e2b0b01f-0b09-4c8c-bb8f-7db0d28c2a3c'};
+    const anotherEmpty=randomUUID();
+    await client.query('begin');
+    try {
+      await client.query("select set_config('optimove.reference_assignment_writer',txid_current()::text,true)");
+      await client.query("select set_config('optimove.reference_writer',txid_current()::text,true)");
+      const otherVersion=await one(client,`insert into training_load.dashboard_reference_versions(table_id,version,created_by,published,published_at)
+        values($1,2,$2,true,now()) returning id`,[radarTableId,actor]);
+      await client.query(`insert into training_load.dashboard_reference_system_templates(id,source_version_id,name,structure)
+        values ($1,$2,'Original empty template','{}'),($3,$4,'Other empty template','{}')`,
+        [legacy.id,sourceVersion.id,anotherEmpty,otherVersion.id]);
+      await client.query('commit');
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    }
+    const options=await platformReference('/options');
+    assert.equal(options.status,200,options.text);
+    assert.ok(options.body.providers.some(provider=>provider.id==='gpexe'));
+    assert.ok(options.body.sourceReferences.some(reference=>reference.id===sourceVersion.id));
+    const emptyTemplates=await platformReference('/system-templates');
+    assert.deepEqual(emptyTemplates.body.withdrawable.map(item=>item.id),[legacy.id]);
+    assert.equal((await platformReference('/system-templates/'+anotherEmpty+'/withdraw-empty','POST',{requestId:randomUUID()})).status,404);
+    await assert.rejects(client.query(
+      "select training_load.mutate_system_reference_catalog($1,$2,$3,$4,null,'withdrawEmpty','{}'::jsonb)",
+      [platformActor,randomUUID(),'a'.repeat(64),anotherEmpty]),error=>error.code==='42501');
+    assert.equal((await one(client,'select withdrawn_at from training_load.dashboard_reference_system_templates where id=$1',[anotherEmpty])).withdrawn_at,null);
+    const withdrawBody={requestId:randomUUID()};
+    const withdrawal=await platformReference('/system-templates/'+legacy.id+'/withdraw-empty','POST',withdrawBody);
+    assert.equal(withdrawal.status,200,withdrawal.text);
+    assert.deepEqual((await platformReference('/system-templates/'+legacy.id+'/withdraw-empty','POST',withdrawBody)).body,withdrawal.body);
+    assert.ok((await one(client,'select withdrawn_at from training_load.dashboard_reference_system_templates where id=$1',[legacy.id])).withdrawn_at);
+    assert.equal((await one(client,'select published_version_id from training_load.dashboard_reference_tables where id=$1',[radarTableId])).published_version_id,sourceVersion.id);
+    const createBody={requestId:randomUUID(),name:'Football match reference',sourceSystem:'gpexe',seedVersionId:sourceVersion.id};
+    assert.equal((await call(referenceApi,'POST',createBody)).status,400,'club cannot access platform create contract');
+    assert.equal((await call(referenceApi+'/system-templates/'+legacy.id+'/withdraw-empty','POST',{requestId:randomUUID()})).status,404);
+    const native=await platformReference('','POST',createBody);
+    assert.equal(native.status,201,native.text);
+    assert.deepEqual((await platformReference('','POST',createBody)).body,native.body);
+    assert.equal((await call(referenceApi+'/'+native.body.id)).status,404);
+    const nativeDetail=await platformReference('/'+native.body.id);
+    assert.equal(nativeDetail.status,200,nativeDetail.text);
+    assert.equal(nativeDetail.body.table.sourceSystem,'gpexe');
+    assert.equal(nativeDetail.body.rows.some(row=>row.position_id===position.id),false);
+    assert.equal(nativeDetail.body.fixedThresholds[radarMetrics[0].id].targets.find(rule=>rule.when.positionId===position.id).baseline,150);
+    assert.equal(nativeDetail.body.cells[0].value,99);
+    const publishBody={requestId:randomUUID(),expectedRevision:native.body.revision};
+    const publishedReference=await platformReference('/'+native.body.id+'/publish','POST',publishBody);
+    assert.equal(publishedReference.status,200,publishedReference.text);
+    assert.deepEqual((await platformReference('/'+native.body.id+'/publish','POST',publishBody)).body,publishedReference.body);
+    const systemReference={id:publishedReference.body.publishedVersionId};
     const systemPublished = await server.api(platformCookie,dashboardApi+'/'+platformReport.dashboard.id+'/clone',{
       method:'POST',body:{publishSystemTemplate:true,systemReferenceTemplateId:systemReference.id},
     });
@@ -330,6 +388,33 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     const clubDestination = {adoptTemplate:true,ownerScope:'club',ownerClubId:club};
     const {metricReview} = await must(200,systemClone,'POST',{...clubDestination,previewMetrics:true});
     assert.equal(metricReview.referenceOffer.id,systemReference.id);
+    assert.equal(metricReview.referenceOffer.sourceLabel,"GPEXE");
+    assert.equal(metricReview.referenceOffer.recommended,true);
+    const otherProvider='catapult';
+    await client.query("insert into training_load.source_host_catalog(source_system,host_key,label,api_family) values($1,'test-only','Catapult fixture','api')",[otherProvider]);
+    const alternate=await platformReference('','POST',{...createBody,requestId:randomUUID(),name:'Catapult match reference',sourceSystem:otherProvider});
+    assert.equal(alternate.status,201,alternate.text);
+    const publishedAlternate=await platformReference('/'+alternate.body.id+'/publish','POST',{requestId:randomUUID(),expectedRevision:alternate.body.revision});
+    assert.equal(publishedAlternate.status,200,publishedAlternate.text);
+    await client.query("insert into training_load.metric_source_connections(source_system,owner_scope,owner_user_id) values($1,'user',$2) returning id",[otherProvider,actor]);
+    const stillRecommended=await must(200,systemClone,'POST',{...clubDestination,previewMetrics:true});
+    assert.equal(stillRecommended.metricReview.recommendedReference,'system','private connection is excluded');
+    const credential=await one(client,`insert into training_load.source_credential_connections
+      (source_system,host_key,owner_scope,owner_club_id,account_label,credential_kind,state,last_verified_at,created_by_user_id,
+       credential_ciphertext,credential_nonce,credential_auth_tag,credential_key_version)
+      values($1,'test-only','club',$2,'Fixture credential','api_token','verified',now(),$3,decode('01','hex'),decode(repeat('00',12),'hex'),decode(repeat('00',16),'hex'),1) returning id`,[otherProvider,club,actor]);
+    const unbound=await must(200,systemClone,'POST',{...clubDestination,previewMetrics:true});
+    assert.equal(unbound.metricReview.recommendedReference,'system','verified account without a team binding is excluded');
+    await client.query(`insert into training_load.source_team_bindings
+      (team_id,connection_id,source_system,source_team_id,bound_by_user_id)
+      values($1,$2,$3,'fixture-team',$4)`,[team,credential.id,otherProvider,actor]);
+    const multiple=await must(200,systemClone,'POST',{...clubDestination,previewMetrics:true});
+    assert.equal(multiple.metricReview.recommendedReference,undefined,'multiple active GPS sources require an explicit choice');
+    assert.equal(multiple.metricReview.referenceOffer.sourceLabel,'GPEXE');
+    await client.query("insert into training_load.source_host_catalog(source_system,host_key,label,api_family) values($1,'another-host','Another Catapult host','api')",[otherProvider]);
+    await client.query("update training_load.source_host_catalog set state='retired' where source_system=$1 and host_key='test-only'",[otherProvider]);
+    const recommendationRestored=await must(200,systemClone,'POST',{...clubDestination,previewMetrics:true});
+    assert.equal(recommendationRestored.metricReview.recommendedReference,'system');
     const {rows:variablesViewRoles}=await client.query("select role_id from public.permission_role_items where permission_word='variables.view' order by role_id");
     const setVariablesView=async add=>{
       await client.query('begin');
@@ -361,8 +446,19 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     });
     const firstTeamWidget=await one(client,'select display_config from training_load.dashboard_widgets where dashboard_id=$1',[firstTeam.dashboard.id]);
     assert.deepEqual(firstTeamWidget.display_config.tableCriteria,adoptedWidget.display_config.tableCriteria);
+    const nativeEdit={...nativeDetail.body,columns:nativeDetail.body.columns.map(c=>({definitionId:c.definition_id,unit:c.unit,aggregation:c.aggregation,dataLevel:c.data_level,order:c.sort_order})),
+      rows:nativeDetail.body.rows.map(r=>({positionId:r.position_id,order:r.sort_order})),valueKinds:nativeDetail.body.valueKinds.map(k=>({key:k.key,name:k.name,order:k.sort_order})),
+      cells:nativeDetail.body.cells.map(c=>({positionId:c.position_id,definitionId:c.definition_id,valueKey:c.value_key,value:c.value+1}))};
+    for(const key of ['distribution','canEdit','table','version'])delete nativeEdit[key];
+    const update=await platformReference('/'+native.body.id+'/draft','PATCH',{requestId:randomUUID(),expectedRevision:publishedReference.body.revision,draft:nativeEdit});
+    assert.equal(update.status,200,update.text);
+    const publishedAgain=await platformReference('/'+native.body.id+'/publish','POST',{requestId:randomUUID(),expectedRevision:update.body.revision});
+    assert.equal(publishedAgain.status,200,publishedAgain.text);
+    assert.notEqual(publishedAgain.body.publishedVersionId,systemReference.id);
+    const oldSnapshot=await one(client,'select structure from training_load.dashboard_reference_system_templates where id=$1',[systemReference.id]);
+    assert.equal(oldSnapshot.structure.cells[0].value,99,'editing publishes a new snapshot without touching prior dashboard pins');
     const secondPublished = await server.api(platformCookie,dashboardApi+'/'+platformReport.dashboard.id+'/clone',{
-      method:'POST',body:{publishSystemTemplate:true,systemReferenceTemplateId:systemReference.id,name:'Daily Report – Borac new assignment'},
+      method:'POST',body:{publishSystemTemplate:true,systemReferenceTemplateId:publishedAgain.body.publishedVersionId,name:'Daily Report – Borac new assignment'},
     });
     assert.equal(secondPublished.status,201,secondPublished.text);
     const secondClone = dashboardApi+'/'+secondPublished.body.dashboard.id+'/clone';
@@ -382,6 +478,8 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     const importedWidget=await one(client,'select display_config from training_load.dashboard_widgets where dashboard_id=$1',[systemAdopted.body.dashboard.id]);
     const importedBinding=Object.values(importedWidget.display_config.tableCriteria)[0];
     assert.notEqual(importedBinding.tableId,radarTableId);
+    const savedPolicy=await one(client,'select fixed_thresholds from training_load.dashboard_reference_versions where id=$1',[importedBinding.versionId]);
+    assert.equal(savedPolicy.fixed_thresholds[radarMetrics[0].id].targets.find(rule=>rule.when.positionId===position.id).baseline,150);
     const teamTable=await client.query('begin').then(async()=>{
       try {
         await client.query("select set_config('optimove.reference_writer',txid_current()::text,true)");
@@ -441,6 +539,10 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     assert.equal(unaffected.status,200,unaffected.text);
     assert.deepEqual(unaffected.body.widgets[0].series.flatMap(series=>
       series.data?.current?.[0]?.fixedReference?.gameBaseline?.value??[]).sort((a,b)=>a-b),[100,101,102]);
+    if(process.env.SYSTEM_REFERENCE_BROWSER_ARTIFACTS){
+      const {verifyPlatformSystemReferenceInBrowser}=await import('./support/dashboard-borac-browser.mjs');
+      await verifyPlatformSystemReferenceInBrowser({server,platformCookie,sourceVersionId:sourceVersion.id,artifacts:process.env.SYSTEM_REFERENCE_BROWSER_ARTIFACTS});
+    }
     await client.query('begin');
     try {
       await client.query("select set_config('optimove.reference_writer',txid_current()::text,true)");
@@ -461,8 +563,8 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const {id: activeTable} = await one(client, `insert into training_load.dashboard_reference_tables(club_id,name,created_by)
         values($1,'Active Game Reference',$2) returning id`, [club,actor]);
       const {id: activeVersion} = await one(client, `insert into training_load.dashboard_reference_versions(table_id,version,fixed_thresholds,created_by)
-        select $1,1,fixed_thresholds,$2 from training_load.dashboard_reference_versions where table_id=$3 returning id`,
-        [activeTable,actor,radarTableId]);
+        select $1,1,fixed_thresholds,$2 from training_load.dashboard_reference_versions where id=$3 returning id`,
+        [activeTable,actor,sourceVersion.id]);
       await client.query(`insert into training_load.dashboard_reference_columns(version_id,definition_id,unit,aggregation,data_level,sort_order)
         select $1,c.definition_id,c.unit,c.aggregation,c.data_level,c.sort_order from training_load.dashboard_reference_columns c
         join training_load.dashboard_reference_versions v on v.id=c.version_id where v.table_id=$2`, [activeVersion,radarTableId]);

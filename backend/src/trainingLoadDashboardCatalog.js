@@ -1,6 +1,7 @@
+import { nativeSystemReferenceInstalled, configuredReferenceProvider, providerLabel } from './dashboardReferences/systemCatalog.js';
 import { recordVariableManageUse } from './variableManageFirstUse.js';
 import { referenceCanWrite } from './dashboardReferences/access.js';
-import { publishedReferenceOffer, clubReferenceChoices, resolveClubReference, systemReferenceChoices, selectSystemReference, currentReferenceMetricUnits } from './dashboardReferences/templateOffer.js';
+import { alternativeSystemReferences, publishedReferenceOffer, clubReferenceChoices, resolveClubReference, systemReferenceChoices, selectSystemReference, currentReferenceMetricUnits } from './dashboardReferences/templateOffer.js';
 import { namedReferenceRules } from '../../frontend/fixed-reference-zones.js';
 import {remapGalleryPresentation} from './dashboardGallery/remap.js';
 import { validateContract } from "./dashboardSimple/schema.js";
@@ -666,6 +667,7 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     if (ctx.error) throw adopt ? httpError(404, "Template not found.") : httpError(ctx.status, ctx.error);
     const offeredWidgets = reviewRequired ? widgets.rows.filter(widget => widget.display_config?.systemReferenceOffer) : [];
     const offerId = offeredWidgets[0]?.display_config.systemReferenceOffer.id;
+    const referenceRules = offeredWidgets.flatMap(widget => Object.entries(widget.display_config.systemReferenceOffer.targets));
     const mayViewReference = offerId && await dashboardReferenceView(runQuery,actor,ctx.ownerClubId);
     const mayImportReference = mayViewReference && await referenceCanWrite(runQuery, {
       owner: { scope:"club", clubId:ctx.ownerClubId },
@@ -679,24 +681,40 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
       const review = await reviewClubTemplateMetrics(runQuery, templateRow, ctx.ownerClubId, widgets.rows, series.rows);
       if (body.previewMetrics === true) {
         const { rows: [offer] } = mayViewReference ? await runQuery(
-          'select id,name from training_load.dashboard_reference_system_templates where id=$1', [offerId],
+          `select s.id,s.name,to_jsonb(s)->>'source_system' as source_system
+           from training_load.dashboard_reference_system_templates s where s.id=$1 and to_jsonb(s)->>'withdrawn_at' is null`, [offerId],
         ) : { rows: [] };
         const referenceMetricIds = [...new Set(offeredWidgets.flatMap(widget => Object.keys(widget.display_config.systemReferenceOffer.targets)))];
         const referenceChoices = offer ? await clubReferenceChoices(runQuery, ctx.ownerClubId) : null;
+        let alternatives=[];
+        let recommendedReference;
+        if (offer && mayImportReference && await nativeSystemReferenceInstalled(runQuery)) {
+          if (offer.source_system) offer.sourceLabel=providerLabel(offer.source_system);
+          alternatives=await alternativeSystemReferences(runQuery,referenceRules,offer.id);
+          const preferred=await configuredReferenceProvider(runQuery,ctx.ownerClubId);
+          const matching=preferred ? [offer,...alternatives].filter(item=>item.source_system===preferred) : [];
+          if (matching.length===1) recommendedReference=matching[0]===offer ? "system" : "system:"+matching[0].id;
+          offer.recommended=recommendedReference==="system";
+        }
         await c.query("commit");
-        return { metricReview: { ...review, ...(offer ? { referenceOffer: offer, referenceChoices, mayImportReference, referenceMetricIds } : {}) } };
+        return { metricReview: { ...review, ...(offer ? { referenceOffer: offer, referenceChoices, mayImportReference, referenceMetricIds, alternatives, recommendedReference } : {}) } };
       }
       if (!body.metricConfirmation) throw httpError(409, "Review the club's metric bindings first.", "metricConfirmationRequired");
       confirmedBindings = confirmedTemplateMetricBindings(review, body.metricConfirmation);
       if (!confirmedBindings) throw httpError(409, "Metric choices changed. Review them again.", "staleMetricConfirmation");
       const selection = body.clubReference;
+      const alternateId=typeof selection==="string" && selection.startsWith("system:") ? selection.slice(7) : null;
+      const useSystem=selection==="system" || alternateId!==null;
       if (selection !== undefined && (!offerId || typeof selection !== "string" ||
-          (selection !== "system" && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(selection)))) {
+          (selection !== "system" && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(alternateId??selection)))) {
         throw httpError(400, "Invalid club reference.", "invalidRequest");
       }
-      if (selection === "system" && !mayImportReference) throw httpError(403, "Reference authoring access required.");
+      if (useSystem && !mayImportReference) throw httpError(403, "Reference authoring access required.");
       if (selection) {
-        const rules = offeredWidgets.flatMap(widget => Object.entries(widget.display_config.systemReferenceOffer.targets));
+        if (alternateId && (!await nativeSystemReferenceInstalled(runQuery) ||
+            !(await alternativeSystemReferences(runQuery,referenceRules,offerId,alternateId)).some(item=>item.id===alternateId))) {
+          throw httpError(404, "Reference not found.");
+        }
         // A club's distinct metric is not interchangeable with a system
         // metric merely because their names agree.
         for (const widget of offeredWidgets) for (const metricId of Object.keys(widget.display_config.systemReferenceOffer.targets)) {
@@ -705,10 +723,11 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
           }
         }
         acceptedReference = await resolveClubReference(runQuery, {
-          owner:ctx.ownerClubId, actorId:req.user.id, selection, offerId, dashboardTemplateId:templateId, rules,
+          owner:ctx.ownerClubId, actorId:req.user.id, selection:useSystem?"system":selection, offerId:alternateId??offerId,
+          dashboardTemplateId:templateId, rules:referenceRules,
         });
         if (!acceptedReference) throw httpError(409, "The reference does not cover the dashboard metrics.", "incompatibleClubReference");
-        if (selection === "system" && !isPlatformAdministrator(actor.authz)) await recordVariableManageUse(c);
+        if (useSystem && !isPlatformAdministrator(actor.authz)) await recordVariableManageUse(c);
       }
       confirmationColumns = new Map(review.columns.map(column => [column.seriesId, column]));
       for (const row of series.rows) {

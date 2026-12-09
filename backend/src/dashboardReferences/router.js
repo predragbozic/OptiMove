@@ -1,3 +1,5 @@
+import { platformReferenceRouter } from './platformCatalogRouter.js';
+import { nativeSystemReferenceInstalled, configuredReferenceProvider, providerLabel } from './systemCatalog.js';
 import { randomUUID } from "node:crypto";
 import {DEFAULT_REFERENCE_NAMES,hiddenReferenceNameKey,referenceNameInUse} from '../../../frontend/fixed-reference-zones.js';
 import { listSessionTypes } from '../sessionTypeService.js';
@@ -19,6 +21,7 @@ const refusalMessages = Object.freeze({
   referenceVersionNotPublished: "Publish the version before assigning it to a team.",
   staleRevision: "This table changed. Reopen it before saving.", requestIdReused: "This request cannot be repeated. Reopen the table.",
   referenceEmpty: "Add a reference value before publishing.", referenceArchived: "This table is archived. Choose another table.",
+  referenceSourceUnavailable: "Choose a supported GPS system.",
   referenceDraftNeedsRefresh: "Reload OptiMove before editing a table with saved targets.",
 });
 export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_REFERENCES_ENABLED === "true" } = {}) {
@@ -27,7 +30,7 @@ export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_RE
     res.set("Cache-Control","no-store");
     try {
       if (!enabled()) return missing(res);
-      const ctx = await resolveReferenceContext(req);
+      const ctx = await resolveReferenceContext(req,{allowPlatform:true});
       const canWrite = ctx && await boundedRead(client => referenceCanWrite(client.query.bind(client), ctx));
       if (!ctx || req.method !== "GET" && !canWrite) return missing(res);
       req.referenceContext = ctx;
@@ -43,6 +46,8 @@ export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_RE
       return next(error);
     }
   };
+  const platform=platformReferenceRouter({boundedRead,hashOf,handle,missing,invalid});
+  router.use((req,res,next)=>req.referenceContext.workspace.type==="platform"?platform(req,res,next):next());
   router.get("/",handle(async(req,res)=>{
     const result=await boundedRead(client=>client.query("select t.id,t.name,t.revision,t.archived,t.published_version_id from training_load.dashboard_reference_tables t where club_id=$1 and to_jsonb(t)->>'owner_team_id' is null and ($2::boolean or published_version_id is not null) order by lower(name),id limit 100",[req.referenceContext.owner.clubId,req.referenceTableCanWrite]));
     const { workspace } = req.referenceContext;
@@ -119,10 +124,27 @@ export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_RE
     return result?res.json(result):missing(res);
   };
   router.get("/system-templates",handle(async (req,res) => {
-    if (req.referenceContext.workspace.type !== "club" || !req.referenceTableCanWrite) return missing(res);
+    const ctx=req.referenceContext;
+    if (ctx.workspace.type !== "club" || !req.referenceTableCanWrite) return missing(res);
     const templates = await boundedRead(async client => {
-      if (!await referenceDistributionInstalled(client.query.bind(client))) return [];
-      return (await client.query("select s.id,s.name,v.version from training_load.dashboard_reference_system_templates s join training_load.dashboard_reference_versions v on v.id=s.source_version_id order by lower(s.name),v.version desc,s.id")).rows;
+      const run=client.query.bind(client);
+      if (!await referenceDistributionInstalled(run)) return [];
+      if (!await nativeSystemReferenceInstalled(run)) {
+        return (await run("select s.id,s.name,v.version from training_load.dashboard_reference_system_templates s join training_load.dashboard_reference_versions v on v.id=s.source_version_id order by lower(s.name),v.version desc,s.id")).rows;
+      }
+      const preferred=await configuredReferenceProvider(run,ctx.owner.clubId);
+      const {rows}=await run(
+        `select s.id,s.name,coalesce(s.catalog_version,v.version) version,s.source_system,
+          c.published_template_id is not null and (c.source_system=$1) is true and
+            count(c.id) over(partition by c.source_system)=1 recommended
+        from training_load.dashboard_reference_system_templates s
+        left join training_load.dashboard_reference_versions v on v.id=s.source_version_id
+        left join training_load.system_reference_catalog c on c.published_template_id=s.id and not c.archived
+        where s.withdrawn_at is null and (s.source_version_id is not null and
+          (s.structure->'cells'<>'[]'::jsonb or s.structure->'fixedThresholds'<>'{}'::jsonb) or c.id is not null)
+        order by recommended desc,lower(s.name),version desc,s.id`,[preferred],
+      );
+      return rows.map(item=>({...item,sourceLabel:item.source_system?providerLabel(item.source_system):null}));
     });
     return res.json({templates});
   }));
@@ -146,7 +168,8 @@ export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_RE
       if (!await referenceDistributionInstalled(client.query.bind(client)) ||
           !await referenceWriterStillHolds(client, req, ctx)) return null;
       const { rows: [template] } = await client.query(
-        "select structure from training_load.dashboard_reference_system_templates where id=$1", [req.params.id],
+        `select s.structure from training_load.dashboard_reference_system_templates s where s.id=$1
+         and to_jsonb(s)->>'withdrawn_at' is null for share`, [req.params.id],
       );
       if (!template) return null;
       const mutate = async (requestId, hash, tableId, revision, action, payload) => (await client.query(

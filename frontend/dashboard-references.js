@@ -11,7 +11,7 @@ let islandsPromise,islands,root,renderApp,generation=0,hosts=[],observer,tableGe
 export function referenceState(){return state.trainingLoad.references??=( {context:null,initialized:false,available:false,loading:false,busy:false,pending:null,error:'',notice:'',tables:[],options:{positions:[],teams:[]},definitions:[],detail:null,draft:null,dirty:false,binding:null} );}
 const context=()=>JSON.stringify(currentUserWorkspaceContextParts());
 function payloadFromDetail(detail){return {columns:detail.columns.map(c=>({definitionId:c.definition_id,unit:c.unit,aggregation:c.aggregation,dataLevel:c.data_level,order:c.sort_order})),rows:detail.rows.map(r=>({positionId:r.position_id,order:r.sort_order})),valueKinds:detail.valueKinds.map(k=>({key:k.key,name:k.name,order:k.sort_order})),cells:detail.cells.map(c=>({positionId:c.position_id,definitionId:c.definition_id,valueKey:c.value_key,value:Number(c.value)})),fixedThresholds:structuredClone(detail.fixedThresholds??{})};}
-function message(error){return ({staleRevision:'This changed while you were editing. Reopen it before saving.',referenceEmpty:'Add a value before publishing.',referenceNotAvailable:'These references do not match the widget. Choose matching values.',invalidRequest:'Check the names, calculations and numeric values before saving.'})[error?.data?.error]??'This update could not be completed. Try again.';}
+function message(error){return ({staleRevision:'This changed while you were editing. Reopen it before saving.',referenceEmpty:'Add a value before publishing.',referenceNotAvailable:'These references do not match the widget. Choose matching values.',referenceTemplateNotPortable:'Use active system variables and positions with compatible units.',referenceSourceUnavailable:'Choose a supported GPS system.',invalidRequest:'Check the names, calculations and numeric values before saving.'})[error?.data?.error]??'This update could not be completed. Try again.';}
 export function referencesMayBeLeft(){const s=referenceState();if(s.busy||s.pending){s.error='This update is not confirmed. Check it before leaving.';paint();return false;}if((s.dirty||s.binding?.dirty)&&globalThis.confirm&&!globalThis.confirm('Leave without saving the reference changes?'))return false;s.dirty=false;if(s.detail)s.draft=payloadFromDetail(s.detail);s.binding=null;state.trainingLoad.analysis.referenceEditorOpen=false;return true;}
 export function disposeReferenceIslands(){generation++;for(const host of hosts)islands?.unmountIsland(host);hosts=[];observer?.disconnect();observer=null;}
 function release(){for(const host of hosts.filter(h=>!h.isConnected))islands?.unmountIsland(host);hosts=hosts.filter(h=>h.isConnected);if(!hosts.length){observer?.disconnect();observer=null;}}
@@ -34,8 +34,9 @@ export async function loadReferenceSection(render){
   const templates = list.canCreate && options.workspaceType !== 'team' ? await api(`${R}/system-templates`).catch(()=>({templates:[],unavailable:true})) : {templates:[]};
   if(context()!==key||referenceState()!==s)return;
   s.systemTemplates=templates.templates;
+  s.withdrawableTemplates=templates.withdrawable??[];
   s.systemTemplatesUnavailable=templates.unavailable===true;
-  s.available=true;state.trainingLoad.analysis.referencesAvailable=true;s.tables=list.tables;s.canEdit=list.canCreate;s.options={...options,sessionTypes:sessionTypes.types??[]};s.definitions=metrics;
+  s.available=true;state.trainingLoad.analysis.referencesAvailable=true;s.tables=list.tables;s.canEdit=list.canCreate;s.options={...options,sessionTypes:sessionTypes.types??[]};s.definitions=options.workspaceType==='platform'?metrics.filter(row=>(row.owner_scope??row.ownerScope)==='system'):metrics;
  }catch(error){if(context()===key){s.available=false;state.trainingLoad.analysis.referencesAvailable=false;s.error=error.status===404?'':'Reference tables could not be loaded. Try again.';}}
  finally{if(context()===key){s.initialized=true;s.loading=false;if(state.trainingLoad.section==='references')render?.();else if(state.trainingLoad.section==='analysis')render?.();else paint();}}
 }
@@ -43,7 +44,10 @@ async function perform(request){
  const s=referenceState(),key=context();s.busy=true;s.error='';s.pending=request;paint();
  try{const result=await api(request.path,{method:request.method,body:JSON.stringify(request.body)});if(context()!==key)return;s.pending=null;s.dirty=false;
   if(request.kind==='binding'){s.binding=null;state.trainingLoad.analysis.referenceEditorOpen=false;s.notice='References saved.';await loadDashboardDetail(state.trainingLoad.analysis.selectedDashboardId,renderApp,{force:true});await queryAnalysisDashboard(renderApp,{force:true});}
-  else if(request.kind==='publishSystem'){
+  else if(request.kind==='withdrawSystem'){
+   s.withdrawableTemplates=(await api(`${R}/system-templates`)).withdrawable??[];
+   s.notice='Empty system template withdrawn.';
+  }else if(request.kind==='publishSystem'){
    s.systemTemplates=(await api(`${R}/system-templates`)).templates;
    s.notice='System reference template published.';
   }else{await readList();await openTable(result.id);s.templateChoice=null;s.notice=request.kind==='assignment'?(request.body.versionId?'Reference assigned.':'Reference assignment removed.'):request.kind==='publish'?'Version published. Existing charts keep their pinned version.':'Draft saved.';}
@@ -68,10 +72,42 @@ export async function referenceAction(action,value){const s=referenceState();if(
   if(action==='retry'){if(s.pending)await perform(s.pending);return;}
   if(s.pending)return;
   if(s.binding&&['bindingField','bindingTable','bindingSeries','bindingAxis','bindingValue'].includes(action)){s.binding.preview=null;s.binding.previewFingerprint=null;bindingPreviewGeneration++;}
-  if(action==='new'){if(!s.dirty||referencesMayBeLeft()){s.creating=true;s.templateChoice=null;s.newName='';s.detail=null;s.draft=null;paint();}return;}
+  if(action==='new'){if(!s.dirty||referencesMayBeLeft()){s.creating=true;s.templateChoice=null;s.newName='';s.seedVersionId='';s.newSourceSystem=s.options.providers?.length===1?s.options.providers[0].id:'';s.detail=null;s.draft=null;paint();}return;}
   if(action==='name'){s.newName=value;paint();return;}
+  if(action==='provider'){s.newSourceSystem=value;paint();return;}
+  if(action==='seedVersion'){s.seedVersionId=value;paint();return;}
   if(action==='cancelNew'){s.creating=false;paint();return;}
-  if(action==='create'){await perform({kind:'create',path:R,method:'POST',body:{requestId:crypto.randomUUID(),name:s.newName.trim()}});return;}
+  if(action==='create'){await perform({kind:'create',path:R,method:'POST',body:{requestId:crypto.randomUUID(),name:s.newName.trim(),...(s.options.workspaceType==='platform'?{sourceSystem:s.newSourceSystem,...(s.seedVersionId?{seedVersionId:s.seedVersionId}:{})}:{})}});return;}
+  if(action==='withdrawSystem'){
+   if(!s.withdrawableTemplates.some(item=>item.id===value)||!globalThis.confirm('Withdraw this empty system template?'))return;
+   await perform({kind:'withdrawSystem',method:'POST',path:`${R}/system-templates/${encodeURIComponent(value)}/withdraw-empty`,body:{requestId:crypto.randomUUID()}});
+   return;
+  }
+  if(s.options.workspaceType==='platform'&&s.draft&&s.canEdit&&s.detail?.canEdit!==false){
+   const draft=s.draft;
+   if(action==='numericMetric'){
+    const metric=s.definitions.find(item=>item.id===value&&(item.value_type??item.valueType)==='numeric');
+    if(!metric)return;
+    const {aggregations,levels}=referenceMetricChoices(metric);
+    if(!addReferenceMetric(s,metric,{aggregation:aggregations.includes('sum')?'sum':aggregations[0],dataLevel:levels.includes('session')?'session':levels[0]}))return;
+    if(!draft.valueKinds.some(item=>item.key==='target'))draft.valueKinds.push({key:'target',name:'Target',order:draft.valueKinds.length});
+    fieldDirty();return;
+   }
+   if(action==='numericPosition'){
+    if(draft.rows.length>=100||!s.options.positions.some(item=>item.id===value)||draft.rows.some(item=>item.positionId===value))return;
+    draft.rows.push({positionId:value,order:draft.rows.length});fieldDirty();return;
+   }
+   if(action==='numericValue'){
+    const {rowKey,columnKey,valueKey,value:number}=value;
+    if(!draft.rows.some(item=>item.positionId===rowKey)||!draft.columns.some(item=>item.definitionId===columnKey)||valueKey!=='target'||number!==null&&(!Number.isFinite(number)||Math.abs(number)>1e15))return;
+    const index=draft.cells.findIndex(item=>item.positionId===rowKey&&item.definitionId===columnKey&&item.valueKey===valueKey);
+    if(number===null){if(index>=0)draft.cells.splice(index,1);}
+    else if(index>=0)draft.cells[index].value=number;
+    else if(draft.cells.length<300)draft.cells.push({positionId:rowKey,definitionId:columnKey,valueKey,value:number});
+    else {s.error='The table supports up to 300 values.';paint();return;}
+    fieldDirty();return;
+   }
+  }
   if(action==='open'){await openTable(value);paint();return;}
   if(action==='pickSystem'){
    if(s.dirty&&!referencesMayBeLeft())return;
