@@ -1,4 +1,5 @@
 import { renderStoredIconHtml, renderMetricIconHtml } from './icon-render.js';
+import { radarAxisFullName, radarMetricIcon, radarSeriesData, renderRadarInfo } from './dashboard-radar-presentation.js';
 import { escapeAttr, escapeHtml } from './utils.js';
 
 const rates = new Set(['m/min', 'count/min', 'km/h']);
@@ -9,16 +10,6 @@ export const isComponentVolumeUnit = unit => volumeUnits.has(unit?.toLowerCase()
 export const canSumComponentMetric = (unit, aggregation) => aggregation === 'sum' && isComponentVolumeUnit(unit);
 export const isComponentTableMetric = definition => definition?.scopeCapabilities?.includes('component')
   && !['text', 'boolean'].includes(definition.valueType);
-const axisIcons = {
-  distance_per_minute: 'icon:route',
-  hmld_per_minute: 'icon:speed-dial',
-  sprint_distance_per_minute: 'icon:sprint-start',
-  explosive_distance_per_minute: 'icon:explosive-burst',
-  total_acc_dec_per_minute: 'icon:wind',
-  total_burst_brake_per_minute: 'icon:flame',
-  maximal_running_speed: 'icon:speed',
-};
-const metricIcon = column => axisIcons[column.metric?.key] ?? column.metric?.iconUrl;
 
 export function componentRadarModel(columns, rows, components) {
   const selected = new Map(components.map(({id, name}) => [id, {name, rows: []}]));
@@ -67,7 +58,7 @@ export function radarAxisPresentation(columns, max, { icons, names }) {
   const rich = {};
   const indicator = columns.map((column, index) => {
     const label = column.shortLabel || column.label;
-    const icon = icons && chartIcon(metricIcon(column));
+    const icon = icons && chartIcon(radarMetricIcon(column));
     const name = names ? label : '';
     if (!icon) return {name: icons ? label : name, max};
     rich['metric'+index] = {height:22,width:22,backgroundColor:{image:icon}};
@@ -85,13 +76,13 @@ export function renderComponentRadar(columns, rows, components, options, wrapTab
   const max = Math.ceil(Math.max(100, ...axes.flatMap(axis => axis.percentages)) / 25) * 25;
   const { indicator, rich } = radarAxisPresentation(axes.map(axis => axis.column), max, options);
   const plot = axes.length < 3 ? null : {
-    precision:1,
-    option:{ animation:false, tooltip:{renderMode:'richText'}, legend:{type:'scroll',bottom:0},
-      radar:{radius:'65%',center:['50%','45%'],indicator,axisName:{rich}},
-      series:[{type:'radar',data:[
-        {name:'Game reference (100%)',value:axes.map(()=>100),symbol:'none',lineStyle:{type:'dashed'}},
-        ...groups.map((group,index)=>({name:group.name,value:axes.map(axis=>axis.percentages[index])})),
-      ]}],
+    precision:1, radarLegend:true, radarTooltipLabels:axes.map(axis=>radarAxisFullName(axis.column)),
+    option:{ animation:false, tooltip:{renderMode:'richText'}, legend:{show:false},
+      radar:{radius:'65%',center:['50%','50%'],indicator,axisName:{rich}},
+      series:[{type:'radar',data:radarSeriesData(
+        {name:'Game reference (100%)',styleKey:'reference',value:axes.map(()=>100),symbol:'none'},
+        groups.map((group,index)=>({name:group.name,styleKey:'component-'+(index+1),value:axes.map(axis=>axis.percentages[index])})), options.radarStyles,
+      )}],
     },
   };
   const tableColumns = options.componentTableCustom
@@ -102,7 +93,7 @@ export function renderComponentRadar(columns, rows, components, options, wrapTab
     ${plot ? `<optimove-dashboard-chart data-chart="${escapeAttr(JSON.stringify(plot))}">
       <div class="tl-analysis-echarts" aria-hidden="true"></div>
       <p class="muted tl-analysis-chart-failure" role="status" hidden>Chart unavailable. See component averages.</p>
-    </optimove-dashboard-chart>` : '<p class="muted">At least three common intensity metrics with a game reference are needed.</p>'}
+    </optimove-dashboard-chart>${options.info !== false ? renderRadarInfo(axes.map(axis => axis.column)) : ''}` : '<p class="muted">At least three common intensity metrics with a game reference are needed.</p>'}
   </figure>`;
   if (!tableColumns.length) return chart + '<p class="muted">No component table metrics are available.</p>';
   const modelColumns = options.componentTableCustom ? columns : radarColumns;
@@ -117,7 +108,7 @@ export function renderComponentRadar(columns, rows, components, options, wrapTab
   return chart + wrapTable(`<table class="tl-analysis-table">
     <caption>${options.componentTableCustom ? 'Component metrics' : 'Component averages'}</caption><thead><tr><th scope="col">Component</th>${selected.map(({label,unit,metric,method}) => {
       const summary = options.componentTableCustom ? (method === 'sum' ? 'Team sum' : 'Average per player') : '';
-      return `<th scope="col" aria-label="${escapeAttr([label, unit, summary].filter(Boolean).join(', '))}">${options.icons ? renderMetricIconHtml(metricIcon({metric}),{className:'tl-metric-icon'}) : ''} ${options.names || !options.icons || !metricIcon({metric}) ? escapeHtml(label) : ''}${options.units && unit ? ' ('+escapeHtml(unit)+')' : ''}${summary ? `<br><small>${summary}</small>` : ''}</th>`;
+      return `<th scope="col" aria-label="${escapeAttr([label, unit, summary].filter(Boolean).join(', '))}">${options.icons ? renderMetricIconHtml(radarMetricIcon({metric}),{className:'tl-metric-icon'}) : ''} ${options.names || !options.icons || !radarMetricIcon({metric}) ? escapeHtml(label) : ''}${options.units && unit ? ' ('+escapeHtml(unit)+')' : ''}${summary ? `<br><small>${summary}</small>` : ''}</th>`;
     }).join('')}</tr></thead>
     <tbody>${tableGroups.map(group=>`<tr><th scope="row">${escapeHtml(group.name)}</th>${selected.map(({position,method})=>{
       const item = group.values[position];

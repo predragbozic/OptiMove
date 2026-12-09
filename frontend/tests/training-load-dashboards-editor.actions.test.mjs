@@ -654,3 +654,36 @@ test("H3 (re-review MEDIUM): line chart -> table with a unit-changing replace sa
   assert.equal(writes().filter((c) => c.method === "POST").length, 1, "no refused add and no restore");
   assert.equal(writes()[0].method === "PATCH" && writes()[0].url === WIDGET_URL, true, "the type change comes first");
 });
+
+test("inline radar style uses the current revision and keeps the previous style if refused", async () => {
+  const display_config={schemaVersion:2,tablePresentation:{gameRadarOnly:true,info:false}};
+  const {a,server}=await openEditor(widget({display_config}));
+  const style={widgetId, radarKey:"team",radarColor:"#176050",radarLine:"dotted"};
+  a.editor.open=false;
+  a.editMode=true;
+  a.dashboardCanManage=false;
+  await act("radar-style-save",style);
+  assert.equal(writes().length,0);
+  a.dashboardCanManage=true;
+  await act("radar-style-save",{...style,radarKey:"component-1"});
+  await act("radar-style-save",{...style,radarLine:"url(x)"});
+  assert.equal(writes().length,0);
+  await act("radar-style-save",style);
+  assert.deepEqual(server.display_config.tablePresentation,{
+    ...display_config.tablePresentation,radarStyles:{team:{color:"#176050",lineStyle:"dotted"}},
+  });
+  assert.equal(a.notice,"Radar style saved.");
+  const writtenRevision=a.widgets[0].revision;
+  await act("radar-style-save",{...style,radarReset:"true"});
+  assert.equal(writes()[1].body.expectedWidgetRevision,writtenRevision);
+  assert.deepEqual(server.display_config.tablePresentation.radarStyles,{});
+  const failed=await openEditor(widget({display_config}),{onCall:call=>
+    call.method==="PATCH" ? {status:400,body:{error:"invalidRequest"}} : null,
+  });
+  failed.a.editor.open=false;
+  failed.a.editMode=true;
+  await act("radar-style-save",style);
+  assert.equal(failed.a.notice,"");
+  assert.equal(failed.a.saving,false);
+  assert.deepEqual(failed.server.display_config,display_config);
+});

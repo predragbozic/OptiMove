@@ -1,3 +1,4 @@
+import { validRadarStyles } from '../../frontend/dashboard-radar-style.js';
 import { nativeSystemReferenceInstalled, configuredReferenceProvider, providerLabel } from './dashboardReferences/systemCatalog.js';
 import { recordVariableManageUse } from './variableManageFirstUse.js';
 import { referenceCanWrite } from './dashboardReferences/access.js';
@@ -419,7 +420,7 @@ function portableTemplateDisplay(config) {
     && (tableDimensions == null || Array.isArray(tableDimensions) && tableDimensions.every(value => dimensions.includes(value)))
     && objectEntriesMatch(tableSummaries, ([key, value]) => groupKeys.includes(key) && Array.isArray(value) && value.every(method => methods.includes(method)))
     && objectEntriesMatch(tablePresentation, ([key, value]) => key === "componentTableColumns" ? validComponentTableColumns(value)
-      : key === "freezeColumns" ? [0,1,2].includes(value) : appearanceKeys.includes(key) && typeof value === "boolean");
+      : key === "radarStyles" ? validRadarStyles(value) : key === "freezeColumns" ? [0,1,2].includes(value) : appearanceKeys.includes(key) && typeof value === "boolean");
 }
 
 function checkCloneTemplate(req, workspace, template, publish, publishClub) {

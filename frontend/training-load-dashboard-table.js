@@ -1,3 +1,4 @@
+import { renderRadarInfo } from './dashboard-radar-presentation.js';
 import { tableTeamGameRadar } from './daily-report-team-radar.js';
 import { renderComponentRadar, radarAxisPresentation, componentMetricKey } from './daily-report-component-radar.js';
 import { FIXED_ZONE_TONES, fixedZonePercentRange } from "./fixed-reference-zones.js";
@@ -109,7 +110,7 @@ export function renderDashboardTableInfo(content) {
 
 function renderBoracRadar(columns, rows, options) {
   const total = options.gameRadarTotal;
-  const plot = tableTeamGameRadar(columns, rows, total ? 'total' : 'average');
+  const plot = tableTeamGameRadar(columns, rows, total ? 'total' : 'average', options.radarStyles);
   if (plot) {
     const { indicator, rich } = radarAxisPresentation(plot.axes.map(axis => axis.column), plot.option.radar.indicator[0].max, options);
     Object.assign(plot.option.radar, { indicator, axisName: { rich } });
@@ -125,6 +126,7 @@ function renderBoracRadar(columns, rows, options) {
       <div class="tl-analysis-echarts" aria-hidden="true"></div>
       <p class="muted tl-analysis-chart-failure" role="status" hidden>Chart unavailable. See comparison values.</p>
     </optimove-dashboard-chart>
+    ${options.info ? renderRadarInfo(plot.axes.map(axis => axis.column)) : ""}
     <details><summary>Comparison values</summary><div class="tl-analysis-table-wrap"><table>
       <thead><tr><th>Metric</th><th>${actual}</th><th>Game reference</th><th>%</th></tr></thead>
       <tbody>${values}</tbody></table></div></details>`

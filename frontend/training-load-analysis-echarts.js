@@ -1,3 +1,5 @@
+import { radarTooltipHtml } from './dashboard-radar-presentation.js';
+import { radarLineStyles, validRadarStyleKey } from './dashboard-radar-style.js';
 import {dashboardDisclosureOpen} from './training-load-dashboard-disclosures.js';
 let libraryPromise;
 
@@ -30,7 +32,14 @@ export function registerDashboardChartElement(scope = globalThis, loader = loadL
             if (chart) chart.resize();
             else {
               chart = this.chart = library.init(container, null, { renderer: "svg" });
-              plot.option.tooltip.valueFormatter = value => typeof value === "number" && !Number.isInteger(value) ? value.toFixed(plot.precision) : String(value);
+              if (plot.radarTooltipLabels) {
+                Object.assign(plot.option.tooltip, {
+                  renderMode: 'html', confine: true,
+                  formatter: entry => radarTooltipHtml(plot.radarTooltipLabels, entry, plot.precision),
+                });
+              } else {
+                plot.option.tooltip.valueFormatter = value => typeof value === "number" && !Number.isInteger(value) ? value.toFixed(plot.precision) : String(value);
+              }
               if (plot.shortDateAxis || plot.shortDateCategoryAxis) {
                 // Full category dates stay available in tooltips; shorten only axis labels.
                 const dateAxis=plot.shortDateCategoryAxis==='y'?plot.option.yAxis:plot.option.xAxis;
@@ -39,6 +48,7 @@ export function registerDashboardChartElement(scope = globalThis, loader = loadL
               }
               chart.setOption(plot.option, { notMerge: true });
               this.mountControls(plot,chart);
+              if (plot.radarLegend) this.mountRadarLegend(plot.option.series[0].data, chart);
             }
           } catch {
             this.showFailure();
@@ -94,9 +104,124 @@ export function registerDashboardChartElement(scope = globalThis, loader = loadL
       });
     }
 
+    mountRadarLegend(series, chart) {
+      const legend = scope.document.createElement('div');
+      legend.className = 'tl-radar-series-legend';
+      legend.setAttribute('role','group');
+      legend.setAttribute('aria-label','Radar legend');
+      const buttons = new Map();
+      const widget = this.closest("[data-radar-editable][data-analysis-widget-id]");
+      const update = () => {
+        const selected = chart.getOption().legend[0].selected ?? {};
+        for (const [name, button] of buttons) button.setAttribute('aria-pressed', String(selected[name] !== false));
+      };
+      for (const datum of series) {
+        const button = scope.document.createElement('button');
+        button.type = 'button';
+        button.className = 'plain-button compact-button tl-radar-series-button';
+        const swatch = scope.document.createElement('span');
+        swatch.className = 'tl-radar-line-swatch';
+        swatch.setAttribute('aria-hidden','true');
+        swatch.style.borderTop = '2px ' + datum.lineStyle.type + ' ' + datum.lineStyle.color;
+        button.append(swatch, scope.document.createTextNode(datum.name));
+        button.addEventListener('click', () => {
+          if (!this.isConnected || this.chart !== chart) return;
+          chart.dispatchAction({ type:'legendToggleSelect', name:datum.name });
+          update();
+        });
+        buttons.set(datum.name, button);
+        const entry = scope.document.createElement('div');
+        entry.className = 'tl-radar-legend-entry';
+        entry.append(button);
+        if (widget && validRadarStyleKey(datum.styleKey)) {
+          const pencil = scope.document.createElement('button');
+          pencil.type = 'button';
+          pencil.className = 'plain-button icon-button tl-radar-series-edit';
+          pencil.textContent = '✎';
+          pencil.dataset.radarStyleKey = datum.styleKey;
+          pencil.setAttribute('aria-label', 'Edit line style: ' + datum.name);
+          pencil.setAttribute('aria-haspopup', 'dialog');
+          pencil.addEventListener('click', () => this.openRadarStyleEditor(widget.dataset.analysisWidgetId, datum, pencil));
+          entry.append(pencil);
+        }
+        legend.append(entry);
+      }
+      this.radarLegend = series;
+      chart.on('legendselectchanged', update);
+      update();
+      this.append(legend);
+      const fallback = widget?.querySelector('[data-radar-return-focus]');
+      if (!fallback) return;
+      const key = fallback.dataset.radarReturnFocus;
+      delete fallback.dataset.radarReturnFocus;
+      if (scope.document.activeElement === fallback) [...legend.querySelectorAll('.tl-radar-series-edit')]
+        .find(pencil => pencil.dataset.radarStyleKey === key)?.focus({preventScroll:true});
+    }
+
+    openRadarStyleEditor(widgetId, datum, trigger) {
+      if (this.radarStyleDialog?.open) return;
+      const make = (tag, text) => {
+        const element = scope.document.createElement(tag);
+        if (text) element.textContent = text;
+        return element;
+      };
+      const dialog = this.radarStyleDialog = make('dialog');
+      dialog.className = 'tl-radar-style-dialog';
+      dialog.setAttribute('aria-label', 'Line style: ' + datum.name);
+      const heading = make('h3', datum.name);
+      const color = make('input');
+      color.type = 'color';
+      color.value = datum.lineStyle.color;
+      const kind = make('select');
+      for (const value of radarLineStyles) {
+        const option = make('option', value[0].toUpperCase() + value.slice(1));
+        option.value = value;
+        kind.append(option);
+      }
+      kind.value = datum.lineStyle.type;
+      const colorLabel = make('label', 'Color');
+      colorLabel.append(color);
+      const kindLabel = make('label', 'Line style');
+      kindLabel.append(kind);
+      const error = make('p');
+      error.setAttribute('role','alert');
+      const controls = make('div');
+      controls.className = 'tl-radar-style-actions';
+      const button = (label, listener) => {
+        const el = make('button', label);
+        el.type = 'button'; el.className = 'plain-button compact-button';
+        el.addEventListener('click', listener);
+        controls.append(el);
+        return el;
+      };
+      button('Cancel', () => dialog.close());
+      const save = (label, reset) => {
+        const el = button(label, () => {
+          el.dataset.radarColor = color.value;
+          el.dataset.radarLine = kind.value;
+        });
+        Object.assign(el.dataset, { action:'training-load-analysis-radar-style-save', widgetId,
+          radarKey:datum.styleKey, radarReset:String(reset) });
+      };
+      save('Use default', true);
+      save('Save style', false);
+      dialog.append(heading);
+      if (datum.styleKey.startsWith('component-')) dialog.append(make('p', 'Applies to component ' + datum.styleKey.slice(10) + ' in this widget.'));
+      dialog.append(colorLabel, kindLabel, error, controls);
+      this.append(dialog);
+      dialog.addEventListener('close', () => { dialog.remove(); this.radarStyleDialog = null; trigger.focus(); }, { once:true });
+      dialog.showModal();
+    }
+
     printLegend(){
-      const options=this.chart?.getOption?.();if(!options?.legend?.[0]?.show)return [];
-      const selected=options.legend[0].selected??{};
+      const options=this.chart?.getOption?.();
+      const legend=options?.legend?.[0];
+      if(!legend)return [];
+      const selected=legend.selected??{};
+      if (this.radarLegend) return this.radarLegend.filter(item=>selected[item.name]!==false).map(item=>({
+        name:item.name, color:item.lineStyle.color, lineStyle:item.lineStyle.type,
+      }));
+      if (!legend.show) return [];
       return (options.series??[]).map((series,index)=>({name:series.name,color:this.chart.getVisual?.({seriesIndex:index},'color')??'#002d9c'})).filter(item=>selected[item.name]!==false);
     }
 
@@ -119,6 +244,10 @@ export function registerDashboardChartElement(scope = globalThis, loader = loadL
       this.observer = null;
       if (this.resize) scope.removeEventListener("resize", this.resize);
       this.resize = null;
+      this.querySelector(".tl-radar-series-legend")?.remove();
+      this.radarLegend = null;
+      this.radarStyleDialog?.remove();
+      this.radarStyleDialog = null;
       this.chart?.dispose();
       this.chart = null;
     }
