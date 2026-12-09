@@ -231,7 +231,7 @@ test("Borac radar is opt-in and renders after the table using its filtered avera
   assert.doesNotMatch(render(makeData(1)), /optimove-dashboard-chart/);
   assert.doesNotMatch(render(makeData(null), enabled), /optimove-dashboard-chart/);
   const html = render(makeData(1), enabled);
-  assert.match(html, /<\/table><\/div><\/div><figure class="tl-analysis-plot">/);
+  assert.match(html, /<\/table><\/div><\/div><figure class="tl-analysis-plot tl-analysis-sizing-radar">/);
   assert.match(html, /7875\.0 m<\/td>\s*<td>10500 m<\/td><td>75\.0%/);
   assert.match(html, /69\.0 m\/min<\/td>\s*<td>115 m\/min<\/td><td>60\.0%/);
   const standalone = render(makeData(1), {presentation: {gameRadarOnly: true}});

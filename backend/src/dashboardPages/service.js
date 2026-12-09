@@ -24,6 +24,7 @@ import {pageDatabaseEnabled} from './config.js';
 import {buildGalleryDraft,bindGallerySeries} from './galleryDraft.js';
 import {buildAdvancedPreviewWidget} from './advancedPreview.js';
 import {attachFixedReferenceResults} from '../dashboardReferences/fixedThresholds.js';
+import {attachSystemTableCriteria, systemCriteriaActivityId} from '../dashboardReferences/systemTableCriteria.js';
 import {attachPlatformGameRadar} from '../dashboardReferences/platformGameRadar.js';
 import {adminWriteKit} from '../sourceMetricMappingService.js';
 import {dashboardManageOffered,dashboardWorkspaceWriteScope,dashboardOwnerWriteScope,lockDashboardManageCeilings,dashboardManageRightsStillHold,lockDashboardActor,markDashboardManageWrite} from '../dashboardManageAccess.js';
@@ -212,9 +213,13 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
     const criteriaContext=process.env.DASHBOARD_REFERENCES_ENABLED==='true'&&widget.display_config?.tableCriteria
       ?await resolveReferenceContext({...target.req,_resolvedDataWorkspacePromise:Promise.resolve(target.workspace)}):null;
     const formatted=await attachFixedReferenceResults(q,widget,result,criteriaContext?.owner.clubId,target.workspace,canView(target.req.authz,{type:target.workspace.dataWorkspaceType,scopeId:target.workspace.dataWorkspaceScopeId},'calendar'));
+    const colored=process.env.DASHBOARD_REFERENCES_ENABLED==='true'
+      ?await attachSystemTableCriteria(q,{req:target.req,workspace:target.workspace,widget,result:formatted,
+        activityId:systemCriteriaActivityId(page.default_filter,filter,widget),shellFilter})
+      :formatted;
     const {local_filter_override,...previewWidget}=widget;
     previewWidget.series=widget.series.map(({galleryCalculation,source_connection_id,...entry})=>entry);
-    return {widget:previewWidget,result:attachGalleryResult(widget,formatted),resolvedPeriod:period};
+    return {widget:previewWidget,result:attachGalleryResult(widget,colored),resolvedPeriod:period};
    }
    if(body.metricPreview!==undefined){
     if(!canManageDashboardRow(target.req,target.dashboard)||!dashboardManageOffered(target.req,target.workspace,target.dashboard))throw pageError();
@@ -243,9 +248,14 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    const referenceEnabled=process.env.DASHBOARD_REFERENCES_ENABLED==='true';
    const referenceContext=referenceEnabled&&selected.some(w=>w.presentation_config?.referenceConfig||w.display_config?.tableCriteria)?await resolveReferenceContext(referenceRequest):null;
    const formatted=await Promise.all(result.map(answer=>attachFixedReferenceResults(q,selected.find(w=>w.id===answer.widgetId),answer,referenceContext?.owner.clubId,target.workspace,canView(target.req.authz,{type:target.workspace.dataWorkspaceType,scopeId:target.workspace.dataWorkspaceScopeId},'calendar'))));
-   const withRadar=referenceEnabled&&body.referencePreview===undefined?await Promise.all(formatted.map(answer=>
+   const colored=referenceEnabled&&body.referencePreview===undefined?await Promise.all(formatted.map(answer=>{
+    const widget=selected.find(w=>w.id===answer.widgetId);
+    return attachSystemTableCriteria(q,{req:target.req,workspace:target.workspace,widget,result:answer,
+      activityId:systemCriteriaActivityId(page.default_filter,filter,widget),shellFilter});
+   })):formatted;
+   const withRadar=referenceEnabled&&body.referencePreview===undefined?await Promise.all(colored.map(answer=>
     attachPlatformGameRadar(q,{req:target.req,workspace:target.workspace,widget:selected.find(w=>w.id===answer.widgetId),
-      result:answer,activityId:filter.activityId,shellFilter}))):formatted;
+      result:answer,activityId:filter.activityId,shellFilter}))):colored;
    const referenced=await attachReferenceResults({query:q,widgets:selected,results:withRadar,workspace:target.workspace,period,defaultFilter:page.default_filter,requestFilter:filter,shellFilter,referenceClubId:referenceContext?.owner.clubId,enabled:referenceEnabled});
    const athletePositions = body.referencePreview === undefined ? await dailyReportAthletePositions(q, {
     req: target.req, workspace: target.workspace, dashboard: target.dashboard, shellFilter, activityId: filter.activityId,
