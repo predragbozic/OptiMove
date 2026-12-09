@@ -1,6 +1,6 @@
 import { dashboardDisclosureOpen } from '../training-load-dashboard-disclosures.js';
 import { safeReferenceText,formatReferenceValue,referenceReason,referenceChartModel,referenceDisplayAxes,referenceNextStep } from '../dashboard-reference-model.js';
-import { ReferenceTables } from './reference-tables.jsx';
+import { ReferenceTables, ReferenceValues } from './reference-tables.jsx';
 import { useEffect, useId, useRef, useState } from 'react';
 import { FIXED_ZONE_TONES, availableReferenceNames, referenceNameInUse, fixedZoneBands, fixedZoneForValue, fixedZoneIssues, namedReferencePolicy, referenceKindsForMetric, referenceMetricChoices } from '../fixed-reference-zones.js';
 const Button=({children,...props})=><button type="button" className="plain-button" {...props}>{children}</button>;
@@ -243,9 +243,23 @@ function AddReferenceTarget({definitions, draft, referenceNames, editable, onAct
   </section>}
  </div>;
 }
+function SystemNumericValues({model,editable,onAction,columns}) {
+ const {draft,options,definitions}=model;
+ const metricChoices=definitions.filter(item=>(item.value_type??item.valueType)==='numeric'&&!draft.columns.some(column=>column.definitionId===item.id));
+ const positionChoices=options.positions.filter(item=>!draft.rows.some(row=>row.positionId===item.id));
+ const rows=draft.rows.map(row=>({key:row.positionId,name:options.positions.find(pos=>pos.id===row.positionId)?.name??'Position unavailable',cells:{}}));
+ const byPosition=new Map(rows.map(row=>[row.key,row]));
+ for(const cell of draft.cells){const row=byPosition.get(cell.positionId);if(row)(row.cells[cell.definitionId]??={})[cell.valueKey]=cell.value;}
+ return <details><summary className="tl-reference-disclosure">Numeric values by position</summary>
+  {editable&&<label>Add variable<select value="" onChange={event=>onAction('numericMetric',event.target.value)}><option value="">Choose a variable</option>{metricChoices.map(item=><option key={item.id} value={item.id}>{item.label}{item.unit?' · '+item.unit:''}</option>)}</select></label>}
+  {editable&&<label>Add position<select value="" onChange={event=>onAction('numericPosition',event.target.value)}><option value="">Choose a position</option>{positionChoices.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
+  {rows.length>0&&columns.length>0&&<ReferenceValues title="Position targets" columns={columns.map(column=>({...column,values:[{key:'target',name:'Target'}]}))} rows={rows} canEdit={editable} onChange={change=>onAction('numericValue',change)}/>}
+ </details>;
+}
 export function ReferenceWorkspace({model,onAction,embedded=false}){
  if(model.loading&&!model.available)return <p role="status">Loading reference tables…</p>;
  if(!model.available)return <section className="tl-reference-workspace"><p>Reference tables are not available in this workspace.</p><Button data-action="training-load-section" data-section="variables">Back to Data configuration</Button></section>;
+ const platform=model.options.workspaceType==='platform';
  const detail=model.detail,draft=model.draft,editable=model.canEdit&&!model.busy&&!model.pending&&model.detail?.canEdit!==false;
  const inactiveAssignments=(detail?.distribution?.assignments??[]).filter(item=>!item.active);
  const assignmentTeams=[...model.options.teams,...inactiveAssignments.map(item=>({id:item.team_id,name:item.name,inactive:true}))];
@@ -256,17 +270,18 @@ export function ReferenceWorkspace({model,onAction,embedded=false}){
  });
  const columns=(draft?.columns??[]).map(col=>({key:col.definitionId,name:safeReferenceText(detail?.columns.find(c=>c.definition_id===col.definitionId)?.name??model.definitions.find(d=>d.id===col.definitionId)?.label,'Metric unavailable'),unit:col.unit}));
  return <section className="tl-reference-workspace" aria-label="Reference tables">
-  <header className="tl-reference-heading"><div>{!embedded&&<Button data-action="training-load-section" data-section="variables">← Data configuration</Button>}<h2>Reference tables</h2></div>{model.busy&&<p role="status">◷ Saving…</p>}</header>
+  <header className="tl-reference-heading"><div>{!embedded&&<Button data-action="training-load-section" data-section="variables">← Data configuration</Button>}<h2>{platform?'System reference tables':'Reference tables'}</h2></div>{model.busy&&<p role="status">◷ Saving…</p>}</header>
   {model.error&&<p role="alert">{model.error}</p>}{model.notice&&<p role="status">{model.notice}</p>}
   {model.pending&&<Button onClick={()=>onAction('retry')}>Check this update</Button>}
-  <div className="tl-reference-layout"><aside><ReferenceTables selectedKey={detail?.table.id} tables={model.tables.map(table=>({key:table.id,name:safeReferenceText(table.name,'Reference table'),published:Boolean(table.published_version_id)}))} canCreate={model.canEdit&&!model.busy&&!model.pending} onCreate={()=>onAction('new')} onOpen={id=>onAction('open',id)}/>{model.systemTemplatesUnavailable&&<p role="status">System templates could not be loaded. Reopen Reference tables to retry.</p>}{model.systemTemplates?.length>0&&<details><summary className="tl-reference-disclosure">System templates</summary><ul>{model.systemTemplates.map(template=><li key={template.id}><Button disabled={model.busy||Boolean(model.pending)} onClick={()=>onAction('pickSystem',template)}>{safeReferenceText(template.name,'Reference template')} · Version {template.version}</Button></li>)}</ul></details>}</aside>
+  <div className="tl-reference-layout"><aside><ReferenceTables selectedKey={detail?.table.id} tables={model.tables.map(table=>({key:table.id,name:safeReferenceText(table.name,'Reference table')+(table.source_system?' · '+((model.options.providers??[]).find(source=>source.id===table.source_system)?.name??table.source_system):''),published:Boolean(table.published_version_id)}))} canCreate={model.canEdit&&!model.busy&&!model.pending} onCreate={()=>onAction('new')} onOpen={id=>onAction('open',id)}/>{model.systemTemplatesUnavailable&&<p role="status">System templates could not be loaded. Reopen Reference tables to retry.</p>}{model.systemTemplates?.length>0&&<details><summary className="tl-reference-disclosure">System templates</summary><ul>{model.systemTemplates.map(template=><li key={template.id}><Button disabled={model.busy||Boolean(model.pending)} onClick={()=>onAction('pickSystem',template)}>{safeReferenceText(template.name,'Reference template')} · Version {template.version}{template.sourceLabel?' · '+template.sourceLabel:''}{template.recommended?' · Recommended':''}</Button></li>)}</ul></details>}{platform&&model.withdrawableTemplates?.length>0&&<details><summary className="tl-reference-disclosure">Empty legacy templates</summary><ul>{model.withdrawableTemplates.map(template=><li key={template.id}><span>{template.name}</span> <Button disabled={model.busy||Boolean(model.pending)} onClick={()=>onAction('withdrawSystem',template.id)}>Withdraw</Button></li>)}</ul></details>}</aside>
   <main>{model.templateChoice?<form onSubmit={event=>{event.preventDefault();onAction('adoptSystem');}}>
    <h3>Use system template</h3>
    <label>Table name<input maxLength={80} value={model.templateName} onChange={event=>onAction('systemName',event.target.value)} disabled={model.busy||Boolean(model.pending)}/></label>
    <Button disabled={model.busy||Boolean(model.pending)} onClick={()=>onAction('pickSystem',null)}>Cancel</Button>
    <button type="submit" className="plain-button" disabled={model.busy||Boolean(model.pending)||!model.templateName.trim()}>Create club draft</button>
-  </form>:model.creating?<form onSubmit={event=>{event.preventDefault();onAction('create');}}><h3>New reference table</h3><label>Table name<input autoFocus maxLength={80} value={model.newName??''} onChange={event=>onAction('name',event.target.value)} disabled={!editable}/></label><Button onClick={()=>onAction('cancelNew')}>Cancel</Button><button type="submit" className="plain-button" disabled={!editable||!model.newName?.trim()}>Create table</button></form>:!detail?<p>{model.canEdit?'Choose a reference table or add a new one.':'Choose a reference table.'}</p>:<>
+  </form>:model.creating?<form onSubmit={event=>{event.preventDefault();onAction('create');}}><h3>{platform?'New system reference table':'New reference table'}</h3><label>Table name<input autoFocus maxLength={80} value={model.newName??''} onChange={event=>onAction('name',event.target.value)} disabled={!editable}/></label>{platform&&<label>GPS system<select aria-label="GPS system" required value={model.newSourceSystem??''} onChange={event=>onAction('provider',event.target.value)} disabled={!editable}><option value="">Choose a GPS system</option>{(model.options.providers??[]).map(source=><option key={source.id} value={source.id}>{source.name}</option>)}</select></label>}{platform&&model.options.sourceReferences?.length>0&&<label className="tl-reference-catalog-source">Starting values<select aria-label="Starting values" value={model.seedVersionId??''} onChange={event=>onAction('seedVersion',event.target.value)} disabled={!editable}><option value="">Start with an empty table</option>{model.options.sourceReferences.map(source=><option key={source.id} value={source.id}>{source.club} · {source.name}</option>)}</select></label>}<Button onClick={()=>onAction('cancelNew')}>Cancel</Button><button type="submit" className="plain-button" disabled={!editable||!model.newName?.trim()||platform&&!model.newSourceSystem}>Create table</button></form>:!detail?<p>{model.canEdit?'Choose a reference table or add a new one.':'Choose a reference table.'}</p>:<>
    <div className="tl-reference-heading"><h3>{safeReferenceText(detail.table.name,'Reference table')}</h3><span>{detail.version.published?'✓ Published':'◷ Draft'} · Version {detail.version.number}</span></div>
+   {platform&&<p>{(model.options.providers??[]).find(source=>source.id===detail.table.sourceSystem)?.name??detail.table.sourceSystem}</p>}
    {detail.table.archived&&<p>This table is archived. Existing charts keep their published version.</p>}
    {detail.canEdit&&!detail.table.archived&&<div className="tl-reference-setup">
     {editable && Object.values(draft?.fixedThresholds??{}).some(policy=>policy?.targets?.some(rule=>rule.name==="game_reference"&&!rule.history)) && <Button onClick={()=>onAction("gameLoadZones")}>Use six game-load zones</Button>}
@@ -287,7 +302,8 @@ export function ReferenceWorkspace({model,onAction,embedded=false}){
     })}</ul>
    </details>}
    {detail.unavailableColumns&&<p role="status">Some variables are no longer available. Choose another table before editing.</p>}
-   <FixedThresholds key={`${detail.table.id}:${detail.table.revision}`} columns={columns} policies={draft.fixedThresholds??{}} positions={model.options.positions??[]} sports={model.options.sports??[]} editable={editable&&!detail.table.archived} referenceNames={referenceNames} sessionTypes={model.options.sessionTypes??[]} requestedTarget={model.requestedTarget?.tableId===detail.table.id?model.requestedTarget:null} onChange={(id,rules)=>onAction('fixedThresholds',{id,rules})}/>
+   {platform&&draft&&<SystemNumericValues model={model} editable={editable&&!detail.table.archived} onAction={onAction} columns={columns}/>}
+   <FixedThresholds key={`${detail.table.id}:${detail.table.revision}`} columns={columns} policies={draft.fixedThresholds??{}} positions={model.options.positions??[]} sports={model.options.sports??[]} editable={editable&&!detail.table.archived} referenceNames={referenceNames} sessionTypes={platform?[]:model.options.sessionTypes??[]} requestedTarget={model.requestedTarget?.tableId===detail.table.id?model.requestedTarget:null} onChange={(id,rules)=>onAction('fixedThresholds',{id,rules})}/>
    {detail.canEdit&&!detail.table.archived&&<footer className="tl-reference-footer"><Button disabled={!editable||!model.dirty||zoneError} onClick={()=>onAction('save')}>Save draft</Button><Button disabled={!editable||model.dirty||detail.version.published||zoneError} onClick={()=>onAction('publish')}>Publish version</Button><Button disabled={!editable||model.dirty} onClick={()=>onAction('archive')}>Archive table</Button>{zoneError?<span>Fix the zone ranges before saving or publishing.</span>:model.dirty&&<span>Save the draft before publishing.</span>}</footer>}
   </>}</main></div>
  </section>;

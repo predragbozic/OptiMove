@@ -6,20 +6,25 @@ import { dashboardManageRightsStillHold, lockDashboardActor, loadDashboardWriteA
 import { rightsStillHold } from "../sourceMetricAccess.js";
 import { resolveVariableEditor } from "../canonicalVariableAdminService.js";
 // Shared reference context keeps the existing published-read and binding scope.
-export function resolveReferenceContext(req) {
+export function resolveReferenceContext(req, { allowPlatform = false } = {}) {
   if (!req.user?.id || !req.authz || isDashboardsViewRequest(req)) return Promise.resolve(null);
-  if (!req._referenceContext) req._referenceContext = (async () => {
+  const key = allowPlatform ? "_referenceCatalogContext" : "_referenceContext";
+  if (!req[key]) req[key] = (async () => {
     const known = req._resolvedDataWorkspacePromise ? await req._resolvedDataWorkspacePromise : null;
     const workspace = known ? {type:known.type,scopeId:known.dataWorkspaceScopeId} : (await resolveActiveWorkspace(req.user.id, req.authz)).workspace;
     // Explicit closed list: neither R4 view workspace gains access, even when
     // this account also has a platform/admin role in another workspace.
+    if (allowPlatform && workspace?.type === "platform" && isPlatformAdministrator(req.authz)) {
+      return {userId:req.user.id,basis:"platform_admin",owner:{scope:"system",clubId:null},workspace,view:"admin"};
+    }
     if (!workspace || !["club", "team"].includes(workspace.type)) return null;
     const ctx = await resolveVariableEditor(req,workspace);
     return ctx?.owner?.scope === "club" ? { ...ctx, workspace } : null;
   })();
-  return req._referenceContext;
+  return req[key];
 }
 export async function referenceCanWrite(query, ctx) {
+  if (ctx?.owner?.scope === "system") return ctx.workspace.type === "platform" && ctx.basis === "platform_admin";
   if (ctx?.owner?.scope !== "club") return false;
   if (ctx.workspace.type === "team") {
     const { rows: [rights] } = await query(`select

@@ -1,3 +1,4 @@
+import { nativeSystemReferenceInstalled, providerLabel } from './systemCatalog.js';
 import { validFixedReferencePolicy } from './fixedThresholds.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { namedReferencePolicy, namedReferenceRules } from '../../../frontend/fixed-reference-zones.js';
@@ -26,7 +27,7 @@ export async function publishedReferenceOffer(query, widgets) {
   const { rows: [offer] } = await query(
     `select s.id,s.name,s.structure from training_load.dashboard_reference_system_templates s
      join training_load.dashboard_reference_versions v on v.id=s.source_version_id
-     where v.id=$1 and v.table_id=$2`,
+     where v.id=$1 and v.table_id=$2 and to_jsonb(s)->>'withdrawn_at' is null for share of s`,
     [versionId, bindings[0][1].tableId],
   );
   if (!offer || !bindings.every(([id,binding]) => validFixedReferencePolicy(offer.structure.fixedThresholds?.[id]) && namedReferenceRules(
@@ -48,7 +49,7 @@ export async function clubReferenceChoices(query, clubId) {
 export async function resolveClubReference(query, { owner, actorId, selection, offerId, dashboardTemplateId, rules }) {
 
   const { rows: [offer] } = await query(
-    'select name,structure from training_load.dashboard_reference_system_templates where id=$1 for share', [offerId],
+    `select name,structure from training_load.dashboard_reference_system_templates s where s.id=$1 and to_jsonb(s)->>'withdrawn_at' is null for share`, [offerId],
   );
   if (!offer || !rules.every(([id,name]) => validFixedReferencePolicy(offer.structure.fixedThresholds?.[id])
     && namedReferenceRules(offer.structure.fixedThresholds[id],name).length)) return null;
@@ -64,7 +65,7 @@ export async function resolveClubReference(query, { owner, actorId, selection, o
       );
       return row.receipt;
     };
-    const table = await mutate('create',null,{name:`${offer.name.slice(0,120)} (system ${dashboardTemplateId})`});
+    const table = await mutate('create',null,{name:`${Array.from(offer.name).slice(0,34).join('')} (system ${dashboardTemplateId})`});
     const draft = await mutate('draft',table,offer.structure);
     const published = await mutate('publish',draft,{});
     // The reference writer has locked and marked this transaction. This
@@ -94,6 +95,16 @@ export async function systemReferenceChoices(query) {
     "select to_regclass('training_load.dashboard_reference_system_templates') is not null installed",
   );
   if (!schema?.installed) return [];
+  if (await nativeSystemReferenceInstalled(query)) {
+    const {rows}=await query(
+      `select s.id,s.name,s.source_system from training_load.dashboard_reference_system_templates s
+       left join training_load.system_reference_catalog c on c.published_template_id=s.id and not c.archived
+       where s.withdrawn_at is null and s.structure->'fixedThresholds'<>'{}'::jsonb
+         and (s.source_version_id is not null or c.id is not null)
+       order by s.source_system nulls last,s.name,s.id`,
+    );
+    return rows.map(row=>({...row,sourceLabel:row.source_system?providerLabel(row.source_system):null}));
+  }
   const { rows } = await query(
     `select id,name from training_load.dashboard_reference_system_templates
      where structure->'fixedThresholds'<>'{}'::jsonb order by name,id`,
@@ -103,7 +114,7 @@ export async function systemReferenceChoices(query) {
 
 export async function selectSystemReference(query,id,widgets,series) {
   const { rows: [offer] } = await query(
-    'select id,structure from training_load.dashboard_reference_system_templates where id=$1 for share',[id],
+    `select id,structure from training_load.dashboard_reference_system_templates s where s.id=$1 and to_jsonb(s)->>'withdrawn_at' is null for share`,[id],
   );
   if (!offer) return null;
   const currentUnits = await currentReferenceMetricUnits(query,series.map(row => row.metric_definition_id).filter(Boolean));
@@ -123,4 +134,17 @@ export async function selectSystemReference(query,id,widgets,series) {
     if (Object.keys(matching).length) targets.set(widget.id,matching);
   }
   return targets.size ? {id:offer.id,targets} : null;
+}
+export async function alternativeSystemReferences(query,rules,excludeId,onlyId=null) {
+  const {rows}=await query(
+    `select s.id,s.name,s.source_system,s.structure from training_load.dashboard_reference_system_templates s
+     join training_load.system_reference_catalog c on c.published_template_id=s.id and not c.archived
+     where s.withdrawn_at is null and s.id<>$1 and ($2::uuid is null or s.id=$2)
+     order by s.source_system,s.name,s.id ${onlyId?"for share of c,s":""}`,[excludeId,onlyId],
+  );
+  const currentUnits=await currentReferenceMetricUnits(query,rules.map(([id])=>id));
+  return rows.filter(row=>rules.every(([id,name])=>compatibleUnits(row.structure,id,currentUnits)
+    && validFixedReferencePolicy(row.structure.fixedThresholds?.[id])
+    && namedReferenceRules(row.structure.fixedThresholds[id],name).length))
+    .map(row=>({id:row.id,name:row.name,source_system:row.source_system,sourceLabel:providerLabel(row.source_system)}));
 }

@@ -215,9 +215,11 @@ export function DashboardPageStrip({ pages, selectedPageId, page, busy, canManag
 
 function ClubTemplateMetricReview({ review, clubName, existing = false, saving = false, draft, onCancel, onConfirm }) {
   const dialog = useRef(null);
-  const [clubReference, setClubReference] = useState("");
+  const recommendedReference = !existing && review.mayImportReference ? review.recommendedReference ?? "" : "";
+  const sourceMetric = column => column.options.find(item => item.id===item.sourceId && review.referenceMetricIds?.includes(item.id));
+  const [clubReference, setClubReference] = useState(recommendedReference);
   const [selections, setSelections] = useState(() => Object.fromEntries(
-    review.columns.map(column => [column.seriesId, draft?.[column.seriesId] ?? column.suggestedId ?? (existing || !column.options.length ? "unmatched" : "")]),
+    review.columns.map(column => [column.seriesId, draft?.[column.seriesId] ?? (recommendedReference ? sourceMetric(column)?.id : undefined) ?? column.suggestedId ?? (existing || !column.options.length ? "unmatched" : "")]),
   ));
   useEffect(() => {
     const element = dialog.current;
@@ -244,14 +246,17 @@ function ClubTemplateMetricReview({ review, clubName, existing = false, saving =
           if (value) setSelections(previous => {
             const next = { ...previous };
             for (const column of review.columns) {
-              const option = column.options.find(item => item.id === item.sourceId && review.referenceMetricIds.includes(item.id));
+              const option = sourceMetric(column);
               if (option) next[column.seriesId] = option.id;
             }
             return next;
           });
         }}>
           <option value="">Choose later</option>
-          {review.mayImportReference && <option value="system">Use system reference · {review.referenceOffer.name}</option>}
+          {review.mayImportReference && <option value="system">Use system reference · {review.referenceOffer.name}{review.referenceOffer.sourceLabel ? " · " + review.referenceOffer.sourceLabel : ""}{review.referenceOffer.recommended ? " · Recommended" : ""}</option>}
+          {review.mayImportReference && (review.alternatives ?? []).map(reference => <option key={reference.id} value={"system:"+reference.id}>
+            {reference.name} · {reference.sourceLabel}{review.recommendedReference==="system:"+reference.id ? " · Recommended" : ""}
+          </option>)}
           {review.referenceChoices.map(reference => <option key={reference.id} value={reference.id}>{reference.name}</option>)}
         </select>
       </label>}
