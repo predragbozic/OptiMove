@@ -394,8 +394,46 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     await client.query("insert into training_load.source_host_catalog(source_system,host_key,label,api_family) values($1,'test-only','Catapult fixture','api')",[otherProvider]);
     const alternate=await platformReference('','POST',{...createBody,requestId:randomUUID(),name:'Catapult match reference',sourceSystem:otherProvider});
     assert.equal(alternate.status,201,alternate.text);
-    const publishedAlternate=await platformReference('/'+alternate.body.id+'/publish','POST',{requestId:randomUUID(),expectedRevision:alternate.body.revision});
+    const alternateDraft = structuredClone((await one(client,
+      'select draft from training_load.system_reference_catalog where id=$1', [alternate.body.id])).draft);
+    for (const rule of alternateDraft.fixedThresholds[radarMetrics[0].id].targets) rule.baseline = 1e6;
+    const editedAlternate = await platformReference('/'+alternate.body.id+'/draft','PATCH',{
+      requestId:randomUUID(), expectedRevision:alternate.body.revision, draft:alternateDraft,
+    });
+    assert.equal(editedAlternate.status,200,editedAlternate.text);
+    const publishedAlternate=await platformReference('/'+alternate.body.id+'/publish','POST',{requestId:randomUUID(),expectedRevision:editedAlternate.body.revision});
     assert.equal(publishedAlternate.status,200,publishedAlternate.text);
+    const readPlatformColor = async (tableId, versionId) => {
+      const {revision,display_config} = await one(client,
+        'select revision,display_config from training_load.dashboard_widgets where id=$1',[platformReport.widget.id]);
+      const saved = await server.api(platformCookie,platformWidgetPath,{method:'PATCH',body:{
+        expectedWidgetRevision:revision, displayConfig:{...display_config,tableCriteria:{
+          [radarMetrics[0].id]:{tableId,versionId},
+        }},
+      }});
+      assert.equal(saved.status,200,saved.text);
+      const report = await server.api(platformCookie,platformPath.replace('/query','/pages/'+platformPage.id+'/query'),{method:'POST',body:filter});
+      assert.equal(report.status,200,report.text);
+      return report.body.widgets[0].series.flatMap(series=>series.data?.current??[])
+        .find(row=>row.athleteId===namedAthlete && row.unit===radarMetrics[0].unit)?.fixedReference;
+    };
+    const originalColor = await readPlatformColor(native.body.id,systemReference.id);
+    assert.equal(originalColor?.table,'Football match reference');
+    assert.equal(originalColor?.baseline,150);
+    assert.equal(originalColor?.status,'matched');
+    const newColor = await readPlatformColor(alternate.body.id,publishedAlternate.body.publishedVersionId);
+    assert.equal(newColor?.table,'Catapult match reference');
+    assert.equal(newColor?.baseline,1e6);
+    assert.equal(newColor?.status,'matched');
+    assert.notEqual(newColor?.zone?.tone,originalColor?.zone?.tone);
+    const invalidColor = await readPlatformColor(native.body.id,publishedAlternate.body.publishedVersionId);
+    assert.equal(invalidColor?.zone,undefined);
+    const widgetBeforeRestore=await one(client,'select revision from training_load.dashboard_widgets where id=$1',[platformReport.widget.id]);
+    const restoredColorFixture=await server.api(platformCookie,platformWidgetPath,{method:'PATCH',body:{
+      expectedWidgetRevision:widgetBeforeRestore.revision,
+      displayConfig:{...initialPlatformWidget.display_config,tableColumns:columns,tablePresentation:{boracGameRadar:true}},
+    }});
+    assert.equal(restoredColorFixture.status,200,restoredColorFixture.text);
     await client.query("insert into training_load.metric_source_connections(source_system,owner_scope,owner_user_id) values($1,'user',$2) returning id",[otherProvider,actor]);
     const stillRecommended=await must(200,systemClone,'POST',{...clubDestination,previewMetrics:true});
     assert.equal(stillRecommended.metricReview.recommendedReference,'system','private connection is excluded');
