@@ -36,13 +36,20 @@ test("component report uses named components, averages measured players and keep
   const components = [{id:"first",name:"I pol"},{id:"second",name:"II pol"}];
   const html = renderComponentRadar(columns, rows, components, { icons: true, names: false, freezeColumns: 2, freezeHeader: true }, wrapDashboardMetricTable);
   assert.match(html,/optimove-dashboard-chart/);
+  const info = html.match(/<details class="tl-radar-info">([\s\S]*?)<\/details>/)?.[1] ?? "";
+  assert.match(info, /100%/);
+  assert.match(info, /Distance per minute/);
+  assert.match(info, /HMLD per minute/);
+  assert.match(info, /m\/min/);
+  assert.doesNotMatch(info, /Duration/);
+  assert.match(info, /tl-metric-icon/);
   assert.match(html,/data:image\/svg\+xml/);
   assert.match(html,/<th scope="row">I pol<\/th><td>90\.0/);
   assert.doesNotMatch(html, /scope="col">Players|aria-label="Duration/);
   assert.match(html,/data-freeze-columns="2" data-freeze-header/);
   assert.match(html,/\{metric0\| \}&quot;/);
-  const namesOnly = renderComponentRadar(columns, rows, components, { icons: false, names: true, freezeColumns: 0 }, wrapDashboardMetricTable);
-  assert.doesNotMatch(namesOnly, /data:image\/svg\+xml|data-freeze-header/);
+  const namesOnly = renderComponentRadar(columns, rows, components, { icons: false, names: true, freezeColumns: 0, info: false }, wrapDashboardMetricTable);
+  assert.doesNotMatch(namesOnly, /data:image\/svg\+xml|data-freeze-header|tl-radar-info/);
   assert.match(namesOnly, /data-freeze-columns="0"/);
   assert.match(namesOnly, /&quot;name&quot;:&quot;Distance per minute&quot;/);
   const custom = renderComponentRadar(columns, rows, components, {

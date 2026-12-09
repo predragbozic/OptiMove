@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { radarTooltipHtml } from '../dashboard-radar-presentation.js';
 import { tableTeamGameRadar, teamGameRadarModel } from '../daily-report-team-radar.js';
 
 const metric = (label, teamAverage, gameReference, unit = 'm') =>
@@ -15,6 +16,11 @@ test('compares the Borac team averages with the game reference on one percentage
   assert.deepEqual(model.option.series[0].data[0].value, [100, 100, 100, 100]);
   assert.deepEqual(model.axes.map(axis => Math.round(axis.percentage)), [65, 83, 76, 120]);
   assert.ok(model.option.radar.indicator.every(axis => axis.max === 125));
+  const [reference,measured]=model.option.series[0].data;
+  assert.equal(reference.lineStyle.type,"dashed");
+  assert.equal(measured.lineStyle.type,"solid");
+  assert.notEqual(reference.lineStyle.color,measured.lineStyle.color);
+  assert.equal(measured.lineStyle.color,measured.itemStyle.color);
 });
 
 test('keeps measured zero and omits missing, invalid or incompatible references', () => {
@@ -44,4 +50,15 @@ test('totals use additive series and scale each reference by its measured athlet
   assert.deepEqual(total.axes.map(axis => axis.name), ['Distance','Sprint','Explosive']);
   assert.deepEqual(total.axes.map(axis => [axis.teamAverage, axis.gameReference]), [[150,200],[50,100],[150,200]]);
   assert.equal(tableTeamGameRadar(columns, rows).axes.length,4);
+});
+
+test('radar tooltip keeps plotted label order, shows percentages and escapes text', () => {
+  const html=radarTooltipHtml(['High Metabolic Load Distance','<img src=x>','Sprint'],{
+    name:'<Half II>',data:{value:[87.56,100,null]},
+  },1);
+  assert.match(html,/&lt;Half II&gt;/);
+  assert.match(html,/High Metabolic Load Distance<\/span><b>87\.6%/);
+  assert.match(html,/&lt;img src=x&gt;<\/span><b>100%/);
+  assert.match(html,/Sprint<\/span><b>—/);
+  assert.doesNotMatch(html,/<img|\{metric/);
 });

@@ -1,3 +1,4 @@
+import { validRadarStyle, validRadarStyleKey } from './dashboard-radar-style.js';
 import { sessionTypeLabelOf } from "./activity-session-type.js";
 import { dashboardUsesOrganizationFilter } from "./access.js";
 import { calendarRpeMissing, calendarRpeOccurrence, scheduleRpeFollowUpOccurrence } from "./training-load-calendar-data.js";
@@ -14,7 +15,7 @@ import { closeImportsOverlays } from "./gpexe-period-data.js";
 import { applyRpeChangeAnswer, rpeChangeFormFields, rpeChangeIsUnchanged, rpeChangeRequestBody } from "./rpe-answer-change.js";
 import { handleGpexeImportAction } from "./gpexe-import-actions.js";
 import { simpleEditor, openSimpleEditor, leaveSimpleEditor, handleSimpleEditorAction } from './training-load-simple-actions.js';
-import { analysisEditorPlan, previewAnalysisMetricPanel, previewAnalysisWidgetEditor } from './training-load-analysis-data.js';
+import { analysisEditorPlan, analysisPageWriteBase, writtenAnalysisWidgetRevision, previewAnalysisMetricPanel, previewAnalysisWidgetEditor } from './training-load-analysis-data.js';
 import {api} from './api.js';
 import {
   clearGpexeIdentities, closeGpexeCandidate, importsUnloadShouldWarn, loadGpexeImports, reloadGpexeCandidates } from "./gpexe-import-data.js";
@@ -113,7 +114,7 @@ import {
 } from "./training-load-calendar-data.js";
 import { isHiddenInClub } from "./metric-picker-visibility.js";
 import { athleteQuestionsAnswered } from "./athlete-questions-data.js";
-import { viewSafeTrainingLoadSection, viewTrainingLoadSections } from "./view-modules.js";
+import { viewModuleOpen, viewSafeTrainingLoadSection, viewTrainingLoadSections } from "./view-modules.js";
 import { athleteLoadPreviewHtml, externalCalendarMode, externalScheduleSubmitDisabled, externalScheduleSubmitLabel, isRpeFormValid, renderRpeSliderInnerHtml, trainingLoadFilterVisibleAthletes } from "./training-load-view.js";
 
 let analysisLayoutPointer = null;
@@ -1217,6 +1218,84 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   }
 
   // -------------------- Training Load 3B3: Analysis dashboards --------------------
+
+  if (type === "training-load-analysis-radar-style-save") {
+    const a = state.trainingLoad.analysis;
+    const { widgetId, radarKey, radarColor, radarLine, radarReset } = action.dataset;
+    const widget = a.widgets.find(item => item.id === widgetId);
+    const appearance = widget?.display_config?.tablePresentation;
+    const style = { color: radarColor, lineStyle: radarLine };
+    const canEdit = a.dashboard && a.dashboard.status !== "archived" && a.dashboardCanManage
+      && (!a.dashboard.is_template || a.dashboard.owner_scope === "club" && a.clubTemplateScopeId)
+      && !viewModuleOpen("dashboards") && (!a.pagesAvailable || a.pageCanManage === true);
+    const isRadar = widget?.widget_type === "table" && (appearance?.componentRadar
+      ? radarKey === "reference" || radarKey?.startsWith("component-")
+      : (appearance?.gameRadarOnly || appearance?.boracGameRadar) && ["reference","team"].includes(radarKey));
+    if (!a.editMode || !canEdit || !isRadar || a.saving || analysisWidgetActionsBlocked()
+      || !validRadarStyleKey(radarKey) || radarReset !== "true" && !validRadarStyle(style)) return true;
+    const dashboardId = a.dashboard.id;
+    const pageId = a.selectedPageId ?? null;
+    const currentPage = () => state.trainingLoad.analysis === a && a.dashboard?.id === dashboardId && (a.selectedPageId ?? null) === pageId;
+    const radarStyles = { ...appearance.radarStyles };
+    if (radarReset === "true") delete radarStyles[radarKey];
+    else radarStyles[radarKey] = style;
+    const displayConfig = { ...widget.display_config, tablePresentation: { ...appearance, radarStyles } };
+    const dialog = action.closest?.("dialog");
+    const doc = action.ownerDocument;
+    const errorLabel = dialog?.querySelector("[role=alert]");
+    const hadFocus = Boolean(dialog?.contains(doc?.activeElement));
+    const canRestoreFocus = () => hadFocus && dialog.open && (dialog.contains(doc.activeElement) || doc.activeElement === doc.body);
+    const restoreFocus = allowed => {
+      if (!allowed || (doc.activeElement !== doc.body && !dialog.contains(doc.activeElement))) return;
+      const replacement = [...doc.querySelectorAll("[data-analysis-widget-id]")]
+        .find(node => node.dataset.analysisWidgetId === widgetId);
+      const pencil = [...(replacement?.querySelectorAll(".tl-radar-series-edit") ?? [])]
+        .find(node => node.dataset.radarStyleKey === radarKey);
+      const fallback = replacement?.querySelector(".tl-widget-menu-trigger");
+      if (!pencil && fallback) fallback.dataset.radarReturnFocus = radarKey;
+      const dashboardPicker = doc.querySelector('[data-action="training-load-analysis-open-picker"]');
+      (pencil ?? fallback ?? dashboardPicker)?.focus({preventScroll:true});
+    };
+    if (errorLabel) errorLabel.textContent = "";
+    a.saving = true;
+    action.disabled = true;
+    try {
+      const response = await api(`${analysisPageWriteBase()}/widgets/${encodeURIComponent(widgetId)}`, {
+        method:"PATCH", body:JSON.stringify({ expectedWidgetRevision:widget.revision, displayConfig }),
+      });
+      if (!currentPage() || !a.widgets.includes(widget)) return true;
+      const revision = writtenAnalysisWidgetRevision(response);
+      if (!Number.isInteger(revision) || revision <= widget.revision) {
+        throw new Error("Could not confirm the new style. Close and reload the widget before trying again.");
+      }
+      invalidateTrainingLoadAnalysis();
+      widget.revision = revision;
+      widget.display_config = displayConfig;
+      a.notice = "Radar style saved.";
+      a.saving = false;
+      const returnFocus = canRestoreFocus();
+      renderTrainingLoad();
+      restoreFocus(returnFocus);
+    } catch (error) {
+      if (currentPage()) {
+        if (error?.status === 409) {
+          const returnFocus = canRestoreFocus();
+          await loadDashboardDetail(dashboardId, renderTrainingLoad, { force:true });
+          if (!currentPage()) return true;
+          a.mutationError = "The widget changed on the server. Open the line editor and try again.";
+          a.saving = false;
+          renderTrainingLoad();
+          restoreFocus(returnFocus);
+        } else if (errorLabel?.isConnected) {
+          errorLabel.textContent = error?.message || "Could not save the line style.";
+        }
+      }
+    } finally {
+      a.saving = false;
+      action.disabled = false;
+    }
+    return true;
+  }
 
   if (type === "training-load-analysis-select-dashboard") {
     // A picker option carries data-dashboard-id; a <button>'s own .value is

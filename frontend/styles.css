@@ -33816,3 +33816,30 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
   .tl-recorded-context .tl-recorded-metrics-button { padding-inline: .4rem; }
   .tl-recorded-metrics-button span { display: none; }
 }
+
+.tl-radar-series-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: .35rem; margin-block: .35rem .6rem; }
+.tl-radar-series-button { display: inline-flex; align-items: center; justify-content: flex-start; gap: .5rem; max-inline-size: 100%; min-height: 38px; text-align: start; overflow-wrap: anywhere; }
+.tl-radar-series-button[aria-pressed="false"] { opacity: .65; text-decoration: line-through; }
+.tl-radar-line-swatch { display: inline-block; flex: 0 0 1.65rem; }
+.tl-radar-info summary { min-height: 44px; align-content: center; cursor: pointer; }
+.tl-radar-info p { color: var(--muted); margin-block: .25rem; }
+.tl-radar-info ul { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .35rem .8rem; padding: 0; }
+.tl-radar-info li { display: flex; align-items: center; gap: .5rem; min-width: 0; overflow-wrap: anywhere; }
+.tl-radar-info :is(.tl-metric-icon,.tl-metric-icon-fallback) { flex: 0 0 auto; }
+.tl-radar-info small { color: var(--muted); }
+@media (pointer: coarse) { .tl-radar-series-button { min-height: 44px; } }
+
+.tl-radar-legend-entry { display: inline-flex; align-items: stretch; max-inline-size: 100%; min-inline-size: 0; gap: .2rem; }
+.tl-radar-series-edit { flex: 0 0 36px; font-size: 1.15rem; }
+.tl-radar-style-dialog { width: min(25rem, calc(100% - 2rem)); padding: 1rem; border: 1px solid var(--line); border-radius: .75rem; color: var(--text); background: var(--surface, white); }
+.tl-radar-style-dialog::backdrop { background: rgb(10 23 37 / .45); }
+.tl-radar-style-dialog h3 { margin: 0 0 .65rem; }
+.tl-radar-style-dialog label { display: flex; align-items: center; justify-content: space-between; min-height: 44px; gap: .5rem; }
+.tl-radar-style-dialog :is(input,select) { min-height: 38px; }
+.tl-radar-style-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
+.tl-radar-style-actions button { min-height: 44px; }
+
+.tl-radar-tooltip { max-inline-size: min(23rem, calc(100vw - 3rem)); white-space: normal; }
+.tl-radar-tooltip-value { display: flex; justify-content: space-between; gap: .75rem; align-items: baseline; }
+.tl-radar-tooltip-value span { overflow-wrap: anywhere; }
+.tl-radar-tooltip-value b { white-space: nowrap; }

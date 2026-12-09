@@ -269,7 +269,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     const initialPlatformWidget = await one(client, 'select revision, display_config from training_load.dashboard_widgets where id=$1', [platformReport.widget.id]);
     const positionEnabled = await server.api(platformCookie, platformWidgetPath, { method: 'PATCH', body: {
       expectedWidgetRevision: initialPlatformWidget.revision,
-      displayConfig: { ...initialPlatformWidget.display_config, tableColumns: columns, tablePresentation:{boracGameRadar:true} },
+      displayConfig: { ...initialPlatformWidget.display_config, tableColumns: columns, tablePresentation:{boracGameRadar:true,radarStyles:{team:{color:"#8b0514",lineStyle:"dotted"}}} },
     } });
     assert.equal(positionEnabled.status, 200, positionEnabled.text);
     const namedAthlete = [...match.people.values()][0].athleteId;
@@ -290,6 +290,25 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     assert.equal(platformResult.status,200,platformResult.text);
     assert.deepEqual(platformResult.body.athletePositions, { [namedAthlete]: position.name });
     const platformPage = await one(client, 'select id from training_load.dashboard_pages where dashboard_id=$1 and is_home', [platformReport.dashboard.id]);
+    const {revision:legacyRevision,display_config:legacyConfig}=await one(client,
+      'select revision,display_config from training_load.dashboard_widgets where id=$1',[platformReport.widget.id]);
+    assert.deepEqual(legacyConfig.tablePresentation.radarStyles,{team:{color:"#8b0514",lineStyle:"dotted"}});
+    const pageWidgetPath=platformPath.replace('/query','/pages/'+platformPage.id+'/widgets/'+platformReport.widget.id);
+    const styles={reference:{color:"#005079",lineStyle:"dashed"},team:{color:"#08766d",lineStyle:"solid"}};
+    const pageDisplay={...legacyConfig,tablePresentation:{...legacyConfig.tablePresentation,radarStyles:styles}};
+    const writeStyle=(displayConfig,expectedWidgetRevision=legacyRevision)=>server.api(platformCookie,pageWidgetPath,
+      {method:'PATCH',body:{expectedWidgetRevision,displayConfig}});
+    const invalidStyle=await writeStyle({...pageDisplay,tablePresentation:{...pageDisplay.tablePresentation,
+      radarStyles:{...styles,otherClubId:{color:"#08766d",lineStyle:"solid"}}}});
+    assert.equal(invalidStyle.status,400,invalidStyle.text);
+    const savedStyle=await writeStyle(pageDisplay);
+    assert.equal(savedStyle.status,200,savedStyle.text);
+    const acceptedRevision=savedStyle.body.widgetRevision ?? savedStyle.body.widget?.widget_revision ?? savedStyle.body.widget;
+    assert.equal(acceptedRevision,legacyRevision+1);
+    const staleStyle=await writeStyle(legacyConfig);
+    assert.equal(staleStyle.status,409,staleStyle.text);
+    const storedStyle=await one(client,'select display_config from training_load.dashboard_widgets where id=$1',[platformReport.widget.id]);
+    assert.deepEqual(storedStyle.display_config,pageDisplay);
     const radarMetrics = [...expected.values()].slice(0,3);
     let radarTableId;
     await client.query('begin');
@@ -384,6 +403,9 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       method:'POST',body:{publishSystemTemplate:true,systemReferenceTemplateId:systemReference.id},
     });
     assert.equal(systemPublished.status,201,systemPublished.text);
+    const publishedStyle=await one(client, "select display_config->'tablePresentation'->'radarStyles' styles from training_load.dashboard_widgets where dashboard_id=$1",
+      [systemPublished.body.dashboard.id]);
+    assert.deepEqual(publishedStyle.styles,styles);
     const systemClone = dashboardApi+'/'+systemPublished.body.dashboard.id+'/clone';
     const clubDestination = {adoptTemplate:true,ownerScope:'club',ownerClubId:club};
     const {metricReview} = await must(200,systemClone,'POST',{...clubDestination,previewMetrics:true});
@@ -431,7 +453,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     const widgetBeforeRestore=await one(client,'select revision from training_load.dashboard_widgets where id=$1',[platformReport.widget.id]);
     const restoredColorFixture=await server.api(platformCookie,platformWidgetPath,{method:'PATCH',body:{
       expectedWidgetRevision:widgetBeforeRestore.revision,
-      displayConfig:{...initialPlatformWidget.display_config,tableColumns:columns,tablePresentation:{boracGameRadar:true}},
+      displayConfig:pageDisplay,
     }});
     assert.equal(restoredColorFixture.status,200,restoredColorFixture.text);
     await client.query("insert into training_load.metric_source_connections(source_system,owner_scope,owner_user_id) values($1,'user',$2) returning id",[otherProvider,actor]);

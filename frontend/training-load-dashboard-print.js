@@ -30,7 +30,7 @@ export function buildDashboardReport(source,target,{title='Dashboard',subtitle='
    if(!drawing.hasAttribute('viewBox'))drawing.setAttribute('viewBox',`0 0 ${drawing.getAttribute('width')||600} ${drawing.getAttribute('height')||300}`);
    drawing.removeAttribute('width');drawing.removeAttribute('height');
    const names=original.printLegend?.()??[],legend=target.createElement('ul');legend.className='report-legend';
-   for(const item of names){const entry=target.createElement('li'),swatch=target.createElement('span');swatch.style.backgroundColor=item.color;entry.append(swatch,target.createTextNode(item.name));legend.append(entry);}
+   for(const item of names){const entry=target.createElement('li'),swatch=target.createElement('span');if(item.lineStyle)swatch.style.borderTop='2px '+item.lineStyle+' '+item.color;else swatch.style.backgroundColor=item.color;entry.append(swatch,target.createTextNode(item.name));legend.append(entry);}
    host.replaceWith(...(names.length?[legend,drawing]:[drawing]));
   }
   const tables=[...copy.querySelectorAll('table')];tables.forEach(n=>n.remove());
