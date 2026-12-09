@@ -88,3 +88,17 @@ export function ActivityMetricChoices({ groups }) {
     </div>
   ));
 }
+
+export function ActivityCalendarNavigation({ mode, range }) {
+  return <>
+    <button type="button" className="plain-button icon-button training-load-weekly-arrow" data-action="training-load-calendar-prev" aria-label={`Previous ${mode}`}>&larr;</button>
+    <div className="training-load-weekly-range">
+      <strong>{range}</strong>
+      <button type="button" className="plain-button compact-button training-load-weekly-today-button" data-action="training-load-calendar-today">Today</button>
+    </div>
+    <button type="button" className="plain-button icon-button training-load-weekly-arrow" data-action="training-load-calendar-next" aria-label={`Next ${mode}`}>&rarr;</button>
+    <div className="tl-calendar-view-switch" role="group" aria-label="Calendar view">
+      {["week", "month"].map(view => <button type="button" key={view} className="plain-button compact-button" data-action="training-load-calendar-toggle-month" data-calendar-view={view} aria-pressed={view === mode}>{view === "week" ? "Week" : "Month"}</button>)}
+    </div>
+  </>;
+}

@@ -1,4 +1,4 @@
-import { bindActivityCalendarSwipe, disposeActivityMetricsControls, mountActivityMetricsControls } from "./training-load-calendar-view.js";
+import { activityCalendarFocus, restoreActivityCalendarFocus, bindActivityCalendarSwipe, disposeActivityMetricsControls, mountActivityMetricsControls } from "./training-load-calendar-view.js";
 import { disposeDataConfigSearch, mountDataConfigSearch } from "./data-config-home-view.js";
 import { mountReferenceIslands, disposeReferenceIslands } from "./dashboard-references.js";
 import { mountTrainingLoadViewSchedules } from "./training-load-view-schedules.js";
@@ -3198,6 +3198,7 @@ function renderTrainingLoad() {
   // brought into view only when it is not.
   const importsRowLeft = state.trainingLoad.section === "imports" ? els.content.querySelector(".imports-tabs")?.scrollLeft || 0 : 0;
   const pickerScroll = els.content.querySelector(".tl-metric-picker-body")?.scrollTop;
+  const calendarFocus = activityCalendarFocus(els.content);
   const editorBefore = els.content.querySelector(".tl-analysis-editor");
   const editorScrollTop = editorBefore?.scrollTop ?? 0;
   const editorOptionsOpen = editorBefore?.querySelector("[data-editor-data-options]")?.open;
@@ -3221,6 +3222,7 @@ function renderTrainingLoad() {
   };
   restoreMetricScroll();
   detached(mountActivityMetricsControls(els.content).then(restoreMetricScroll), "activity_metrics_controls");
+  restoreActivityCalendarFocus(els.content, calendarFocus);
   bindActivityCalendarSwipe(els.content);
   void mountTrainingLoadViewSchedules(els.content);
   renderImportsBackBand();

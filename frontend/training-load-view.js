@@ -1760,12 +1760,12 @@ export function renderTrainingLoadCoachHtml() {
             ? `<button type="button" class="training-load-tab ${space === "dataConfig" ? "is-active" : ""}" role="tab" aria-selected="${space === "dataConfig" ? "true" : "false"}" data-action="training-load-section" data-section="${space === "dataConfig" ? section : "variables"}">${renderTrainingLoadTabIcon("dataConfig")}<span>Data configuration</span></button>`
             : ""}
         </div>
-        ${space === "dataConfig" || section === "imports" || viewOnly || (section === "analysis" && dashboardUsesOrganizationFilter()) ? ""
+        ${space === "dataConfig" || section === "imports" || viewOnly || state.trainingLoad.analysis.pickingActivity || (section === "analysis" && dashboardUsesOrganizationFilter()) ? ""
           // Imports (manager, 2026-11-15): the filter does nothing there, so there is no control and no line about it.
           : `<button type="button" class="plain-button compact-button training-load-filter-button ${count ? "is-active" : ""}" data-action="training-load-filter-open">Filter${count ? ` (${count})` : ""}</button>`}
       </div>
 
-      ${space === "dataAnalysis" ? renderDataAnalysisSubNavHtml(section, viewAnalysisSections) : ""}
+      ${space === "dataAnalysis" ? renderDataAnalysisSubNavHtml(state.trainingLoad.analysis.pickingActivity ? "analysis" : section, viewAnalysisSections) : ""}
       ${section === "overview" ? renderTrainingLoadOverviewHtml() : ""}
       ${section === "today" ? (!viewOnly && state.trainingLoad.scheduleForm?.fromActivities && canManageExternalSchedules() ? renderExternalScheduleFormHtml()
         : !viewOnly && state.trainingLoad.scheduleDetail?.fromActivities ? renderExternalScheduleDetailHtml() : renderTrainingLoadCalendarHtml()) : ""}

@@ -1013,13 +1013,18 @@ export function renderActivityAttendanceCell(roster, athlete) {
   </div>`;
 }
 
-export function renderActivityAttendanceTools(roster, activitySummary) {
+export function renderActivitySessionType(roster) {
+  if (!roster?.applicable || !roster.data) return "";
+  return sessionTypeHeaderHtml(roster, roster.data, Boolean(roster.data.viewer?.basis) && !roster.writeLock, bulkLocked(roster));
+}
+
+export function renderActivityAttendanceTools(roster, activitySummary, { includeSessionType = true } = {}) {
   if (!roster) return "";
   if (roster.error) return rosterErrorHtml(roster);
   if (!roster.applicable || !roster.data) return "";
   const canDecide = viewerCanDecide(roster.data) && !roster.writeLock;
   const selection = selectionBarHtml(roster, canDecide);
-  const sessionType = sessionTypeHeaderHtml(roster, roster.data, Boolean(roster.data.viewer?.basis) && !roster.writeLock, bulkLocked(roster));
+  const sessionType = includeSessionType ? renderActivitySessionType(roster) : "";
   return `<div class="tl-inline-attendance-tools">
     ${topNoticesHtml(roster)}
     ${selection ? `<details${roster.selected?.length || roster.picker?.scope === "bulk" ? " open" : ""}><summary>Group attendance · ${rosterCounts(roster.data).needsState} need a status</summary>

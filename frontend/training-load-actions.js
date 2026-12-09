@@ -14,7 +14,7 @@ import { closeImportsOverlays } from "./gpexe-period-data.js";
 import { applyRpeChangeAnswer, rpeChangeFormFields, rpeChangeIsUnchanged, rpeChangeRequestBody } from "./rpe-answer-change.js";
 import { handleGpexeImportAction } from "./gpexe-import-actions.js";
 import { simpleEditor, openSimpleEditor, leaveSimpleEditor, handleSimpleEditorAction } from './training-load-simple-actions.js';
-import { analysisEditorPlan, analysisShellFilterPayload, previewAnalysisMetricPanel, previewAnalysisWidgetEditor } from './training-load-analysis-data.js';
+import { analysisEditorPlan, previewAnalysisMetricPanel, previewAnalysisWidgetEditor } from './training-load-analysis-data.js';
 import {api} from './api.js';
 import {
   clearGpexeIdentities, closeGpexeCandidate, importsUnloadShouldWarn, loadGpexeImports, reloadGpexeCandidates } from "./gpexe-import-data.js";
@@ -171,7 +171,10 @@ export function setTrainingLoadSection(asked) {
   // Leaving Imports drops the GPEXE names and dates of birth it held.
   if (state.trainingLoad.section === "imports" && section !== "imports") clearGpexeIdentities();
   state.trainingLoad.section = section;
-  if (section !== "today") state.trainingLoad.analysis.pickingActivity = false;
+  if (section !== "today") {
+    state.trainingLoad.analysis.pickingActivity = false;
+    state.trainingLoad.analysis.activityCandidateId = "";
+  }
   if (section === "today" || section === "results" || section === "analysis" || section === "overview" || section === "imports") {
     state.trainingLoad.lastDataAnalysisSection = section;
   }
@@ -1164,6 +1167,12 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
         from: action.dataset.mmFromLabel ? { label: action.dataset.mmFromLabel } : null,
       });
     }
+    if (state.trainingLoad.analysis.pickingActivity && action.dataset.section === "today") {
+      state.trainingLoad.analysis.pickingActivity = false;
+      state.trainingLoad.analysis.activityCandidateId = "";
+      state.trainingLoad.calendar.data = null;
+      state.trainingLoad.calendar.monthData = null;
+    }
     setTrainingLoadSection(action.dataset.section);
     // perf: the tab strip itself (and whatever this section's own
     // nav.data already holds - real data from an earlier visit this
@@ -1436,16 +1445,28 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   // the banner/Cancel affordance, it is no longer the gate for the button.
   if (type === "training-load-analysis-choose-activity") {
     if (!releaseAnalysisLayoutDraft()) { renderTrainingLoad(); return true; }
-    state.trainingLoad.analysis.pickingActivity = true;
-    if (analysisShellFilterPayload()?.organizationOnly) {
-      const nav = state.trainingLoad.calendar;
-      nav.data = null;
-      nav.selectedActivityId = null;
-      nav.activityDetail = { activityId: null, data: null, loading: false, error: "" };
+    if (!rosterMayBeLeft() || sessionUndoSending()) return true;
+    const a = state.trainingLoad.analysis;
+    const nav = state.trainingLoad.calendar;
+    a.pickingActivity = true;
+    a.activityCandidateId = a.runtimeFilter.activityId;
+    if (a.selectedActivity?.date) {
+      nav.selectedDate = a.selectedActivity.date;
+      nav.weekStart = weekMondayIso(nav.selectedDate);
+      nav.monthCursor = monthStartIso(nav.selectedDate);
     }
+    nav.data = null;
+    nav.monthData = null;
+    nav.selectedActivityId = null;
+    nav.selectedComponentId = null;
+    nav.activityDetail = { activityId: null, data: null, loading: false, error: "" };
+    resetActivityRoster(null);
     setTrainingLoadSection("today");
     renderTrainingLoad();
-    await loadTrainingLoadCalendarWeek(renderTrainingLoad);
+    await Promise.all([
+      loadTrainingLoadCalendarWeek(renderTrainingLoad),
+      nav.monthMode ? loadTrainingLoadCalendarMonth(renderTrainingLoad) : null,
+    ]);
     renderTrainingLoad();
     return true;
   }
@@ -1457,20 +1478,30 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     renderTrainingLoad();
     return true;
   }
-  if (type === "training-load-analysis-open-in-analysis") {
-    const nav = state.trainingLoad.calendar;
-    const detail = nav.activityDetail?.data;
-    if (!nav.selectedActivityId || !detail || nav.activityDetail.activityId !== nav.selectedActivityId) return true;
-    const bucket = nav.data?.days.find((d) => d.date === nav.selectedDate);
-    const item = bucket?.items.find((i) => i.kind === "activity" && i.activityId === nav.selectedActivityId);
+  if (type === "training-load-analysis-open-in-analysis" || type === "training-load-analysis-apply-activity") {
     const a = state.trainingLoad.analysis;
-    if (a.pickingActivity && analysisShellFilterPayload()?.organizationOnly && !item) return true;
+    const nav = state.trainingLoad.calendar;
+    if (!rosterMayBeLeft() || sessionUndoSending()) return true;
+    const picking = type.endsWith("-apply-activity");
+    if (picking !== a.pickingActivity) return true;
+    const activityId = picking ? a.activityCandidateId : nav.selectedActivityId;
+    const date = nav.selectedDate;
+    const bucket = nav.data?.days.find((d) => d.date === date);
+    const item = bucket?.items.find((i) => i.kind === "activity" && i.activityId === activityId);
+    if (!activityId || picking && (!item || nav.activityDetail.loading)) return true;
+    if (picking) await loadActivityDetail(activityId, renderTrainingLoad);
+    const detail = nav.activityDetail?.data;
+    if (!detail || nav.activityDetail.activityId !== activityId || state.trainingLoad.calendar !== nav
+      || state.trainingLoad.analysis !== a || nav.selectedDate !== date
+      || picking && (!a.pickingActivity || a.activityCandidateId !== activityId)) return true;
     ensureAnalysisPeriod();
     resetAnalysisDashboardQuery();
     setAnalysisChartDay(null);
-    a.runtimeFilter.activityId = nav.selectedActivityId;
+    a.runtimeFilter.activityId = activityId;
     a.runtimeFilter.componentId = "";
-    a.selectedActivity = { id: nav.selectedActivityId, name: item?.name || "Activity", typeLabel: sessionTypeLabelOf(item?.activityTypeKey ?? detail.activity?.activityTypeKey, nav.roster), date: nav.selectedDate };
+    const activityType = item?.activityTypeKey ?? detail.activity?.activityTypeKey;
+    const typeLabel = sessionTypeLabelOf(activityType, ["match", "training_session"].includes(activityType) ? null : nav.roster);
+    a.selectedActivity = { id: activityId, name: item?.name || "Activity", typeLabel, date };
     a.componentOptions = (detail.components || []).map((c) => ({ id: c.id, name: c.name }));
     persistAnalysisDateSelection();
     a.pickingActivity = false;
@@ -2437,6 +2468,8 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   // -------------------- Training Load Frontend 3A: Calendar --------------------
 
   if (type === "training-load-calendar-prev" || type === "training-load-calendar-next") {
+    if (!rosterMayBeLeft() || sessionUndoSending()) return true;
+    state.trainingLoad.analysis.activityCandidateId = "";
     const cal = state.trainingLoad.calendar;
     const delta = type === "training-load-calendar-prev" ? -1 : 1;
     if (cal.monthMode) {
@@ -2462,9 +2495,11 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const cal = state.trainingLoad.calendar;
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     const today = localDateIsoInTimeZone(timezone);
+    state.trainingLoad.analysis.activityCandidateId = "";
     cal.weekStart = weekMondayIso(today);
     cal.selectedDate = today;
     cal.selectedActivityId = null;
+    cal.editActivityOpen = false;
     cal.selectedComponentId = null;
     resetActivityRoster(null);
     syncDataAnalysisSharedWeek(cal.weekStart, "calendar");
@@ -2492,7 +2527,9 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   }
   if (type === "training-load-calendar-toggle-month") {
     const cal = state.trainingLoad.calendar;
-    cal.monthMode = !cal.monthMode;
+    const monthMode = action.dataset.calendarView ? action.dataset.calendarView === "month" : !cal.monthMode;
+    if (cal.monthMode === monthMode) return true;
+    cal.monthMode = monthMode;
     if (cal.monthMode) {
       if (!cal.monthCursor) cal.monthCursor = monthStartIso(cal.selectedDate || cal.weekStart);
       renderTrainingLoad();
@@ -2505,6 +2542,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     if (!rosterMayBeLeft() || sessionUndoSending()) return true;
     const cal = state.trainingLoad.calendar;
     const date = action.dataset.date;
+    if (date !== cal.selectedDate) state.trainingLoad.analysis.activityCandidateId = "";
     cal.selectedDate = date;
     // A new day resets any activity/component selection from a DIFFERENT
     // day — never leaves a stale "selected activity" pointing at a day
@@ -2529,10 +2567,28 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     renderTrainingLoad();
     return true;
   }
+  if (type === "training-load-calendar-edit-activity") {
+    const nav = state.trainingLoad.calendar;
+    if (!nav.selectedActivityId || nav.roster.activityId !== nav.selectedActivityId
+      || !nav.roster.data?.viewer?.basis || nav.roster.writeLock) return true;
+    if (nav.editActivityOpen && (!rosterMayBeLeft() || sessionUndoSending())) return true;
+    nav.editActivityOpen = !nav.editActivityOpen;
+    renderTrainingLoad();
+    return true;
+  }
   if (type === "training-load-calendar-select-activity") {
     const cal = state.trainingLoad.calendar;
     const activityId = action.dataset.activityId;
     if (!activityId) return true;
+    const a = state.trainingLoad.analysis;
+    if (a.pickingActivity) {
+      const day = cal.data?.days.find(item => item.date === cal.selectedDate);
+      if (!day?.items.some(item => item.kind === "activity" && item.activityId === activityId)) return true;
+      a.activityCandidateId = activityId;
+      cal.activityDetail.error = "";
+      renderTrainingLoad();
+      return true;
+    }
     // Phase 5a3b: closing a session with a roster write in flight or a
     // result not confirmed asks first (section 7's leave protection).
     if (activityId !== cal.selectedActivityId && !rosterMayBeLeft()) return true;
@@ -2540,7 +2596,10 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     if (activityId !== cal.selectedActivityId && sessionUndoSending()) return true;
     // The same session again keeps its roster state (a write in flight, a
     // result not confirmed); the roster read below then acts as a refresh.
-    if (activityId !== cal.selectedActivityId) resetActivityRoster(activityId);
+    if (activityId !== cal.selectedActivityId) {
+      resetActivityRoster(activityId);
+      cal.editActivityOpen = false;
+    }
     cal.selectedActivityId = activityId;
     cal.selectedComponentId = null;
     cal.activityDetailTab = "overview";

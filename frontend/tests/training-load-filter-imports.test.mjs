@@ -11,7 +11,7 @@ const block = src.slice(start, src.indexOf("renderDataAnalysisSubNavHtml(section
 
 test("the Filter: none on Imports or Data configuration, working on Dashboards, working everywhere else", () => {
   assert.ok(start > 0, "the shell's filter control is chosen in one place");
-  assert.match(block, /^\$\{space === "dataConfig" \|\| section === "imports" \|\| viewOnly \|\| \(section === "analysis" && dashboardUsesOrganizationFilter\(\)\) \? ""/, "Imports, Data configuration and a view workspace get nothing");
+  assert.match(block, /^\$\{space === "dataConfig" \|\| section === "imports" \|\| viewOnly \|\| state\.trainingLoad\.analysis\.pickingActivity \|\| \(section === "analysis" && dashboardUsesOrganizationFilter\(\)\) \? ""/, "Imports, Data configuration, the dashboard activity picker and a view workspace get no general filter");
   assert.match(block, /: `<button type="button" class="plain-button compact-button training-load-filter-button \$\{count \? "is-active" : ""\}" data-action="training-load-filter-open">Filter/, "every other section: the working Filter");
   assert.doesNotMatch(block, /disabled aria-disabled="true"|not available for Dashboards/);
   assert.doesNotMatch(src, /filters do not apply to Imports/, "no line about Imports");

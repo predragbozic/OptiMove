@@ -96,8 +96,8 @@ async function seedMatch(client, {club, team, actor, facts, versions}) {
     (source_system,owner_scope,owner_team_id) values('gpexe','team',$1) returning id`,[team]);
   const activity=await one(client,`insert into training.activities
     (activity_type_key,name,occurred_local_date,started_at,timezone_snapshot,owner_scope,owner_team_id,origin,lifecycle_state,created_by_user_id)
-    values('training_session',$1,$2,$3,'Europe/Sarajevo','team',$4,'manual','confirmed',$5) returning id`,
-    [matchName,matchDate,factDate,team,actor]);
+    values($6,$1,$2,$3,'Europe/Sarajevo','team',$4,'manual','confirmed',$5) returning id`,
+    [matchName,matchDate,factDate,team,actor,process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS?'match':'training_session']);
   const event=await one(client,`insert into training_load.metric_events
     (event_name,occurred_date,occurred_instant,scope_level,owner_scope,owner_team_id,source_connection_id,created_by_user_id)
     values($1,$2,$3,'session','team',$4,$5,$6) returning id`,[
@@ -562,6 +562,15 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const baselines=response.body.widgets[0].series.flatMap(series=>series.data?.current?.[0]?.fixedReference?.gameBaseline??[]);
       assert.deepEqual(baselines.map(baseline=>baseline.value).sort((a,b)=>a-b),[100,101,102]);
       assert.ok(baselines.every(baseline=>baseline.table===tableName));
+    }
+    if (process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS) {
+      const otherActivity=await one(client,`insert into training.activities
+        (activity_type_key,name,occurred_local_date,started_at,timezone_snapshot,owner_scope,owner_team_id,origin,lifecycle_state,created_by_user_id)
+        values('training_session','Second session',$1,$2,'Europe/Sarajevo','team',$3,'manual','confirmed',$4) returning id`,
+        [matchDate,'2026-12-06T10:00:00Z',team,actor]);
+      const {verifyTrainingLoadCalendarInBrowser}=await import('./support/dashboard-borac-browser.mjs');
+      await verifyTrainingLoadCalendarInBrowser({server,cookie:teamCookie,matchDate,dashboardId:firstTeam.dashboard.id,
+        matchId:match.activity.id,trainingId:otherActivity.id,artifacts:process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS});
     }
     await client.query('begin');
     try {

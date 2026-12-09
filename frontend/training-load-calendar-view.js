@@ -7,9 +7,10 @@ import { renderIconSvg, renderMetricIconHtml } from "./icon-render.js";
 import { renderOpenInCalendarHtml } from "./open-in-calendar.js";
 import { buildWeeklyCalendarMonth } from "./weekly-plan.js";
 import { formatSrpe } from "./training-load-view.js";
-import { renderActivityAttendanceCell, renderActivityAttendanceFeedback, renderActivityAttendanceTools } from "./activity-roster-view.js";
+import { renderActivityAttendanceCell, renderActivityAttendanceFeedback, renderActivityAttendanceTools, renderActivitySessionType } from "./activity-roster-view.js";
 import { pickable, pickerName } from "./metric-picker-visibility.js";
 import { renderSessionImportUndoHtml } from "./training-load-import-undo.js";
+import { sessionTypeLabelOf } from "./activity-session-type.js";
 import { CALCULATED_TEXT, isCalculatedFact } from "./calculated-text.js";
 
 // Training Load Frontend 3A — Activities → activity detail → results table. Deliberately
@@ -50,20 +51,23 @@ function itemKey(item) {
 // Week strip / month grid nav (item 4).
 // ------------------------------------------------------------
 
+function calendarRangeLabel(nav) {
+  return nav.monthMode ? monthLabel(nav.monthCursor || nav.weekStart) : formatWeekRangeLabel(nav.weekStart, nav.data ? nav.data.dateTo : nav.weekStart);
+}
+
 function renderCalendarNavHeaderHtml(nav) {
-  const monthLabelText = nav.monthMode ? monthLabel(nav.monthCursor || nav.weekStart) : formatWeekRangeLabel(nav.weekStart, nav.data ? nav.data.dateTo : nav.weekStart);
+  const mode = nav.monthMode ? "month" : "week";
   return `
-    <div class="training-load-weekly-nav tl-calendar-nav">
+    <div class="training-load-weekly-nav tl-calendar-nav" data-activity-calendar-navigation>
       <button type="button" class="plain-button icon-button training-load-weekly-arrow" data-action="training-load-calendar-prev" aria-label="${nav.monthMode ? "Previous month" : "Previous week"}">&larr;</button>
       <div class="training-load-weekly-range">
-        <strong>${escapeHtml(monthLabelText)}</strong>
+        <strong>${escapeHtml(calendarRangeLabel(nav))}</strong>
         <button type="button" class="plain-button compact-button training-load-weekly-today-button" data-action="training-load-calendar-today">Today</button>
       </div>
       <button type="button" class="plain-button icon-button training-load-weekly-arrow" data-action="training-load-calendar-next" aria-label="${nav.monthMode ? "Next month" : "Next week"}">&rarr;</button>
-      <button type="button" class="plain-button compact-button tl-calendar-expand-toggle" data-action="training-load-calendar-toggle-month" aria-expanded="${nav.monthMode ? "true" : "false"}" aria-label="${nav.monthMode ? "Collapse to week view" : "Expand to month view"}">
-        ${nav.monthMode ? "Week view" : "Month view"}
-      </button>
-      ${renderOpenInCalendarHtml(nav.selectedDate || nav.weekStart)}
+      <div class="tl-calendar-view-switch" role="group" aria-label="Calendar view">
+        ${["week","month"].map(view=>`<button type="button" class="plain-button compact-button" data-action="training-load-calendar-toggle-month" data-calendar-view="${view}" aria-pressed="${view===mode}">${view==="week"?"Week":"Month"}</button>`).join("")}
+      </div>
     </div>
   `;
 }
@@ -76,6 +80,7 @@ function calendarDisplayItems(items, nav) {
   const requests = new Map();
   const display = [];
   for (const item of items) {
+    if (state.trainingLoad.analysis.pickingActivity && item.kind !== "activity") continue;
     if (item.kind === "external" && item.scheduleId) {
       let group = requests.get(item.scheduleId);
       if (!group) {
@@ -187,7 +192,7 @@ function renderContextBarHtml(nav, selectedActivity) {
   const parts = [`<span class="tl-context-part">${escapeHtml(formatDate(nav.selectedDate))}</span>`];
   if (selectedActivity) {
     parts.push(`<span class="tl-context-sep">&rsaquo;</span>`);
-    parts.push(`<span class="tl-context-part">${escapeHtml(selectedActivity.name || "Activity")}</span>`);
+    parts.push(`<span class="tl-context-part">${escapeHtml(selectedActivity.name && !/^GPEXE\b/i.test(selectedActivity.name) ? selectedActivity.name : sessionTypeLabelOf(selectedActivity.activityTypeKey) || "Activity")}</span>`);
     const component = nav.selectedComponentId ? findComponentById(state.trainingLoad.calendar.activityDetail.data, nav.selectedComponentId) : null;
     parts.push(`<span class="tl-context-sep">&rsaquo;</span>`);
     parts.push(`<span class="tl-context-part">${component ? escapeHtml(component.name) : "Whole session"}</span>`);
@@ -202,14 +207,14 @@ function renderContextBarHtml(nav, selectedActivity) {
   // The hand-off transfers ONLY the runtime activity/component filter
   // (training-load-analysis-open-in-analysis in training-load-actions.js) -
   // never a dashboard's persisted default_filter.
-  const canOpenInAnalysis = (!viewModuleOpen("load_team") || viewModuleOpen("dashboards")) && nav.selectedActivityId
+  const canOpenInAnalysis = !state.trainingLoad.analysis.pickingActivity && (!viewModuleOpen("load_team") || viewModuleOpen("dashboards")) && nav.selectedActivityId
     && nav.activityDetail.data
     && nav.activityDetail.activityId === nav.selectedActivityId;
   return `
     <div class="tl-context-bar">
       <div class="tl-context-breadcrumb">${parts.join("")}</div>
-      ${canOpenInAnalysis ? `<button type="button" class="plain-button compact-button tl-analysis-primary" data-action="training-load-analysis-open-in-analysis">Analyze this activity</button>` : ""}
-      ${nav.selectedActivityId ? `<button type="button" class="plain-button compact-button" data-action="training-load-calendar-clear-activity">All activities that day</button>` : ""}
+      ${canOpenInAnalysis ? `<button type="button" class="plain-button compact-button tl-analysis-primary" data-action="training-load-analysis-open-in-analysis">Show in reports</button>` : ""}
+      ${nav.selectedActivityId ? `<button type="button" class="plain-button compact-button" data-action="training-load-calendar-clear-activity">‹ All activities that day</button>` : ""}
     </div>
   `;
 }
@@ -236,14 +241,18 @@ function renderAgendaCardHtml(item) {
     if (item.openSuggestionCount > 0) badges.push(`<span class="tl-agenda-badge tl-agenda-badge-warn">${item.openSuggestionCount} to review</span>`);
     if (!badges.length) badges.push(`<span class="tl-agenda-badge tl-agenda-badge-muted">No data yet</span>`);
     const countsOnly = viewModuleOpen("load_team") && !(viewModuleOpen("load_athlete") && viewModuleOpen("athletes"));
+    const a = state.trainingLoad.analysis;
+    const selected = a.pickingActivity && a.activityCandidateId === item.activityId;
+    const type = sessionTypeLabelOf(item.activityTypeKey);
+    const name = item.name && !/^GPEXE\b/i.test(item.name) ? item.name : type || "Activity";
     const openingTag = countsOnly ? '<div class="tl-agenda-card tl-agenda-card-static">'
-      : `<button type="button" class="tl-agenda-card" data-action="training-load-calendar-select-activity" data-activity-id="${escapeAttr(item.activityId)}">`;
+      : `<button type="button" class="tl-agenda-card" data-action="training-load-calendar-select-activity" data-activity-id="${escapeAttr(item.activityId)}"${a.pickingActivity ? ` aria-pressed="${selected}"` : ""}>`;
     return `
       ${openingTag}
         <span class="tl-agenda-time">${escapeHtml(time)}</span>
         <span class="tl-agenda-main">
-          <span class="tl-agenda-name">${escapeHtml(item.name || "Activity")}${item.lifecycleState === "provisional" ? ` <span class="tl-agenda-provisional-tag">Needs review</span>` : ""}</span>
-          <span class="tl-agenda-subtitle">${item.participantCount} athlete${item.participantCount === 1 ? "" : "s"}${item.activityTypeKey ? ` &middot; ${escapeHtml(item.activityTypeKey.replace(/_/g, " "))}` : ""}</span>
+          <span class="tl-agenda-name">${escapeHtml(name)}${item.lifecycleState === "provisional" ? ` <span class="tl-agenda-provisional-tag">Needs review</span>` : ""}</span>
+          <span class="tl-agenda-subtitle">${type ? `<span class="tl-agenda-type ${item.activityTypeKey === "match" ? "is-match" : ""}">${escapeHtml(type)}</span>` : ""}${item.participantCount} athlete${item.participantCount === 1 ? "" : "s"}</span>
         </span>
         <span class="tl-agenda-badges">${badges.join("")}</span>
       ${countsOnly ? "</div>" : "</button>"}
@@ -293,7 +302,7 @@ function renderAgendaCardHtml(item) {
 
 function renderDaySummaryHtml(nav) {
   const bucket = nav.data ? nav.data.days.find((d) => d.date === nav.selectedDate) : null;
-  const items = calendarDisplayItems(bucket?.items || [], nav);
+  const items = calendarDisplayItems(bucket?.items || [], nav).filter(item => !state.trainingLoad.analysis.pickingActivity || item.kind === "activity");
   if (!items.length) return `<p class="muted training-load-empty">No matching activities on this day.</p>`;
   return `
     <div class="tl-agenda-list">
@@ -839,25 +848,35 @@ export function renderTrainingLoadCalendarHtml() {
     : null;
   const detail = nav.selectedActivityId && nav.activityDetail.activityId === nav.selectedActivityId ? nav.activityDetail.data : null;
   const athleteNamesById = buildAthleteNameMap(nav, bucket);
+  const analysis = state.trainingLoad.analysis;
+  const current = analysis.selectedActivity;
+  const candidate = bucket?.items.find(item => item.kind === "activity" && item.activityId === analysis.activityCandidateId);
 
   return `
     <div class="tl-calendar">
-      ${state.trainingLoad.analysis.pickingActivity ? `
-        <div class="tl-analysis-picker-banner">
-          <span>Pick an activity for Analysis, then confirm it from its detail view.</span>
-          <button type="button" class="plain-button compact-button" data-action="training-load-analysis-cancel-choose-activity">Cancel</button>
-        </div>
-      ` : ""}
-      <p class="tl-calendar-subtitle muted">Training sessions recorded each day.</p>
-      ${renderCalendarNavHeaderHtml(nav)}
+      ${analysis.pickingActivity ? `
+        <header class="tl-analysis-picker-banner">
+          <div><strong>Choose activity</strong><small>${escapeHtml(analysis.dashboard?.name || "Dashboard")} · Current activity</small>
+            <span>${current ? escapeHtml([current.typeLabel || current.name, formatDate(current.date)].filter(Boolean).join(" · ")) : "No activity selected"}</span></div>
+          <button type="button" class="plain-button compact-button" data-action="training-load-analysis-cancel-choose-activity">Back to report</button>
+        </header>` : ""}
+      ${!analysis.pickingActivity && !selectedActivityItem ? `<p class="tl-calendar-subtitle muted">Training sessions recorded each day.</p>` : ""}
+      <div class="tl-calendar-layout${selectedActivityItem && !analysis.pickingActivity ? " is-detail" : ""}">
+      ${!selectedActivityItem || analysis.pickingActivity ? `<section class="tl-calendar-selector" aria-label="Activity calendar"><div class="tl-calendar-navigation-area">${renderCalendarNavHeaderHtml(nav)}${!analysis.pickingActivity ? renderOpenInCalendarHtml(nav.selectedDate || nav.weekStart) : ""}</div>
       ${viewTrainingLoadSections() === null && !state.trainingLoad.analysis.pickingActivity ? `<div class="tl-rpe-calendar-controls">
         <button type="button" class="plain-button compact-button" data-action="training-load-calendar-rpe-filter" aria-pressed="${nav.rpeOnly}">RPE requests</button>
       </div>` : ""}
       ${nav.monthMode ? renderCalendarMonthGridHtml(nav) : renderCalendarStripHtml(nav)}
       ${nav.monthMode && nav.monthLoading ? `<p class="muted training-load-stale-banner tl-calendar-loading" role="status">Loading month&hellip;</p>` : ""}
-      ${renderContextBarHtml(nav, selectedActivityItem)}
+      </section>` : ""}
+      ${selectedActivityItem ? renderContextBarHtml(nav, selectedActivityItem) : ""}
       <div class="tl-calendar-body">
-        ${!nav.selectedActivityId ? renderDaySummaryHtml(nav) : renderActivitySectionHtml(nav, detail, athleteNamesById)}
+        ${!nav.selectedActivityId ? `<h3 class="tl-calendar-agenda-title">${escapeHtml(formatDate(nav.selectedDate))}</h3>${renderDaySummaryHtml(nav)}` : renderActivitySectionHtml(nav, detail, athleteNamesById)}
+        ${analysis.pickingActivity ? `<div class="tl-calendar-picker-actions">
+          ${nav.activityDetail.error ? `<p role="alert">${escapeHtml(nav.activityDetail.error)}</p>` : ""}
+          <button type="button" class="plain-button tl-analysis-primary" data-action="training-load-analysis-apply-activity" ${!candidate || nav.activityDetail.loading ? "disabled" : ""}>${nav.activityDetail.loading ? "Loading activity…" : "Use this activity"}</button>
+        </div>` : ""}
+      </div>
       </div>
       ${renderMetricPickerHtml(nav, detail)}
       ${renderConflictPanelHtml()}
@@ -896,6 +915,7 @@ function recordedMetricsScopeLabel(nav, detail) {
 }
 
 let activityControlsHost;
+let activityNavigationHost;
 let activityControlsIsland;
 let activityMetricChoicesHost;
 let attendanceHosts = [];
@@ -905,17 +925,28 @@ export function disposeActivityMetricsControls() {
   attendanceHosts = [];
   if (activityControlsHost && activityControlsIsland) activityControlsIsland.unmountIsland(activityControlsHost);
   if (activityMetricChoicesHost && activityControlsIsland) activityControlsIsland.unmountIsland(activityMetricChoicesHost);
+  if (activityNavigationHost && activityControlsIsland) activityControlsIsland.unmountIsland(activityNavigationHost);
+  activityNavigationHost = null;
   activityControlsHost = null;
   activityMetricChoicesHost = null;
 }
 
 export async function mountActivityMetricsControls(container) {
   const host = container.querySelector("[data-activity-metrics-controls]");
-  if (!host) return;
+  const navigation = container.querySelector("[data-activity-calendar-navigation]");
+  if (!host && !navigation) return;
+  activityNavigationHost = navigation;
   activityControlsHost = host;
   activityControlsIsland ??= await import("./react-build/islands.js");
-  if (activityControlsHost !== host || !host.isConnected) return;
   const nav = state.trainingLoad.calendar;
+  if (navigation?.isConnected && activityNavigationHost === navigation) {
+    const focus = activityCalendarFocus(container);
+    activityControlsIsland.mountIsland(navigation, activityControlsIsland.ActivityCalendarNavigation, {
+      mode: nav.monthMode ? "month" : "week", range: calendarRangeLabel(nav),
+    }, { name: "activity_calendar_navigation" });
+    restoreActivityCalendarFocus(container, focus);
+  }
+  if (!host?.isConnected || activityControlsHost !== host) return;
   const detail = nav.activityDetail.data;
   if (!detail) return;
   const parts = buildComponentTree(detail).map((part) => ({ id: part.id, name: part.name || "Component" }));
@@ -954,8 +985,20 @@ function renderActivitySectionHtml(nav, detail, athleteNamesById) {
   if (nav.activityDetail.error) return `<p class="builder-error" role="alert">${escapeHtml(nav.activityDetail.error)}</p>`;
   if (!detail) return "";
   const activitySummary = findActivitySummary(nav) || { origin: "manual", lifecycleState: "confirmed", participantCount: 0, activityTypeKey: "", occurredLocalDate: nav.selectedDate, startedAt: null, rpe: null, metrics: null, openSuggestionCount: 0 };
+  const canEdit = nav.roster?.applicable && nav.roster.activityId === nav.selectedActivityId
+    && Boolean(nav.roster?.data?.viewer?.basis) && !nav.roster.writeLock;
+  const editing = canEdit && nav.editActivityOpen;
   return `
     <div class="tl-activity-detail">
+      ${canEdit ? `<button type="button" class="plain-button compact-button" data-action="training-load-calendar-edit-activity"
+        aria-expanded="${editing}" aria-controls="tl-activity-editor">${editing ? "Close activity settings" : "Edit activity"}</button>` : ""}
+      ${editing ? `<section id="tl-activity-editor" class="tl-activity-editor" aria-label="Activity settings">
+        <h4>Activity settings</h4>
+        ${renderActivitySessionType(nav.roster)}
+        <section><h5>Roster</h5>${renderActivityAttendanceTools(nav.roster, activitySummary,{includeSessionType:false})}</section>
+        <section><h5>Components</h5>${renderComponentsTabHtml(nav, detail)}</section>
+        ${state.currentUser?.activeWorkspace?.type === "platform" ? `<section><h5>Sources</h5>${renderSourcesTabHtml(detail)}</section>` : ""}
+      </section>` : ""}
       <details class="tl-session-summary">
         <summary>Session details</summary>
         ${renderOverviewTabHtml(nav, activitySummary, detail)}
@@ -969,7 +1012,7 @@ function renderActivitySectionHtml(nav, detail, athleteNamesById) {
             <button type="button" class="plain-button compact-button" data-action="training-load-calendar-metric-picker-open">Choose metrics</button>
           </div>
         </div>
-        ${renderActivityAttendanceTools(nav.roster, activitySummary)}
+        ${editing ? "" : renderActivityAttendanceTools(nav.roster, activitySummary,{includeSessionType:!canEdit})}
         ${renderResultsTableHtml(nav, detail, athleteNamesById)}
       </div>
       ${renderSessionImportUndoHtml(nav.selectedActivityId)}
@@ -980,6 +1023,30 @@ function renderActivitySectionHtml(nav, detail, athleteNamesById) {
 function findActivitySummary(nav) {
   const bucket = nav.data?.days.find((d) => d.date === nav.selectedDate);
   return bucket?.items.find((i) => i.kind === "activity" && i.activityId === nav.selectedActivityId) || null;
+}
+
+const activityCalendarFocusSelector = [
+  ".tl-calendar-selector button[data-action]",
+  ".tl-agenda-card[aria-pressed]",
+  ".tl-activity-editor button[data-action]",
+  ".tl-calendar button[data-action='training-load-calendar-edit-activity']",
+  ".tl-calendar button[data-action='training-load-roster-reason']",
+].join(",");
+
+export function activityCalendarFocus(container) {
+  const focused = container.ownerDocument.activeElement;
+  const control = focused?.closest(activityCalendarFocusSelector);
+  return control && container.contains(control) ? { ...control.dataset } : null;
+}
+
+export function restoreActivityCalendarFocus(container, target) {
+  if (!target) return;
+  const controls = container.querySelectorAll(activityCalendarFocusSelector);
+  const control = [...controls].find(item => item.dataset.action === target.action
+    && item.dataset.calendarView === target.calendarView && item.dataset.date === target.date
+    && item.dataset.activityId === target.activityId && item.dataset.componentId === target.componentId
+    && item.dataset.reasonKey === target.reasonKey);
+  control?.focus({ preventScroll: true });
 }
 
 export function bindActivityCalendarSwipe(container) {

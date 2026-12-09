@@ -143,6 +143,7 @@ function renderActivityPickerHtml() {
         <strong>${escapeHtml(activity?.typeLabel || (activity?.name && !/^GPEXE\b/i.test(activity.name) ? activity.name : "Activity"))}</strong>
         <small>${activity?.date ? escapeHtml(formatDate(activity.date)) : ""}</small>
       </span>
+      <button type="button" class="plain-button compact-button" data-action="training-load-analysis-choose-activity">Choose activity</button>
       <button type="button" class="plain-button icon-button" data-action="training-load-analysis-clear-activity" aria-label="Clear activity" title="Clear activity">&times;</button>
       ${(a.componentOptions || []).length ? `
         <label class="tl-analysis-control">

@@ -1008,14 +1008,14 @@ test("the Components tab lists every component from the activity's own hierarchy
 // 3B3 UX slice: Analysis "Choose activity" hands off to this EXISTING
 // Calendar -> activity detail flow instead of asking for a raw activity/
 // component UUID. Phase F: Activities and Dashboards are two sub-views of
-// the same Data & Analysis space, so "Analyze this activity" is now an
+// the same Data & Analysis space, so "Show in reports" is now an
 // intra-space hand-off available for ANY open activity whose detail has
 // loaded - picking mode (Dashboards' own "Choose activity") still works but
 // is no longer a precondition. The button must still never appear before
 // the activity's own detail (components) has actually loaded.
 // ------------------------------------------------------------
 
-test("Analyze this activity appears for any open activity once its detail has loaded - picking mode is no longer a precondition, and unloaded detail still never offers it", async () => {
+test("Show in reports appears for any open activity once its detail has loaded - picking mode is no longer a precondition, and unloaded detail still never offers it", async () => {
   resetState();
   const cal = state.trainingLoad.calendar;
   const openInAnalysisAction = 'data-action="training-load-analysis-open-in-analysis"';
@@ -1023,11 +1023,12 @@ test("Analyze this activity appears for any open activity once its detail has lo
 
   let html = renderTrainingLoadCalendarHtml();
   assert.ok(html.includes(openInAnalysisAction), "Phase F: ordinary Activities browsing offers the intra-space hand-off for an open, loaded activity");
-  assert.match(html, />Analyze this activity</);
+  assert.match(html, />Show in reports</);
 
   state.trainingLoad.analysis.pickingActivity = true;
   html = renderTrainingLoadCalendarHtml();
-  assert.ok(html.includes(openInAnalysisAction), "picking mode still offers it too");
+  assert.ok(!html.includes(openInAnalysisAction), "picker uses a separate confirmation");
+  assert.match(html, /Use this activity/);
 
   cal.activityDetail = { activityId: cal.selectedActivityId, data: null, loading: true, error: "" };
   html = renderTrainingLoadCalendarHtml();
@@ -1048,10 +1049,9 @@ test("the picking banner with its Cancel-back-to-Analysis button only shows whil
   assert.ok(html.includes("training-load-analysis-cancel-choose-activity"));
 });
 
-test("Analyze this activity captures the activity's real name/date and its components, never a raw id, and returns to the Dashboards tab", async () => {
+test("Show in reports captures the activity's real name/date and its components, never a raw id, and returns to the Dashboards tab", async () => {
   resetState();
   state.trainingLoad.section = "today";
-  state.trainingLoad.analysis.pickingActivity = true;
   const cal = state.trainingLoad.calendar;
   withActivitySelected(cal, {
     item: activityItem({ activityId: "act-9", name: "Evening Recovery" }),
@@ -1065,11 +1065,11 @@ test("Analyze this activity captures the activity's real name/date and its compo
   assert.equal(state.trainingLoad.analysis.pickingActivity, false);
   assert.equal(state.trainingLoad.analysis.runtimeFilter.activityId, "act-9");
   assert.equal(state.trainingLoad.analysis.runtimeFilter.componentId, "");
-  assert.deepEqual(state.trainingLoad.analysis.selectedActivity, { id: "act-9", name: "Evening Recovery", date: "2026-09-09" });
+  assert.deepEqual(state.trainingLoad.analysis.selectedActivity, { id: "act-9", name: "Evening Recovery", typeLabel: "Training session", date: "2026-09-09" });
   assert.deepEqual(state.trainingLoad.analysis.componentOptions, [{ id: "comp-a", name: "Warm-up" }, { id: "comp-b", name: "Main Set" }]);
 });
 
-test("Analyze this activity is a no-op if the activity's own detail has not actually loaded yet", async () => {
+test("Show in reports is a no-op if the activity's own detail has not actually loaded yet", async () => {
   resetState();
   const cal = state.trainingLoad.calendar;
   cal.selectedActivityId = "act-1";
@@ -1473,4 +1473,47 @@ test("Schedule RPE month drops invalidated data when a refreshed week fails", as
   assert.equal(nav.month.weeks.has("2026-09-14"), true);
   assert.equal(nav.month.incomplete, true);
   assert.equal(nav.month.loading, false);
+});
+
+test("dashboard calendar stages a match without changing the report and rejects an ID outside the scoped day", async () => {
+  resetState();
+  const a = state.trainingLoad.analysis;
+  const cal = state.trainingLoad.calendar;
+  state.trainingLoad.section = "today";
+  a.pickingActivity = true;
+  a.selectedDashboardId = "borac-report";
+  a.organizationFilter = {clubIds:["club-1"],teamIds:["first-team"],athleteIds:[]};
+  a.runtimeFilter.activityId = "act-old";
+  cal.weekStart = "2026-11-30";
+  cal.selectedDate = "2026-12-06";
+  cal.data = calendarPayload(cal.weekStart, { "2026-12-06": [
+    activityItem({activityId:"training",name:"Training",activityTypeKey:"training_session"}),
+    activityItem({activityId:"match",name:"Borac – Široki",activityTypeKey:"match"}),
+  ] });
+  a.dashboard = {id:a.selectedDashboardId,name:"Daily Report – Borac"};
+  const selectedDashboard=a.dashboard;
+  installFetchMock(rulesResponder([["/api/training-load/dashboards?",{dashboards:[selectedDashboard]}],
+    ["/api/training-load/dashboards/borac-report",{dashboard:selectedDashboard,widgets:[]}],
+    ["/api/training-activity/match",activityDetailPayload({
+    canonicalActivityId:"match",components:[{id:"first-half",name:"I pol"}],
+  })]]));
+  const act = async (action, options={}) => handleTrainingLoadAction(fakeAction({action,...options}),{renderTrainingLoad});
+  await act("training-load-calendar-select-activity",{activityId:"outside"});
+  assert.equal(a.activityCandidateId,"");
+  await act("training-load-calendar-select-activity",{activityId:"match"});
+  assert.equal(a.activityCandidateId,"match");
+  assert.equal(a.runtimeFilter.activityId,"act-old");
+  assert.equal(fetchCalls.length,0);
+  await act("training-load-analysis-cancel-choose-activity");
+  assert.equal(a.runtimeFilter.activityId,"act-old");
+  assert.equal(a.selectedDashboardId,"borac-report");
+  assert.deepEqual(a.organizationFilter.teamIds,["first-team"]);
+  a.pickingActivity = true;
+  state.trainingLoad.section = "today";
+  await act("training-load-calendar-select-activity",{activityId:"match"});
+  await act("training-load-analysis-apply-activity");
+  assert.equal(state.trainingLoad.section,"analysis");
+  assert.equal(a.runtimeFilter.activityId,"match");
+  assert.deepEqual(a.componentOptions,[{id:"first-half",name:"I pol"}]);
+  assert.deepEqual(a.organizationFilter.teamIds,["first-team"]);
 });
