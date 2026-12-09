@@ -16330,6 +16330,12 @@ optimove-dashboard-chart {
   min-width: 0;
 }
 
+@media (min-width: 721px) {
+  .tl-analysis-widget .tl-analysis-sizing-radar .tl-analysis-echarts {
+    height: max(220px, calc(220px + (var(--tl-h, 6) - 6) * 56px));
+  }
+}
+
 .tl-analysis-echarts[hidden] {
   display: none;
 }
@@ -32556,10 +32562,26 @@ body.athlete-questions-prompt-open {
   padding-inline: .65rem;
 }
 
-.tl-table-appearance-options { display: flex; flex-wrap: wrap; gap: .35rem 1rem; padding-block: .4rem; }
-.tl-component-table-settings { flex: 1 0 100%; min-width: 0; }
+.tl-table-appearance-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: .35rem 1rem;
+  padding-block: .4rem;
+}
+.tl-table-appearance-options > label { min-width: 0; white-space: normal; }
+.tl-table-appearance-options > .tl-table-description-row { justify-content: flex-start; }
+.tl-component-table-settings { grid-column: 1 / -1; min-width: 0; }
 .tl-component-table-settings > label { display: grid; gap: .25rem; white-space: normal; margin-block: .5rem; }
-.tl-component-table-settings select { max-width: 100%; }
+.tl-component-table-settings select {
+  max-width: 100%;
+  min-height: 44px;
+  padding-inline: .65rem;
+  border: 1px solid var(--line);
+  border-radius: .55rem;
+  background: var(--surface, #fff);
+  color: inherit;
+  font: inherit;
+}
 .tl-component-table-column { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: .5rem; padding-block: .5rem; border-bottom: 1px solid var(--line); }
 .tl-component-table-column label { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .65rem; min-width: 0; }
 .tl-component-table-column strong { flex: 1 1 9rem; overflow-wrap: anywhere; }
