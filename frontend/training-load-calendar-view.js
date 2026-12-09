@@ -1,8 +1,9 @@
+import { currentUserWorkspaceContextParts } from "./access.js";
 import { viewTrainingLoadSections } from "./view-modules.js";
 import { estimateLabelText } from "./activity-estimate.js";
 import { state } from "./state.js";
 import { viewModuleOpen } from "./view-modules.js";
-import { escapeAttr, escapeHtml, formatDate, formatWeekday, monthLabel } from "./utils.js";
+import { escapeAttr, escapeHtml, formatDate, formatDayMonth, formatWeekday, monthLabel } from "./utils.js";
 import { renderIconSvg, renderMetricIconHtml } from "./icon-render.js";
 import { renderOpenInCalendarHtml } from "./open-in-calendar.js";
 import { buildWeeklyCalendarMonth } from "./weekly-plan.js";
@@ -618,16 +619,16 @@ function renderResultsTableHtml(nav, detail, athleteNamesById) {
         <thead>
           <tr>
             <th class="tl-sticky-col" scope="col"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="athlete">Athlete${sortIndicator(nav, "athlete")}</button></th>
-            ${attendance.size ? '<th scope="col">Attendance</th>' : ""}
-            ${showRpe("rpe") ? `<th scope="col"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="rpe" title="Athlete-reported effort, 0 to 10">RPE${sortIndicator(nav, "rpe")}</button></th>` : ""}
-            ${showRpe("srpe") ? `<th scope="col"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="srpe" title="RPE multiplied by reported minutes">sRPE${sortIndicator(nav, "srpe")}</button></th>` : ""}
-            ${showRpe("duration") ? `<th scope="col"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="duration">RPE duration${sortIndicator(nav, "duration")}</button></th>` : ""}
-            ${columns.map((c) => `<th scope="col"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="${escapeAttr(c.id)}">${renderMetricIconHtml(c.iconUrl, { className: "tl-metric-icon" })}${escapeHtml(c.shortLabel || c.label)}${c.unit ? ` <span class="tl-col-unit">(${escapeHtml(c.unit)})</span>` : ""}${sortIndicator(nav, c.id)}</button></th>`).join("")}
+            ${attendance.size ? '<th scope="col" data-recorded-column="attendance">Attendance</th>' : ""}
+            ${showRpe("rpe") ? `<th scope="col" data-recorded-column="rpe"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="rpe" title="Athlete-reported effort, 0 to 10">RPE${sortIndicator(nav, "rpe")}</button></th>` : ""}
+            ${showRpe("srpe") ? `<th scope="col" data-recorded-column="srpe"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="srpe" title="RPE multiplied by reported minutes">sRPE${sortIndicator(nav, "srpe")}</button></th>` : ""}
+            ${showRpe("duration") ? `<th scope="col" data-recorded-column="duration"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="duration">RPE duration${sortIndicator(nav, "duration")}</button></th>` : ""}
+            ${columns.map((c) => `<th scope="col" data-recorded-column="${escapeAttr(c.id)}"><button type="button" class="tl-sort-button" data-action="training-load-calendar-sort" data-column="${escapeAttr(c.id)}">${renderMetricIconHtml(c.iconUrl, { className: "tl-metric-icon" })}${escapeHtml(c.shortLabel || c.label)}${c.unit ? ` <span class="tl-col-unit">(${escapeHtml(c.unit)})</span>` : ""}${sortIndicator(nav, c.id)}</button></th>`).join("")}
           </tr>
         </thead>
         <tbody>
           ${rows.map((row) => `
-            <tr>
+            <tr data-recorded-athlete="${escapeAttr(row.athleteId)}">
               <th class="tl-sticky-col" scope="row"><button type="button" class="plain-button tl-results-athlete-link" data-action="training-load-calendar-select-athlete" data-athlete-id="${escapeAttr(row.athleteId)}">${escapeHtml(athleteNamesById.get(row.athleteId) || attendance.get(row.athleteId)?.name || "Athlete")}</button></th>
               ${attendance.size ? `<td class="tl-results-attendance">${attendance.has(row.athleteId) ? renderActivityAttendanceCell(nav.roster, attendance.get(row.athleteId)) : "—"}</td>` : ""}
               ${showRpe("rpe") ? `<td>${row.rpeConflict ? `<span class="tl-cell-empty" title="More than one RPE response">Multiple</span>` : row.rpe != null ? row.rpe : `<span class="tl-cell-empty" aria-label="No RPE response">&ndash;</span>`}</td>` : ""}
@@ -950,9 +951,11 @@ export async function mountActivityMetricsControls(container) {
   const detail = nav.activityDetail.data;
   if (!detail) return;
   const parts = buildComponentTree(detail).map((part) => ({ id: part.id, name: part.name || "Component" }));
+  const metricsFocus = activityCalendarFocus(container);
   activityControlsIsland.mountIsland(host, activityControlsIsland.ActivityMetricsControls, {
     parts, selectedPart: nav.selectedComponentId || "",
   }, { name: "activity_metrics_controls" });
+  restoreActivityCalendarFocus(container, metricsFocus);
 
   attendanceHosts = [...container.querySelectorAll("[data-activity-attendance-control]")];
   for (const attendanceHost of attendanceHosts) {
@@ -988,6 +991,8 @@ function renderActivitySectionHtml(nav, detail, athleteNamesById) {
   const canEdit = nav.roster?.applicable && nav.roster.activityId === nav.selectedActivityId
     && Boolean(nav.roster?.data?.viewer?.basis) && !nav.roster.writeLock;
   const editing = canEdit && nav.editActivityOpen;
+  const activityName = activitySummary.name && !/^GPEXE\b/i.test(activitySummary.name)
+    ? activitySummary.name : sessionTypeLabelOf(activitySummary.activityTypeKey) || "Activity";
   return `
     <div class="tl-activity-detail">
       ${canEdit ? `<button type="button" class="plain-button compact-button" data-action="training-load-calendar-edit-activity"
@@ -1004,15 +1009,16 @@ function renderActivitySectionHtml(nav, detail, athleteNamesById) {
         ${renderOverviewTabHtml(nav, activitySummary, detail)}
         ${state.currentUser?.activeWorkspace?.type === "platform" ? renderSourcesTabHtml(detail) : ""}
       </details>
-      <div class="tl-results-section">
-        <div class="tl-results-header">
-          <h4>Recorded metrics <span class="muted">&middot; ${escapeHtml(recordedMetricsScopeLabel(nav, detail))}</span></h4>
+      <div class="tl-results-section" data-recorded-activity="${escapeAttr(nav.selectedActivityId)}" data-recorded-part="${escapeAttr(nav.selectedComponentId || "")}" data-recorded-workspace="${escapeAttr(JSON.stringify(currentUserWorkspaceContextParts().slice(1)))}">
+        <div class="tl-results-header"><h4>Recorded metrics</h4></div>
+        ${editing ? "" : renderActivityAttendanceTools(nav.roster, activitySummary,{includeSessionType:!canEdit})}
+        <div class="tl-recorded-context">
+          <strong class="tl-recorded-identity" title="${escapeAttr(activityName)}"><span>${escapeHtml(activityName)}</span><time>${escapeHtml(formatDayMonth(activitySummary.occurredLocalDate || nav.selectedDate))}</time></strong>
           <div data-activity-metrics-controls>
             ${(detail.components || []).length ? `<details class="tl-session-parts"><summary>Session part · ${escapeHtml(recordedMetricsScopeLabel(nav, detail))}</summary>${renderComponentsTabHtml(nav, detail)}</details>` : ""}
             <button type="button" class="plain-button compact-button" data-action="training-load-calendar-metric-picker-open">Choose metrics</button>
           </div>
         </div>
-        ${editing ? "" : renderActivityAttendanceTools(nav.roster, activitySummary,{includeSessionType:!canEdit})}
         ${renderResultsTableHtml(nav, detail, athleteNamesById)}
       </div>
       ${renderSessionImportUndoHtml(nav.selectedActivityId)}
@@ -1027,6 +1033,8 @@ function findActivitySummary(nav) {
 
 const activityCalendarFocusSelector = [
   ".tl-calendar-selector button[data-action]",
+  ".tl-activity-metrics-controls [data-action]",
+  ".tl-results-table thead button[data-column]",
   ".tl-agenda-card[aria-pressed]",
   ".tl-activity-editor button[data-action]",
   ".tl-calendar button[data-action='training-load-calendar-edit-activity']",
@@ -1045,7 +1053,7 @@ export function restoreActivityCalendarFocus(container, target) {
   const control = [...controls].find(item => item.dataset.action === target.action
     && item.dataset.calendarView === target.calendarView && item.dataset.date === target.date
     && item.dataset.activityId === target.activityId && item.dataset.componentId === target.componentId
-    && item.dataset.reasonKey === target.reasonKey);
+    && item.dataset.reasonKey === target.reasonKey && item.dataset.column === target.column);
   control?.focus({ preventScroll: true });
 }
 

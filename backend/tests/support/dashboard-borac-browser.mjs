@@ -146,12 +146,99 @@ export async function verifyPlatformSystemReferenceInBrowser({server,platformCoo
   } finally { await browser.close(); }
 }
 
-export async function verifyTrainingLoadCalendarInBrowser({server,cookie,matchDate,dashboardId,matchId,trainingId,artifacts}) {
+async function verifyRecordedMetricsScroll(page, context, width, artifacts, recordedMetrics) {
+  const table = page.locator(".tl-results-table");
+  const toolbar = page.locator(".tl-recorded-context");
+  const click = async locator => width < 600 ? locator.tap() : locator.click();
+  await table.locator("tbody tr").nth(13).waitFor({ state:"attached" });
+  await click(toolbar.getByRole("button",{name:"Choose metrics"}));
+  const picker=page.locator(".tl-metric-picker");
+  for (const {id} of recordedMetrics.slice(0,13)) {
+    const checkbox=picker.locator(`[data-metric-id="${id}"]`);
+    if (!await checkbox.isChecked()) await checkbox.check();
+  }
+  await click(picker.getByRole("button",{name:"Done",exact:true}));
+  await click(toolbar.getByRole("button",{name:"I pol",exact:true}));
+  const sort = table.locator("thead [data-column='athlete']");
+  await sort.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(()=>document.activeElement?.dataset.column==="athlete");
+  await page.keyboard.press("Enter");
+  const geometry = () => table.evaluate(node=>{
+    const scroller = document.querySelector("#content");
+    const bar = scroller.querySelector(".tl-recorded-context");
+    const header = node.tHead.rows[0].cells[0].getBoundingClientRect();
+    const sidebar = node.querySelector(".tl-sticky-col").getBoundingClientRect();
+    const firstRow = [...node.tBodies[0].rows].find(row=>row.getBoundingClientRect().bottom>header.bottom+1);
+    const firstMetric = [...node.tHead.querySelectorAll("[data-recorded-column]")]
+      .find(column=>column.getBoundingClientRect().right>sidebar.right+1);
+    return {viewportTop:scroller.getBoundingClientRect().top, viewportLeft:scroller.getBoundingClientRect().left,
+      barTop:bar.getBoundingClientRect().top, barBottom:bar.getBoundingClientRect().bottom, barLeft:bar.getBoundingClientRect().left, headerTop:header.top,
+      stickyHeadTop:node.tHead.rows[0].cells[0].getBoundingClientRect().top, athleteLeft:sidebar.left, top:scroller.scrollTop,
+      left:scroller.scrollLeft, documentScroll:document.scrollingElement.scrollTop,
+      athlete:firstRow?.dataset.recordedAthlete, metric:firstMetric?.dataset.recordedColumn};
+  });
+  if (width < 600) {
+    const cdp=await context.newCDPSession(page);
+    const swipe=async (axis, distance)=>{
+      const view=await page.locator("#content").boundingBox();
+      const start={x:Math.round(view.x+view.width-32), y:Math.min(670,Math.round(view.y+view.height-58))};
+      await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[start]});
+      for (let delta=25;delta<=distance;delta+=25) {
+        const touch={...start,[axis]:start[axis]-delta};
+        await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[touch]});
+      }
+      await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+    };
+    await swipe("y",350);
+    await swipe("y",175);
+    await page.waitForFunction(()=>document.querySelector("#content").scrollTop>220);
+    await swipe("x",125);
+    await page.waitForFunction(()=>document.querySelector("#content").scrollLeft>20);
+    // A native tap during momentum only stops the fling. Wait for settled frames.
+    await page.locator("#content").evaluate(element=>new Promise(resolve=>{
+      let last = "", stable = 0;
+      function frame() {
+        const position = `${element.scrollTop}:${element.scrollLeft}`;
+        stable = position === last ? stable + 1 : 0;
+        last = position;
+        if (stable === 5) resolve();
+        else requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+    }));
+  } else {
+    await page.locator("#content").evaluate(el=>{
+      const bar = el.querySelector(".tl-recorded-context");
+      el.scrollTop += bar.getBoundingClientRect().top - el.getBoundingClientRect().top + 54;
+      el.scrollLeft = 150;
+    });
+  }
+  // Sticky header cells can move independently of the original thead rectangle.
+  const before = await geometry();
+  assert.ok(Math.abs(before.barTop-before.viewportTop)<2, JSON.stringify(before));
+  assert.ok(Math.abs(before.stickyHeadTop-before.barBottom)<2, JSON.stringify(before));
+  assert.ok(Math.abs(before.athleteLeft-before.viewportLeft)<2, JSON.stringify(before));
+  assert.ok(Math.abs(before.barLeft-before.viewportLeft)<2, JSON.stringify(before));
+  assert.equal(before.documentScroll,0);
+  const target = await toolbar.getByRole("button",{name:"II pol",exact:true}).boundingBox();
+  const point = [target.x + target.width / 2, target.y + target.height / 2];
+  // Use viewport coordinates, since locator actions can scroll sticky controls back to their flow position.
+  await page.mouse.click(...point);
+  await toolbar.getByRole("button",{name:"II pol",exact:true,pressed:true}).waitFor();
+  const after = await geometry();
+  assert.equal(after.athlete,before.athlete, JSON.stringify({before,after}));
+  if (before.left > 20) assert.equal(after.metric,before.metric);
+  assert.equal(await table.getByRole("button",{name:"RPE",exact:true}).count(),0);
+  await page.screenshot({path:join(artifacts,`recorded-metrics-${width}.png`)});
+  console.log(JSON.stringify({recordedMetrics:width,before,after}));
+}
+export async function verifyTrainingLoadCalendarInBrowser({server,cookie,matchDate,dashboardId,matchId,trainingId,recordedMetrics,artifacts}) {
   const world={baseUrl:server.base,accounts:[{role:"team",sessionToken:cookie.slice("optimove_session=".length)}]};
   await mkdir(artifacts,{recursive:true});
   const browser=await launch();
   try {
-    for (const width of [1280,390]) {
+    for (const width of [1366,390,320]) {
       const {page,context,pageErrors}=await openAs(browser,world,"team",width);
       page.setDefaultTimeout(10_000);
       const click=async locator=>width<600?locator.tap():locator.click();
@@ -243,6 +330,13 @@ export async function verifyTrainingLoadCalendarInBrowser({server,cookie,matchDa
           assert.equal(await rosterActions.evaluate(node=>node.parentElement.open),true);
         }
         await click(page.getByRole("button",{name:"Close activity settings",exact:true}));
+        await verifyRecordedMetricsScroll(page, context, width, artifacts, recordedMetrics);
+        await click(page.getByRole("button",{name:/All activities that day/}));
+        await click(session(trainingId));
+        await page.locator(`[data-recorded-activity="${trainingId}"]`).waitFor();
+        assert.deepEqual(await page.locator("#content").evaluate(node=>[node.scrollTop,node.scrollLeft]),[0,0]);
+        await click(page.getByRole("button",{name:/All activities that day/}));
+        await click(session(matchId));
         await click(page.getByRole("button",{name:"Show in reports",exact:true}));
         await page.getByRole("button",{name:/Period:.*Match/}).waitFor();
         assert.equal(await page.locator(`[data-analysis-widget-id]:visible`).count()>0,true);

@@ -235,7 +235,7 @@ test("calendar keeps metrics and attendance together even when opened through a 
   cal.activityDetailTab = "roster";
   const html = renderTrainingLoadCalendarHtml();
   assert.doesNotMatch(html, /aria-label="Activity roster"|data-tl-calendar-detail-tab/);
-  assert.match(html, /<th scope="col">Attendance<\/th>/);
+  assert.match(html, /<th scope="col"[^>]*>Attendance<\/th>/);
   assert.match(html, /data-activity-attendance-control[\s\S]*Set status/);
   assert.match(html, /Recorded, but not on this session.*roster[\s\S]*Petar Kuni/);
   assert.match(html, /Choose metrics/);
