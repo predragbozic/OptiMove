@@ -215,6 +215,7 @@ export function DashboardPageStrip({ pages, selectedPageId, page, busy, canManag
 
 function ClubTemplateMetricReview({ review, clubName, existing = false, saving = false, draft, onCancel, onConfirm }) {
   const dialog = useRef(null);
+  const [clubReference, setClubReference] = useState("");
   const [selections, setSelections] = useState(() => Object.fromEntries(
     review.columns.map(column => [column.seriesId, draft?.[column.seriesId] ?? column.suggestedId ?? (existing || !column.options.length ? "unmatched" : "")]),
   ));
@@ -232,9 +233,28 @@ function ClubTemplateMetricReview({ review, clubName, existing = false, saving =
       event.preventDefault();
       onConfirm({ revision: review.revision, selections: review.columns.map(({ seriesId }) => ({
         seriesId, metricDefinitionId: selections[seriesId] === "unmatched" ? null : selections[seriesId],
-      })) });
+      })) }, clubReference || undefined);
     }}>
       <fieldset disabled={saving}>
+      {!existing && review.referenceOffer && <label className="search-field">
+        <span>Reference table</span>
+        <select value={clubReference} onChange={event => {
+          const value = event.target.value;
+          setClubReference(value);
+          if (value) setSelections(previous => {
+            const next = { ...previous };
+            for (const column of review.columns) {
+              const option = column.options.find(item => item.id === item.sourceId && review.referenceMetricIds.includes(item.id));
+              if (option) next[column.seriesId] = option.id;
+            }
+            return next;
+          });
+        }}>
+          <option value="">Choose later</option>
+          {review.mayImportReference && <option value="system">Use system reference · {review.referenceOffer.name}</option>}
+          {review.referenceChoices.map(reference => <option key={reference.id} value={reference.id}>{reference.name}</option>)}
+        </select>
+      </label>}
       {review.columns.map(column => <label className="search-field" key={column.seriesId}>
         <span>{column.widget} · {column.label} ({column.scopeLevel})</span>
         {!column.options.length && <small>No compatible metric found</small>}
@@ -262,6 +282,7 @@ function ClubTemplateMetricReview({ review, clubName, existing = false, saving =
 
 export function DashboardTemplateDestination({ destinations, busy, onAdopt }) {
   const [teamId, setTeamId] = useState("");
+  const [referenceTableId, setReferenceTableId] = useState("");
   const [review, setReview] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -288,23 +309,29 @@ export function DashboardTemplateDestination({ destinations, busy, onAdopt }) {
       ? (club.added ? "Open club template" : "Save as club template")
       : (club.added ? "Added to club templates" : loading ? "Loading metrics…" : "Add to club templates")}</button>
     {error && <p role="alert">{error}</p>}
-    {review && <ClubTemplateMetricReview review={review} clubName={club.name} onCancel={() => setReview(null)} onConfirm={metricConfirmation => {
+    {review && <ClubTemplateMetricReview review={review} clubName={club.name} onCancel={() => setReview(null)} onConfirm={(metricConfirmation, clubReference) => {
       setReview(null);
-      onAdopt(club, { metricConfirmation });
+      onAdopt(club, clubReference ? { metricConfirmation, clubReference } : { metricConfirmation });
     }} />}
   </>;
   return <div className="tl-analysis-layout-actions">
     <label style={{ minWidth: 0, maxWidth: "100%" }}>Team
-      <select value={teamId} onChange={event => setTeamId(event.target.value)} disabled={busy}
+      <select value={teamId} onChange={event => { setTeamId(event.target.value); setReferenceTableId(""); }} disabled={busy}
         style={{ fontSize: 16, minHeight: 44, maxWidth: "100%" }}>
         <option value="">Select a team</option>
         {destinations.map(destination => <option key={destination.id} value={destination.id}>{destination.name}{destination.assignment ? " (assigned)" : ""}</option>)}
       </select>
     </label>
+    {team?.referenceTables?.length > 0 && !team.assignment && <label>Reference table
+      <select value={referenceTableId} onChange={event => setReferenceTableId(event.target.value)} disabled={busy}>
+        <option value="">Use club reference</option>
+        {team.referenceTables.map(reference => <option key={reference.id} value={reference.id}>{reference.name}</option>)}
+      </select>
+    </label>}
     <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={!team || busy}
       onClick={() => {
         if (team.assignment && !globalThis.confirm(`Remove this dashboard assignment from ${team.name}?`)) return;
-        onAdopt(team, { revoke: Boolean(team.assignment) });
+        onAdopt(team, { revoke: Boolean(team.assignment), referenceTableId: referenceTableId || undefined });
       }}>{team?.assignment ? "Remove assignment" : "Assign dashboard"}</button>
   </div>;
 }

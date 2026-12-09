@@ -1,3 +1,4 @@
+import {stageVariablesManageForTest,reviseFixtureRole,takeFixtureCeilings} from './support/variables-manage-grants.mjs';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import { readFile } from 'node:fs/promises';
@@ -144,12 +145,19 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
   snapshot.definitions.push(...await load('borac-input-definitions.json'), ...await load('borac-nested-definitions.json'));
   snapshot.facts.push(...await load('borac-input-facts.json'), ...await load('borac-nested-facts.json'));
   snapshot.series = await load('borac-all-series.json');
-  const database = await createPagesDatabase({ through: '202701151235', label: 'borac_metric_review' });
+  const database = await createPagesDatabase({ through: '202701151236', label: 'borac_metric_review' });
   const client = database.client;
   let server;
   try {
     process.env.DASHBOARD_PAGES_ENABLED = 'true';
     process.env.DASHBOARD_REFERENCES_ENABLED = 'true';
+    const migration = await one(client,"select checksum from public.schema_migrations where migration_name like '%202701151236%'");
+    assert.match(migration.checksum,/^[a-f0-9]{64}$/);
+    const functionAcl = await one(client,`select count(*)::integer as extra_grants
+      from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+      where p.oid='training_load.publish_reference_system_values(uuid,uuid,uuid,uuid)'::regprocedure
+        and a.grantee<>p.proowner`);
+    assert.equal(functionAcl.extra_grants,0);
     const f = fixtures(client);
     const club = await f.club('Borac replay');
     const team = await f.team(club, 'First team');
@@ -312,6 +320,127 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     const plotted = platformPageResult.body.widgets[0].series.flatMap(series =>
       series.data?.current?.[0]?.fixedReference?.gameBaseline?.value ?? []);
     assert.deepEqual(plotted.sort((a,b)=>a-b), [100,101,102]);
+    await client.query("select training_load.publish_reference_system_values($1,$2,$3,published_version_id) from training_load.dashboard_reference_tables where id=$3",[platformActor,club,radarTableId]);
+    const systemReference = await one(client,'select id from training_load.dashboard_reference_system_templates where name=$1',['Game Reference – Borac']);
+    const systemPublished = await server.api(platformCookie,dashboardApi+'/'+platformReport.dashboard.id+'/clone',{
+      method:'POST',body:{publishSystemTemplate:true,systemReferenceTemplateId:systemReference.id},
+    });
+    assert.equal(systemPublished.status,201,systemPublished.text);
+    const systemClone = dashboardApi+'/'+systemPublished.body.dashboard.id+'/clone';
+    const clubDestination = {adoptTemplate:true,ownerScope:'club',ownerClubId:club};
+    const {metricReview} = await must(200,systemClone,'POST',{...clubDestination,previewMetrics:true});
+    assert.equal(metricReview.referenceOffer.id,systemReference.id);
+    const {rows:variablesViewRoles}=await client.query("select role_id from public.permission_role_items where permission_word='variables.view' order by role_id");
+    const setVariablesView=async add=>{
+      await client.query('begin');
+      try {
+        await takeFixtureCeilings(client);
+        for (const {role_id} of variablesViewRoles) await reviseFixtureRole(client,'variables.view',add,role_id);
+        await client.query('commit');
+      } catch (error) {
+        await client.query('rollback');
+        throw error;
+      }
+    };
+    await setVariablesView(false);
+    const hiddenOffer = await must(200,systemClone,'POST',{...clubDestination,previewMetrics:true});
+    assert.equal(hiddenOffer.metricReview.referenceOffer,undefined);
+    for (const clubReference of [radarTableId,'fcede942-851c-4579-91b9-2532212a1287']) {
+      const denied = await must(404,systemClone,'POST',{...clubDestination,clubReference});
+      assert.deepEqual(denied,{error:'notFound',message:'Reference not found.'});
+    }
+    await setVariablesView(true);
+    const adoption = await must(201,systemClone,'POST',{
+      ...clubDestination,clubReference:radarTableId,metricConfirmation:{revision:metricReview.revision,
+        selections:metricReview.columns.map(column=>({seriesId:column.seriesId,metricDefinitionId:column.options.find(option=>option.id===option.sourceId)?.id??column.suggestedId??null}))},
+    });
+    const adoptedWidget=await one(client,'select display_config from training_load.dashboard_widgets where dashboard_id=$1',[adoption.dashboard.id]);
+    assert.equal(Object.values(adoptedWidget.display_config.tableCriteria)[0].tableId,radarTableId);
+    const firstTeam=await must(201,dashboardApi+'/'+adoption.dashboard.id+'/clone','POST',{
+      adoptTemplate:true,ownerScope:'team',ownerTeamId:team,
+    });
+    const firstTeamWidget=await one(client,'select display_config from training_load.dashboard_widgets where dashboard_id=$1',[firstTeam.dashboard.id]);
+    assert.deepEqual(firstTeamWidget.display_config.tableCriteria,adoptedWidget.display_config.tableCriteria);
+    const secondPublished = await server.api(platformCookie,dashboardApi+'/'+platformReport.dashboard.id+'/clone',{
+      method:'POST',body:{publishSystemTemplate:true,systemReferenceTemplateId:systemReference.id,name:'Daily Report – Borac new assignment'},
+    });
+    assert.equal(secondPublished.status,201,secondPublished.text);
+    const secondClone = dashboardApi+'/'+secondPublished.body.dashboard.id+'/clone';
+    await stageVariablesManageForTest(client);
+
+    const platformClub = (body) => call(secondClone,"POST",{...clubDestination,...body});
+    const systemPreview = await platformClub({previewMetrics:true});
+    assert.equal(systemPreview.status,200,systemPreview.text);
+    assert.equal(systemPreview.body.metricReview.mayImportReference,true);
+    const confirmation = systemPreview.body.metricReview;
+    const systemAdopted = await platformClub({clubReference:'system',metricConfirmation:{revision:confirmation.revision,
+      selections:confirmation.columns.map(column=>({seriesId:column.seriesId,
+        metricDefinitionId:column.options.find(option=>option.id===option.sourceId)?.id??column.suggestedId??null}))}});
+    assert.equal(systemAdopted.status,201,systemAdopted.text);
+    assert.ok((await one(client,"select first_checked_write_at from training_load.variables_manage_v113_use where singleton")).first_checked_write_at);
+
+    const importedWidget=await one(client,'select display_config from training_load.dashboard_widgets where dashboard_id=$1',[systemAdopted.body.dashboard.id]);
+    const importedBinding=Object.values(importedWidget.display_config.tableCriteria)[0];
+    assert.notEqual(importedBinding.tableId,radarTableId);
+    const teamTable=await client.query('begin').then(async()=>{
+      try {
+        await client.query("select set_config('optimove.reference_writer',txid_current()::text,true)");
+        const table=await one(client,"insert into training_load.dashboard_reference_tables(club_id,owner_team_id,name,created_by) values($1,$2,'First team own reference',$3) returning id",[club,team,actor]);
+        const version=await one(client,"insert into training_load.dashboard_reference_versions(table_id,version,fixed_thresholds,created_by) select $1,1,fixed_thresholds,$2 from training_load.dashboard_reference_versions where id=$3 returning id",[table.id,actor,importedBinding.versionId]);
+        await client.query("insert into training_load.dashboard_reference_columns select $1,definition_id,unit,aggregation,data_level,sort_order from training_load.dashboard_reference_columns where version_id=$2",[version.id,importedBinding.versionId]);
+        await client.query("update training_load.dashboard_reference_versions set published=true,published_at=now() where id=$1",[version.id]);
+        await client.query("update training_load.dashboard_reference_tables set published_version_id=$2 where id=$1",[table.id,version.id]);
+        await client.query('commit');
+        return {...table,versionId:version.id};
+      } catch (error) {
+        await client.query('rollback');
+        throw error;
+      }
+    });
+    const overridePath=dashboardApi+'/'+systemAdopted.body.dashboard.id+'/clone';
+    const teamDestination={adoptTemplate:true,ownerScope:'team',ownerTeamId:team};
+    await setVariablesView(false);
+    const hiddenTeamTables=await must(200,dashboardApi+'/'+systemAdopted.body.dashboard.id);
+    assert.ok(hiddenTeamTables.templateDestinations.some(item=>item.id===team));
+    assert.ok(hiddenTeamTables.templateDestinations.every(item=>!item.referenceTables.length));
+    for (const referenceTableId of [teamTable.id,'fcede942-851c-4579-91b9-2532212a1287']) {
+      const denied = await must(404,overridePath,'POST',{...teamDestination,referenceTableId});
+      assert.deepEqual(denied,{error:'notFound',message:'Reference not found.'});
+    }
+    await setVariablesView(true);
+    const overridden=await must(201,dashboardApi+'/'+systemAdopted.body.dashboard.id+'/clone','POST',{
+      adoptTemplate:true,ownerScope:'team',ownerTeamId:team,referenceTableId:teamTable.id,
+    });
+    const overriddenWidget=await one(client,'select display_config from training_load.dashboard_widgets where dashboard_id=$1',[overridden.dashboard.id]);
+    assert.ok(Object.values(overriddenWidget.display_config.tableCriteria).length);
+    assert.ok(Object.values(overriddenWidget.display_config.tableCriteria).every(binding =>
+      binding.tableId===teamTable.id && binding.versionId===teamTable.versionId));
+    const teamUser=await f.user('boracNewDashboardViewer');
+    await f.grantTeam(teamUser,team);
+    await client.query("insert into public.user_workspace_preferences(user_id,workspace_type,scope_id) values($1,'team',$2)",[teamUser,team]);
+    const teamCookie=await server.cookieFor(teamUser);
+    for (const [entry,tableName] of [[firstTeam,'Game Reference – Borac'],[overridden,'First team own reference']]) {
+      const home=await one(client,'select id from training_load.dashboard_pages where dashboard_id=$1 and is_home',[entry.dashboard.id]);
+      const response=await server.api(teamCookie,dashboardApi+'/'+entry.dashboard.id+'/pages/'+home.id+'/query',{method:'POST',body:filter});
+      assert.equal(response.status,200,response.text);
+      const baselines=response.body.widgets[0].series.flatMap(series=>series.data?.current?.[0]?.fixedReference?.gameBaseline??[]);
+      assert.deepEqual(baselines.map(baseline=>baseline.value).sort((a,b)=>a-b),[100,101,102]);
+      assert.ok(baselines.every(baseline=>baseline.table===tableName));
+    }
+    await client.query('begin');
+    try {
+      await client.query("select set_config('optimove.reference_writer',txid_current()::text,true)");
+      await client.query('update training_load.dashboard_reference_tables set archived=true where id=any($1::uuid[])',[[teamTable.id]]);
+      await client.query('commit');
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    }
+    const unaffected=await server.api(platformCookie,
+      platformPath.replace('/query', '/pages/' + platformPage.id + '/query'), {method:'POST',body:filter});
+    assert.equal(unaffected.status,200,unaffected.text);
+    assert.deepEqual(unaffected.body.widgets[0].series.flatMap(series=>
+      series.data?.current?.[0]?.fixedReference?.gameBaseline?.value??[]).sort((a,b)=>a-b),[100,101,102]);
     await client.query('begin');
     try {
       await client.query("select set_config('optimove.reference_writer',txid_current()::text,true)");

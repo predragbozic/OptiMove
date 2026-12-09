@@ -30,6 +30,7 @@ export async function attachPlatformGameRadar(query, { req, workspace, widget, r
     join training_load.dashboard_reference_columns c on c.version_id=v.id and c.definition_id=any($3::uuid[])
     join training_load.metric_definitions d on d.id=c.definition_id and d.state='active'
     where t.club_id=$1 and not t.archived
+      and not coalesce((to_jsonb(t)->>'dashboard_template_reference')::boolean,false)
       and (to_jsonb(t)->>'owner_team_id' is null or to_jsonb(t)->>'owner_team_id'=($2::uuid)::text)
       and (d.owner_scope='system' or (d.owner_scope='club' and d.owner_club_id=t.club_id))
       and not exists (select 1 from training_load.metric_definition_club_hides h

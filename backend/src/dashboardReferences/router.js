@@ -129,11 +129,11 @@ export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_RE
   router.post("/:id/system-template",handle(async (req,res) => {
     const ctx = req.referenceContext;
     if (!referenceUuid(req.params.id) || ctx.basis !== "platform_admin" || ctx.workspace.type !== "club") return missing(res);
-    if (!req.body || Object.keys(req.body).length !== 1 || !referenceUuid(req.body.versionId)) return invalid(res);
+    if (!req.body || Object.keys(req.body).some(key => !["versionId","includeValues"].includes(key)) || !referenceUuid(req.body.versionId) || (req.body.includeValues !== undefined && typeof req.body.includeValues !== "boolean")) return invalid(res);
     const result = await boundedRead(async client => {
       if (!await referenceDistributionInstalled(client.query.bind(client)) ||
           !await referenceWriterStillHolds(client, req, ctx)) return null;
-      return (await client.query("select training_load.publish_reference_system_template($1,$2,$3,$4) as id",
+      return (await client.query(req.body.includeValues ? "select training_load.publish_reference_system_values($1,$2,$3,$4) as id" : "select training_load.publish_reference_system_template($1,$2,$3,$4) as id",
         [ctx.userId,ctx.owner.clubId,req.params.id,req.body.versionId])).rows[0];
     }, { locks:true });
     return result ? res.status(201).json(result) : missing(res);

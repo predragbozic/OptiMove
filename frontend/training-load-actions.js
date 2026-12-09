@@ -1377,7 +1377,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     if (!dashboard || !analysis.canPublishSystemTemplate || analysis.saving) return true;
     closeAnalysisPopovers();
     if (window.confirm(`Publish a copy of “${dashboard.name}” as a system template for clubs?`)) {
-      await publishAnalysisSystemTemplate(dashboard.id, renderTrainingLoad);
+      await publishAnalysisSystemTemplate(dashboard.id, renderTrainingLoad, action.dataset.systemReferenceTemplateId);
     }
     renderTrainingLoad();
     return true;
