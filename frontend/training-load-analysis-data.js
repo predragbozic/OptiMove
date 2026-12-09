@@ -1707,6 +1707,10 @@ export function rebaseAnalysisEditorDraft(widget, draft, base = null) {
   return adopted;
 }
 
+export function writtenAnalysisWidgetRevision(result) {
+  return result?.widgetRevision ?? (typeof result?.widget === "number" ? result.widget : result?.widget?.widget_revision);
+}
+
 export async function saveAnalysisWidgetEditor(onPainted) {
   const a = state.trainingLoad.analysis;
   const editor = a.editor;
@@ -1751,8 +1755,7 @@ export async function saveAnalysisWidgetEditor(onPainted) {
     wrote = true;
     editor.serverChanged = true;
     // Page series deletion and reorder wrap their single SQL output as a number.
-    const returnedRevision = typeof result?.widget === "number" ? result.widget : result?.widget?.widget_revision;
-    revision = result?.widgetRevision ?? returnedRevision ?? revision;
+    revision = writtenAnalysisWidgetRevision(result) ?? revision;
   };
   // POST a series for `entry`; a request that fails without a status may
   // still have committed - remember what existed before, so the rebase can
