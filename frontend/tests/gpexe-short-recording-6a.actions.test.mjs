@@ -165,7 +165,7 @@ test("1. a GPS athlete clearly below the session's longest time gets a yellow Ch
   await openReview();
   const page = reviewHtml();
   assert.match(rowOf("Cy Example", page), /gpexe-badge is-check">Check</);
-  assert.match(rowOf("Cy Example", page), /class="gpexe-short-cell">41 \/ 94 min</);
+  assert.match(rowOf("Cy Example", page), /class="gpexe-short-cell"><dt>Duration<\/dt><dd>41 \/ 94 min</);
   assert.match(rowOf("Cy Example", page), /Only 41 of 94 min recorded \(the longest in this session\)\. Imported as is unless you tick Leave out and choose &quot;Participated · no device data&quot;\./);
   for (const [name, text] of [["Ana Example", "94 min"], ["Bea Example", "92 min"]]) {
     assert.ok(rowOf(name, page).includes(`>${text}<`), `${name}: ${text}`);
@@ -229,7 +229,7 @@ test("6. only a row the import would write is flagged: an athlete not linked yet
     await openReview();
     const page = reviewHtml();
     assert.ok(!/is-check/.test(page), "the unlinked athlete is not flagged");
-    assert.match(page, /is-needs_link[\s\S]*?data-label="Duration" role="cell">41 min</, "its time is shown as before");
+    assert.match(page, /is-needs_link[\s\S]*?<dt>Duration<\/dt><dd>41 min</, "its time is shown as before");
     // A linked athlete below 75 % of an unlinked athlete's longer time is flagged: the longest counts every recorded time.
     MINUTES = { 101: 50, 102: 92 };
     HELPERS = { 103: { duration: 94, distance: null, maxSpeed: null } };

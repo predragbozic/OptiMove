@@ -1095,6 +1095,7 @@ export const emptyTrainingLoadState = (overrides = {}) => ({
     // back to week mode never loses or resets the current selection.
     monthMode: false,
     editActivityOpen: false,
+    activitySwitchDraft: null,
     // The calendar month currently shown in month mode (YYYY-MM-01) —
     // independent of weekStart, since the selected week does not have to
     // be the first week of the shown month.
@@ -1138,6 +1139,7 @@ export const emptyTrainingLoadState = (overrides = {}) => ({
     roster: {
       activityId: null, data: null, loading: false, error: null, applicable: null,
       filter: null, openDisclosures: [], closedDisclosures: [], autoTabFor: null, userPickedTab: false,
+      groupAttendance: false, tableAttendanceFilter: "all",
       selected: [], picker: null, confirm: null, changing: null, busy: {}, unconfirmed: null,
       notices: { top: null, rows: {}, selection: [] }, writeLock: null, refreshFailed: false, previousStates: {}, changedRows: [], retryBulk: null, retry: null,
       // ST-5: the session type slice ({ list, busy, unconfirmed, notice }); made by activity-session-type.js.

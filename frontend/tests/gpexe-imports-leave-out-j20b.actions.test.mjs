@@ -275,7 +275,7 @@ test("9. the review shows the hint; a set that no longer fits offers Update the 
   assert.match(failed, /1 athlete is ready to import|2 athletes are ready to import, 1 left out/);
 });
 
-test("10. an unconfirmed subset approval keeps its set across a closed and reopened review: the whole session is never offered in its place, and the retry sends the same set after a new review", async () => {
+test("10. an unconfirmed subset approval keeps its set across a closed and reopened review: the whole session is never offered in its place, and the import cannot be repeated while pending", async () => {
   await openReview({ onApprove: async () => ({ status: 503, body: { error: "import_outcome_unknown", message: "unknown", verify: { candidateId: "cand-1", approvalId: "ap-9" } } }) });
   await tick("103");
   await act("training-load-gpexe-subset-review");
@@ -291,15 +291,13 @@ test("10. an unconfirmed subset approval keeps its set across a closed and reope
   assert.equal(gx().detail.outcome.verified, "not_visible_yet");
   const page = html();
   assert.doesNotMatch(page, /data-action="training-load-gpexe-approve"/, "no whole-session Import button while a subset is pending a new review");
-  assert.match(page, /data-action="training-load-gpexe-subset-review"/);
+  assert.doesNotMatch(page, /data-action="training-load-gpexe-subset-review"/);
+  assert.match(page, /data-action="training-load-gpexe-verify"/);
   const before = approvals().length;
-  await act("training-load-gpexe-approve");
-  assert.equal(approvals().length, before, "a forced approve sends nothing without the review");
   await act("training-load-gpexe-subset-review");
   await act("training-load-gpexe-approve");
-  const last = approvals().at(-1);
-  assert.deepEqual(last.body.excludedAthleteIds, ["103"], "the retry carries the same set");
-  assert.ok(last.body.subsetHash);
+  assert.equal(approvals().length, before);
+  assert.deepEqual(gx().detail.leaveOut, ["103"]);
 });
 
 test("12. an athlete with a result imported before (not only new ones) has no Leave out box: the server refuses it, so the screen never offers it", async () => {

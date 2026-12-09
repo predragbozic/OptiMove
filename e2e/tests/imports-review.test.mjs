@@ -34,7 +34,7 @@ const openSession = async (page, day) => {
 const importButtonText = (page) => page.locator('[data-action="training-load-gpexe-approve"]').first().textContent().then((t) => t.trim());
 
 // Each width gets its own world: the flow writes links and an import, so it cannot be repeated on the same data.
-for (const [label, width] of [["1280 px", WIDTHS.desktop], ["390 px", WIDTHS.phone]]) {
+for (const [label, width] of [["1280 px", WIDTHS.desktop], ["390 px", WIDTHS.phone], ["320 px", 320]]) {
 test(`7. (${label}) the coach links the unlinked athlete from the row, the review recomputes, an administrator imports the session`, async () => {
   const world = await startWorld({ fakeSource: { visibleTeams: ["7001"], sessions: "imports" } });
   try {
@@ -84,6 +84,31 @@ test(`7. (${label}) the coach links the unlinked athlete from the row, the revie
     await importsTab(admin.page);
     await openSession(admin.page, "05.11.");
     assert.equal(await importButtonText(admin.page), "Import 3 athletes");
+    const review = admin.page.locator(".gpexe-session-review");
+    assert.ok(await review.locator(".builder-section-panel-head .muted").isVisible(), "session date stays visible on mobile");
+    const chips = review.locator(".gpexe-chips").first();
+    assert.deepEqual(await chips.getByRole("button").allTextContents().then((items) => items.map((item) => item.replace(/\s+\d+$/, ""))), ["Needs you", "No GPS", "All athletes"]);
+    const allAthletes = chips.getByRole("button", { name: /^All athletes/ });
+    if (width < 600) await allAthletes.tap();
+    else await allAthletes.click();
+    const metrics = review.getByRole("button", { name: "GPS metrics" }).first();
+    if (width < 600) await metrics.tap();
+    else await metrics.press("Enter");
+    assert.equal(await metrics.getAttribute("aria-expanded"), "true");
+    assert.ok(await review.locator(".gpexe-review-metrics:visible").getByText("Duration").isVisible());
+    if (width >= 600) assert.ok(await metrics.evaluate((button) => document.activeElement === button));
+    const reviewBody = review.locator(".gpexe-detail-body");
+    const footer = review.locator(".gpexe-review-footer");
+    const dimensions = await reviewBody.evaluate((body) => ({ scroll: body.scrollWidth, client: body.clientWidth }));
+    assert.ok(dimensions.scroll <= dimensions.client + 1, JSON.stringify(dimensions));
+    for (const item of ["3 GPS athletes", "0 participation only", "0 attendance statuses", "0 estimate drafts"]) {
+      assert.ok((await footer.innerText()).includes(item), item);
+    }
+    const footerBox = await footer.boundingBox();
+    assert.ok(footerBox && footerBox.y + footerBox.height <= admin.page.viewportSize().height + 1, JSON.stringify(footerBox));
+    if (process.env.OPTIMOVE_IMPORT_REVIEW_SCREENSHOTS) {
+      await admin.page.screenshot({ path: process.env.OPTIMOVE_IMPORT_REVIEW_SCREENSHOTS + "/gpexe-import-review-" + width + ".png" });
+    }
     await admin.page.click('[data-action="training-load-gpexe-approve"]');
     let after = null;
     for (let i = 0; i < 60; i += 1) {

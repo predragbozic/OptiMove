@@ -371,6 +371,12 @@ function athleteGroup(athlete) {
   return "done";
 }
 
+export function matchesRecordedAttendanceFilter(athlete, filter) {
+  if (filter === "missing") return bulkEligible(athlete);
+  if (filter === "set") return Boolean(athlete) && athleteGroup(athlete) === "done";
+  return true;
+}
+
 function normalizedAthletes(data) {
   return Array.isArray(data?.athletes) ? data.athletes : [];
 }
@@ -546,7 +552,8 @@ export function bulkPlan(roster, kind = roster.picker?.kind) {
   let hidden = 0;
   for (const athlete of normalizedAthletes(data)) {
     if (!selected.has(athlete.athleteId)) continue;
-    const visible = filter === "all" || athleteGroup(athlete) === filter;
+    const visible = roster.groupAttendance ? matchesRecordedAttendanceFilter(athlete, roster.tableAttendanceFilter)
+      : filter === "all" || athleteGroup(athlete) === filter;
     if (!visible) hidden += 1;
     if (kind === "did_not_participate" && hasSourceRecord(athlete)) {
       excluded.push(athlete);
@@ -678,7 +685,7 @@ function rowActionsHtml(roster, athlete, canDecide, inline = false) {
   return `<div class="tl-roster-actions tl-roster-row-actions">${buttons}${busyLine}${unconfirmedTag}${savedTag}</div>`;
 }
 
-function pickBoxHtml(roster, athlete, canDecide) {
+export function pickBoxHtml(roster, athlete, canDecide) {
   if (!canDecide || !bulkEligible(athlete)) return `<span class="tl-roster-pick" aria-hidden="true"></span>`;
   const checked = (roster.selected || []).includes(athlete.athleteId);
   const full = !checked && (roster.selected || []).length >= MAX_BULK_ATHLETES;
@@ -1004,7 +1011,7 @@ export function renderActivityAttendanceCell(roster, athlete) {
   const pending = canDecide && !athlete.decision && ["needs_state", "needs_review"].includes(athlete.group);
   const label = pending ? "Set status" : stateLabel(athlete);
   return `<div class="tl-inline-attendance" data-roster-row="${escapeAttr(id)}">
-    <div class="tl-inline-attendance-state">${pickBoxHtml(roster, athlete, canDecide)}<span class="tl-roster-state">${details ? "" : escapeHtml(stateLabel(athlete))}</span></div>
+    <div class="tl-inline-attendance-state"><span class="tl-roster-state">${details ? "" : escapeHtml(stateLabel(athlete))}</span></div>
     ${details ? `<div data-activity-attendance-control><details class="tl-inline-attendance-details" data-pending="${pending}"${open ? " open" : ""}><summary>${escapeHtml(label)}</summary><div class="tl-attendance-options">
       ${actions}${canDecide ? confirmHtml(roster, athlete) + rowPickerHtml(roster, athlete, reasons) : ""}
       ${editor}${type}
@@ -1018,12 +1025,12 @@ export function renderActivitySessionType(roster) {
   return sessionTypeHeaderHtml(roster, roster.data, Boolean(roster.data.viewer?.basis) && !roster.writeLock, bulkLocked(roster));
 }
 
-export function renderActivityAttendanceTools(roster, activitySummary, { includeSessionType = true } = {}) {
+export function renderActivityAttendanceTools(roster, activitySummary, { includeSessionType = true, showGroup = true } = {}) {
   if (!roster) return "";
   if (roster.error) return rosterErrorHtml(roster);
   if (!roster.applicable || !roster.data) return "";
   const canDecide = viewerCanDecide(roster.data) && !roster.writeLock;
-  const selection = selectionBarHtml(roster, canDecide);
+  const selection = showGroup ? selectionBarHtml(roster, canDecide) : "";
   const sessionType = includeSessionType ? renderActivitySessionType(roster) : "";
   return `<div class="tl-inline-attendance-tools">
     ${topNoticesHtml(roster)}
@@ -1034,8 +1041,33 @@ export function renderActivityAttendanceTools(roster, activitySummary, { include
   </div>`;
 }
 
+export function renderRecordedAttendanceMode(roster, visibleIds) {
+  if (!roster.groupAttendance || !viewerCanDecide(roster.data) || roster.writeLock) return "";
+  const selected = roster.selected || [];
+  const visible = new Set(visibleIds);
+  const hidden = selected.filter((id) => !visible.has(id)).length;
+  const disabled = bulkLocked(roster) ? "disabled" : "";
+  const canSelectMore = selectableAthletes(roster).some((person) => !selected.includes(person.athleteId));
+  const filter = roster.tableAttendanceFilter || "all";
+  return `<div class="tl-recorded-group-mode">
+    <label>Athletes <select data-action="training-load-roster-group-filter" aria-label="Attendance filter">
+      ${[["all", "All athletes"], ["missing", "Without a status"], ["set", "With a status"]].map(([key, label]) =>
+        `<option value="${key}"${key === filter ? " selected" : ""}>${label}</option>`).join("")}
+    </select></label>
+    ${canSelectMore ? button("Select all without a status", "training-load-roster-select-needing", disabled) : ""}
+  </div>
+  <div class="tl-recorded-selection" aria-label="Group attendance selection">
+    <span aria-live="polite"><strong>${selected.length} selected</strong>${hidden ? `<small>${hidden} hidden by filter</small>` : ""}</span>
+    ${selected.length ? button("Set attendance", "training-load-roster-set-state", disabled) + button("Clear", "training-load-roster-clear-selection", disabled) : ""}
+  </div>`;
+}
+
 export function renderActivityAttendanceFeedback(roster) {
   if (!roster.data) return "";
-  const picker = viewerCanDecide(roster.data) ? pickerSheetHtml(roster, roster.data.reasons ?? []) : "";
+  const reasons = roster.data.reasons ?? [];
+  const group = viewerCanDecide(roster.data) && roster.groupAttendance && roster.picker?.scope === "bulk";
+  const picker = group
+    ? `<dialog class="tl-recorded-group-dialog" aria-label="Set a state for the selected athletes">${bulkPickerBodyHtml(roster, reasons)}</dialog>`
+    : viewerCanDecide(roster.data) ? pickerSheetHtml(roster, reasons) : "";
   return recordedOutsideHtml(roster, roster.data) + picker;
 }

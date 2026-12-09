@@ -1615,11 +1615,16 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
     const view = req.moduleView?.module === "load_team" ? req.moduleView : null;
     const { workspace } = view || await resolveActiveWorkspace(req.user.id, req.authz);
     const countsOnly = view && !canReadNamedLoad(req, view);
+    const sameOwner = req.query.sameOwnerAs;
+    if (sameOwner != null && (typeof sameOwner !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(sameOwner))) {
+      return res.status(400).json({ error: "Invalid activity ID." });
+    }
     if (!view && !coachCanReadLoad(req, workspace, false)) return res.status(403).json({ error: "Forbidden" });
     const isAthlete = workspace?.type === "athlete";
     if (isAthlete && !req.authz.athleteId) return res.status(403).json({ error: "This account has no athlete profile." });
     if (isAthlete && !(await athleteTrainingLoadAllowed(req.authz.athleteId))) return res.status(403).json({ error: "Forbidden" });
     if (!isAthlete && !view && !requireCoachWorkspace(req, res)) return;
+    if (sameOwner && (isAthlete || countsOnly)) return res.status(404).json({ error: "Activity not found." });
 
     let activitySql, activityParams, plannedScopeSql, externalScopeSql, planParams, externalParams;
 
@@ -1659,6 +1664,19 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
       if (req.query.activityOrganizationOnly === "true" && !view && ["platform", "club"].includes(workspace?.type)) {
         ownerSql += dashboardOrganizationSql("a", activityParams, { clubIds: clubFilter.ids, teamIds: teamFilter.ids });
       }
+      if (sameOwner) {
+        activityParams.push(sameOwner);
+        const anchor = "$" + activityParams.length;
+        const anchorScope = calendarActivityOwnerScopeSql(activityScope, "anchor", activityParams);
+        ownerSql += ` and exists (
+          select 1 from training.activities anchor
+          where anchor.id = ${anchor}::uuid and anchor.lifecycle_state <> 'superseded'
+            and (${anchorScope}) and anchor.owner_scope = a.owner_scope
+            and anchor.owner_team_id is not distinct from a.owner_team_id
+            and anchor.owner_club_id is not distinct from a.owner_club_id
+            and anchor.owner_user_id is not distinct from a.owner_user_id
+        )`;
+      }
       activitySql = ownerSql;
 
       // The planned/external queries below alias the athletes table as
@@ -1673,7 +1691,7 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
       externalParams = [dateFrom, dateTo].concat(scope.params);
       externalScopeSql = scope.sql + athleteExtraFilterSql("ath", clubFilter.ids, teamFilter.ids, athleteFilter.ids, externalParams);
 
-      if (!view) await ensureCurrentExternalOccurrencesForCoach(externalScheduleScopeForWorkspace(workspace, req));
+      if (!view && !sameOwner) await ensureCurrentExternalOccurrencesForCoach(externalScheduleScopeForWorkspace(workspace, req));
     }
 
     // Every canonical (non-superseded) activity in range/scope, ONE row
@@ -1752,7 +1770,7 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
     );
 
     // Tracked planned sessions with NO confirmed activity link yet.
-    const plannedResult = countsOnly ? { rows: [] } : await query(
+    const plannedResult = countsOnly || sameOwner ? { rows: [] } : await query(
       `select ps.id as session_id, ps.logical_session_id, ps.name as session_name, ps.session_time, ps.rpe_enabled,
               pd.date as occurred_date, p.id as plan_id,
               ath.id as athlete_id, coalesce(ath.display_name, ath.full_name, concat_ws(' ', ath.first_name, ath.last_name), ath.athlete_id) as athlete_name
@@ -1773,7 +1791,7 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
     );
 
     // External assignments with NO confirmed activity link yet.
-    const externalResult = countsOnly ? { rows: [] } : await query(
+    const externalResult = countsOnly || sameOwner ? { rows: [] } : await query(
       `select asg.id as assignment_id, asg.local_scheduled_date, asg.opens_at, asg.closes_at, asg.status as assignment_status,
               s.id as schedule_id, s.event_name, s.status as schedule_status,
               ath.id as athlete_id, coalesce(ath.display_name, ath.full_name, concat_ws(' ', ath.first_name, ath.last_name), ath.athlete_id) as athlete_name

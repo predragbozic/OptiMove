@@ -463,6 +463,30 @@ export async function handleActivityRosterAction(action, { render }) {
 
   if (!viewerCanDecide(roster.data)) return true;
 
+  if (type === "training-load-roster-group-toggle") {
+    if (bulkLocked(roster)) return true;
+    if (roster.groupAttendance && (roster.selected || []).length) {
+      const handled = await handleActivityRosterAction({ dataset: { action: "training-load-roster-clear-selection" } }, { render: () => {} });
+      if (!handled) return true;
+    }
+    roster.groupAttendance = !roster.groupAttendance;
+    roster.tableAttendanceFilter = "all";
+    render();
+    return true;
+  }
+  if (type === "training-load-roster-group-filter") {
+    if (roster.groupAttendance && ["all", "missing", "set"].includes(action.value)) {
+      roster.tableAttendanceFilter = action.value;
+      render();
+    }
+    return true;
+  }
+  if (type === "training-load-roster-group-name") {
+    if (!roster.groupAttendance || bulkLocked(roster)) return true;
+    togglePick(roster, athleteId, !(roster.selected || []).includes(athleteId));
+    render();
+    return true;
+  }
   // --- selection ---
   if (type === "training-load-roster-pick") {
     const checked = Boolean(action.checked);
