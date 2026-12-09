@@ -1843,7 +1843,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     else d.galleryAdditive=action.checked;
     renderTrainingLoad();return true;
   }
-  if(type==="training-load-analysis-component-table-mode" || type==="training-load-analysis-component-table-metric"){
+  if(type==="training-load-analysis-component-table-mode" || type==="training-load-analysis-component-table-metric" || type==="training-load-analysis-component-table-remove"){
     const editor=state.trainingLoad.analysis.editor;
     const draft=editor?.draft;
     if(editor?.saving || draft?.widgetType!=="table" || !draft.tablePresentation?.componentRadar)return true;
@@ -1857,12 +1857,20 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
       const key=componentMetricKey(entry?.metric);
       const definition=state.trainingLoad.analysis.metricPicker.definitions?.find(item=>item.id===entry?.metric?.id);
       const unit=definition?.unit ?? BUILT_IN_SERIES.find(item=>item.key===entry?.metric?.key)?.unit;
-      if(!key || !["none","average","sum"].includes(action.value)
+      const removing=type.endsWith("-remove");
+      if(!key || (!removing && !["average","sum"].includes(action.value))
         || action.value==="sum" && !canSumComponentMetric(unit,entry.fields.analyticalAggregation))return true;
       const columns={...appearance.componentTableColumns};
       const tableOnly=columns[key]?.tableOnly===true;
-      if(action.value==="none" && !tableOnly)delete columns[key];
-      else columns[key]={aggregation:action.value==="none"?null:action.value,tableOnly};
+      if(removing){
+        if (!columns[key]?.aggregation) return true;
+        if (tableOnly) {
+          const selected=removeEditorSeries(draft,entry.key);
+          if (editor.seriesKey===entry.key) editor.seriesKey=selected;
+        }
+        delete columns[key];
+      } else if(columns[key]?.aggregation) columns[key]={aggregation:action.value,tableOnly};
+      else return true;
       appearance.componentTableColumns=columns;
     }
     draft.tablePresentation=appearance;
@@ -2079,12 +2087,24 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
         const definition = analysis.metricPicker.definitions?.find(item => item.id === tableMetricToken);
         const builtin = tableMetricKind === "builtin" && BUILT_IN_SERIES.some(item => item.key === tableMetricToken);
         const visibleMetric = tableMetricKind === "metric" && definition && !isHiddenInClub(definition);
-        if ((!editor.tableMetricReplace && draft.series.length >= analysisSeriesLimit("table")) || (!builtin && !visibleMetric)) return true;
+        if (!builtin && !visibleMetric) return true;
         const metric = builtin ? { kind: "builtin", key: tableMetricToken } : { kind: "metric", id: tableMetricToken };
         const key = componentMetricKey(metric);
         const replacing = editor.tableMetricReplace ? editorSeriesEntry(draft, editor.seriesKey) : null;
+        const existing=draft.series.find(other => other !== replacing && componentMetricKey(other.metric) === key);
+        if (componentTable && !editor.tableMetricReplace && existing) {
+          const columns={...draft.tablePresentation.componentTableColumns};
+          if(columns[key]?.aggregation) return true;
+          columns[key]={aggregation:"average",tableOnly:columns[key]?.tableOnly===true};
+          draft.tablePresentation={...draft.tablePresentation,componentTableColumns:columns};
+          editor.tableMetricPickerOpen=false;
+          renderTrainingLoad();
+          globalThis.document?.querySelector(".tl-component-table-settings .tl-table-open-catalog")?.focus({preventScroll:true});
+          return true;
+        }
+        if (!editor.tableMetricReplace && draft.series.length >= analysisSeriesLimit("table")) return true;
         if (componentTable && !editor.tableMetricReplace && !isComponentTableMetric(definition)) return true;
-        if (draft.tablePresentation?.componentRadar && draft.series.some(other => other !== replacing && componentMetricKey(other.metric) === key)) return true;
+        if (draft.tablePresentation?.componentRadar && existing) return true;
         entry = editor.tableMetricReplace ? editorSeriesEntry(draft, editor.seriesKey) : editorSeriesEntry(draft, addEditorSeries(draft, { chooseMetric: true }));
         if (!entry) return true;
         const oldKey = componentMetricKey(entry.metric);
