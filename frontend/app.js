@@ -1,3 +1,4 @@
+import { captureRecordedMetricsScroll, restoreRecordedMetricsScroll } from "./activity-recorded-metrics-scroll.js";
 import { activityCalendarFocus, restoreActivityCalendarFocus, bindActivityCalendarSwipe, disposeActivityMetricsControls, mountActivityMetricsControls } from "./training-load-calendar-view.js";
 import { disposeDataConfigSearch, mountDataConfigSearch } from "./data-config-home-view.js";
 import { mountReferenceIslands, disposeReferenceIslands } from "./dashboard-references.js";
@@ -3199,6 +3200,7 @@ function renderTrainingLoad() {
   const importsRowLeft = state.trainingLoad.section === "imports" ? els.content.querySelector(".imports-tabs")?.scrollLeft || 0 : 0;
   const pickerScroll = els.content.querySelector(".tl-metric-picker-body")?.scrollTop;
   const calendarFocus = activityCalendarFocus(els.content);
+  const recordedScroll = captureRecordedMetricsScroll(els.content);
   const editorBefore = els.content.querySelector(".tl-analysis-editor");
   const editorScrollTop = editorBefore?.scrollTop ?? 0;
   const editorOptionsOpen = editorBefore?.querySelector("[data-editor-data-options]")?.open;
@@ -3207,6 +3209,7 @@ function renderTrainingLoad() {
   disposeDataConfigSearch();
   disposeActivityMetricsControls();
   els.content.innerHTML = renderTrainingLoadCoachHtml();
+  restoreRecordedMetricsScroll(els.content, recordedScroll);
   const editorAfter = els.content.querySelector(".tl-analysis-editor");
   if (editorBefore && editorAfter) {
     const editorOptions = editorAfter.querySelector("[data-editor-data-options]");

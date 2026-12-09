@@ -54,25 +54,32 @@ export function ActivityAttendanceControl({ label, pending, open, optionsHtml })
 }
 
 export function ActivityMetricsControls({ parts, selectedPart }) {
+  const options = [{ id: "", name: "Whole session" }, ...parts];
+  const compact = parts.length <= 2 && parts.every(part => part.name.length <= 10);
   return (
     <div className="tl-activity-metrics-controls">
-      {parts.length > 0 && (
-        <label>
-          Session part
-          <select aria-label="Session part" defaultValue={selectedPart}
-            data-action="training-load-calendar-select-component">
-            <option value="">Whole session</option>
-            {parts.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-          </select>
-        </label>
-      )}
-      <button type="button" className="plain-button compact-button" data-action="training-load-calendar-metric-picker-open">
-        Choose metrics
+      {parts.length > 0 && (compact ? (
+        <div className="tl-recorded-parts" role="group" aria-label="Session part">
+          {options.map(({ id, name }) => (
+            <button key={id} type="button" className="plain-button compact-button"
+              aria-pressed={selectedPart === id} data-action="training-load-calendar-select-component" data-component-id={id}>{name}</button>
+          ))}
+        </div>
+      ) : (
+        <select aria-label="Session part" defaultValue={selectedPart} data-action="training-load-calendar-select-component">
+          {options.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      ))}
+      <button type="button" className="plain-button compact-button tl-recorded-metrics-button" aria-label="Choose metrics"
+        data-action="training-load-calendar-metric-picker-open">
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <rect x="3" y="4" width="14" height="12" rx="2" /><path d="M3 8h14M8 8v8M12 8v8" />
+        </svg>
+        <span>Metrics</span>
       </button>
     </div>
   );
 }
-
 export function ActivityMetricChoices({ groups }) {
   return groups.map(({ title, options }) => (
     <div className="tl-metric-picker-group" key={title}>

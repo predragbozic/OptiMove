@@ -33706,3 +33706,113 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
 @media (min-width: 1150px) {
   .tl-calendar-layout:not(.is-detail) { grid-template-columns: minmax(0, 1.5fr) minmax(17rem, 1fr); }
 }
+
+/* The open activity uses one viewport for both axes. The table header and
+   activity context stick to that viewport, and the athlete stays pinned left. */
+.workspace:has(#content [data-recorded-activity]) {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - var(--om-bottom-nav-space, 0px));
+  min-height: 0;
+}
+.workspace:has(#content [data-recorded-activity]) > :is(.topbar, .toolbar) { flex-shrink: 0; }
+#content:has([data-recorded-activity]) {
+  --tl-recorded-bar: 52px;
+  container-type: inline-size;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scroll-padding-top: calc(var(--tl-recorded-bar) + 46px);
+}
+#content:has([data-recorded-activity]) :is(
+  .training-load-toolbar, .training-load-subnav, .tl-context-bar, .tl-session-summary, .tl-activity-editor,
+  .tl-results-header, .tl-results-section > :not(.tl-recorded-context, .tl-results-table-wrap)
+) {
+  position: sticky;
+  left: 0;
+}
+[data-recorded-activity] {
+  width: max-content;
+  min-width: 100%;
+}
+[data-recorded-activity] > :not(.tl-results-table-wrap) {
+  width: 100cqw;
+}
+.tl-recorded-context {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .45rem;
+  height: var(--tl-recorded-bar);
+  padding-inline: .65rem;
+  background: #edf6f4;
+  border: 1px solid #cedfdb;
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.tl-recorded-identity {
+  display: flex;
+  gap: .25rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #205e56;
+  font-size: .875rem;
+}
+.tl-recorded-identity > span { overflow: hidden; text-overflow: ellipsis; }
+.tl-recorded-identity > time { flex-shrink: 0; font-weight: 500; }
+.tl-recorded-context .tl-activity-metrics-controls {
+  align-items: center;
+  flex-wrap: nowrap;
+}
+.tl-recorded-context .tl-activity-metrics-controls select { max-width: min(45vw, 16rem); }
+.tl-recorded-parts {
+  display: flex;
+  align-items: center;
+  border: 1px solid #bfd6d0;
+  border-radius: .5rem;
+  background: var(--surface);
+  white-space: nowrap;
+}
+.tl-recorded-parts > button { border-color: transparent; }
+.tl-recorded-parts > button[aria-pressed="true"] {
+  color: white;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.tl-recorded-context .tl-recorded-metrics-button { display: inline-flex; align-items: center; gap: .3rem; }
+[data-recorded-activity] .tl-results-table-wrap {
+  overflow: visible;
+  border: 0;
+}
+[data-recorded-activity] .tl-results-table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+[data-recorded-activity] .tl-results-table thead th {
+  position: sticky;
+  top: var(--tl-recorded-bar);
+  z-index: 2;
+  height: 44px;
+  box-shadow: inset 0 -1px var(--line);
+}
+[data-recorded-activity] .tl-results-table thead .tl-sticky-col { z-index: 3; }
+[data-recorded-activity] .tl-results-table tbody td { background: var(--surface); }
+[data-recorded-activity] .tl-results-table tbody tr:nth-child(even) > * { background: #f7faf9; }
+@media (max-width: 600px) {
+  .tl-recorded-context { padding-inline: .3rem; gap: .25rem; }
+  .tl-recorded-context .tl-activity-metrics-controls { gap: .25rem; }
+  .tl-recorded-parts > button { padding-inline: .32rem; font-size: .75rem; }
+  .tl-recorded-identity { font-size: .75rem; }
+  .tl-recorded-context .tl-recorded-metrics-button { padding-inline: .4rem; }
+  .tl-recorded-metrics-button span { display: none; }
+}

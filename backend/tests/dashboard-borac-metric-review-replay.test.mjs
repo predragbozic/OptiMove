@@ -564,13 +564,37 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.ok(baselines.every(baseline=>baseline.table===tableName));
     }
     if (process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS) {
+      const sourceIds=[...match.people.values()].map(person=>person.occasionId);
+      const {rows:recordedMetrics}=await client.query(`select distinct metric_definition_id id from training_load.metric_values
+        where occasion_id=any($1::uuid[]) and value_numeric is not null and not is_derived order by id`, [sourceIds]);
+      await client.query(`insert into training_load.metric_definition_scope_capabilities
+        select id,'component' from unnest($1::uuid[]) id on conflict do nothing`, [recordedMetrics.map(metric=>metric.id)]);
+      for (const [order, name] of [[1, 'I pol'], [2, 'II pol']]) {
+        const component = await one(client, `insert into training.activity_components
+          (activity_id,component_type_key,name_snapshot,sort_order,origin)
+          select $1,key,$2,$3,'manual' from training.component_types order by key limit 1 returning id`, [match.activity.id,name,order]);
+        const segment=await one(client,`insert into training_load.metric_event_segments(event_id,label,segment_order)
+          select metric_event_id,$2,$3 from training.activity_metric_event_links where activity_id=$1 returning id`, [match.activity.id,name,order]);
+        await client.query(`insert into training.activity_component_metric_segment_links
+          (activity_component_id,metric_event_segment_id,link_method,link_status) values($1,$2,'manual','confirmed')`, [component.id,segment.id]);
+
+        await client.query(`with targets as (
+          insert into training_load.metric_measurement_occasions(event_participant_id,segment_id,entry_method)
+          select event_participant_id,$2,entry_method from training_load.metric_measurement_occasions where id=any($1::uuid[])
+          returning id,event_participant_id
+        )
+        insert into training_load.metric_values(occasion_id,metric_definition_id,metric_definition_version_id,value_numeric,unit_at_capture,aggregation_role,coverage)
+        select t.id,v.metric_definition_id,v.metric_definition_version_id,v.value_numeric/$3,v.unit_at_capture,v.aggregation_role,v.coverage
+        from targets t join training_load.metric_measurement_occasions o on o.event_participant_id=t.event_participant_id and o.id=any($1::uuid[])
+        join training_load.metric_values v on v.occasion_id=o.id where v.value_numeric is not null and not v.is_derived`, [sourceIds,segment.id,1+order]);
+      }
       const otherActivity=await one(client,`insert into training.activities
         (activity_type_key,name,occurred_local_date,started_at,timezone_snapshot,owner_scope,owner_team_id,origin,lifecycle_state,created_by_user_id)
         values('training_session','Second session',$1,$2,'Europe/Sarajevo','team',$3,'manual','confirmed',$4) returning id`,
         [matchDate,'2026-12-06T10:00:00Z',team,actor]);
       const {verifyTrainingLoadCalendarInBrowser}=await import('./support/dashboard-borac-browser.mjs');
       await verifyTrainingLoadCalendarInBrowser({server,cookie:teamCookie,matchDate,dashboardId:firstTeam.dashboard.id,
-        matchId:match.activity.id,trainingId:otherActivity.id,artifacts:process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS});
+        matchId:match.activity.id,trainingId:otherActivity.id,recordedMetrics,artifacts:process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS});
     }
     await client.query('begin');
     try {
