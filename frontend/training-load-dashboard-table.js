@@ -118,7 +118,7 @@ function renderBoracRadar(columns, rows, options) {
   const values = plot?.axes.map(axis => `<tr><th scope="row">${escapeHtml(axis.name)}</th>
     <td>${axis.teamAverage.toFixed(1)} ${escapeHtml(axis.unit)}</td>
     <td>${axis.gameReference} ${escapeHtml(axis.unit)}</td><td>${axis.percentage.toFixed(1)}%</td></tr>`).join('');
-  return `<figure class="tl-analysis-plot">
+  return `<figure class="tl-analysis-plot tl-analysis-sizing-radar">
     <figcaption>${actual} vs. game reference (100%)${plot ? ` · ${escapeHtml(plot.reference.table)} · v${escapeHtml(plot.reference.version)}` : ''}</figcaption>
     ${plot && total ? '<p class="muted">The reference total scales with the number of players measured for each metric.</p>' : ''}
     ${plot ? `<optimove-dashboard-chart data-chart="${escapeAttr(JSON.stringify(plot))}">

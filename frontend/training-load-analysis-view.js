@@ -320,7 +320,7 @@ function renderLayoutBarHtml() {
     <div class="tl-layout-bar" role="region" aria-label="Layout editing">
       <div class="tl-layout-bar-text">
         <strong>Editing layout</strong>
-        <span class="muted tl-layout-bar-hint tl-layout-bar-hint-desktop">Drag or use the arrows to move widgets. Resize in grid columns × rows. The radar adjusts its width and has its own height.</span>
+        <span class="muted tl-layout-bar-hint tl-layout-bar-hint-desktop">Drag or use the arrows to move widgets. Resize in grid columns × rows. The radar grows with the widget on desktop.</span>
         <span class="muted tl-layout-bar-hint tl-layout-bar-hint-phone">Widgets use the full width on phones. Use Move up or Move down to reorder.</span>
         <span class="tl-layout-bar-status ${dirty ? "is-dirty" : ""}" aria-live="polite">${dirty ? "Unsaved changes" : "No changes yet"}</span>
       </div>
@@ -1148,12 +1148,12 @@ function renderEditorHtml() {
           <div class="tl-table-appearance-options">
           ${Object.entries(tablePresentationLabels).filter(([key]) => key !== 'gameRadarTotal').map(([key,label])=>`<label class="tl-table-description-choice">
             <input type="checkbox" data-action="training-load-analysis-table-appearance" data-option="${key}" ${(draft.tablePresentation?.[key]??tablePresentationDefaults[key])?"checked":""} ${off}> ${label}</label>`).join("")}
-          <label>Freeze columns
+          <label class="tl-table-description-row">Freeze columns
             <select data-action="training-load-analysis-table-appearance" data-option="freezeColumns" ${off}>
               ${[0,1,2].map(value => optionHtml(String(value), String(value), String(draft.tablePresentation?.freezeColumns ?? tablePresentationDefaults.freezeColumns))).join("")}
             </select>
           </label>
-          <label><input type="checkbox" data-action="training-load-analysis-table-appearance" data-option="freezeHeader" ${draft.tablePresentation?.freezeHeader ? "checked" : ""} ${off}> Freeze header rows</label>
+          <label class="tl-table-description-choice"><input type="checkbox" data-action="training-load-analysis-table-appearance" data-option="freezeHeader" ${draft.tablePresentation?.freezeHeader ? "checked" : ""} ${off}> Freeze header rows</label>
           ${draft.tablePresentation?.componentRadar ? `<fieldset class="tl-table-description-options tl-component-table-settings">
             <legend>Table below radar</legend>
             <label>Metrics

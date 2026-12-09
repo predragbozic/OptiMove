@@ -97,7 +97,7 @@ export function renderComponentRadar(columns, rows, components, options, wrapTab
   const tableColumns = options.componentTableCustom
     ? columns.filter(column => settings[column.binding]?.aggregation)
     : axes.map(axis => axis.column);
-  const chart = `<figure class="tl-analysis-plot">
+  const chart = `<figure class="tl-analysis-plot tl-analysis-sizing-radar">
     <figcaption>Component intensity vs. game reference (100%)${plot ? ' · '+escapeHtml(axes[0].reference.table) : ''}</figcaption>
     ${plot ? `<optimove-dashboard-chart data-chart="${escapeAttr(JSON.stringify(plot))}">
       <div class="tl-analysis-echarts" aria-hidden="true"></div>
