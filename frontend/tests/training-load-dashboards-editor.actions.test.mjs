@@ -280,7 +280,7 @@ test("Component radar custom table adds a separate component volume series and s
   await act("component-table-mode", {}, "custom");
   const renderSettings = () => renderTrainingLoadAnalysisHtml().split("<legend>Table below radar</legend>")[1]?.split("</fieldset>")[0] ?? "";
   assert.match(renderSettings(), /Add metric to table/);
-  assert.doesNotMatch(renderSettings(), /Add metric: Total distance/);
+  assert.doesNotMatch(renderSettings(), /Add metric: Total distance|Do not show|Remove from table/);
   a.editor.tableAppearanceOpen = false;
   await act("table-toggle-catalog");
   assert.equal(a.editor.tableAppearanceOpen, true);

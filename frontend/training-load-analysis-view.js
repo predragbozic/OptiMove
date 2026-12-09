@@ -320,8 +320,8 @@ function renderLayoutBarHtml() {
     <div class="tl-layout-bar" role="region" aria-label="Layout editing">
       <div class="tl-layout-bar-text">
         <strong>Editing layout</strong>
-        <span class="muted tl-layout-bar-hint tl-layout-bar-hint-desktop">Drag a widget or use its arrows; drag the corner or use − / + to resize.</span>
-        <span class="muted tl-layout-bar-hint tl-layout-bar-hint-phone">Use Move up / Move down to set the order on phones.</span>
+        <span class="muted tl-layout-bar-hint tl-layout-bar-hint-desktop">Drag or use the arrows to move widgets. Resize in grid columns × rows. The radar adjusts its width and has its own height.</span>
+        <span class="muted tl-layout-bar-hint tl-layout-bar-hint-phone">Widgets use the full width on phones. Use Move up or Move down to reorder.</span>
         <span class="tl-layout-bar-status ${dirty ? "is-dirty" : ""}" aria-live="polite">${dirty ? "Unsaved changes" : "No changes yet"}</span>
       </div>
       <div class="tl-layout-bar-actions">
@@ -904,9 +904,14 @@ function renderMetricPickerHtml(entry, disabled = "", tablePicker = null) {
   const componentOnly = tablePicker && appearance?.componentRadar && (tablePicker.replace
     ? appearance.componentTableColumns?.[componentMetricKey(replacement?.metric)]?.tableOnly
     : appearance.componentTableCustom);
+  const customAdd = componentOnly && !tablePicker.replace;
+  const componentColumns = appearance?.componentTableColumns ?? {};
+  const available = key => !customAdd || (!componentColumns[key]?.aggregation
+    && (existing.has(key) || editor.draft.series.length < analysisSeriesLimit("table")));
+  const existing = new Set(editor?.draft?.series.map(item => componentMetricKey(item.metric)));
   const search = picker.search.trim().toLowerCase();
   const definitions = pickable(picker.definitions, { chosen: [entry?.metric?.kind === "metric" ? entry.metric.id : null] })
-    .filter(d => (!componentOnly || isComponentTableMetric(d)) && (!search || `${d.label} ${d.key} ${d.unit || ""} ${d.domainLabel || ""}`.toLowerCase().includes(search)));
+    .filter(d => (!componentOnly || isComponentTableMetric(d) || customAdd && existing.has(d.id)) && available(d.id) && (!search || `${d.label} ${d.key} ${d.unit || ""} ${d.domainLabel || ""}`.toLowerCase().includes(search)));
   const groups = new Map();
   for (const d of definitions) {
     const key = d.domainLabel || d.categoryLabel || "Other";
@@ -915,7 +920,7 @@ function renderMetricPickerHtml(entry, disabled = "", tablePicker = null) {
   }
   const isBuiltIn = (key) => entry.metric?.kind === "builtin" && entry.metric.key === key;
   const isMetric = (id) => entry.metric?.kind === "metric" && entry.metric.id === id;
-  const builtIns = componentOnly ? [] : BUILT_IN_SERIES.filter(b => !search || `${b.label} ${b.unit || ""}`.toLowerCase().includes(search));
+  const builtIns = BUILT_IN_SERIES.filter(b => (!componentOnly || customAdd && existing.has("builtin:" + b.key)) && available("builtin:" + b.key) && (!search || `${b.label} ${b.unit || ""}`.toLowerCase().includes(search)));
   if (tablePicker) {
     const row = (metric, kind) => {
       const label = kind === "builtin" ? metric.label : pickerName(metric, picker.definitions);
@@ -1160,21 +1165,24 @@ function renderEditorHtml() {
             ${customComponentTable ? `<button type="button" class="plain-button compact-button tl-table-open-catalog"
                 data-action="training-load-analysis-table-toggle-catalog" aria-controls="tl-table-metric-catalog"
                 aria-expanded="${Boolean(editor.tableMetricPickerOpen && !editor.tableMetricReplace)}"
-                ${saving || entries.length >= cap ? "disabled" : ""}>+ Add metric to table</button>
+                ${off}>+ Add metric to table</button>
               ${editor.tableMetricPickerOpen && !editor.tableMetricReplace
                 ? renderMetricPickerHtml(null, off, { open: true, replace: false })
                 : ""}
-              ${[...new Map(entries.filter(entry => componentMetricKey(entry.metric)).map(entry => [componentMetricKey(entry.metric),entry]))].map(([key,entry]) => {
+              ${[...new Map(entries.filter(entry => draft.tablePresentation.componentTableColumns?.[componentMetricKey(entry.metric)]?.aggregation).map(entry => [componentMetricKey(entry.metric),entry]))].map(([key,entry]) => {
                 const metric=definitionFor(entry);
                 const label=entry.fields.displayLabel || metric?.label || editorMetricLabel(entry.metric);
-                const method=draft.tablePresentation.componentTableColumns?.[key]?.aggregation ?? "none";
-                return `<label>${escapeHtml(label)}
-                  <select data-action="training-load-analysis-component-table-metric" data-series-key="${escapeAttr(entry.key)}" ${off}>
-                    ${optionHtml("none","Do not show",method)}
+                const method=draft.tablePresentation.componentTableColumns[key].aggregation;
+                return `<div class="tl-component-table-column"><label>
+                  ${renderMetricIconHtml(metric?.iconUrl, { fallback: `<span class="tl-metric-icon-fallback" aria-hidden="true">${escapeHtml(metric?.icon || label[0] || "?")}</span>` })}
+                  <strong>${escapeHtml(label)}</strong>
+                  <select aria-label="Calculate: ${escapeAttr(label)}" data-action="training-load-analysis-component-table-metric" data-series-key="${escapeAttr(entry.key)}" ${off}>
                     ${optionHtml("average","Average per player",method)}
                     ${canSumComponentMetric(metric?.unit,entry.fields.analyticalAggregation)?optionHtml("sum","Team sum",method):""}
                   </select>
-                </label>`;
+                </label>
+                <button type="button" class="plain-button icon-button tl-editor-remove-variable" data-action="training-load-analysis-component-table-remove" data-series-key="${escapeAttr(entry.key)}" aria-label="Remove from table: ${escapeAttr(label)}" ${off}>&times;</button>
+                </div>`;
               }).join("")}` : ""}
           </fieldset>` : ""}
           ${draft.tablePresentation?.gameRadarOnly || draft.tablePresentation?.boracGameRadar ? `<label>Radar aggregation
