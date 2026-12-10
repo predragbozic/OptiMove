@@ -163,19 +163,27 @@ export function rolesUsersAvailable(data = state.organization?.data) {
 export async function loadRolesOfClub(clubId, render) {
   const d = rs();
   const a = d.assign;
-  if (!clubId || a.byClub[clubId]?.loading || a.byClub[clubId]?.roles) return;
-  a.byClub[clubId] = { loading: true, roles: null, error: "" };
-  render?.();
-  try {
-    const list = await api(`${ROLES_BASE}${query({ clubId, state: "active" })}`);
-    if (state.roles !== d) return;
-    a.byClub[clubId] = { loading: false, roles: Array.isArray(list?.roles) ? list.roles : [], error: "" };
-    a.known = true;
-  } catch (error) {
-    if (state.roles !== d) return;
-    // One club's list failing does not hide the other functions: only "who holds what" answering 404 does.
-    a.byClub[clubId] = { loading: false, roles: null, error: describeRolesReadError(error) };
+  if (!clubId || a.byClub[clubId]?.roles) return;
+  if (a.byClub[clubId]?.pending) {
+    await a.byClub[clubId].pending;
+    render?.();
+    return;
   }
+  const entry = a.byClub[clubId] = { loading: true, roles: null, error: "" };
+  entry.pending = (async () => {
+    try {
+      const list = await api(`${ROLES_BASE}${query({ clubId, state: "active" })}`);
+      if (state.roles !== d || a.byClub[clubId] !== entry) return;
+      a.byClub[clubId] = { loading: false, roles: Array.isArray(list?.roles) ? list.roles : [], error: "" };
+      a.known = true;
+    } catch (error) {
+      if (state.roles !== d || a.byClub[clubId] !== entry) return;
+      // One club's list failing does not hide the other functions: only "who holds what" answering 404 does.
+      a.byClub[clubId] = { loading: false, roles: null, error: describeRolesReadError(error) };
+    }
+  })();
+  render?.();
+  await entry.pending;
   render?.();
 }
 

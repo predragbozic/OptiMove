@@ -6,6 +6,7 @@
 // 404 {"error":"notFound"} (the catch-all at the end), so it never falls
 // through to the organization router behind requireCoach.
 import { Router } from "express";
+import { organizationEntryGate } from "../organizationEntry.js";
 import { pool, isPoolCheckoutTimeout, POOL_CHECKOUT_TIMEOUT } from "../db.js";
 import * as roles from "../permissionRolesService.js";
 import * as layers from "../permissionLayersService.js";
@@ -64,6 +65,7 @@ router.post("/:roleId/clubs/:clubId/custom-word-removal", answer((req) => layers
 router.get("/catalog", answer((req) => roles.getCatalog(ctxOf(req), req.query)));
 router.get("/assignments", answer((req) => roles.listAssignments(ctxOf(req), req.query)));
 router.post("/assignments", answer((req) => roles.assignRole(ctxOf(req), req.body)));
+router.post("/accounts", organizationEntryGate, answer((req) => roles.createAccountWithRole(ctxOf(req), req.body), 201));
 router.post("/assignments/:assignmentId/revoke", answer((req) => roles.revokeAssignment(ctxOf(req), req.params.assignmentId, req.body)));
 router.get("/", answer((req) => roles.listRoles(ctxOf(req), req.query)));
 router.post("/", answer((req) => roles.createRole(ctxOf(req), req.body)));

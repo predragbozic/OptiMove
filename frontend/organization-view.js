@@ -8,7 +8,7 @@ import { storageAdminContext } from "./media-storage-admin-data.js";
 import { renderManageAccountStorageSection, renderStorageAdminPanelHtml } from "./media-storage-admin-view.js";
 import { sourceConnectionsAdminContext } from "./source-connections-data.js";
 import { rolesContext, rolesUsersAvailable } from "./roles-data.js";
-import { renderRolesAssignHtml, renderRolesPanelHtml, renderRolesWhoHtml } from "./roles-view.js";
+import { assignScopeOptions, renderRolesAssignHtml, renderRolesPanelHtml, renderRolesWhoHtml } from "./roles-view.js";
 import { renderSourceConnectionsPanelHtml } from "./source-connections-view.js";
 import { renderImage } from "./media.js";
 import { renderContentLanguageOptions } from "./account-language.js";
@@ -240,7 +240,7 @@ function renderOrganizationUserForms(data) {
   if (!tabs.length) return "";
   const current = tabs.some(([value]) => value === state.organization.userFormTab) ? state.organization.userFormTab : tabs[0][0];
   // Every tab's forms are drawn, the others hidden: switching tabs keeps what was typed in another one.
-  const bodyOf = (value) => (value === "account" ? renderOrganizationUserForm() : renderOrganizationRoleForms(data, value));
+  const bodyOf = (value) => (value === "account" ? renderOrganizationUserForm(data) : renderOrganizationRoleForms(data, value));
   return `
     <div class="panel organization-user-forms">
       ${tabs.length > 1 ? `<div class="organization-user-form-tabs om-tabs" role="tablist" aria-label="Add or give access">
@@ -250,12 +250,12 @@ function renderOrganizationUserForms(data) {
     </div>`;
 }
 
-function renderOrganizationUserForm() {
+function renderOrganizationUserForm(data) {
+  const scopes = assignScopeOptions(data);
   const roles = [
     ["coach", "Independent coach"],
-    ["team_coach", "Team coach"],
-    ["club_admin", "Club admin"],
-    ["platform_admin", "Platform admin"],
+    ["athlete", "No role yet"],
+    ...(data.isPlatformAdmin ? [["platform_admin", "Platform admin"]] : []),
   ];
   return `
     <form class="panel organization-form" data-organization-form="user">
@@ -263,7 +263,12 @@ function renderOrganizationUserForm() {
       <label class="search-field"><span>Full name</span><input name="fullName" placeholder="Name"></label>
       <label class="search-field"><span>Email</span><input name="email" type="email" required placeholder="example@example.com" autocomplete="off"></label>
       <label class="search-field"><span>Password</span><input name="password" type="password" required placeholder="At least 8 characters" autocomplete="new-password"></label>
-      <label class="search-field"><span>Role</span><select name="roleHint">${roles.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label>
+      ${scopes.length ? `<label class="search-field"><span>Where</span><select name="accountScope" data-new-account-scope>
+        <option value="">No club or team</option>
+        ${scopes.map((scope) => `<option value="${escapeAttr(scope.value)}">${escapeHtml(scope.label)}</option>`).join("")}
+      </select></label>` : ""}
+      <label class="search-field" data-new-account-basic><span>Role</span><select name="roleHint">${roles.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label>
+      <label class="search-field" data-new-account-scoped hidden><span>Role</span><select name="roleId" disabled></select></label>
 ${organizationFormFooter("Add user")}
     </form>
   `;

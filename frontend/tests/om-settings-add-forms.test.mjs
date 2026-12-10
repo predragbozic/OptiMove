@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { JSDOM } from "jsdom";
 
 // S3 (the Settings plan, the manager's GO of 2026-11-10): a section's add action is a labelled button on its heading's
 // row, not a round icon; the form opens under the heading in one column with Cancel and the filled primary in its
@@ -7,7 +8,7 @@ import assert from "node:assert/strict";
 // e2e/tests/settings-add-forms.test.mjs.
 globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
 const { renderOrganizationPanelHtml } = await import("../organization-view.js");
-const { closeManageAccountModal, handleOrganizationAction } = await import("../organization-actions.js");
+const { changeNewAccountScope, closeManageAccountModal, handleOrganizationAction, restoreNewAccountScope } = await import("../organization-actions.js");
 const { emptyRolesState, state } = await import("../state.js");
 
 function reset(section, extra = {}) {
@@ -120,4 +121,55 @@ test("profile role assignment keeps its own draft and leaves an unconfirmed comm
   closeManageAccountModal(render);
   assert.equal(state.organizationUserManage.open, false);
   assert.deepEqual(state.roles.assign.draft, previous);
+});
+
+test("New account loads the same scoped roles and distinguishes duplicate system and club names", async () => {
+  const previousOption = globalThis.Option;
+  const previousFetch = globalThis.fetch;
+  reset("users", { data, addFormOpen: true });
+  state.roles = emptyRolesState();
+  const dom = new JSDOM(panel());
+  globalThis.Option = dom.window.Option;
+  let resolveRoles;
+  const request = new Promise((resolve) => { resolveRoles = resolve; });
+  globalThis.fetch = () => request;
+  try {
+    const form = dom.window.document.querySelector('[data-organization-form="user"]');
+    const { accountScope, roleHint, roleId, fullName } = form.elements;
+    fullName.value = "New Coach";
+    accountScope.value = "club:c1";
+    const club = changeNewAccountScope(accountScope);
+    accountScope.value = "team:t1";
+    const team = changeNewAccountScope(accountScope);
+    const viewer = { name: "Coach Viewer", scopeTypes: ["club", "team"], actions: { assign: true } };
+    resolveRoles(new Response(JSON.stringify({ roles: [
+      { id: "system", ...viewer, owner: { scope: "system" } },
+      { id: "club", ...viewer, owner: { scope: "club" } },
+      { id: "team-coach", name: "Team coach", scopeTypes: ["team"], isBasic: true, basicKey: "team_coach" },
+      { id: "club-admin", name: "Club admin", scopeTypes: ["club"], isBasic: true, basicKey: "club_admin" },
+    ] })));
+    await Promise.all([club, team]);
+    assert.deepEqual(Array.from(roleId.options, (option) => option.text), [
+      "Choose a role", "Coach Viewer (System)", "Coach Viewer (Club)", "Team coach (basic role)",
+    ]);
+    assert.equal(roleHint.disabled, true);
+    assert.equal(roleId.disabled, false);
+    assert.equal(fullName.value, "New Coach");
+    roleId.value = "system";
+    const wrapper = dom.window.document.createElement("div");
+    wrapper.innerHTML = panel();
+    const replacement = wrapper.querySelector("[data-new-account-scope]");
+    form.replaceWith(replacement.form);
+    replacement.value = "team:t1";
+    await restoreNewAccountScope(replacement, accountScope);
+    assert.equal(replacement.form.elements.roleId.value, "system");
+    accountScope.value = "";
+    await changeNewAccountScope(accountScope);
+    assert.equal(roleHint.disabled, false);
+    assert.equal(roleId.disabled, true);
+  } finally {
+    globalThis.Option = previousOption;
+    globalThis.fetch = previousFetch;
+    dom.window.close();
+  }
 });

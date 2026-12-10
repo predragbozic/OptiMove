@@ -2,7 +2,7 @@ import { api } from "./api.js";
 import { captureChangedFields, resetLiveForm } from "./form-keep.js";
 import { CALENDAR_SETTINGS_ICON_HOST } from "./calendar-settings-actions.js";
 import { enterCalendarSettingsSection } from "./calendar-settings-data.js";
-import { enterRolesSection, markRolesUsersStale, rolesContext } from "./roles-data.js";
+import { enterRolesSection, loadRolesOfClub, markRolesUsersStale, rolesContext } from "./roles-data.js";
 import { person, writeOpen } from "./roles-layers-data.js";
 import { enterDataSourcesSection } from "./data-sources-data.js";
 import { enterAppHealthSection } from "./app-health-data.js";
@@ -15,6 +15,47 @@ import { confirmLeaveSourceConnections } from "./source-connections-actions.js";
 import { enterSourceConnectionsSection } from "./source-connections-data.js";
 import { filterOrganizationSelect, syncOrganizationTeamSelect, validateFilterableSelects } from "./organization-select.js";
 import { state } from "./state.js";
+import { assignScopeOptions, assignableRoles, assignmentRoleLabel } from "./roles-view.js";
+
+const scopedAccountRequests = new WeakMap();
+
+export async function changeNewAccountScope(field, selectedRoleId = "") {
+  const form = field.form;
+  const role = form.elements.roleId;
+  const scope = assignScopeOptions(state.organization.data || {}).find((item) => item.value === field.value);
+  form.querySelector("[data-new-account-basic]").hidden = Boolean(scope);
+  form.querySelector("[data-new-account-scoped]").hidden = !scope;
+  form.elements.roleHint.disabled = Boolean(scope);
+  role.required = Boolean(scope);
+  role.disabled = true;
+  role.replaceChildren(new Option("Loading roles…", ""));
+  const error = form.querySelector(".builder-error");
+  if (error) error.textContent = "";
+  if (!scope) return;
+  if (!state.roles.assign.byClub[scope.clubId]?.roles) await loadRolesOfClub(scope.clubId);
+  if (!form.isConnected || field.value !== scope.value) return;
+  const list = state.roles.assign.byClub[scope.clubId];
+  const roles = assignableRoles(list?.roles, scope.type);
+  role.replaceChildren(
+    new Option(roles.length ? "Choose a role" : "No role can be given here", ""),
+    ...roles.map((item) => {
+      const option = new Option(assignmentRoleLabel(item, roles), item.id);
+      if (item.isBasic) option.dataset.basicRole = item.basicKey;
+      return option;
+    }),
+  );
+  if (roles.some((item) => item.id === selectedRoleId)) role.value = selectedRoleId;
+  role.disabled = roles.length === 0;
+  if (list?.error && error) error.textContent = list.error;
+}
+
+// Settings can repaint an open form while its catalog is loading.
+export function restoreNewAccountScope(field, previous) {
+  if (!field?.value || field.value !== previous?.value) return;
+  const request = scopedAccountRequests.get(previous.form);
+  if (request) scopedAccountRequests.set(field.form, request);
+  return changeNewAccountScope(field, previous.form.elements.roleId.value);
+}
 
 export async function submitOrganizationForm(form, { loadAthletes, renderOrganizationPanel }) {
   if (!validateFilterableSelects(form)) return;
@@ -37,7 +78,7 @@ export async function submitOrganizationForm(form, { loadAthletes, renderOrganiz
   if (type === "edit-athlete" && language?.value === language?.dataset.contentLanguageInitial) delete payload.contentLanguage;
   const athleteId = form.dataset.athleteId;
   const teamId = form.dataset.teamId;
-  const endpoint = {
+  let endpoint = {
     club: "/api/organization/clubs",
     team: "/api/organization/teams",
     athlete: "/api/organization/athletes",
@@ -53,6 +94,28 @@ export async function submitOrganizationForm(form, { loadAthletes, renderOrganiz
     "edit-team": `/api/organization/teams/${encodeURIComponent(editId)}`,
     "edit-athlete": `/api/organization/athletes/${encodeURIComponent(editId)}`,
   }[type];
+  if (type === "user" && payload.accountScope) {
+    const [scopeType, scopeId] = payload.accountScope.split(":");
+    if (!payload.roleId) {
+      if (error) error.textContent = "Choose a role for this club or team.";
+      if (button) button.disabled = false;
+      return;
+    }
+    Object.assign(payload, { scopeType, scopeId });
+    const basicRole = form.elements.roleId.selectedOptions[0]?.dataset.basicRole;
+    if (basicRole) {
+      payload.roleHint = basicRole;
+      delete payload.roleId;
+    } else {
+      const identity = JSON.stringify([payload.email, payload.fullName, payload.roleId, scopeType, scopeId]);
+      const earlier = scopedAccountRequests.get(form);
+      const requestKey = earlier?.identity === identity ? earlier.requestKey : crypto.randomUUID();
+      scopedAccountRequests.set(form, { identity, requestKey });
+      payload.requestKey = requestKey;
+      endpoint = "/api/organization/roles/accounts";
+    }
+  }
+  delete payload.accountScope;
   const method = type.startsWith("edit-") || type === "athleteLibraryAccess" ? "PUT" : "POST";
   if (type === "athleteLibraryAccess") {
     payload.canViewCoachLibrary = formData.has("canViewCoachLibrary");
@@ -146,7 +209,7 @@ export async function submitOrganizationForm(form, { loadAthletes, renderOrganiz
     } else if (error) {
       // A coded refusal carries its sentence (MULTI_ROLE_ACCOUNT: the athlete's
       // login also has coach or administrator access).
-      error.textContent = (submitError.data?.error === "MULTI_ROLE_ACCOUNT" && submitError.data.message) || submitError.message || "Could not save.";
+      error.textContent = ((endpoint === "/api/organization/roles/accounts" || submitError.data?.error === "MULTI_ROLE_ACCOUNT") && submitError.data?.message) || submitError.message || "Could not save.";
     }
   } finally {
     if (athleteEditorForm) editor.saving = false;

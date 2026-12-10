@@ -599,14 +599,37 @@ router.post("/users", async (req, res, next) => {
     const email = clean(req.body?.email).toLowerCase();
     const fullName = clean(req.body?.fullName);
     const password = String(req.body?.password || "");
-    const roleHint = allowedUserRole(req.authz, clean(req.body?.roleHint) || "athlete");
+    const requestedRole = clean(req.body?.roleHint) || "athlete";
+    const roleHint = allowedUserRole(req.authz, requestedRole);
     if (!email || !password) return res.status(400).json({ error: "Email and password are required." });
     if (password.length < 8) return res.status(400).json({ error: "Password must be at least 8 characters." });
     const nameParts = splitName(fullName || email);
     const globalRole = globalRoleForRoleHint(roleHint);
+    const requestedScope = req.body?.scopeType || req.body?.scopeId;
+    const basicScope = requestedScope && {
+      club_admin: { type: "club", table: "clubs", roles: "user_club_roles", key: "club_id", scopeOf: clubScope },
+      team_coach: { type: "team", table: "teams", roles: "user_team_roles", key: "team_id", scopeOf: teamScope },
+    }[roleHint];
+    const scopeId = clean(req.body?.scopeId).toLowerCase();
+    if (requestedScope && (!basicScope || requestedRole !== roleHint || req.body.scopeType !== basicScope.type || !UUID_TEXT.test(scopeId))) {
+      return res.status(400).json({ error: "Choose a valid club or team for this role." });
+    }
+    if (basicScope && !can(req.authz, "staff.assign", basicScope.scopeOf(scopeId))) {
+      return res.status(404).json({ error: "Club or team not found." });
+    }
     const client = await pool.connect();
     try {
       await client.query("begin");
+      if (basicScope) {
+        const scope = await client.query(
+          `select id from public.${basicScope.table} where id = $1 and coalesce(is_active, true) for share`,
+          [scopeId],
+        );
+        if (!scope.rowCount) {
+          await client.query("rollback");
+          return res.status(404).json({ error: "Club or team not found." });
+        }
+      }
       const result = await client.query(
         `insert into public.users (email, first_name, last_name, password_hash, full_name, display_name, role_hint, created_by_user_id, is_active)
          values ($1, $2, $3, $4, $5, $5, $6, $7, true)
@@ -627,6 +650,13 @@ router.post("/users", async (req, res, next) => {
            values ($1, $2, true, $3)
            on conflict (user_id, role) do update set is_active = true, updated_at = now()`,
           [result.rows[0].id, globalRole, req.user.id],
+        );
+      }
+      if (basicScope) {
+        await client.query(
+          `insert into public.${basicScope.roles} (user_id, ${basicScope.key}, role, is_active, granted_by_user_id)
+           values ($1, $2, $3, true, $4)`,
+          [result.rows[0].id, scopeId, roleHint, req.user.id],
         );
       }
       await client.query("commit");

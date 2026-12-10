@@ -229,6 +229,8 @@ import {
   closeManageAccountModal,
   handleOrganizationAction,
   handleOrganizationFilterInput,
+  changeNewAccountScope,
+  restoreNewAccountScope,
   handleOrganizationSelectChange,
   syncGrantBlockButton,
   syncOrganizationAccessGroupMaster,
@@ -1651,6 +1653,12 @@ async function handleContentChange(event) {
   const orgFilter = event.target.closest("[data-org-select-filter]");
   if (orgFilter) {
     handleOrganizationFilterInput(orgFilter);
+    return;
+  }
+
+  const newAccountScope = event.target.closest("[data-new-account-scope]");
+  if (newAccountScope) {
+    await changeNewAccountScope(newAccountScope);
     return;
   }
 
@@ -4213,6 +4221,7 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     // F1: what the person typed in an open form survives the repaint (form-keep.js); only for this one repaint.
     const keptFields = captureChangedFields(els.content);
     const previousCalendarDefaults = els.content.querySelector("[data-calendar-defaults]");
+    const previousNewAccountScope = els.content.querySelector("[data-new-account-scope]");
     els.content.innerHTML = renderOrganizationPanelHtml({
       currentUser: state.currentUser,
       data,
@@ -4222,6 +4231,7 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     });
     openTaxonomyDialog(els.content, renderOrganizationPanel);
     restoreChangedFields(els.content, keptFields);
+    void restoreNewAccountScope(els.content.querySelector("[data-new-account-scope]"), previousNewAccountScope);
     syncCalendarDefaults(els.content, previousCalendarDefaults);
     const clubAllocationHosts = [...els.content.querySelectorAll("[data-club-storage-allocations]")];
     if (clubAllocationHosts.length) {
