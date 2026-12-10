@@ -34070,6 +34070,7 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
 .home-calendar-mark.is-rpe { color: #8b481d; }
 .home-calendar-mark.is-wellness { color: #79436f; }
 .home-calendar-legend { display: flex; flex-wrap: wrap; gap: 5px 12px; padding-block-start: 10px; font-size: .78rem; }
+.home-calendar-mark-status { margin: 7px 0 0; font-size: .75rem; color: var(--muted, #526477); }
 .home-calendar-legend > span { display: inline-flex; align-items: center; gap: 4px; }
 .home-calendar-entry { display: grid; gap: 6px; margin-block-start: 10px; }
 .home-calendar-entry.is-linked {
@@ -34090,6 +34091,7 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
 @media (max-width: 375px) {
   .home-calendar-grid > header h3 { flex-basis: 100%; }
   .home-calendar-segments button { padding-inline: 7px; }
+  .home-calendar-dates > button { padding-inline: 0; }
 }
 
 .home-calendar-header-actions { display: flex; flex-wrap: wrap; gap: 8px; }

@@ -111,7 +111,7 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteI
   const { from, to } = centralCalendarRange(view, selected);
   const [answer, setAnswer] = useState(null);
   const [retry, setRetry] = useState(0);
-  const token = JSON.stringify([identity, from, to, clubId, teamId, access.load, access.wellness, mode, retry]);
+  const token = JSON.stringify([identity, from, to, clubId, teamId, access.load, access.wellness, mode]);
   const current = answer?.token === token ? answer : null;
   const [teams, setTeams] = useState([]);
   const swipe = useRef(null);
@@ -126,20 +126,22 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteI
     if (!mode) return undefined;
     const abort = new AbortController();
     const urls = homeCalendarUrls({ from, to, today, clubId, teamId, mode, wellness: access.wellness });
-    const requests = [api(urls.plan, { signal: abort.signal }), access.load ? api(urls.load, { signal: abort.signal }) : Promise.resolve(null)];
-    Promise.allSettled(requests).then(([plan, load]) => {
+    const options = { signal: abort.signal };
+    const requests = [api(urls.plan, options), access.load ? api(urls.load, options) : null, urls.wellness ? api(urls.wellness, options) : null];
+    Promise.allSettled(requests).then(([plan, load, wellness]) => {
       if (abort.signal.aborted) return;
       if (plan.status === "fulfilled") setTeams(plan.value.teams || []);
       setAnswer({
         token,
         days: homeCalendarDays(plan.value, load.value),
-        wellness: new Set(plan.value?.homeWellnessDates || []),
+        wellness: new Set(wellness.value?.homeWellnessDates || []),
+        marksError: load.status === "rejected" || wellness.status === "rejected",
         players: mode === "players" ? homeCalendarPlayers(plan.value) : null,
         error: plan.status === "rejected" && mode !== "load" ? (mode === "players" ? "Players could not be loaded." : "Plans could not be loaded.") : mode === "load" && load.status === "rejected" ? "Recorded sessions could not be loaded." : "",
       });
     });
     return () => abort.abort();
-  }, [token, today]);
+  }, [token, today, retry]);
   const available = teams.filter((team) => !clubId || team.clubId === clubId || workspace.type !== "platform");
   const scope = { clubId, teamId, requiresPlanTeam: workspace.type === "platform" && Boolean(clubId) && !teamId, teamIds: teamId ? [teamId] : clubId ? available.map((team) => team.teamId) : [] };
   const availableClubs = clubs?.length ? clubs : [...new Map(teams.map((team) => [team.clubId, { id: team.clubId, name: team.clubName }])).values()].filter((club) => club.id);
@@ -193,9 +195,11 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteI
             </button>;
           })}
         </div>
-        <div className="home-calendar-legend" aria-label="Calendar icons">{HOME_CALENDAR_MARKS.filter(({ id }) =>
+        {current?.marksError && <p className="home-calendar-mark-status" role="status">Some recorded indicators could not load. <button type="button" className="text-action" onClick={() => setRetry((old) => old + 1)}>Retry indicators</button></p>}
+        <div className="home-calendar-legend" aria-label="Day indicators across all sessions">{HOME_CALENDAR_MARKS.filter(({ id }) =>
           (id === "training" || id === "match") || (id === "wellness" ? access.wellness : access.load)
         ).map((mark) => <span key={mark.id}><DateMark mark={mark} size={15} />{mark.label}</span>)}</div>
+        {access.load && <p className="home-calendar-mark-status">Icons summarize the day. Open a session for its own data.</p>}
       </section>
       <Agenda key={JSON.stringify([selected, mode, clubId, teamId])} selected={selected} scope={scope} day={current?.days.get(selected) || emptyDay} mode={mode} players={current?.players?.get(selected) || []} athleteImages={athleteImages} dashboard={access.dashboard} onPlan={onPlan} onPlayer={onPlayer} onReports={onReports} loading={!current} error={current?.error} onRetry={() => setRetry((old) => old + 1)} />
     </div>

@@ -71,6 +71,10 @@ test("Home date marks require actual scoped data, not matching names or unanswer
   assert.deepEqual(keys(day, { load: false, wellness: false }, true), ["training", "match"]);
   assert.deepEqual(keys(day, { load: true, wellness: false }, true, "load"), ["match", "gps", "rpe"]);
   assert.deepEqual(keys({ plan: [], load: [{ name: "Training session", rpe: { requested: 3 }, metrics: { withData: 3 } }] }, { load: true }), []);
-  const { plan } = homeCalendarUrls({ mode: "players", wellness: true });
-  assert.equal(new URL(plan, "http://localhost").searchParams.get("include"), "athletes,homeWellness");
+  const urls = homeCalendarUrls({ mode: "players", wellness: true });
+  assert.equal(new URL(urls.plan, "http://localhost").searchParams.get("include"), "athletes");
+  assert.equal(new URL(urls.wellness, "http://localhost").searchParams.get("include"), "homeWellness");
+  assert.equal(homeCalendarUrls({}).wellness, null);
+  assert.deepEqual(homeCalendarDateMarks(day, { mode: "plan", access: { load: true } }).map(({ label }) => label),
+    ["Training planned", "Match planned and recorded", "GPS recorded", "RPE recorded"]);
 });
