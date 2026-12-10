@@ -586,14 +586,14 @@ export async function cloneAnalysisDashboard(templateId, onPainted) {
   }), onPainted);
 }
 
-export async function adoptAnalysisDashboard(templateId, destination, onPainted, { revoke = false, preview = false, metricConfirmation, referenceTableId, clubReference } = {}) {
+export async function adoptAnalysisDashboard(templateId, destination, onPainted, { revoke = false, preview = false, metricConfirmation, referenceTableId, clubReference, linkTemplate } = {}) {
   const analysis = state.trainingLoad.analysis;
   if (analysis.saving || analysis.dashboard?.id !== templateId) return;
   const workspace = listContextKey();
   if (preview) {
     const result = await api(`/api/training-load/dashboards/${encodeURIComponent(templateId)}/clone`, {
       method: "POST",
-      body: JSON.stringify({ adoptTemplate: true, ownerScope: "club", ownerClubId: destination.id, previewMetrics: true }),
+      body: JSON.stringify({ adoptTemplate: true, ownerScope: "club", ownerClubId: destination.id, previewMetrics: true, linkTemplate }),
     });
     return listContextKey() === workspace && analysis.dashboard?.id === templateId ? result : null;
   }
@@ -608,7 +608,7 @@ export async function adoptAnalysisDashboard(templateId, destination, onPainted,
       : await api(`/api/training-load/dashboards/${encodeURIComponent(templateId)}/clone`, {
       method: "POST",
       body: JSON.stringify(destination.publishClub ? { publishClubTemplate: true } : destination.scope === "club"
-        ? { adoptTemplate: true, ownerScope: "club", ownerClubId: destination.id, metricConfirmation, clubReference }
+        ? { adoptTemplate: true, ownerScope: "club", ownerClubId: destination.id, metricConfirmation, clubReference, linkTemplate }
         : { adoptTemplate: true, ownerScope: "team", ownerTeamId: destination.id, referenceTableId }),
     });
     invalidateTrainingLoadAnalysis();
@@ -618,14 +618,16 @@ export async function adoptAnalysisDashboard(templateId, destination, onPainted,
       + (needsMetrics ? " Some metrics need to be matched in the destination workspace." : "");
     await loadDashboards(onPainted);
     if (listContextKey() !== workspace || analysis.selectedDashboardId !== templateId) return;
-    const selectedId = destination.publishClub ? result.dashboard.id : templateId;
+    const selectedId = destination.scope === "club" && !revoke ? result.dashboard.id : templateId;
     analysis.selectedDashboardId = selectedId;
     await loadDashboardDetail(selectedId, onPainted);
     if (listContextKey() === workspace && analysis.selectedDashboardId === selectedId) analysis.notice = notice;
+    return { ok: true };
   } catch (error) {
-    if (listContextKey() === workspace) analysis.mutationError = error.status === 409 && metricConfirmation
-      ? "Metric choices changed. Open the review again to see the current choices."
-      : "Could not update the template assignment. Reopen the template and try again.";
+    if (listContextKey() === workspace && !metricConfirmation) {
+      analysis.mutationError = "Could not update the template assignment. Try again.";
+    }
+    return { ok: false, stale: error.status === 409 && error.data?.error === "staleMetricConfirmation" };
   } finally {
     if (listContextKey() === workspace) {
       analysis.saving = false;

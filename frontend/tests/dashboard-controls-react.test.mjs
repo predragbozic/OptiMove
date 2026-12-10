@@ -117,12 +117,15 @@ test("club adoption reviews every metric before sending one confirmation", async
   });
   host.querySelector("button").click();
   await new Promise(resolve => setTimeout(resolve, 20));
-  const dialog = host.querySelector("dialog");
-  assert.equal(dialog.open, true);
-  assert.match(dialog.textContent, /Borac/);
-  assert.match(dialog.textContent, /No compatible metric found/);
+  const form = host.querySelector("form");
+  assert.ok(form);
+  assert.equal(host.querySelector("dialog"), null);
+  assert.match(form.textContent, /1 metric ready/);
+  assert.match(form.textContent, /No compatible metric found/);
+  assert.match(form.textContent, /Approve partial settings/);
+  assert.equal(form.querySelector("details").open, false);
   assert.equal(calls.length, 1);
-  dialog.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
   assert.deepEqual(calls, [
     { destination: club, options: { preview: true } },
     { destination: club, options: { metricConfirmation: { revision: "review", selections: [
@@ -274,4 +277,70 @@ test("Borac assignment defaults to the club reference and offers First team’s 
   assert.equal(host.querySelectorAll("select").length, 1);
   host.querySelector("button").click();
   assert.deepEqual(calls, [[first.id, undefined], [first.id, "team-table"], [sibling.id, undefined]]);
+});
+
+test("linking to the published system layout remains distinct from an independent copy", async () => {
+  const club = { id: "club", scope: "club", name: "Borac", linkingAvailable: true, added: true };
+  const calls = [];
+  const host = mount("DashboardTemplateDestination", {
+    destinations: [club], busy: false,
+    onAdopt: async (destination, options) => {
+      calls.push({ destination, options });
+      if (options.preview) return { metricReview: { revision: "linked-review", columns: [] } };
+    },
+  });
+  const buttons = Array.from(host.querySelectorAll("button"));
+  assert.equal(buttons.find(button => button.textContent === "Copy added to club templates").disabled, true);
+  buttons.find(button => button.textContent === "Link to club").click();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  assert.deepEqual(calls.map(call => call.options), [
+    { preview: true, linkTemplate: true },
+    { metricConfirmation: { revision: "linked-review", selections: [] }, linkTemplate: true },
+  ]);
+});
+
+test("approval keeps a compatible manual choice after stale settings and leaves optional reference unset", async () => {
+  const revisions = ["prior", "latest"];
+  const submitted = [];
+  const option = id => ({ id, sourceId: id, label: id, unit: "m", ownerScope: "club" });
+  const host = mount("DashboardTemplateDestination", {
+    destinations: [{ id: "club", scope: "club", linkingAvailable: true, name: "Borac" }],
+    busy: false,
+    onAdopt: async (_club, options) => {
+      if (options.preview) return { metricReview: {
+        revision: revisions.shift(),
+        referenceOffer: { name: "GPEXE" },
+        referenceChoices: [{ id: "club-reference", name: "Borac reference" }],
+        columns: [{ seriesId: "distance", widget: "Daily Report", label: "Distance", scopeLevel: "session",
+          options: [option("map-A"), option("map-B")] }],
+      } };
+      submitted.push(options);
+      return submitted.length === 1 ? { ok: false, stale: true } : { ok: true };
+    },
+  });
+  Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Link to club").click();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.match(host.textContent, /Metrics that need attention/);
+  assert.match(host.textContent, /Reference comparison is off/);
+  assert.equal(host.querySelector("details").open, false);
+  Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Choose reference").click();
+  assert.equal(host.querySelector("details").open, true);
+  assert.equal(document.activeElement, host.querySelector("details select"));
+  assert.match(host.textContent, /Approve without reference/);
+  const list = host.querySelector("fieldset > div select");
+  list.value = "map-B";
+  list.dispatchEvent(new window.Event("change", { bubbles: true }));
+  host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.match(host.textContent, /Available settings changed/);
+  assert.equal(host.querySelector("fieldset > div select").value, "map-B");
+  host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(submitted.map(({ metricConfirmation }) => metricConfirmation), [
+    { revision: "prior", selections: [{ seriesId: "distance", metricDefinitionId: "map-B" }] },
+    { revision: "latest", selections: [{ seriesId: "distance", metricDefinitionId: "map-B" }] },
+  ]);
+  assert.ok(submitted.every(options => options.clubReference === undefined));
+  assert.equal(host.querySelector("form"), null);
 });

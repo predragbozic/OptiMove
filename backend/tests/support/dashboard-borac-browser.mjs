@@ -350,3 +350,82 @@ export async function verifyTrainingLoadCalendarInBrowser({server,cookie,matchDa
     }
   } finally { await browser.close(); }
 }
+
+export async function approveLinkedBoracTemplateInBrowser({ server, cookie, dashboard, artifacts }) {
+  const world = { baseUrl: server.base, accounts: [{ role: "club_admin", sessionToken: cookie.slice("optimove_session=".length) }] };
+  const browser = await launch();
+  try {
+    const { page, context, pageErrors } = await openAs(browser, world, "club_admin", 390);
+    try {
+      await openTrainingLoad(page);
+      await page.getByRole("tab", { name: "Data & Analysis" }).click();
+      const dashboards = page.getByRole("tab", { name: "Dashboards", exact: true });
+      if (await dashboards.isVisible()) await dashboards.click();
+      await page.locator('[data-action="training-load-analysis-open-picker"]').first().click();
+      await page.locator('[data-dashboard-id="' + dashboard.id + '"]').first().click();
+      await page.getByRole("button", { name: "Link to club", exact: true }).tap();
+      const approval = page.getByRole("form", { name: "Approve dashboard settings" });
+      await approval.waitFor();
+      assert.match(await approval.textContent(), /Reference: .*match reference/i);
+      assert.equal(await approval.locator("details").evaluate(element => element.open), false);
+      assert.equal(await approval.getByText("Metrics that need attention").count(), 0);
+      await approval.evaluate(element => element.scrollIntoView({ block: "center" }));
+      await approval.screenshot({ path: join(artifacts, "borac-recommended-settings-390.png") });
+      const route = "/api/training-load/dashboards/" + dashboard.id + "/clone";
+      let confirmations = 0;
+      page.on("request", request => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === route && request.postDataJSON()?.metricConfirmation) confirmations++;
+      });
+      const confirmed = page.waitForResponse(response => new URL(response.url()).pathname === route && response.request().postDataJSON()?.metricConfirmation);
+      await approval.getByRole("button", { name: "Approve recommended settings", exact: true }).tap();
+      const response = await confirmed;
+      assert.equal(response.status(), 201, await response.text());
+      assert.equal(response.request().postDataJSON().clubReference, "system");
+      assert.equal(response.request().postDataJSON().linkTemplate, true);
+      const created = await response.json();
+      await page.getByText("Linked to source", { exact: true }).waitFor();
+      assert.equal(confirmations, 1);
+      assert.deepEqual(pageErrors, []);
+      return created.dashboard;
+    } finally { await context.close(); }
+  } finally { await browser.close(); }
+}
+
+export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboard, matchDate, activityId, artifacts }) {
+  const world = { baseUrl: server.base, accounts: [{ role: "team_coach", sessionToken: cookie.slice("optimove_session=".length) }] };
+  const browser = await launch();
+  try {
+    for (const width of [1280, 390]) {
+      const { page, context, pageErrors } = await openAs(browser, world, "team_coach", width);
+      try {
+        await page.clock.setFixedTime(new Date(matchDate + "T12:00:00"));
+        await openTrainingLoad(page);
+        await page.getByRole("tab", { name: "Data & Analysis" }).click();
+        const dashboards = page.getByRole("tab", { name: "Dashboards", exact: true });
+        if (await dashboards.isVisible()) await dashboards.click();
+        await page.locator('[data-action="training-load-analysis-open-picker"]').first().click();
+        await page.locator('[data-dashboard-id="' + dashboard.id + '"]').first().click();
+        await page.getByRole("button", { name: /^Period:/ }).click();
+        await page.getByRole("button", { name: /^Calendar Choose an activity$/ }).click();
+        await page.getByRole("button", { name: "Choose activity", exact: true }).click();
+        await page.locator('[data-action="training-load-calendar-select-activity"][data-activity-id="' + activityId + '"]').first().click();
+        const matchQuery = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/query") && response.request().postDataJSON()?.activityId === activityId);
+        await page.getByRole("button", { name: "Use this activity", exact: true }).click();
+        assert.equal((await matchQuery).status(), 200);
+        const list = page.locator(".tl-analysis-widget table tbody").first();
+        await list.locator("tr").nth(13).waitFor({ state: "attached" });
+        assert.equal(await list.locator("tr").count(), 14);
+        const chart = page.locator(".tl-analysis-sizing-radar optimove-dashboard-chart").first();
+        await chart.waitFor({ state: "visible" });
+        const chartData = await chart.evaluate(element => JSON.parse(element.dataset.chart));
+        assert.ok(chartData.axes.length >= 3);
+        assert.ok(chartData.axes.every(axis => axis.gameReference > 0 && Number.isFinite(axis.percentage)));
+        await chart.locator("canvas, svg").first().waitFor({ state: "attached" });
+        assert.match(await page.locator(".tl-analysis-sizing-radar figcaption").first().textContent(), /game reference \(100%\).*match reference/i);
+        await page.screenshot({ path: join(artifacts, "borac-linked-report-" + width + ".png"), fullPage: true });
+        await chart.screenshot({ path: join(artifacts, "borac-linked-radar-" + width + ".png") });
+        assert.deepEqual(pageErrors, []);
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); }
+}

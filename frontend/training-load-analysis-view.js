@@ -109,7 +109,7 @@ function canCreateDashboard() {
 function canEditDashboard() {
   const a = state.trainingLoad.analysis;
   const d = a.dashboard;
-  return Boolean(d) && d.status !== "archived" && (!d.is_template || d.owner_scope === "club" && Boolean(a.clubTemplateScopeId)) && !readOnlyView() && a.dashboardCanManage === true;
+  return Boolean(d) && d.status !== "archived" && (!d.is_template || d.owner_scope === "club" && Boolean(a.clubTemplateScopeId) || d.owner_scope === "system" && state.currentUser?.activeWorkspace?.type === "platform") && !readOnlyView() && a.dashboardCanManage === true;
 }
 
 function canEdit() {
@@ -638,7 +638,7 @@ function renderGridHtml() {
   return `
     <section class="tl-analysis-dashboard-head">
       <div>
-        <p class="eyebrow">${a.dashboard.is_template ? "Template" : a.dashboard.status === "archived" ? "Archived" : "Dashboard"}</p>
+        <p class="eyebrow">${a.dashboard.linked_template ? "Linked to source" : a.dashboard.is_template ? "Template" : a.dashboard.status === "archived" ? "Archived" : "Dashboard"}</p>
         <h3>${escapeHtml(a.dashboard.name)}</h3>
         ${a.dashboard.description ? `<p class="muted">${escapeHtml(a.dashboard.description)}</p>` : ""}
       </div>
@@ -650,6 +650,7 @@ function renderGridHtml() {
         </div>
       ` : ""}
     </section>
+    ${a.dashboard.linked_template && a.canReviewClubMetrics && !a.editMode ? `<div data-dashboard-controls="metricReview"></div>` : ""}
     ${canEdit() && !a.editMode && allWidgets.some(widget => widget.display_config?.tablePresentation?.widgetHidden) ? `<details class="tl-table-legend">
       <summary>Hidden widgets</summary>
       ${allWidgets.filter(widget => widget.display_config?.tablePresentation?.widgetHidden).map(widget =>

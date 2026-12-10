@@ -46,7 +46,7 @@ export async function clubReferenceChoices(query, clubId) {
   return rows;
 }
 
-export async function resolveClubReference(query, { owner, actorId, selection, offerId, dashboardTemplateId, rules }) {
+export async function resolveClubReference(query, { owner, actorId, selection, offerId, dashboardTemplateId, linked = false, rules }) {
 
   const { rows: [offer] } = await query(
     `select name,structure from training_load.dashboard_reference_system_templates s where s.id=$1 and to_jsonb(s)->>'withdrawn_at' is null for share`, [offerId],
@@ -65,7 +65,7 @@ export async function resolveClubReference(query, { owner, actorId, selection, o
       );
       return row.receipt;
     };
-    const table = await mutate('create',null,{name:`${Array.from(offer.name).slice(0,34).join('')} (system ${dashboardTemplateId})`});
+    const table = await mutate('create',null,{name:`${Array.from(offer.name).slice(0,34).join('')} (${linked ? "linked" : "system"} ${dashboardTemplateId})`});
     const draft = await mutate('draft',table,offer.structure);
     const published = await mutate('publish',draft,{});
     // The reference writer has locked and marked this transaction. This

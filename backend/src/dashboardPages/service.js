@@ -1,3 +1,5 @@
+import { portableTemplateDisplay } from "../trainingLoadDashboardCatalog.js";
+import { hasLinkedTemplate, linkedDashboardContent, readDashboardTemplateRows } from "../dashboardTemplateLinks.js";
 import { dailyReportAthletePositions } from "../dashboardAthletePositions.js";
 import {validReferencePreview,referencePreviewWidgets,referencePreviewFingerprint,assertReferenceSource} from '../dashboardReferences/preview.js';
 import { attachReferenceResults } from "../dashboardReferences/query.js";
@@ -115,6 +117,7 @@ async function lockManagedPageTarget(q,req,dashboardId,{status=false}={}){
  if(!dashboard||!canManageDashboardRow(target.req,dashboard)
    ||canonicalKey(dashboardOwnerWriteScope(dashboard))!==canonicalKey(dashboardOwnerWriteScope(initial.dashboard)))throw pageError();
  if(!status&&dashboard.status!=='active')throw pageError('dashboardArchived',409);
+ if(!status&&await hasLinkedTemplate(q,dashboard))throw pageError('linkedTemplateReadOnly',409);
  return {...target,dashboard,manageScopes:scopes};
 }
 export async function requirePage(q,dashboardId,pageId){
@@ -126,10 +129,11 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
  async function transaction(fn){const c=await pool.connect();try{await c.query('begin');await c.query("set local statement_timeout='5000ms';set local lock_timeout='2000ms'");const result=await fn(c.query.bind(c));await c.query('commit');return result;}catch(e){await c.query('rollback').catch(()=>{});throw e;}finally{c.release()}}
  async function read({req,dashboardId,pageId=null}){
   return transaction(async q=>{const target=await pageTarget(q,req,dashboardId);if(!(await pageDatabaseEnabled(q)))throw pageError();
-   const pages=(await q('select * from training_load.dashboard_pages where dashboard_id=$1 order by position,id',[dashboardId])).rows;
+   const linked=await linkedDashboardContent(q,target.dashboard,readDashboardTemplateRows);
+   const pages=linked?.pages??(await q('select * from training_load.dashboard_pages where dashboard_id=$1 order by position,id',[dashboardId])).rows;
    if(pageId&&!pages.some(p=>p.id.toLowerCase()===pageId.toLowerCase()))throw pageError();
    const shown=dashboardNamedAthletesAllowed(target.req,target.workspace)?{pages}:redactDashboardAthleteFilters({pages});
-   return {requestIssuedAt:new Date(now()).toISOString(),pages:shown.pages,pagesRevision:target.dashboard.pages_revision,canManage:target.dashboard.status==='active'&&canManageDashboardRow(target.req,target.dashboard)&&dashboardManageOffered(target.req,target.workspace,target.dashboard)};
+   return {requestIssuedAt:new Date(now()).toISOString(),pages:shown.pages,pagesRevision:target.dashboard.pages_revision,canManage:!linked&&target.dashboard.status==='active'&&canManageDashboardRow(target.req,target.dashboard)&&dashboardManageOffered(target.req,target.workspace,target.dashboard)};
   });
  }
  async function mutate({req,dashboardId,pageId=null,operation,body}){
@@ -166,14 +170,16 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
  async function detail({req,dashboardId,pageId}){
   return transaction(async q=>{
    const target=await pageTarget(q,req,dashboardId);if(!await pageDatabaseEnabled(q))throw pageError();
-   const page=await requirePage(q,dashboardId,pageId);
-   const widgets=(await q('select * from training_load.dashboard_widgets where dashboard_id=$1 and page_id=$2 order by widget_order,id',[dashboardId,page.id])).rows;
-   const series=widgets.length?(await q('select * from training_load.dashboard_widget_series where widget_id=any($1::uuid[]) order by widget_id,series_order,id',[widgets.map(w=>w.id)])).rows:[];
-   const pages=(await q('select * from training_load.dashboard_pages where dashboard_id=$1 order by position,id',[dashboardId])).rows;
-   const full={dashboard:target.dashboard,page,pages,widgets:dashboardWidgetsForViewer(target.req,widgets).map(w=>({...w,series:series.filter(s=>s.widget_id===w.id)}))};
+   const linked=await linkedDashboardContent(q,target.dashboard,readDashboardTemplateRows);
+   const page=linked?linked.pages.find(page=>page.id===pageId.toLowerCase()):await requirePage(q,dashboardId,pageId);
+   if(!page)throw pageError();
+   const widgets=linked?linked.widgets.filter(widget=>widget.page_id===page.id):(await q('select * from training_load.dashboard_widgets where dashboard_id=$1 and page_id=$2 order by widget_order,id',[dashboardId,page.id])).rows;
+   const series=linked?linked.series.map(({club_metric_confirmation,...item})=>item):widgets.length?(await q('select * from training_load.dashboard_widget_series where widget_id=any($1::uuid[]) order by widget_id,series_order,id',[widgets.map(w=>w.id)])).rows:[];
+   const pages=linked?.pages??(await q('select * from training_load.dashboard_pages where dashboard_id=$1 order by position,id',[dashboardId])).rows;
+   const full={dashboard:linked?{...target.dashboard,linked_template:true}:target.dashboard,page,pages,widgets:dashboardWidgetsForViewer(target.req,widgets).map(w=>({...w,series:series.filter(s=>s.widget_id===w.id)}))};
    // Roles V-6: without load.view.athlete the filters' athletes are not returned (dashboard, pages, widgets).
    const shown=dashboardNamedAthletesAllowed(target.req,target.workspace)?full:redactDashboardAthleteFilters(full);
-   return {requestIssuedAt:new Date(now()).toISOString(),dashboard:shown.dashboard,page:shown.page,resolvedPeriod:page.period_config?resolvePeriod(page.period_config,new Date(now()).toISOString()):null,pages:shown.pages,pagesRevision:target.dashboard.pages_revision,canManage:target.dashboard.status==='active'&&canManageDashboardRow(target.req,target.dashboard)&&dashboardManageOffered(target.req,target.workspace,target.dashboard),widgets:shown.widgets};
+   return {requestIssuedAt:new Date(now()).toISOString(),dashboard:shown.dashboard,page:shown.page,resolvedPeriod:page.period_config?resolvePeriod(page.period_config,new Date(now()).toISOString()):null,pages:shown.pages,pagesRevision:target.dashboard.pages_revision,canManage:!linked&&target.dashboard.status==='active'&&canManageDashboardRow(target.req,target.dashboard)&&dashboardManageOffered(target.req,target.workspace,target.dashboard),widgets:shown.widgets};
   });
  }
  async function queryPage({req,dashboardId,pageId,body}){
@@ -182,7 +188,9 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    if(target.dashboard.data_workspace_type===null)throw pageError('templateRequiresClone',409);
    if(!dataWorkspaceMatches(target.workspace,target.dashboard))throw pageError();
    if(target.dashboard.status!=='active')throw pageError('dashboardArchived',409);
-   const page=await requirePage(q,dashboardId,pageId);
+   const linked=await linkedDashboardContent(q,target.dashboard,readDashboardTemplateRows);
+   const page=linked?linked.pages.find(page=>page.id===pageId.toLowerCase()):await requirePage(q,dashboardId,pageId);
+   if(!page)throw pageError();
    const period=body.dateFrom&&body.dateTo?{dateFrom:body.dateFrom,dateTo:body.dateTo,timeZone:body.timeZone??'UTC'}:page.period_config?resolvePeriod(page.period_config,new Date(now()).toISOString()):null;
    if(!period||!validateContract('context',{kind:'legacyDashboard',period}).valid)throw pageError('invalidRequest',400);
    const filter=Object.fromEntries(['athleteIds','activityId','componentId'].filter(k=>Object.hasOwn(body,k)).map(k=>[k,body[k]]));
@@ -200,8 +208,8 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
     const previewWidget={...widget,series:widget.series.map(({galleryCalculation,galleryUnit,...entry})=>entry)};
     return {widget:previewWidget,result:attachGalleryResult(widget,result),resolvedPeriod:period,requestIssuedAt:new Date(now()).toISOString()};
    }
-   const widgets=(await q('select * from training_load.dashboard_widgets where dashboard_id=$1 and page_id=$2 order by widget_order,id',[dashboardId,page.id])).rows;
-   const series=widgets.length?(await q("select *, to_regclass('training_load.dashboard_club_metric_proofs') is not null as metric_proof_storage from training_load.dashboard_widget_series where widget_id=any($1::uuid[]) order by widget_id,series_order,id",[widgets.map(w=>w.id)])).rows:[];
+   const widgets=linked?linked.widgets.filter(widget=>widget.page_id===page.id):(await q('select * from training_load.dashboard_widgets where dashboard_id=$1 and page_id=$2 order by widget_order,id',[dashboardId,page.id])).rows;
+   const series=linked?linked.series.filter(entry=>widgets.some(widget=>widget.id===entry.widget_id)):widgets.length?(await q("select *, to_regclass('training_load.dashboard_club_metric_proofs') is not null as metric_proof_storage from training_load.dashboard_widget_series where widget_id=any($1::uuid[]) order by widget_id,series_order,id",[widgets.map(w=>w.id)])).rows:[];
    await readDashboardMetricProofs(q, series);
    let selected=dashboardWidgetsForViewer(target.req,widgets).filter(w=>!body.widgetIds||body.widgetIds.includes(w.id)).map(w=>({...w,series:series.filter(s=>s.widget_id===w.id)}));
    if(body.advancedPreview!==undefined){
@@ -356,10 +364,12 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    const convertingGalleryToTable = operation === 'content' && body?.widgetType === 'table'
     && body.presentation?.mode === 'clear'
     && !(['preview','enabled'].includes(mode) && canUseSimplePlatformPilot(target.req,target.workspace));
+   const systemEditor=target.workspace.type==='platform'&&target.dashboard.owner_scope==='system'&&target.dashboard.is_template;
    const chartShapeEdit=operation==='content'&&Object.hasOwn(body,'chartShape')&&
-    ['club','team'].includes(target.workspace.dataWorkspaceType)&&await galleryAvailable(q);
+    (systemEditor||['club','team'].includes(target.workspace.dataWorkspaceType))&&await galleryAvailable(q);
    const matchesWorkspace=dataWorkspaceMatches(target.workspace,target.dashboard);
-   if(!matchesWorkspace&&(chartShapeEdit||convertingGalleryToTable||hasDashboardTableDisplayConfig(body.displayConfig)))throw pageError();
+   const portableSystemVisual=systemEditor&&portableTemplateDisplay(body.displayConfig);
+   if(!matchesWorkspace&&!portableSystemVisual&&(chartShapeEdit||convertingGalleryToTable||hasDashboardTableDisplayConfig(body.displayConfig)))throw pageError();
    if(!validateWidgetBody(operation,body,{req:target.req,workspace:target.workspace,mode,galleryToTable:convertingGalleryToTable,chartShapeEdit}))throw pageError('invalidRequest',400);
    await q('select id from training_load.dashboard_pages where dashboard_id=$1 order by id for update',[dashboardId]);
    await requirePage(q,dashboardId,pageId);
@@ -369,7 +379,7 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
     if(!isUuid(widgetId))throw pageError();
     const current=(await q('select id,widget_type,presentation_config,display_config from training_load.dashboard_widgets where id=$1 and dashboard_id=$2 and page_id=$3 for update',[widgetId,dashboardId,pageId])).rows[0];
     if(!current)throw pageError();
-    if(!matchesWorkspace&&Object.hasOwn(body,'displayConfig')&&hasDashboardTableDisplayConfig(current.display_config))throw pageError();
+    if(!matchesWorkspace&&!portableSystemVisual&&Object.hasOwn(body,'displayConfig')&&hasDashboardTableDisplayConfig(current.display_config))throw pageError();
     if(chartShapeEdit){
      if(current.presentation_config?.referenceConfig||body.presentation!==undefined)throw pageError('invalidRequest',400);
      const chartType=['line_chart','bar_chart'].includes(body.widgetType??current.widget_type);

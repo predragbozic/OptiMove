@@ -213,41 +213,73 @@ export function DashboardPageStrip({ pages, selectedPageId, page, busy, canManag
   </div>;
 }
 
-function ClubTemplateMetricReview({ review, clubName, existing = false, saving = false, draft, onCancel, onConfirm }) {
+function ClubTemplateMetricReview({ review, existing = false, saving = false, linked = false, draft, onCancel, onConfirm }) {
   const dialog = useRef(null);
+  const advanced = useRef(null);
+  const referenceField = useRef(null);
   const recommendedReference = !existing && review.mayImportReference ? review.recommendedReference ?? "" : "";
   const sourceMetric = column => column.options.find(item => item.id===item.sourceId && review.referenceMetricIds?.includes(item.id));
-  const [clubReference, setClubReference] = useState(recommendedReference);
+  const [clubReference, setClubReference] = useState(draft?.reference ?? recommendedReference);
   const [selections, setSelections] = useState(() => Object.fromEntries(
-    review.columns.map(column => [column.seriesId, draft?.[column.seriesId] ?? (recommendedReference ? sourceMetric(column)?.id : undefined) ?? column.suggestedId ?? (existing || !column.options.length ? "unmatched" : "")]),
+    review.columns.map(column => [column.seriesId, (draft?.[column.seriesId] === "unmatched" || column.options.some(option => option.id === draft?.[column.seriesId]) ? draft[column.seriesId] : undefined) ?? (recommendedReference ? sourceMetric(column)?.id : undefined) ?? column.suggestedId ?? (existing || !column.options.length ? "unmatched" : "")]),
   ));
   useEffect(() => {
+    if (!existing) return;
     const element = dialog.current;
     element.showModal();
     return () => element.close();
-  }, []);
-  return <dialog ref={dialog} className="panel builder-rpe-review" aria-label="Review club metrics"
-    onCancel={event => { event.preventDefault(); if (!saving) onCancel(); }}>
-    <h2>Review club metrics</h2>
-    {existing ? <p>Save the selected metrics on this dashboard. The selected-activity option uses the supported system metric.</p>
-      : <p>Confirm the metrics to save with the dashboard for {clubName}. Unmatched columns will have no values.</p>}
-    <form onSubmit={event => {
+  }, [existing]);
+  const needsChoice = column => !column.suggestedId && !(recommendedReference && sourceMetric(column));
+  const conflicts = review.columns.filter(column => needsChoice(column) && column.options.length > 0);
+  const unavailable = review.columns.filter(column => !column.options.length);
+  const recommended = review.columns.filter(column => !needsChoice(column));
+  const referenceName = clubReference === "system" ? review.referenceOffer?.name
+    : clubReference.startsWith("system:") ? review.alternatives?.find(entry => "system:" + entry.id === clubReference)?.name
+    : review.referenceChoices?.find(entry => entry.id === clubReference)?.name;
+  const missingReference = Boolean(review.referenceOffer && !referenceName);
+  const referenceChoicesAvailable = Boolean(review.mayImportReference || review.referenceChoices?.length);
+  const unmatchedCount = review.columns.filter(column => selections[column.seriesId] === "unmatched").length;
+  const approvalLabel = unmatchedCount ? "Approve partial settings" : missingReference ? "Approve without reference" : "Approve recommended settings";
+  function chooseReference() {
+    advanced.current.open = true;
+    referenceField.current.focus();
+  }
+  const form = <form className={existing ? undefined : "tl-dashboard-template-approval"} aria-label={existing ? undefined : "Approve dashboard settings"} onSubmit={event => {
       event.preventDefault();
       onConfirm({ revision: review.revision, selections: review.columns.map(({ seriesId }) => ({
         seriesId, metricDefinitionId: selections[seriesId] === "unmatched" ? null : selections[seriesId],
       })) }, clubReference || undefined);
     }}>
       <fieldset disabled={saving}>
-      {!existing && review.referenceOffer && <label className="search-field">
+      {!existing && <>
+        <p>{linked ? "The club will follow published layout updates." : "The club can edit this copy independently."}</p>
+        <p className="muted">{recommended.length} {recommended.length === 1 ? "metric ready" : "metrics ready"}{referenceName ? " · Reference: " + referenceName : ""}</p>
+      </>}
+      {!existing && missingReference && <p className="muted">
+        Reference comparison is off. {referenceChoicesAvailable
+          ? <button type="button" className="plain-button compact-button" onClick={chooseReference}>Choose reference</button>
+          : "A club administrator with reference access can set it up later."}
+      </p>}
+      {!existing && unavailable.length > 0 && <p className="muted">{unavailable.length} {unavailable.length === 1 ? "metric has" : "metrics have"} no compatible match and will be blank.</p>}
+      {!existing && conflicts.length > 0 && <div>
+        <strong>Metrics that need attention</strong>
+        {conflicts.map(renderMetricChoice)}
+      </div>}
+      {!existing && <details ref={advanced}><summary>Advanced settings</summary>
+      {review.referenceOffer && <label className="search-field">
         <span>Reference table</span>
-        <select value={clubReference} onChange={event => {
+        <select ref={referenceField} value={clubReference} onChange={event => {
           const value = event.target.value;
           setClubReference(value);
+          if (draft) draft.reference = value;
           if (value) setSelections(previous => {
             const next = { ...previous };
             for (const column of review.columns) {
               const option = sourceMetric(column);
-              if (option) next[column.seriesId] = option.id;
+              if (option) {
+                next[column.seriesId] = option.id;
+                if (draft) draft[column.seriesId] = option.id;
+              }
             }
             return next;
           });
@@ -257,10 +289,28 @@ function ClubTemplateMetricReview({ review, clubName, existing = false, saving =
           {review.mayImportReference && (review.alternatives ?? []).map(reference => <option key={reference.id} value={"system:"+reference.id}>
             {reference.name} · {reference.sourceLabel}{review.recommendedReference==="system:"+reference.id ? " · Recommended" : ""}
           </option>)}
-          {review.referenceChoices.map(reference => <option key={reference.id} value={reference.id}>{reference.name}</option>)}
+          {(review.referenceChoices ?? []).map(reference => <option key={reference.id} value={reference.id}>{reference.name}</option>)}
         </select>
       </label>}
-      {review.columns.map(column => <label className="search-field" key={column.seriesId}>
+      {[...recommended, ...unavailable].map(renderMetricChoice)}
+      </details>}
+      {existing && review.columns.map(renderMetricChoice)}
+      </fieldset>
+      <div className={existing ? "builder-rpe-review-actions" : "tl-dashboard-template-actions"}>
+        <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={saving} onClick={onCancel}>Cancel</button>
+        <button type="submit" className={existing ? "plain-button" : "plain-button tl-analysis-primary"} style={{ minHeight: 44 }} disabled={saving}>{existing ? "Confirm metrics" : approvalLabel}</button>
+      </div>
+    </form>;
+  if (!existing) return form;
+  return <dialog ref={dialog} className="panel builder-rpe-review" aria-label="Review club metrics"
+    onCancel={event => { event.preventDefault(); if (!saving) onCancel(); }}>
+    <h2>Review club metrics</h2>
+    <p>Save the selected metrics on this dashboard. The selected-activity option uses the supported system metric.</p>
+    {form}
+  </dialog>;
+
+  function renderMetricChoice(column) {
+    return <label className="search-field" key={column.seriesId}>
         <span>{column.widget} · {column.label} ({column.scopeLevel})</span>
         {!column.options.length && <small>No compatible metric found</small>}
         <select required style={{ width: "100%", minWidth: 0, minHeight: 44, fontSize: 16 }} value={selections[column.seriesId]} onChange={event => {
@@ -275,49 +325,72 @@ function ClubTemplateMetricReview({ review, clubName, existing = false, saving =
             {existing && option.selectedActivityFallback ? " · Selected activity" : ""}
           </option>)}
         </select>
-      </label>)}
-      </fieldset>
-      <div className="builder-rpe-review-actions">
-        <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={saving} onClick={onCancel}>Cancel</button>
-        <button type="submit" className="plain-button" style={{ minHeight: 44 }} disabled={saving}>{existing ? "Confirm metrics" : "Confirm and add"}</button>
-      </div>
-    </form>
-  </dialog>;
+      </label>;
+  }
 }
 
-export function DashboardTemplateDestination({ destinations, busy, onAdopt }) {
+export function DashboardTemplateDestination({ destinations, busy, onAdopt, approvalFlow, onApprovalUpdate }) {
   const [teamId, setTeamId] = useState("");
   const [referenceTableId, setReferenceTableId] = useState("");
-  const [review, setReview] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [localApproval] = useState(() => ({}));
+  const [, refreshApproval] = useState(0);
+  const approval = approvalFlow ?? localApproval;
+  const {review, linked: linkTemplate, loading, error, draft} = approval;
+  const updateApproval = changes => {
+    Object.assign(approval, changes);
+    if (onApprovalUpdate) onApprovalUpdate();
+    else refreshApproval(version => version + 1);
+  };
   const club = destinations.find(destination => destination.scope === "club");
   const team = destinations.find(destination => destination.id === teamId);
-  if (club) return <>
-    <button type="button" className="plain-button" style={{ minHeight: 44 }}
-    disabled={busy || loading || (club.added && !club.publishClub)} onClick={async () => {
-      if (club.publishClub && !club.added && !globalThis.confirm("Copy this dashboard’s layout and metric settings to club templates?")) return;
-      if (club.publishClub) { onAdopt(club); return; }
-      if (club.added) return;
-      setLoading(true);
-      setError("");
-      try {
-        const result = await onAdopt(club, { preview: true });
-        if (result?.alreadyAdded) await onAdopt(club);
-        else if (result?.metricReview) setReview(result.metricReview);
-      } catch {
-        setError("Could not load club metrics. Try again.");
-      } finally {
-        setLoading(false);
+  async function reviewClub(linked, { retry = false } = {}) {
+    updateApproval({ linked, loading: true, error: "", ...(retry ? {} : { draft: {}, review: null }) });
+    try {
+      const result = await onAdopt(club, { preview: true, ...(linked ? { linkTemplate: true } : {}) });
+      if (result?.alreadyAdded) await onAdopt(club, linked ? { linkTemplate: true } : {});
+      else if (result?.metricReview) {
+        if (retry && approval.draft?.reference) {
+          const next = result.metricReview;
+          const value = approval.draft.reference;
+          const offered = next.mayImportReference && (value === "system" && Boolean(next.referenceOffer)
+            || next.alternatives?.some(reference => "system:" + reference.id === value));
+          if (!offered && !next.referenceChoices?.some(reference => reference.id === value)) delete approval.draft.reference;
+        }
+        updateApproval({ review: result.metricReview, error: retry ? "Available settings changed. Check your choices and approve again." : "" });
       }
-    }}>{club.publishClub
-      ? (club.added ? "Open club template" : "Save as club template")
-      : (club.added ? "Added to club templates" : loading ? "Loading metrics…" : "Add to club templates")}</button>
+    } catch {
+      updateApproval({ error: "Could not load club metrics. Try again." });
+    } finally {
+      updateApproval({ loading: false });
+    }
+  }
+  if (club) return <>
+    {club.publishClub ? <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={busy}
+      onClick={() => { if (club.added || globalThis.confirm("Copy this dashboard’s layout and metric settings to club templates?")) onAdopt(club); }}>
+      {club.added ? "Open club template" : "Save as club template"}</button> : <>
+      {club.linkingAvailable && <button type="button" className="plain-button" style={{ minHeight: 44 }}
+        disabled={busy || loading || club.linkedAdded} onClick={() => reviewClub(true)}>{club.linkedAdded ? "Linked in club templates" : "Link to club"}</button>}
+      <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={busy || loading || club.added}
+        onClick={() => reviewClub(false)}>{club.added ? "Copy added to club templates" : "Add independent club copy"}</button>
+    </>}
+    {loading && <p role="status">Loading metrics…</p>}
     {error && <p role="alert">{error}</p>}
-    {review && <ClubTemplateMetricReview review={review} clubName={club.name} onCancel={() => setReview(null)} onConfirm={(metricConfirmation, clubReference) => {
-      setReview(null);
-      onAdopt(club, clubReference ? { metricConfirmation, clubReference } : { metricConfirmation });
-    }} />}
+    {review && <ClubTemplateMetricReview key={review.revision} review={review} linked={linkTemplate} saving={busy || loading} draft={draft}
+      onCancel={() => updateApproval({ review: null, error: "", draft: {} })}
+      onConfirm={async (metricConfirmation, clubReference) => {
+        if (approval.loading) return;
+        updateApproval({ loading: true, error: "" });
+        try {
+          const reply = await onAdopt(club, { metricConfirmation, ...(clubReference ? { clubReference } : {}), ...(linkTemplate ? { linkTemplate: true } : {}) });
+          if (reply?.stale) await reviewClub(linkTemplate, { retry: true });
+          else if (reply?.ok === false) updateApproval({ error: "Could not save dashboard settings. Your choices are still here." });
+          else updateApproval({ review: null, draft: {} });
+        } catch {
+          updateApproval({ error: "Could not save dashboard settings. Your choices are still here." });
+        } finally {
+          updateApproval({ loading: false });
+        }
+      }} />}
   </>;
   return <div className="tl-analysis-layout-actions">
     <label style={{ minWidth: 0, maxWidth: "100%" }}>Team

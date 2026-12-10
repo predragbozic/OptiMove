@@ -16,8 +16,8 @@ function mappingSignatures(definition, scope) {
 }
 
 export async function reviewClubTemplateMetrics(query, template, clubId, widgets, series, { lock = true, selectedIds = null, existing = false } = {}) {
-  const expectedSource = row => existing && row.club_metric_confirmation?.selectedId === row.metric_definition_id
-    ? row.club_metric_confirmation.sourceId : row.metric_definition_id;
+  const expectedSource = row => row.linkedSourceMetricId ?? (existing && row.club_metric_confirmation?.selectedId === row.metric_definition_id
+    ? row.club_metric_confirmation.sourceId : row.metric_definition_id);
   const sourceIds = [...new Set(series.map(expectedSource).filter(Boolean))];
   const hintKeys = !existing || selectedIds ? [] : series.flatMap(row => expectedSource(row) ? [] :
     (row.template_metric_key_hints ?? []).map(hint => typeof hint?.key === "string" ? hint.key : null).filter(Boolean));
