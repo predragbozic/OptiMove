@@ -34046,10 +34046,11 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
 .home-calendar-weekday { padding: 3px; color: var(--muted, #526174); font-size: 0.78rem; font-weight: 700; }
 .home-calendar-dates > button {
   display: grid;
-  place-content: center;
-  gap: 5px;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  gap: 4px;
   min-width: 0;
-  min-height: 43px;
+  min-height: 48px;
   padding: 2px;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -34061,11 +34062,15 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
 .home-calendar-dates > button[aria-pressed="true"] { border-color: #21766e; background: #e3f3ef; color: #175b55; }
 .home-calendar-dates > button[aria-current="date"]:not([aria-pressed="true"]) { border-color: #98c8bd; }
 .home-calendar-dates > button.is-outside { opacity: .65; }
-.home-calendar-dots { display: flex; justify-content: center; gap: 3px; min-height: 5px; }
-.home-calendar :is(.home-calendar-dots, .home-calendar-legend) i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; }
-.home-calendar i.is-planned { background: #277b72; }
-.home-calendar i.is-measured { background: #586ab3; }
-.home-calendar-legend { display: flex; flex-wrap: wrap; gap: 12px; padding-block-start: 10px; font-size: .8rem; }
+.home-calendar-marks { display: flex; flex-wrap: wrap; justify-content: center; align-content: flex-start; gap: 1px; width: 34px; max-width: 100%; min-height: 22px; }
+.home-calendar-mark { display: inline-block; flex: none; }
+.home-calendar-mark.is-training { color: #17645c; }
+.home-calendar-mark.is-match { color: #32445f; }
+.home-calendar-mark.is-gps { color: #41569c; }
+.home-calendar-mark.is-rpe { color: #8b481d; }
+.home-calendar-mark.is-wellness { color: #79436f; }
+.home-calendar-legend { display: flex; flex-wrap: wrap; gap: 5px 12px; padding-block-start: 10px; font-size: .78rem; }
+.home-calendar-legend > span { display: inline-flex; align-items: center; gap: 4px; }
 .home-calendar-entry { display: grid; gap: 6px; margin-block-start: 10px; }
 .home-calendar-entry.is-linked {
   padding: 7px;

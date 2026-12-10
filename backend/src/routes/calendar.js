@@ -7,7 +7,7 @@
 // in calendarQuery.js. No route here writes.
 import { Router } from "express";
 import { CALENDAR_VIEW_READS, calendarViewRefused, resolveCalendarModuleContext } from "../calendarModuleContext.js";
-import { viewEntryGate } from "../moduleView.js";
+import { canView, viewEntryGate } from "../moduleView.js";
 import { CALENDAR_KINDS, CALENDAR_MAX_RANGE_DAYS, isValidCalendarDate, readCalendar } from "../calendarQuery.js";
 
 const router = Router();
@@ -75,7 +75,7 @@ router.get("/", async (req, res, next) => {
     if (kindsInvalid) return badRequest(res, "invalid_kinds", `kinds must be a comma-separated subset of ${CALENDAR_KINDS.join(", ")}.`);
 
     const include = req.query?.include === undefined || req.query.include === "" ? [] : String(req.query.include).split(",").map((s) => s.trim()).filter(Boolean);
-    if (include.some((part) => part !== "athletes")) return badRequest(res, "invalid_include", "include may only name athletes.");
+    if (include.some((part) => !["athletes", "homeWellness"].includes(part))) return badRequest(res, "invalid_include", "include may only name athletes or homeWellness.");
     const askedAthletes = include.includes("athletes");
 
     const clubFilter = parseUuidList(req.query?.clubIds);
@@ -102,7 +102,11 @@ router.get("/", async (req, res, next) => {
     const athleteIds = ctx.athleteNames === false ? null : athleteFilter.ids;
     const filters = ctx.type === "athlete" ? {} : { clubIds: clubFilter.ids, teamIds: teamFilter.ids, athleteIds };
 
-    const result = await readCalendar(ctx, { from, to, today, kinds, filters, includeAthletes });
+    const includeHomeWellness = include.includes("homeWellness") && ctx.type === "coach"
+      && ["platform", "club", "team"].includes(ctx.workspace.type)
+      && canView(req.authz, ctx.workspace, "load_team") && canView(req.authz, ctx.workspace, "tests")
+      && canView(req.authz, ctx.workspace, "tests_results");
+    const result = await readCalendar(ctx, { from, to, today, kinds, filters, includeAthletes, includeHomeWellness });
     res.json(result);
   } catch (error) {
     next(error);

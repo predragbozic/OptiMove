@@ -48,6 +48,18 @@ export async function verifyClubHomeCalendar({ server, cases, date, club, team, 
           if (width === 390 || width === 1280) await page.screenshot({ path: join(artifacts, `club-home-players-${role}-${width}.png`) });
           await agenda.getByRole("button", { name: "Show fewer", expanded: true }).click();
           assert.equal(await visible.count(), 5);
+          const matchDay = calendar.locator(`[data-date="${date}"]`);
+          const markers = matchDay.locator("[data-mark]");
+          const actual = await markers.evaluateAll((els) => els.map((el) => el.dataset.mark));
+          assert.deepEqual(actual, load ? ["training", "match", "gps", "rpe", "wellness"] : ["training"]);
+          assert.match(await matchDay.getAttribute("aria-label"), load ? /Training, Match, GPS recorded, RPE recorded, Wellness recorded/ : /Training$/);
+          assert.equal(await calendar.locator('[data-date="2026-12-05"] [data-mark="wellness"]').count(), 0);
+          assert.equal(await calendar.locator('[data-date="2026-12-04"] [data-mark="wellness"]').count(), 0);
+          assert.ok(await markers.evaluateAll((els) => els.every((el) => {
+            const box = el.getBoundingClientRect(), parent = el.closest("button").getBoundingClientRect();
+            return box.left >= parent.left && box.right <= parent.right && box.top >= parent.top && box.bottom <= parent.bottom;
+          })));
+          if (width === 390 || width === 1280) await page.screenshot({ path: join(artifacts, `club-home-date-marks-${role}-${width}.png`), fullPage: true });
           const selectedPlayer = agenda.locator(".home-calendar-player").filter({ visible: true }).first();
           const playerName = await selectedPlayer.locator("strong").textContent();
           const weekly = page.waitForResponse((rsp) => rsp.url().includes("/program-data?program=__weekly__") && rsp.ok());

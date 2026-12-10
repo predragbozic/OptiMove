@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { homeCalendarAccess, homeCalendarDays, homeCalendarPlayers, homeCalendarUrls } from "../coach-home-calendar.js";
+import { homeCalendarAccess, homeCalendarDateMarks, homeCalendarDays, homeCalendarPlayers, homeCalendarUrls } from "../coach-home-calendar.js";
 
 test("Home calendar only reads load and opens reports with active workspace permissions and licence", () => {
   const user = { activeWorkspace: { type: "club", scopeId: "club-a" }, clubs: [{ id: "club-a", role: "club_admin" }], permissions: ["calendar.view", "load.view.team", "dashboards.view", "athletes.view", "programs.view", "calendar.events.manage"] };
-  assert.deepEqual(homeCalendarAccess(user), { load: true, dashboard: true, plan: true, players: true, create: true });
+  assert.deepEqual(homeCalendarAccess(user), { load: true, dashboard: true, plan: true, players: true, create: true, wellness: false });
   for (const type of ["club", "team"]) {
     const activeWorkspace = { type, scopeId: type + "-a" };
-    assert.deepEqual(homeCalendarAccess({ ...user, activeWorkspace, permissions: ["calendar.view", "dashboards.view"] }), { load: false, dashboard: false, plan: false, players: false, create: false });
-    assert.deepEqual(homeCalendarAccess({ ...user, activeWorkspace, closedModules: ["training_load"] }), { load: false, dashboard: false, plan: true, players: true, create: true });
+    assert.deepEqual(homeCalendarAccess({ ...user, activeWorkspace, permissions: ["calendar.view", "dashboards.view"] }), { load: false, dashboard: false, plan: false, players: false, create: false, wellness: false });
+    assert.deepEqual(homeCalendarAccess({ ...user, activeWorkspace, closedModules: ["training_load"] }), { load: false, dashboard: false, plan: true, players: true, create: true, wellness: false });
   }
   assert.equal(homeCalendarAccess({ ...user, closedModules: ["calendar"] }), null);
   assert.equal(homeCalendarAccess({ ...user, permissionsUnavailable: true }), null);
@@ -59,4 +59,18 @@ test("Players count each actual session, keep separate player identities, and ig
   assert.equal(url.searchParams.get("kinds"),"planned");
   assert.equal(url.searchParams.get("teamIds"),"first");
   assert.equal(url.searchParams.has("clubIds"),false);
+});
+
+test("Home date marks require actual scoped data, not matching names or unanswered RPE", () => {
+  const day = { plan: [{ kind: "planned", title: "Match", rpe: { asked: 6, submitted: 0 } }, { kind: "event", eventKind: "match" }], load: [
+    { activityTypeKey: "match", hasGps: true, rpe: { rated: 1 } },
+    { activityTypeKey: "rehab", rpe: { requested: 2 } },
+  ] };
+  const keys = (day, access, wellness = false, mode = "plan") => homeCalendarDateMarks(day, { mode, access, wellness }).map(({ id }) => id);
+  assert.deepEqual(keys(day, { load: true, wellness: true }, true), ["training", "match", "gps", "rpe", "wellness"]);
+  assert.deepEqual(keys(day, { load: false, wellness: false }, true), ["training", "match"]);
+  assert.deepEqual(keys(day, { load: true, wellness: false }, true, "load"), ["match", "gps", "rpe"]);
+  assert.deepEqual(keys({ plan: [], load: [{ name: "Training session", rpe: { requested: 3 }, metrics: { withData: 3 } }] }, { load: true }), []);
+  const { plan } = homeCalendarUrls({ mode: "players", wellness: true });
+  assert.equal(new URL(plan, "http://localhost").searchParams.get("include"), "athletes,homeWellness");
 });
