@@ -391,12 +391,12 @@ export async function approveLinkedBoracTemplateInBrowser({ server, cookie, dash
   } finally { await browser.close(); }
 }
 
-export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboard, matchDate, activityId, artifacts, systemPreview = false, platform = false, componentPreview = false }) {
+export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboard, matchDate, activityId, artifacts, systemPreview = false, platform = false, componentPreview = false, compactTable = false, freezeCheck = false }) {
   const role = platform ? "platform_admin" : systemPreview ? "club_admin" : "team_coach";
   const world = { baseUrl: server.base, accounts: [{ role, sessionToken: cookie.slice("optimove_session=".length) }] };
   const browser = await launch();
   try {
-    for (const width of [1280, 390]) {
+    for (const width of freezeCheck ? [390, 320] : compactTable ? [1280, 390, 320] : [1280, 390]) {
       const { page, context, pageErrors } = await openAs(browser, world, role, width);
       try {
         await page.clock.setFixedTime(new Date(matchDate + "T12:00:00"));
@@ -457,6 +457,138 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
         const list = page.locator(".tl-analysis-widget table tbody").first();
         await list.locator("tr").nth(13).waitFor({ state: "attached" });
         assert.equal(await list.locator("tr").count(), 14);
+        if (compactTable) {
+          const shell = page.locator(".tl-dashboard-table-shell[data-compact-athletes]").first();
+          const athlete = shell.getByRole("cell", { name: "Aleksandar Petrović-Đorđević", exact: true });
+          const hml = shell.getByRole("button", { name: /high metabolic load distance/i });
+          const top = shell.getByRole("slider", { name: "Scroll metrics horizontally" });
+          const scroller = shell.locator(".tl-analysis-table-wrap");
+          await athlete.waitFor({ state:"attached" });
+          await hml.waitFor({ state:"attached" });
+          const firstBox=await athlete.boundingBox();
+          const index=await hml.evaluate(element=>element.closest("th").cellIndex);
+          if (freezeCheck) {
+            const geometry=await scroller.evaluate(wrap=>{
+              const table=wrap.querySelector("table");
+              wrap.scrollTop=wrap.scrollHeight;
+              wrap.scrollLeft=120;
+              const wrapBox=wrap.getBoundingClientRect();
+              const headBox=table.tHead.getBoundingClientRect();
+              const [athlete,duration]=Array.from(table.tHead.rows[table.tHead.rows.length-1].cells);
+              return {y:wrap.scrollTop,x:wrap.scrollLeft,top:headBox.top,clip:wrapBox.top,
+                athleteRight:athlete.getBoundingClientRect().right,second:duration.getBoundingClientRect().left};
+            });
+            assert.ok(geometry.x>20 && geometry.y>0,JSON.stringify(geometry));
+            assert.ok(Math.abs(geometry.top-geometry.clip)<=2,JSON.stringify(geometry));
+            assert.ok(Math.abs(geometry.athleteRight-geometry.second)<=2,JSON.stringify(geometry));
+            assert.deepEqual(pageErrors,[]);
+            continue;
+          }
+          if (width < 720) {
+            assert.ok(Math.abs(firstBox.width-(width===320?98:109))<1, JSON.stringify(firstBox));
+            assert.ok(firstBox.height>=34);
+            const nameFits=await athlete.evaluate(cell=>{
+              const bounds=cell.getBoundingClientRect();
+              const text=document.createRange();
+              text.selectNodeContents(cell);
+              return Array.from(text.getClientRects()).every(rect=>rect.left>=bounds.left && rect.right<=bounds.right);
+            });
+            assert.ok(nameFits);
+            assert.equal(await hml.locator(".tl-table-mobile-label").evaluate(label=>[...label.childNodes]
+              .filter(node=>node.nodeType===Node.TEXT_NODE).map(node=>node.textContent).join("").trim()),"HMLD");
+            await scroller.evaluate(wrap=>wrap.querySelector("thead").scrollIntoView({block:"center",inline:"nearest"}));
+            await scroller.evaluate(wrap=>wrap.scrollLeft=0);
+            const channel=await context.newCDPSession(page);
+            const tableBox=await scroller.boundingBox();
+            const touch={x:Math.round(tableBox.x+tableBox.width-22),y:Math.round(tableBox.y+57)};
+            assert.ok(await scroller.evaluate((wrap,point)=>wrap.contains(document.elementFromPoint(point.x,point.y)),touch),JSON.stringify({touch,tableBox}));
+            await channel.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[touch]});
+            for(const offset of [20,40,65,95])await channel.send("Input.dispatchTouchEvent",{
+              type:"touchMove",touchPoints:[{x:touch.x-offset,y:touch.y}],
+            });
+            await channel.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+            await page.waitForFunction(()=>document.querySelector("[data-compact-athletes] .tl-analysis-table-wrap").scrollLeft>10,null,{timeout:4000});
+            await page.waitForFunction(()=>Number(document.querySelector(".tl-table-mobile-track input").value)>10);
+            assert.ok(Math.abs((await athlete.boundingBox()).x-firstBox.x)<1);
+            await channel.detach();
+            await scroller.evaluate(wrap=>new Promise(resolve=>{
+              let previous=wrap.scrollLeft, stable=0;
+              const frame=()=>{
+                const left=wrap.scrollLeft;
+                stable=left===previous?stable+1:0;
+                previous=left;
+                if(stable>=5)resolve();
+                else requestAnimationFrame(frame);
+              };
+              requestAnimationFrame(frame);
+            }));
+            assert.equal(await hml.locator("small").innerText(),"m");
+            assert.ok(await top.isVisible());
+            assert.ok((await top.boundingBox()).y<(await scroller.boundingBox()).y);
+            const distance=await hml.evaluate(element=>{
+              const wrap=element.closest(".tl-analysis-table-wrap");
+              const th=element.closest("th");
+              const first=th.parentElement.cells[0].getBoundingClientRect().width;
+              return Math.max(0,Math.round(th.getBoundingClientRect().left-wrap.getBoundingClientRect().left+wrap.scrollLeft-first-4));
+            });
+            await top.evaluate((input,offset)=>{input.value=String(offset);input.dispatchEvent(new Event("input",{bubbles:true}));},distance);
+            await page.waitForFunction(offset=>document.querySelector("[data-compact-athletes] .tl-analysis-table-wrap").scrollLeft>=offset-1,distance);
+            const geometry=await shell.evaluate((element,column)=>{
+              const wrap=element.querySelector(".tl-analysis-table-wrap");
+              const row=element.querySelector("tbody tr");
+              const athleteBox=row.cells[0].getBoundingClientRect();
+              const cell=row.cells[column];
+              const range=document.createRange();
+              range.selectNodeContents(cell);
+              const value=range.getBoundingClientRect();
+              const numeric=Number(cell.textContent);
+              return {value:numeric,left:value.left,right:value.right,
+                pinLeft:athleteBox.left,pinRight:athleteBox.right,wrapRight:wrap.getBoundingClientRect().right,
+                tone:cell.dataset.tone, viewportOK:document.documentElement.scrollWidth<=innerWidth};
+            },index);
+            assert.ok(geometry.value>0 && geometry.tone && geometry.viewportOK,JSON.stringify(geometry));
+            assert.ok(geometry.left>=geometry.pinRight && geometry.right<=geometry.wrapRight,JSON.stringify(geometry));
+            assert.ok(Math.abs((await athlete.boundingBox()).x-firstBox.x)<1);
+            await page.screenshot({path:join(artifacts,"gpexe-hmld-"+width+".png")});
+            const info=page.getByText("ⓘ Info",{exact:true}).first();
+            await info.click();
+            const meaning=page.locator(".tl-table-metric-details .tl-table-mobile-heading").filter({hasText:/HMLD.*High Metabolic Load Distance/i}).first();
+            assert.ok(await meaning.isVisible());
+            await info.click();
+          } else {
+            assert.ok(firstBox.width>=140);
+            assert.equal(await top.isVisible(),false);
+            assert.ok(await hml.locator(".tl-table-desktop-heading").isVisible());
+          }
+          await hml.click();
+          assert.equal(await hml.locator("..").getAttribute("aria-sort"),"descending");
+          const metricValues=await list.locator("tr").evaluateAll((rows,i)=>rows.map(row=>Number(row.cells[i].textContent)),index);
+          assert.deepEqual(metricValues,[...metricValues].sort((a,b)=>b-a));
+          await hml.click();
+          assert.equal(await hml.locator("..").getAttribute("aria-sort"),"ascending");
+          if (width < 720) {
+            await top.evaluate(input=>{input.value=input.max;input.dispatchEvent(new Event("input",{bubbles:true}));});
+            await page.waitForFunction(()=> {
+              const wrap=document.querySelector("[data-compact-athletes] .tl-analysis-table-wrap");
+              return wrap.scrollLeft>=wrap.scrollWidth-wrap.clientWidth-2;
+            });
+            const lastMetric=await list.locator("tr").first().locator("td").last().evaluate(cell=>{
+              const wrap=cell.closest(".tl-analysis-table-wrap");
+              const range=document.createRange();
+              range.selectNodeContents(cell);
+              const value=range.getBoundingClientRect();
+              return {left:value.left,right:value.right,pinned:cell.parentElement.cells[0].getBoundingClientRect().right,
+                clip:wrap.getBoundingClientRect().right};
+            });
+            assert.ok(lastMetric.left>=lastMetric.pinned && lastMetric.right<=lastMetric.clip+1,JSON.stringify(lastMetric));
+            const last=list.locator("tr").last();
+            await last.evaluate(row=>row.scrollIntoView({block:"center",inline:"nearest"}));
+            const lastBox=await last.boundingBox();
+            const nav=await page.locator(".om-bottom-nav").boundingBox();
+            assert.ok(nav && lastBox.y>=0 && lastBox.y+lastBox.height<=nav.y+1, JSON.stringify({lastBox,nav}));
+          }
+          await page.screenshot({path:join(artifacts,"gpexe-table-"+width+".png"),fullPage:true});
+        }
         const chart = page.locator(".tl-analysis-sizing-radar optimove-dashboard-chart").first();
         await chart.waitFor({ state: "visible" });
         const chartData = await chart.evaluate(element => JSON.parse(element.dataset.chart));

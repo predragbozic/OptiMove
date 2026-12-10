@@ -33,7 +33,7 @@ export function renderTableMetricDetails(series, describe, showLegend) {
   let hasFormula = false;
   let hasDescription = false;
   for (const [index, entry] of series.entries()) {
-    const { label: header, shortLabel, unit, metric, icon } = describe(entry.definition, index);
+    const { label: header, shortLabel, mobileLabel, unit, metric, icon } = describe(entry.definition, index);
     const label = metric?.label && !/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i.test(metric.label) ? metric.label : header;
     const alias = shortLabel || (header !== label ? header : null);
     const description = briefMetricDescription(metric, label);
@@ -43,14 +43,14 @@ export function renderTableMetricDetails(series, describe, showLegend) {
     hasFormula ||= Boolean(formula);
     hasDescription ||= Boolean(description);
     const key = JSON.stringify([entry.definition.metric_definition_id ?? entry.definition.built_in_series_key ?? label, unit, alias]);
-    if (!rows.has(key)) rows.set(key, { label, shortLabel: alias, unit, description, icon, formulas: new Set(), coverage: new Set() });
+    if (!rows.has(key)) rows.set(key, { label, shortLabel: alias, mobileLabel, unit, description, icon, formulas: new Set(), coverage: new Set() });
     const row = rows.get(key);
     if (formula) row.formulas.add(formula);
     if (coverage) row.coverage.add(coverage);
   }
   if (!rows.size || (!showLegend && !hasCalculatedMetric && !hasFormula && !hasDescription && ![...rows.values()].some(row => row.coverage.size))) return '';
-  const metrics = [...rows.values()].map(({ label, shortLabel, unit, description, icon, formulas, coverage }) =>
-    `<li><span class="tl-table-info-icon" aria-hidden="true">${icon ?? ''}</span><div><strong>${escapeHtml(shortLabel || label)}</strong>${shortLabel && shortLabel !== label ? ` – ${escapeHtml(label)}` : ''}${unit && unit !== shortLabel && unit !== label ? ` · ${escapeHtml(unit)}` : ''}${description ? ` · ${escapeHtml(description)}` : ''}${[...formulas].map(formula => ` · ${escapeHtml(formula)}`).join('')}${[...coverage].join('')}</div></li>`).join('');
+  const metrics = [...rows.values()].map(({ label, shortLabel, mobileLabel, unit, description, icon, formulas, coverage }) =>
+    `<li><span class="tl-table-info-icon" aria-hidden="true">${icon ?? ''}</span><div>${mobileLabel ? `<span class="tl-table-mobile-heading"><strong>${escapeHtml(mobileLabel)}</strong>${mobileLabel === label ? "" : ` – ${escapeHtml(label)}`}</span><span class="tl-table-desktop-heading">` : ""}<strong>${escapeHtml(shortLabel || label)}</strong>${shortLabel && shortLabel !== label ? ` – ${escapeHtml(label)}` : ''}${mobileLabel ? "</span>" : ""}${unit && unit !== shortLabel && unit !== label ? ` · ${escapeHtml(unit)}` : ''}${description ? ` · ${escapeHtml(description)}` : ''}${[...formulas].map(formula => ` · ${escapeHtml(formula)}`).join('')}${[...coverage].join('')}</div></li>`).join('');
   const note = hasCalculatedMetric
     ? '<p>Older imports may need correction or re-import. Earlier results keep their saved calculation.</p>'
     : hasFormula ? '<p>Earlier results keep their saved calculation.</p>' : '';

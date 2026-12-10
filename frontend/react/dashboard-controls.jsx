@@ -68,8 +68,9 @@ export function DashboardTableScroll({ scroller }) {
     }
   }, [overflow, scroller]);
   if (!overflow) return null;
+  const compactAthletes = scroller.parentElement?.hasAttribute("data-compact-athletes");
   const componentAverages = scroller.getAttribute("aria-label") === "Component averages";
-  return <><div ref={top} className={`tl-dashboard-table-top-track${componentAverages ? " tl-radar-desktop-track" : ""}`} role="region" tabIndex={0}
+  return <><div ref={top} className={`tl-dashboard-table-top-track${componentAverages ? " tl-radar-desktop-track" : compactAthletes ? " tl-table-desktop-track" : ""}`} role="region" tabIndex={0}
     aria-label="Scroll table horizontally"
     onKeyDown={scrollDashboardTableWithKeyboard}
     onScroll={event => {
@@ -83,6 +84,12 @@ export function DashboardTableScroll({ scroller }) {
     }}>
     <div className="tl-dashboard-table-track-spacer" aria-hidden="true" style={{ width: `calc(100% + ${overflow}px)` }} />
   </div>
+    {compactAthletes && <label className="tl-table-mobile-track">
+      <span>Scroll metrics <span aria-hidden="true">↔</span></span>
+      <input type="range" ref={touchTrack} aria-label="Scroll metrics horizontally"
+        min={0} max={overflow} step={1} defaultValue={0}
+        onInput={event => { scroller.scrollLeft = event.currentTarget.valueAsNumber; }} />
+    </label>}
     {componentAverages && <input type="range" ref={touchTrack} className="tl-radar-touch-track"
       aria-label="Scroll component averages horizontally"
       min={0} max={overflow} step={1} defaultValue={0}
