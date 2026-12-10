@@ -699,6 +699,13 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       await checkClubStatus("both");
       const linkedTeam = await must(201,dashboardApi+"/"+linkedDashboard.id+"/clone","POST",teamDestination);
       await verifyLinkedBoracReportInBrowser({server,cookie:teamCookie,dashboard:linkedTeam.dashboard,matchDate,activityId:match.activity.id,artifacts});
+      if (process.env.BORAC_DASHBOARD_VIEW_LAYOUT) {
+        const {verifyPublishedDashboardLayoutInBrowser}=await import('./support/dashboard-borac-browser.mjs');
+        await verifyPublishedDashboardLayoutInBrowser({server,platformCookie,clubCookie:cookie,teamCookie,
+          source:secondPublished.body.dashboard,linkedClub:linkedDashboard,linkedTeam:linkedTeam.dashboard,
+          independent:systemAdopted.body.dashboard,active:platformReport.dashboard,authoring:platformReport.dashboard,
+          matchDate,activityId:match.activity.id,artifacts});
+      }
       if (process.env.BORAC_SYSTEM_PREVIEW) {
         const sourcePath = secondClone.replace('/clone','');
         const sourcePage = await one(client,'select id from training_load.dashboard_pages where dashboard_id=$1 and is_home',[secondPublished.body.dashboard.id]);

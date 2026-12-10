@@ -310,8 +310,22 @@ export function reconcileAnalysisQueryContext() {
   analysis.queryContextKey = contextKey;
 }
 
+export function dashboardSelectable(row, analysis = state.trainingLoad.analysis) {
+  return !row.is_template || Boolean(analysis.clubTemplateScopeId)
+    || row.owner_scope === "system" && state.currentUser?.activeWorkspace?.type === "platform";
+}
+
+function rememberDashboardSelection(dashboard, analysis) {
+  const [userId, workspace] = currentUserWorkspaceContextParts();
+  if (!userId || !workspace || dashboard?.status !== "active" || !dashboardSelectable(dashboard, analysis)
+      || !analysis.dashboards.some(row => row.id === dashboard.id)) return;
+  try { globalThis.localStorage?.setItem("dashboard:last:" + listContextKey(), dashboard.id); } catch {}
+}
+
 function applyDashboardDetail(detail, { fromCache }) {
   const analysis = state.trainingLoad.analysis;
+  analysis.detailError = "";
+  analysis.detailUnavailable = false;
   const samePageDashboard = analysis.dashboard?.id === detail.dashboard?.id
     && analysis.pagesAvailable && analysis.page?.dashboard_id === detail.dashboard?.id
     && detail.pagesAvailable === true;
@@ -340,10 +354,7 @@ function applyDashboardDetail(detail, { fromCache }) {
     analysis.detailLoading = false;
     return;
   }
-  if (!fromCache && !detail.dashboard?.is_template && detail.dashboard?.status === "active"
-    && analysis.dashboards.some(row => row.id === detail.dashboard.id)) {
-    try { globalThis.localStorage?.setItem("dashboard:last:" + listContextKey(), detail.dashboard.id); } catch {}
-  }
+  if (!fromCache) rememberDashboardSelection(detail.dashboard, analysis);
   analysis.canPublishSystemTemplate = !fromCache && detail.canPublishSystemTemplate === true;
   analysis.systemReferenceChoices = detail.systemReferenceChoices ?? [];
   analysis.templateDestinations = !fromCache ? (detail.templateDestinations ?? []) : [];
@@ -374,13 +385,28 @@ export async function loadTrainingLoadAnalysis(onPainted) {
     loadActiveDashboard(onPainted),
   ]);
   if (selectedId) {
+    const current = () => state.trainingLoad.analysis === analysis
+      && listContextKey() === contextKey && analysis.selectedDashboardId === selectedId;
     const refreshSelected = async () => {
       await loadDashboardDetail(selectedId, onPainted);
-      if (state.trainingLoad.analysis === analysis && listContextKey() === contextKey && analysis.selectedDashboardId === selectedId) {
-        await queryAnalysisDashboard(onPainted);
-      }
+      if (current() && !analysis.detailError && analysis.dashboard?.status === "active") await queryAnalysisDashboard(onPainted);
     };
     await Promise.all([refreshIndex, refreshSelected()]);
+    if (!current()) return;
+    const available = analysis.dashboards.some(row => row.id === selectedId && row.status === "active" && dashboardSelectable(row, analysis));
+    if ((!analysis.listError && !available) || analysis.outsideWorkspace
+        || analysis.detailUnavailable) {
+      analysis.selectedDashboardId = "";
+      analysis.dashboard = null;
+      analysis.widgets = [];
+      analysis.detailError = "";
+      analysis.detailUnavailable = false;
+      analysis.outsideWorkspace = false;
+      resetAnalysisDashboardQuery();
+      await selectFallbackDashboard(onPainted, { excludedId: selectedId });
+    } else if (!analysis.detailError) {
+      rememberDashboardSelection(analysis.dashboard, analysis);
+    }
     return;
   }
   await refreshIndex;
@@ -388,21 +414,24 @@ export async function loadTrainingLoadAnalysis(onPainted) {
   await selectFallbackDashboard(onPainted);
 }
 
-// Which dashboard to show when none is explicitly selected: the account's
-// own active dashboard for this workspace, else nothing (the empty state).
+// Restore the last available dashboard in this browser for the signed-in
+// workspace, falling back to the account’s active dashboard.
 // Shared by the initial load and by a permanent delete - never "some other
 // dashboard picked from the list".
-async function selectFallbackDashboard(onPainted, { force = false } = {}) {
+async function selectFallbackDashboard(onPainted, { force = false, excludedId = null } = {}) {
   const analysis = state.trainingLoad.analysis;
   if (!analysis.selectedDashboardId) {
     let last = "";
     try { last = globalThis.localStorage?.getItem("dashboard:last:" + listContextKey()) || ""; } catch {}
-    const remembered = analysis.dashboards.find(row => row.id === last && !row.is_template && row.status === "active");
-    analysis.selectedDashboardId = remembered?.id || analysis.activeDashboardId || "";
+    const remembered = analysis.dashboards.find(row => row.id === last && row.id !== excludedId
+      && row.status === "active" && dashboardSelectable(row, analysis));
+    analysis.selectedDashboardId = remembered?.id || (analysis.activeDashboardId !== excludedId ? analysis.activeDashboardId : "") || "";
   }
   if (analysis.selectedDashboardId) {
     await loadDashboardDetail(analysis.selectedDashboardId, onPainted, { force });
     await queryAnalysisDashboard(onPainted, { force });
+  } else {
+    onPainted?.();
   }
 }
 
@@ -443,7 +472,8 @@ export async function loadActiveDashboard(onPainted) {
   const analysis = state.trainingLoad.analysis;
   try {
     const data = await api("/api/training-load/dashboards/active");
-    analysis.activeDashboardId = data.activeDashboard?.dashboard_id || data.activeDashboard?.dashboardId || "";
+    const active = data.activeDashboard;
+    analysis.activeDashboardId = active?.status === "archived" ? "" : active?.dashboard_id || active?.dashboardId || "";
   } catch (error) {
     analysis.notice = error.status === 404 ? "" : (error.message || "Could not load active dashboard.");
   }
@@ -462,7 +492,7 @@ export async function loadDashboardDetail(dashboardId, onPainted) {
     contextKey,
     forceRefresh: true,
     fetcher: () => api(`/api/training-load/dashboards/${encodeURIComponent(dashboardId)}`),
-    showLoading: () => { analysis.detailLoading = true; analysis.detailError = ""; analysis.outsideWorkspace = false; onPainted?.(); },
+    showLoading: () => { analysis.detailLoading = true; analysis.detailError = ""; analysis.detailUnavailable = false; analysis.outsideWorkspace = false; onPainted?.(); },
     applyData: (data, cache) => {
       if (generation !== detailGeneration || state.trainingLoad.analysis.selectedDashboardId !== dashboardId) return;
       applyDashboardDetail(data, cache);
@@ -481,7 +511,8 @@ export async function loadDashboardDetail(dashboardId, onPainted) {
     applyError: (error) => {
       if (generation !== detailGeneration || state.trainingLoad.analysis.selectedDashboardId !== dashboardId) return;
       analysis.detailLoading = false;
-      analysis.detailError = error.status === 404 ? "Dashboard not found in this workspace." : (error.message || "Could not load dashboard.");
+      analysis.detailUnavailable = error.status === 404;
+      analysis.detailError = analysis.detailUnavailable ? "Dashboard not found in this workspace." : (error.message || "Could not load dashboard.");
       onPainted?.();
     },
     getCurrentContextKey: () => (state.trainingLoad.analysis.selectedDashboardId === dashboardId ? detailContextKey(dashboardId) : "__superseded__"),

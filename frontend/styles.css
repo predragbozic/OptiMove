@@ -15946,6 +15946,12 @@ button.tests-assignment-card {
   justify-content: space-between;
 }
 
+@media (min-width: 721px) {
+  .tl-analysis-widget-tools:has(~ .tl-analysis-resize-handle) {
+    padding-inline-end: 46px;
+  }
+}
+
 /* ---------- Dashboards UX H2: widget "⋯" menu, layout bar, layout tools ---------- */
 
 .tl-popover-anchor.tl-widget-menu-anchor {

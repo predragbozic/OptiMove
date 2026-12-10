@@ -660,6 +660,120 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
   } finally { await browser.close(); }
 }
 
+
+export async function verifyPublishedDashboardLayoutInBrowser({server,platformCookie,clubCookie,teamCookie,source,linkedClub,linkedTeam,independent,active,authoring,matchDate,activityId,artifacts}) {
+  const browser=await launch();
+  const accounts=[["platform_admin",platformCookie],["club_admin",clubCookie],["team_coach",teamCookie]]
+    .map(([role,cookie])=>({role,sessionToken:cookie.slice("optimove_session=".length)}));
+  const world={baseUrl:server.base,accounts};
+  const dashboardPath=id=>"/api/training-load/dashboards/"+id;
+  async function enter(page) {
+    await openTrainingLoad(page);
+    const analysis=page.getByRole("tab",{name:"Data & Analysis"});
+    if (await analysis.isVisible()) await analysis.click();
+    const dashboards=page.getByRole("tab",{name:"Dashboards",exact:true});
+    if (await dashboards.isVisible()) await dashboards.click();
+  }
+  async function choose(page,id) {
+    await page.locator(".tl-dash-picker-trigger").click();
+    await page.locator('[data-dashboard-id="'+id+'"]').first().click();
+  }
+  const card=page=>page.locator(".tl-analysis-grid > .tl-analysis-widget").first();
+  const declared=page=>card(page).evaluate(element=>Number(element.style.getPropertyValue("--tl-w")));
+  try {
+    const admin=await openAs(browser,world,"platform_admin",1280);
+    try {
+      const page=admin.page;
+      await enter(page);
+      await choose(page,source.id);
+      await card(page).waitFor();
+      const original=await declared(page);
+      const originalWidth=await card(page).evaluate(element=>element.getBoundingClientRect().width);
+      const activeResponse=await server.api(platformCookie,"/api/training-load/dashboards/active",{method:"POST",body:{dashboardId:active.id}});
+      assert.equal(activeResponse.status,200,activeResponse.text);
+      await page.getByRole("button",{name:"Dashboard actions",exact:true}).click();
+      await page.getByRole("menuitem",{name:"Edit layout",exact:true}).click();
+      await card(page).getByRole("button",{name:"Wider",exact:true}).click();
+      const written=page.waitForResponse(response=>response.request().method()==="PUT"&&new URL(response.url()).pathname.endsWith("/layout"));
+      await page.getByRole("button",{name:"Save layout",exact:true}).click();
+      const response=await written;
+      assert.equal(response.status(),200,await response.text());
+      await page.getByText("Layout saved.",{exact:true}).waitFor();
+      assert.equal(await declared(page),original+1);
+      assert.ok(await card(page).evaluate(element=>element.getBoundingClientRect().width)>originalWidth+20);
+      const afterState=await server.api(platformCookie,dashboardPath(source.id));
+      assert.equal(afterState.status,200,afterState.text);
+      assert.equal(afterState.body.widgets[0].width,original+1);
+      console.log("Published desktop widget width:",original,"→",original+1);
+      assert.equal((await server.api(platformCookie,dashboardPath(authoring.id))).body.widgets[0].width,original);
+
+      for (const [role,id,width] of [
+        ["club_admin",source.id,original+1],["club_admin",linkedClub.id,original+1],
+        ["team_coach",linkedTeam.id,original+1],["club_admin",independent.id,original],
+      ]) {
+        const view=await openAs(browser,world,role,1280);
+        try {
+          await view.page.clock.setFixedTime(new Date(matchDate+"T12:00:00"));
+          await enter(view.page);
+          await choose(view.page,id);
+          if(id===source.id) {
+            await view.page.getByRole("button",{name:/^Period:/}).click();
+            await view.page.getByRole("button",{name:/^Calendar Choose an activity$/}).click();
+            await view.page.getByRole("button",{name:"Choose activity",exact:true}).click();
+            await view.page.locator('[data-action="training-load-calendar-select-activity"][data-activity-id="'+activityId+'"]').first().click();
+            const queried=view.page.waitForResponse(response=>new URL(response.url()).pathname.endsWith("/query")
+              && response.request().postDataJSON()?.activityId===activityId);
+            await view.page.getByRole("button",{name:"Use this activity",exact:true}).click();
+            assert.equal((await queried).status(),200);
+          }
+          await card(view.page).waitFor();
+          assert.equal(await declared(view.page),width);
+          const writes=[];
+          view.page.on("request",request=>{if(["PUT","PATCH","DELETE"].includes(request.method()))writes.push(request.method()+" "+request.url());});
+          await view.page.setViewportSize({width:390,height:844});
+          const mobile=await card(view.page).evaluate(element=>{
+            const grid=element.parentElement.getBoundingClientRect(), widget=element.getBoundingClientRect();
+            return {grid:grid.width,widget:widget.width};
+          });
+          assert.ok(Math.abs(mobile.widget-mobile.grid)<=1,JSON.stringify(mobile));
+          assert.equal(await declared(view.page),width);
+          await view.page.setViewportSize({width:1280,height:900});
+          assert.equal(await declared(view.page),width);
+          assert.deepEqual(writes,[]);
+          assert.deepEqual(view.pageErrors,[]);
+        } finally {await view.context.close();}
+      }
+      await page.getByRole("button",{name:"New page",exact:true}).click();
+      await page.getByRole("textbox",{name:"Page name",exact:true}).fill("GPS details");
+      await page.getByRole("button",{name:"Save page",exact:true}).click();
+      await page.getByRole("button",{name:"GPS details",exact:true}).waitFor();
+      await page.waitForFunction(()=>document.querySelector('[data-action="training-load-pages-select"][aria-current="page"]')?.textContent==="GPS details");
+      await page.reload();
+      await enter(page);
+      await page.waitForFunction(()=>document.querySelector('[data-action="training-load-pages-select"][aria-current="page"]')?.textContent==="GPS details");
+      assert.ok((await page.locator(".tl-dash-picker-trigger strong").textContent()).includes(source.name));
+      console.log("Reopened exact System dashboard and GPS details page");
+      const savedActive=await server.api(platformCookie,"/api/training-load/dashboards/active");
+      assert.equal(savedActive.body.activeDashboard.dashboard_id,active.id);
+      if(artifacts) await page.screenshot({path:join(artifacts,"published-dashboard-page-restored.png")});
+      const keys=await page.evaluate(()=>{
+        const last=Object.keys(localStorage).find(key=>key.startsWith("dashboard:last:"));
+        return {last,page:Object.keys(localStorage).find(key=>key.startsWith("optimove-dashboard-page:")&&key.includes(localStorage.getItem(last)))};
+      });
+      await page.evaluate(keys=>localStorage.setItem(keys.page,"129d89ca-eb6d-4dbf-9288-e2dd29718a10"),keys);
+      await page.reload();
+      await enter(page);
+      await page.waitForFunction(()=>document.querySelector('[data-action="training-load-pages-select"][aria-current="page"]')?.textContent==="Home");
+      assert.ok((await page.locator(".tl-dash-picker-trigger strong").textContent()).includes(source.name));
+      await page.evaluate(keys=>localStorage.setItem(keys.last,"129d89ca-eb6d-4dbf-9288-e2dd29718a10"),keys);
+      await page.reload();
+      await enter(page);
+      await page.waitForFunction(name=>document.querySelector(".tl-dash-picker-trigger strong")?.textContent===name,savedActive.body.activeDashboard.name);
+      assert.deepEqual(admin.pageErrors,[]);
+    } finally {await admin.context.close();}
+  } finally {await browser.close();}
+}
+
 export function verifyBoracComponentPreviewInBrowser(options) {
   return verifyLinkedBoracReportInBrowser({...options,systemPreview:true,componentPreview:true});
 }
