@@ -97,7 +97,7 @@ async function seedMatch(client, {club, team, actor, facts, versions}) {
   const activity=await one(client,`insert into training.activities
     (activity_type_key,name,occurred_local_date,started_at,timezone_snapshot,owner_scope,owner_team_id,origin,lifecycle_state,created_by_user_id)
     values($6,$1,$2,$3,'Europe/Sarajevo','team',$4,'manual','confirmed',$5) returning id`,
-    [matchName,matchDate,factDate,team,actor,(process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS||process.env.CLUB_HOME_CALENDAR_BROWSER_ARTIFACTS)?'match':'training_session']);
+    [matchName,matchDate,factDate,team,actor,(process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS||process.env.CLUB_HOME_CALENDAR_BROWSER_ARTIFACTS||process.env.BORAC_SYSTEM_PREVIEW)?'match':'training_session']);
   const event=await one(client,`insert into training_load.metric_events
     (event_name,occurred_date,occurred_instant,scope_level,owner_scope,owner_team_id,source_connection_id,created_by_user_id)
     values($1,$2,$3,'session','team',$4,$5,$6) returning id`,[
@@ -153,7 +153,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
   snapshot.definitions.push(...await load('borac-input-definitions.json'), ...await load('borac-nested-definitions.json'));
   snapshot.facts.push(...await load('borac-input-facts.json'), ...await load('borac-nested-facts.json'));
   snapshot.series = await load('borac-all-series.json');
-  const database = await createPagesDatabase({ through: process.env.BORAC_LINKED_APPROVAL_ARTIFACTS ? '202701151240' : '202701151238', label: 'borac_metric_review' });
+  const database = await createPagesDatabase({ through: process.env.BORAC_LINKED_APPROVAL_ARTIFACTS || process.env.BORAC_SYSTEM_PREVIEW ? '202701151240' : '202701151238', label: 'borac_metric_review' });
   const client = database.client;
   let server;
   try {
@@ -497,6 +497,67 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     await setVariablesView(false);
     const hiddenOffer = await must(200,systemClone,'POST',{...clubDestination,previewMetrics:true});
     assert.equal(hiddenOffer.metricReview.referenceOffer,undefined);
+    if (process.env.BORAC_SYSTEM_PREVIEW) {
+      await setVariablesView(true);
+      const source = systemClone.replace('/clone','');
+      const page = await one(client,'select id from training_load.dashboard_pages where dashboard_id=$1 and is_home',[source.split('/').at(-1)]);
+      const path = source + '/pages/' + page.id + '/query';
+      const shellFilter = { clubIds: [], teamIds: [team], athleteIds: [], organizationOnly: true };
+      const counts = () => one(client,`select
+        (select count(*) from training_load.dashboards) dashboards,
+        (select count(*) from training_load.dashboard_template_links) links,
+        (select count(*) from training_load.dashboard_reference_tables) reference_tables,
+        (select count(*) from training_load.dashboard_widgets) dashboard_widgets,
+        (select count(*) from training_load.dashboard_reference_team_assignments) team_reference_assignments`);
+      const beforePreview = await counts();
+      const otherClub = await f.club('Other GPS club');
+      const otherTeam = await f.team(otherClub, 'Other GPS team');
+      const foreignActivity = await one(client, `insert into training.activities
+        (activity_type_key,name,occurred_local_date,started_at,timezone_snapshot,
+         owner_scope,owner_team_id,origin,lifecycle_state,created_by_user_id)
+        select activity_type_key,'Foreign match',occurred_local_date,started_at,timezone_snapshot,
+         'team',$2,origin,lifecycle_state,created_by_user_id from training.activities where id=$1 returning id`,
+      [match.activity.id,otherTeam]);
+      for (const body of [
+        { ...filter, activityId: foreignActivity.id, shellFilter },
+        { ...filter, activityId: randomUUID(), shellFilter },
+        { ...filter, shellFilter: { ...shellFilter, teamIds: [otherTeam] } },
+      ]) assert.equal((await call(path,'POST',body)).status,404);
+      const activityPrompt = await must(200,path,'POST',{ ...filter, activityId: null, shellFilter });
+      assert.equal(activityPrompt.systemPreview.status,'chooseActivity');
+      const result = await must(200,path,'POST',{...filter,shellFilter});
+      assert.equal(result.systemPreview.status,'ready');
+      const playerRows = result.widgets[0].series.filter(series => series.data?.current?.length === 14);
+      const previewSeries = result.systemPreview.widgets[0].series;
+      for (const definition of expected.values()) {
+        const column = previewSeries.find(series => series.metric_definition_id === definition.id);
+        const rows = playerRows.find(series => series.seriesId === column?.id)?.data.current ?? [];
+        assert.equal(rows.length,14,definition.key);
+        const values = snapshot.facts.filter(fact => fact.metric === definition.id);
+        for (const [person, {athleteId}] of match.people) {
+          assert.equal(rows.filter(row => row.athleteId === athleteId).length,1,definition.key);
+          assert.ok(Math.abs(rows.find(row => row.athleteId === athleteId).value - values.find(fact => fact.p === person).value) < 1e-6,definition.key);
+        }
+      }
+      assert.equal(new Set(playerRows.flatMap(series => series.data.current.map(row => row.athleteId))).size,14);
+      assert.deepEqual(playerRows.flatMap(series=>series.data?.current?.[0]?.fixedReference?.gameBaseline?.value??[]).sort((a,b)=>a-b),[100,101,102]);
+      assert.deepEqual(await counts(),beforePreview);
+      await setVariablesView(false);
+      const withoutReferences = await must(200,path,'POST',{...filter,shellFilter});
+      assert.equal(withoutReferences.systemPreview.missingReferences,true);
+      assert.ok(withoutReferences.systemPreview.widgets.every(widget=>!widget.display_config?.tableCriteria));
+      assert.ok(withoutReferences.widgets.every(widget=>widget.series.every(series=>(series.data?.current??[]).every(row=>!row.fixedReference))));
+      await setVariablesView(true);
+      if (process.env.BORAC_SYSTEM_PREVIEW_ARTIFACTS) {
+        const { verifyLinkedBoracReportInBrowser } = await import('./support/dashboard-borac-browser.mjs');
+        const artifacts = process.env.BORAC_SYSTEM_PREVIEW_ARTIFACTS;
+        await (await import('node:fs/promises')).mkdir(artifacts,{ recursive:true });
+        await verifyLinkedBoracReportInBrowser({server,cookie,dashboard:{id:source.split('/').at(-1)},
+          matchDate,activityId:match.activity.id,artifacts,systemPreview:true});
+      }
+      assert.deepEqual(await counts(),beforePreview);
+      await setVariablesView(false);
+    }
     for (const clubReference of [radarTableId,'fcede942-851c-4579-91b9-2532212a1287']) {
       const denied = await must(404,systemClone,'POST',{...clubDestination,clubReference});
       assert.deepEqual(denied,{error:'notFound',message:'Reference not found.'});
@@ -599,6 +660,17 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const linkedDashboard = await approveLinkedBoracTemplateInBrowser({server,cookie,dashboard:secondPublished.body.dashboard,artifacts});
       const linkedTeam = await must(201,dashboardApi+"/"+linkedDashboard.id+"/clone","POST",teamDestination);
       await verifyLinkedBoracReportInBrowser({server,cookie:teamCookie,dashboard:linkedTeam.dashboard,matchDate,activityId:match.activity.id,artifacts});
+      if (process.env.BORAC_SYSTEM_PREVIEW) {
+        const sourcePath = secondClone.replace('/clone','');
+        const sourcePage = await one(client,'select id from training_load.dashboard_pages where dashboard_id=$1 and is_home',[secondPublished.body.dashboard.id]);
+        const preview = await must(200,sourcePath+'/pages/'+sourcePage.id+'/query','POST',filter);
+        const bindings = preview.widgets[0].series.flatMap(item=>item.data?.current?.[0]?.fixedReference?.gameBaseline??[]);
+        assert.equal(bindings.length,3);
+        const configuredReference = await one(client,`select display_config->'tableCriteria' as criteria
+          from training_load.dashboard_widgets where dashboard_id=$1 order by widget_order limit 1`,[linkedDashboard.id]);
+        const expectedTable = Object.values(configuredReference.criteria)[0].tableId;
+        assert.ok(bindings.every(item=>item.tableId===expectedTable));
+      }
     }
     if (process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS) {
       const sourceIds=[...match.people.values()].map(person=>person.occasionId);

@@ -1,3 +1,4 @@
+import { resolveSystemTemplatePreview, previewTemplateWidgets } from "./systemTemplatePreview.js";
 import { portableTemplateDisplay } from "../trainingLoadDashboardCatalog.js";
 import { hasLinkedTemplate, linkedDashboardContent, readDashboardTemplateRows } from "../dashboardTemplateLinks.js";
 import { dailyReportAthletePositions } from "../dashboardAthletePositions.js";
@@ -185,8 +186,10 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
  async function queryPage({req,dashboardId,pageId,body}){
   return transaction(async q=>{
    const target=await pageTarget(q,req,dashboardId);if(!await pageDatabaseEnabled(q))throw pageError();
-   if(target.dashboard.data_workspace_type===null)throw pageError('templateRequiresClone',409);
-   if(!dataWorkspaceMatches(target.workspace,target.dashboard))throw pageError();
+   const systemPreview=target.dashboard.is_template && target.dashboard.owner_scope==='system' &&
+    target.workspace.dataWorkspaceType==='club' && dashboardSelectedClubActivityAllowed(target.req,target.workspace);
+   if(!systemPreview && target.dashboard.data_workspace_type===null)throw pageError('templateRequiresClone',409);
+   if(!systemPreview && !dataWorkspaceMatches(target.workspace,target.dashboard))throw pageError();
    if(target.dashboard.status!=='active')throw pageError('dashboardArchived',409);
    const linked=await linkedDashboardContent(q,target.dashboard,readDashboardTemplateRows);
    const page=linked?linked.pages.find(page=>page.id===pageId.toLowerCase()):await requirePage(q,dashboardId,pageId);
@@ -196,6 +199,11 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    const filter=Object.fromEntries(['athleteIds','activityId','componentId'].filter(k=>Object.hasOwn(body,k)).map(k=>[k,body[k]]));
    if(!validateContract('runtimeFilter',filter).valid)throw pageError('invalidRequest',400);
    let shellFilter;try{shellFilter=normalizeShellFilter(body.shellFilter)}catch{throw pageError('invalidRequest',400)}
+   if(systemPreview && ['galleryDraft','advancedPreview','metricPreview','referencePreview'].some(key=>Object.hasOwn(body,key)))throw pageError();
+   const preview=systemPreview ? await resolveSystemTemplatePreview(q,target,filter,period,shellFilter) : null;
+   if(preview && !preview.teamId)return {systemPreview:{status:preview.status},widgets:[]};
+   if(preview)shellFilter=preview.shell;
+   const defaultFilter=systemPreview?null:page.default_filter;
    if(body.galleryDraft!==undefined){
     if(!canManageDashboardRow(target.req,target.dashboard)||!dashboardManageOffered(target.req,target.workspace,target.dashboard))throw pageError();
     if(['widgetIds','referencePreview','metricPreview','advancedPreview'].some(key=>Object.hasOwn(body,key)))throw pageError('invalidRequest',400);
@@ -250,26 +258,27 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
     const ctx=await resolveReferenceContext(referenceRequest);
     selected=referencePreviewWidgets(selected,body.referencePreview,ctx?.owner.clubId);await assertReferenceSource(q,body.referencePreview.referenceConfig,ctx.owner.clubId,ctx.workspace,widgets.find(w=>w.id===body.referencePreview.widgetId)?.presentation_config?.referenceConfig);
    }
-   selected=await revalidateClubMetricWidgets(q,selected);
-   const result=await queryDashboardForViewer(target.workspace,selected,period,{defaultFilter:page.default_filter,requestFilter:filter,shellFilter,queryRunner:q,includeClubDistance:body.referencePreview===undefined,includeSelectedClubActivity:body.referencePreview===undefined&&dashboardSelectedClubActivityAllowed(target.req,target.workspace),includeActivityDescriptions:dashboardActivityDescriptionsAllowed(target.req,target.workspace)},{namedAthletes:dashboardNamedAthletesAllowed(target.req,target.workspace)});
+   if(preview)selected=await previewTemplateWidgets(q,target,preview,selected);
+   if(!preview)selected=await revalidateClubMetricWidgets(q,selected);
+   const result=await queryDashboardForViewer(target.workspace,selected,period,{defaultFilter,requestFilter:filter,shellFilter,queryRunner:q,includeClubDistance:body.referencePreview===undefined,includeSelectedClubActivity:body.referencePreview===undefined&&dashboardSelectedClubActivityAllowed(target.req,target.workspace),includeActivityDescriptions:dashboardActivityDescriptionsAllowed(target.req,target.workspace)},{namedAthletes:dashboardNamedAthletesAllowed(target.req,target.workspace)});
    const galleryWidgets=await hydrateGalleryWidgets(q,selected);
    const referenceEnabled=process.env.DASHBOARD_REFERENCES_ENABLED==='true';
    const referenceContext=referenceEnabled&&selected.some(w=>w.presentation_config?.referenceConfig||w.display_config?.tableCriteria)?await resolveReferenceContext(referenceRequest):null;
-   const formatted=await Promise.all(result.map(answer=>attachFixedReferenceResults(q,selected.find(w=>w.id===answer.widgetId),answer,referenceContext?.owner.clubId,target.workspace,canView(target.req.authz,{type:target.workspace.dataWorkspaceType,scopeId:target.workspace.dataWorkspaceScopeId},'calendar'))));
+   const formatted=await Promise.all(result.map(answer=>attachFixedReferenceResults(q,selected.find(w=>w.id===answer.widgetId),answer,preview?.clubId??referenceContext?.owner.clubId,target.workspace,canView(target.req.authz,{type:target.workspace.dataWorkspaceType,scopeId:target.workspace.dataWorkspaceScopeId},'calendar'),preview?.teamId)));
    const colored=referenceEnabled&&body.referencePreview===undefined?await Promise.all(formatted.map(answer=>{
     const widget=selected.find(w=>w.id===answer.widgetId);
     return attachSystemTableCriteria(q,{req:target.req,workspace:target.workspace,widget,result:answer,
-      activityId:systemCriteriaActivityId(page.default_filter,filter,widget),shellFilter});
+      activityId:systemCriteriaActivityId(defaultFilter,filter,widget),shellFilter});
    })):formatted;
    const withRadar=referenceEnabled&&body.referencePreview===undefined?await Promise.all(colored.map(answer=>
     attachPlatformGameRadar(q,{req:target.req,workspace:target.workspace,widget:selected.find(w=>w.id===answer.widgetId),
       result:answer,activityId:filter.activityId,shellFilter}))):colored;
-   const referenced=await attachReferenceResults({query:q,widgets:selected,results:withRadar,workspace:target.workspace,period,defaultFilter:page.default_filter,requestFilter:filter,shellFilter,referenceClubId:referenceContext?.owner.clubId,enabled:referenceEnabled});
+   const referenced=await attachReferenceResults({query:q,widgets:selected,results:withRadar,workspace:target.workspace,period,defaultFilter,requestFilter:filter,shellFilter,referenceClubId:referenceContext?.owner.clubId,enabled:referenceEnabled});
    const athletePositions = body.referencePreview === undefined ? await dailyReportAthletePositions(q, {
     req: target.req, workspace: target.workspace, dashboard: target.dashboard, shellFilter, activityId: filter.activityId,
     widgets: selected, results: referenced,
    }) : undefined;
-   return {athletePositions,...(body.referencePreview?{referencePreviewFingerprint:referencePreviewFingerprint({binding:body.referencePreview,period,filter,shellFilter,results:referenced})}:{}),dashboardRevision:target.dashboard.revision,pageId:page.id,pageRevision:page.revision,defaultsRevision:page.defaults_revision,resolvedPeriod:period,widgets:referenced.map(w=>attachGalleryResult(galleryWidgets.find(x=>x.id===w.widgetId),{...w,presentation_config:selected.find(x=>x.id===w.widgetId)?.presentation_config}))};
+   return {athletePositions,...(preview ? {systemPreview:{status:"ready",missingReferences:preview.missingReferences,missingMetrics:preview.missingMetrics,widgets:selected.map(widget=>({id:widget.id,display_config:widget.display_config,series:widget.series.map(({id,metric_definition_id,resolution_status})=>({id,metric_definition_id,resolution_status}))}))}} : {}),...(body.referencePreview?{referencePreviewFingerprint:referencePreviewFingerprint({binding:body.referencePreview,period,filter,shellFilter,results:referenced})}:{}),dashboardRevision:target.dashboard.revision,pageId:page.id,pageRevision:page.revision,defaultsRevision:page.defaults_revision,resolvedPeriod:period,widgets:referenced.map(w=>attachGalleryResult(galleryWidgets.find(x=>x.id===w.widgetId),{...w,presentation_config:selected.find(x=>x.id===w.widgetId)?.presentation_config}))};
   });
  }
  async function status({req,dashboardId,requestId}){
