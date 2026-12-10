@@ -1,3 +1,4 @@
+import { portableTemplateDisplay } from "../trainingLoadDashboardCatalog.js";
 import { hasLinkedTemplate, linkedDashboardContent, readDashboardTemplateRows } from "../dashboardTemplateLinks.js";
 import { dailyReportAthletePositions } from "../dashboardAthletePositions.js";
 import {validReferencePreview,referencePreviewWidgets,referencePreviewFingerprint,assertReferenceSource} from '../dashboardReferences/preview.js';
@@ -363,10 +364,12 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    const convertingGalleryToTable = operation === 'content' && body?.widgetType === 'table'
     && body.presentation?.mode === 'clear'
     && !(['preview','enabled'].includes(mode) && canUseSimplePlatformPilot(target.req,target.workspace));
+   const systemEditor=target.workspace.type==='platform'&&target.dashboard.owner_scope==='system'&&target.dashboard.is_template;
    const chartShapeEdit=operation==='content'&&Object.hasOwn(body,'chartShape')&&
-    ['club','team'].includes(target.workspace.dataWorkspaceType)&&await galleryAvailable(q);
+    (systemEditor||['club','team'].includes(target.workspace.dataWorkspaceType))&&await galleryAvailable(q);
    const matchesWorkspace=dataWorkspaceMatches(target.workspace,target.dashboard);
-   if(!matchesWorkspace&&(chartShapeEdit||convertingGalleryToTable||hasDashboardTableDisplayConfig(body.displayConfig)))throw pageError();
+   const portableSystemVisual=systemEditor&&portableTemplateDisplay(body.displayConfig);
+   if(!matchesWorkspace&&!portableSystemVisual&&(chartShapeEdit||convertingGalleryToTable||hasDashboardTableDisplayConfig(body.displayConfig)))throw pageError();
    if(!validateWidgetBody(operation,body,{req:target.req,workspace:target.workspace,mode,galleryToTable:convertingGalleryToTable,chartShapeEdit}))throw pageError('invalidRequest',400);
    await q('select id from training_load.dashboard_pages where dashboard_id=$1 order by id for update',[dashboardId]);
    await requirePage(q,dashboardId,pageId);
@@ -376,7 +379,7 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
     if(!isUuid(widgetId))throw pageError();
     const current=(await q('select id,widget_type,presentation_config,display_config from training_load.dashboard_widgets where id=$1 and dashboard_id=$2 and page_id=$3 for update',[widgetId,dashboardId,pageId])).rows[0];
     if(!current)throw pageError();
-    if(!matchesWorkspace&&Object.hasOwn(body,'displayConfig')&&hasDashboardTableDisplayConfig(current.display_config))throw pageError();
+    if(!matchesWorkspace&&!portableSystemVisual&&Object.hasOwn(body,'displayConfig')&&hasDashboardTableDisplayConfig(current.display_config))throw pageError();
     if(chartShapeEdit){
      if(current.presentation_config?.referenceConfig||body.presentation!==undefined)throw pageError('invalidRequest',400);
      const chartType=['line_chart','bar_chart'].includes(body.widgetType??current.widget_type);

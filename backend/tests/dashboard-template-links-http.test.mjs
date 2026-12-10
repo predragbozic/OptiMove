@@ -19,6 +19,14 @@ test("linked dashboard layout reaches club and team in the real page APIs, while
   const priorDatabase = process.env.DATABASE_URL;
   let server;
   try {
+    const acl = await sql.query(`select c.relname,c.relrowsecurity,
+      (select count(*)::integer from aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a where a.grantee<>c.relowner) foreign_grants
+      from pg_class c where c.oid in ('training_load.dashboard_template_links'::regclass,'training_load.dashboard_template_link_objects'::regclass)
+      order by c.relname`);
+    assert.deepEqual(acl.rows, [
+      { relname: "dashboard_template_link_objects", relrowsecurity: true, foreign_grants: 0 },
+      { relname: "dashboard_template_links", relrowsecurity: true, foreign_grants: 0 },
+    ]);
     const f = fixtures(sql);
     const platform = await f.user("Platform dashboard author");
     const admin = await f.user("Club dashboard admin");
@@ -156,6 +164,33 @@ test("linked dashboard layout reaches club and team in the real page APIs, while
     } } });
     assert.deepEqual((await read(linked)).widgets[0].series.map(series => series.metric_definition_id), [distance, hmld]);
     assert.deepEqual((await read(assigned)).widgets[0].series.map(series => series.metric_definition_id), [distance, hmld]);
+    const radarStyles = { team: { color: "#217661", lineStyle: "dotted" } };
+    const newStyles = { team: { color: "#a23d34", lineStyle: "dashed" } };
+    const resized = await request(platformCookie, srcPagePath);
+    const sourceTable = resized.widgets.find(widget => widget.id === sourceWidget.id);
+    const configure = (widget, displayConfig, extras = {}) => request(platformCookie, `${srcPagePath}/widgets/${widget.id}`, {
+      method: "PATCH", body: { expectedWidgetRevision: widget.revision, displayConfig, ...extras },
+    });
+    await configure(sourceTable, { schemaVersion: 2, tablePresentation: { gameRadarOnly: true, radarStyles } });
+    const stateWithGameRadar = await request(platformCookie, srcPagePath);
+    const sourceRadar = stateWithGameRadar.widgets.find(widget => widget.id === sourceWidget.id);
+    await configure(sourceRadar, { schemaVersion: 2, tablePresentation: { gameRadarOnly: true, radarStyles: newStyles } });
+    const pageAfterRadar = await request(platformCookie, srcPagePath);
+    await request(platformCookie, `${srcPagePath}/widgets`, { method: "POST", body: {
+      widgetType: "table", title: "Components radar", widgetOrder: 1, mobileOrder: 1,
+      x: 0, y: 7, width: 6, height: 4, groupBy: "component",
+      expectedPageRevision: pageAfterRadar.page.revision,
+      displayConfig: { schemaVersion: 2, tablePresentation: { componentRadar: true, radarStyles } },
+    } }, 200);
+    const [styledClub, styledTeam, frozenAfterEdit] = await Promise.all([read(linked), read(assigned), read(frozen)]);
+    for (const styled of [styledClub, styledTeam]) {
+      assert.equal(styled.widgets.length, 2);
+      assert.deepEqual(styled.widgets[0].display_config.tablePresentation, { gameRadarOnly: true, radarStyles: newStyles });
+      assert.equal(styled.widgets[1].group_by, "component");
+      assert.deepEqual(styled.widgets[1].display_config.tablePresentation, { componentRadar: true, radarStyles });
+    }
+    assert.equal(frozenAfterEdit.widgets.length, 1);
+    assert.equal(frozenAfterEdit.widgets[0].display_config?.tablePresentation?.gameRadarOnly, undefined);
     const answer = await request(coachCookie, `${path}/${assigned.id}/pages/${pages.pages[0].id}/query`, {
       method: "POST", body: { dateFrom: "2026-12-06", dateTo: "2026-12-06" },
     });
@@ -175,4 +210,43 @@ test("linked dashboard layout reaches club and team in the real page APIs, while
     else process.env.DATABASE_URL = priorDatabase;
     await database.drop();
   }
+});
+
+test("linked chart identities and radar columns are projected without copying source reference or athlete identifiers", async () => {
+  const { projectTemplateLayout, templateSeriesSignature } = await import("../src/dashboardTemplateLinks.js");
+  const sourcePage = { id: "source-page", name: "Report", position: 0, is_home: true, revision: 1 };
+  const sourceSeries = { id: "5ccbc6aa-bea4-44a4-b82d-e92cfa58db30", widget_id: "source-widget",
+    metric_definition_id: "db3d360f-da4c-40dd-ac28-88dce0a24b1c", data_scope_level: "component" };
+  const series = { ...sourceSeries, id: "cb8a67b6-ae03-457a-adeb-d111d69789c8", widget_id: "local-widget",
+    metric_definition_id: "4651468c-a2a0-457e-8ef1-2f754aefdfdc" };
+  const source = { pages: [sourcePage], widgets: [{
+    id: "source-widget", page_id: sourcePage.id, title: "Source radar", widget_type: "line_chart", group_by: "component",
+    display_config: { schemaVersion: 2, tableCriteria: { sourceOnly: { tableId: "private-reference" } },
+      tablePresentation: { componentRadar: true, componentTableColumns: { [sourceSeries.metric_definition_id]: { tableOnly: true, aggregation: "sum" } } } },
+    presentation_config: { schemaVersion: 1, chartShape: { schemaVersion: 1, kind: "area", seriesIds: [sourceSeries.id] },
+      referenceConfig: { pinned: "source-private-reference" } },
+    local_filter_override: { athleteIds: ["source-private-athlete"] },
+  }], series: [sourceSeries] };
+  const local = { pages: [{ id: "local-page", default_filter: { athleteIds: ["local-player"] } }], widgets: [{
+    id: "local-widget", page_id: "local-page", widget_type: "bar_chart", group_by: "day",
+    display_config: { schemaVersion: 2, tableCriteria: { localOnly: { tableId: "club-reference" } } },
+    presentation_config: { schemaVersion: 1, referenceConfig: { pinned: "club-reference" } },
+    local_filter_override: { athleteIds: ["local-player"] },
+  }], series: [series] };
+  const mappings = [
+    { object_type: "page", source_object_id: sourcePage.id, local_object_id: local.pages[0].id },
+    { object_type: "widget", source_object_id: source.widgets[0].id, local_object_id: local.widgets[0].id },
+    { object_type: "series", source_object_id: sourceSeries.id, local_object_id: series.id, source_series_signature: templateSeriesSignature(sourceSeries) },
+  ];
+  const projected = projectTemplateLayout("club-template", source, local, mappings);
+  const widget = projected.widgets[0];
+  assert.equal(widget.widget_type, "line_chart");
+  assert.equal(widget.group_by, "component");
+  assert.deepEqual(widget.presentation_config.chartShape.seriesIds, [series.id]);
+  assert.deepEqual(widget.display_config.tablePresentation.componentTableColumns, { [series.metric_definition_id]: { tableOnly: true, aggregation: "sum" } });
+  assert.deepEqual(widget.display_config.tableCriteria, local.widgets[0].display_config.tableCriteria);
+  assert.deepEqual(widget.presentation_config.referenceConfig, local.widgets[0].presentation_config.referenceConfig);
+  assert.deepEqual(widget.local_filter_override, { athleteIds: ["local-player"] });
+  assert.deepEqual(projected.pages[0].default_filter, { athleteIds: ["local-player"] });
+  assert.ok(!JSON.stringify(projected).includes("source-private"));
 });

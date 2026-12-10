@@ -407,7 +407,7 @@ export function validComponentTableColumns(value) {
       && ["average", "sum", null].includes(entry.aggregation));
 }
 
-function portableTemplateDisplay(config) {
+export function portableTemplateDisplay(config) {
   if (config == null) return true;
   const { schemaVersion, tableColumns, tableDimensions, tableSummaries, tablePresentation, ...standard } = config;
   const dimensions = ["athlete", "date", "week", "activity", "type", "team"];

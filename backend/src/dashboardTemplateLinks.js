@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { validRadarStyles } from "../../frontend/dashboard-radar-style.js";
+import { validGalleryShape } from "./dashboardGallery/contract.js";
+import { remapGalleryPresentation } from "./dashboardGallery/remap.js";
 import { readDashboardMetricProofs } from "./dashboardTemplateMetricReview.js";
 
 // Source ids are stable within a published template. Newly published rows
@@ -54,9 +57,12 @@ function compatibleParent(parent, destination) {
 }
 
 const portableDisplayKeys = ["tableColumns", "tableDimensions", "tableSummaries"];
-const portableTableAppearance = ["names", "icons", "units", "domains", "categories", "info", "widgetHidden", "freezeHeader", "freezeColumns"];
+const portableTableAppearance = [
+  "names", "icons", "units", "domains", "categories", "info", "widgetHidden", "freezeHeader", "freezeColumns",
+  "boracGameRadar", "gameRadarOnly", "gameRadarTotal", "componentRadar", "componentTableCustom",
+];
 
-function linkedDisplayConfig(source, local) {
+function linkedDisplayConfig(source, local, metricIds) {
   if (!source && !local) return null;
   const result = { ...local, schemaVersion: source?.schemaVersion ?? local?.schemaVersion ?? 2 };
   for (const key of portableDisplayKeys) {
@@ -68,10 +74,35 @@ function linkedDisplayConfig(source, local) {
     if (source?.tablePresentation?.[key] !== undefined) tablePresentation[key] = source.tablePresentation[key];
     else delete tablePresentation[key];
   }
+  delete tablePresentation.radarStyles;
+  if (validRadarStyles(source?.tablePresentation?.radarStyles)) tablePresentation.radarStyles = source.tablePresentation.radarStyles;
+  delete tablePresentation.componentTableColumns;
+  const sourceColumns = source?.tablePresentation?.componentTableColumns;
+  if (sourceColumns && typeof sourceColumns === "object" && !Array.isArray(sourceColumns)) {
+    const columns = Object.entries(sourceColumns).flatMap(([key, column]) => {
+      const localKey = metricIds.get(key);
+      return localKey && typeof column?.tableOnly === "boolean" && ["average", "sum", null].includes(column.aggregation)
+        ? [[localKey, { tableOnly: column.tableOnly, aggregation: column.aggregation }]] : [];
+    });
+    if (columns.length) tablePresentation.componentTableColumns = Object.fromEntries(columns);
+  }
   if (Object.keys(tablePresentation).length) result.tablePresentation = tablePresentation;
   else delete result.tablePresentation;
   return result;
 }
+
+function linkedPresentation(source, local, seriesIds) {
+  const projected = local && typeof local === "object" ? { ...local } : {};
+  delete projected.chartShape;
+  const shape = source?.schemaVersion === 1 ? source.chartShape : null;
+  if (validGalleryShape(shape) && shape.seriesIds.every(id => seriesIds.has(id.toLowerCase()))) {
+    projected.schemaVersion = 1;
+    projected.chartShape = remapGalleryPresentation({ schemaVersion: 1, chartShape: shape }, seriesIds).chartShape;
+  }
+  return Object.keys(projected).some(key => key !== "schemaVersion") ? projected : null;
+}
+
+const seriesMetricKey = series => series.built_in_series_key ? "builtin:" + series.built_in_series_key : series.metric_definition_id;
 
 // Pages and placement follow the published source. Content fields that may
 // hold reference IDs or athlete filters deliberately stay destination-owned.
@@ -95,28 +126,6 @@ export function projectTemplateLayout(dashboardId, parent, local, mappings, { in
       default_filter: current?.default_filter ?? null,
       revision: page.revision + (current?.revision ?? 0),
       defaults_revision: current?.defaults_revision ?? 1,
-    };
-  });
-  const widgets = parent.widgets.map(widget => {
-    const id = localId("widget", widget.id);
-    const current = dstWidgets.get(id);
-    return {
-      ...current,
-      id,
-      dashboard_id: dashboardId,
-      page_id: localId("page", widget.page_id),
-      title: widget.title,
-      display_config: linkedDisplayConfig(widget.display_config, current?.display_config),
-      widget_type: current?.widget_type ?? widget.widget_type,
-      state: current?.state ?? widget.state,
-      group_by: current?.group_by ?? widget.group_by,
-      widget_order: widget.widget_order,
-      mobile_order: widget.mobile_order,
-      x: widget.x,
-      y: widget.y,
-      width: widget.width,
-      height: widget.height,
-      revision: widget.revision + (current?.revision ?? 0),
     };
   });
   const sourceSeries = new Map();
@@ -157,6 +166,44 @@ export function projectTemplateLayout(dashboardId, parent, local, mappings, { in
       coverage_policy: entry.coverage_policy ?? "complete_and_partial",
       resolution_status: entry.built_in_series_key || confirmed ? "resolved" : "unresolved",
       ...(confirmed ? { club_metric_confirmation: confirmed } : {}),
+    };
+  });
+  const localSeries = new Map(series.map(entry => [entry.id, entry]));
+  const widgets = parent.widgets.map(widget => {
+    const id = localId("widget", widget.id);
+    const current = dstWidgets.get(id);
+    const seriesIds = new Map();
+    const candidateMetricIds = new Map();
+    for (const source of parent.series.filter(row => row.widget_id === widget.id)) {
+      const projected = localSeries.get(localId("series", source.id));
+      if (!projected) continue;
+      seriesIds.set(source.id.toLowerCase(), projected.id);
+      const sourceKey = seriesMetricKey(source);
+      const localKey = seriesMetricKey(projected);
+      if (!sourceKey || !localKey) continue;
+      const matches = candidateMetricIds.get(sourceKey) ?? new Set();
+      matches.add(localKey);
+      candidateMetricIds.set(sourceKey, matches);
+    }
+    const metricIds = new Map([...candidateMetricIds].flatMap(([key, matches]) => matches.size === 1 ? [[key, [...matches][0]]] : []));
+    return {
+      ...current,
+      id,
+      dashboard_id: dashboardId,
+      page_id: localId("page", widget.page_id),
+      title: widget.title,
+      display_config: linkedDisplayConfig(widget.display_config, current?.display_config, metricIds),
+      presentation_config: linkedPresentation(widget.presentation_config, current?.presentation_config, seriesIds),
+      widget_type: widget.widget_type,
+      state: widget.state,
+      group_by: widget.group_by,
+      widget_order: widget.widget_order,
+      mobile_order: widget.mobile_order,
+      x: widget.x,
+      y: widget.y,
+      width: widget.width,
+      height: widget.height,
+      revision: widget.revision + (current?.revision ?? 0),
     };
   });
   return { pages, widgets, series, sourceSeries };

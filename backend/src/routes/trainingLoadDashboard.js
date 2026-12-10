@@ -27,7 +27,7 @@ import { resolveActiveDataWorkspace, canManageDashboardRow, dashboardWidgetsForV
 import {
   listDashboards, getDashboardDetail, createDashboard, updateDashboardMetadata, archiveDashboard, deleteDashboard, cloneDashboard,
   getActiveDashboard, setActiveDashboard, clearActiveDashboard, httpError, validFilterShape,
-  withLegacyDashboardWrite, reviewExistingClubMetrics, validComponentTableColumns,
+  withLegacyDashboardWrite, reviewExistingClubMetrics, validComponentTableColumns, portableTemplateDisplay,
 } from "../trainingLoadDashboardCatalog.js";
 import {
   replaceLayout, updateWidgetLayout, createWidget, updateWidgetContent, deleteWidget, hasDashboardTableDisplayConfig,
@@ -290,6 +290,7 @@ async function writeDashboardContent(req, res, dataWorkspace, dashboardRow, oper
 
 async function requireTableDisplayWorkspace(runQuery, workspace, dashboard, config, widgetId) {
   if (config === undefined || dataWorkspaceMatches(workspace, dashboard)) return;
+  if (workspace.type === "platform" && dashboard.owner_scope === "system" && dashboard.is_template && portableTemplateDisplay(config)) return;
   if (hasDashboardTableDisplayConfig(config)) throw httpError(404, "Dashboard not found.", "notFound");
   if (!widgetId) return;
   const result = await runQuery(
