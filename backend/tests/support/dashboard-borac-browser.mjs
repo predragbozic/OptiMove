@@ -391,12 +391,12 @@ export async function approveLinkedBoracTemplateInBrowser({ server, cookie, dash
   } finally { await browser.close(); }
 }
 
-export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboard, matchDate, activityId, artifacts, systemPreview = false, platform = false, componentPreview = false, compactTable = false, freezeCheck = false }) {
+export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboard, matchDate, activityId, artifacts, systemPreview = false, platform = false, componentPreview = false, compactTable = false, freezeCheck = false, templateStatus = null }) {
   const role = platform ? "platform_admin" : systemPreview ? "club_admin" : "team_coach";
   const world = { baseUrl: server.base, accounts: [{ role, sessionToken: cookie.slice("optimove_session=".length) }] };
   const browser = await launch();
   try {
-    for (const width of freezeCheck ? [390, 320] : compactTable ? [1280, 390, 320] : [1280, 390]) {
+    for (const width of freezeCheck ? [390, 320] : compactTable || templateStatus ? [1280, 390, 320] : [1280, 390]) {
       const { page, context, pageErrors } = await openAs(browser, world, role, width);
       try {
         await page.clock.setFixedTime(new Date(matchDate + "T12:00:00"));
@@ -419,6 +419,35 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
           assert.deepEqual(request.shellFilter?.teamIds ?? [], [], "Calendar match works without selecting a team");
         }
         if (systemPreview) await page.getByRole("status").filter({ hasText: "Live preview" }).waitFor();
+        if (templateStatus) {
+          const banner=page.locator("[data-live-template-preview]");
+          const status=banner.locator(".tl-club-template-status");
+          const copy=banner.getByRole("button",{name:"Copy to my dashboards",exact:true});
+          await status.waitFor();
+          assert.ok(await copy.isEnabled());
+          assert.equal(await banner.getByRole("button",{name:"Add independent club copy",exact:true}).count(),0);
+          const link=banner.getByRole("button",{name:"Link to club",exact:true});
+          if (templateStatus==="both") {
+            assert.equal(await link.count(),0);
+            assert.equal(await status.getAttribute("aria-label"),"Club templates: linked and independent copy added");
+            assert.equal(await status.textContent(),"Linked · Copy added");
+          } else {
+            assert.ok(await link.isEnabled());
+            assert.equal(await status.textContent(),"Club copy added");
+          }
+          const placement=await banner.evaluate(node=>{
+            const live=node.querySelector(".tl-analysis-status").getBoundingClientRect();
+            const status=node.querySelector(".tl-club-template-status").getBoundingClientRect();
+            const copy=node.querySelector("[data-action=training-load-analysis-clone-template]").getBoundingClientRect();
+            const bound=node.getBoundingClientRect();
+            return {gap:status.top-live.bottom,right:status.right,bound:bound.right,height:status.height,copyHeight:copy.height};
+          });
+          assert.ok(placement.gap<=24 && placement.right<=placement.bound+1 && placement.height<26
+            && (width>=720 || placement.copyHeight>=44),JSON.stringify(placement));
+          await page.screenshot({path:join(artifacts,"club-template-status-"+templateStatus+"-"+width+".png")});
+          assert.deepEqual(pageErrors,[]);
+          continue;
+        }
         if (componentPreview) {
           const component = page.getByRole("combobox", {name:"Analysis component filter"});
           const chart = page.locator(".tl-analysis-sizing-radar optimove-dashboard-chart").first();

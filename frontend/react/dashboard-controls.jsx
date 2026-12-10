@@ -371,14 +371,19 @@ export function DashboardTemplateDestination({ destinations, busy, onAdopt, appr
       updateApproval({ loading: false });
     }
   }
+  const clubStatus = club?.linkedAdded
+    ? club.added ? "Linked · Copy added" : "Linked to club"
+    : club?.added ? "Club copy added" : null;
   if (club) return <>
     {club.publishClub ? <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={busy}
       onClick={() => { if (club.added || globalThis.confirm("Copy this dashboard’s layout and metric settings to club templates?")) onAdopt(club); }}>
       {club.added ? "Open club template" : "Save as club template"}</button> : <>
-      {club.linkingAvailable && <button type="button" className="plain-button" style={{ minHeight: 44 }}
-        disabled={busy || loading || club.linkedAdded} onClick={() => reviewClub(true)}>{club.linkedAdded ? "Linked in club templates" : "Link to club"}</button>}
-      <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={busy || loading || club.added}
-        onClick={() => reviewClub(false)}>{club.added ? "Copy added to club templates" : "Add independent club copy"}</button>
+      {clubStatus && <p role="status" className="tl-club-template-status"
+        aria-label={club.linkedAdded && club.added ? "Club templates: linked and independent copy added" : undefined}>{clubStatus}</p>}
+      {club.linkingAvailable && !club.linkedAdded && <button type="button" className="plain-button" style={{ minHeight: 44 }}
+        disabled={busy || loading} onClick={() => reviewClub(true)}>Link to club</button>}
+      {!club.added && <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={busy || loading}
+        onClick={() => reviewClub(false)}>Add independent club copy</button>}
     </>}
     {loading && <p role="status">Loading metrics…</p>}
     {error && <p role="alert">{error}</p>}

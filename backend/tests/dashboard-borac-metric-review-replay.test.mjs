@@ -696,7 +696,14 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const { approveLinkedBoracTemplateInBrowser, verifyLinkedBoracReportInBrowser } = await import("./support/dashboard-borac-browser.mjs");
       const artifacts = process.env.BORAC_LINKED_APPROVAL_ARTIFACTS;
       await (await import("node:fs/promises")).mkdir(artifacts,{recursive:true});
+      const checkClubStatus = async status => {
+        if (!process.env.BORAC_CLUB_TEMPLATE_STATUS) return;
+        await verifyLinkedBoracReportInBrowser({server,cookie,dashboard:secondPublished.body.dashboard,artifacts,
+          matchDate,activityId:match.activity.id,systemPreview:true,templateStatus:status});
+      };
+      await checkClubStatus("copy");
       const linkedDashboard = await approveLinkedBoracTemplateInBrowser({server,cookie,dashboard:secondPublished.body.dashboard,artifacts});
+      await checkClubStatus("both");
       const linkedTeam = await must(201,dashboardApi+"/"+linkedDashboard.id+"/clone","POST",teamDestination);
       await verifyLinkedBoracReportInBrowser({server,cookie:teamCookie,dashboard:linkedTeam.dashboard,matchDate,activityId:match.activity.id,artifacts});
       if (process.env.BORAC_SYSTEM_PREVIEW) {
