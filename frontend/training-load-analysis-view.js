@@ -1,7 +1,7 @@
 import { dashboardUsesOrganizationFilter } from "./access.js";
 import { canSumComponentMetric, componentMetricKey, isComponentTableMetric } from "./daily-report-component-radar.js";
 import {namedReferenceRules} from './fixed-reference-zones.js';
-import {canPreviewSystemDashboard,analysisEditorCanPreview,analysisEditorPreviewBody,metricPanelCanPreview,metricPanelPreviewBody} from './training-load-analysis-data.js';
+import {dashboardSelectable,canPreviewSystemDashboard,analysisEditorCanPreview,analysisEditorPreviewBody,metricPanelCanPreview,metricPanelPreviewBody} from './training-load-analysis-data.js';
 import {referenceChartModel,referenceReason} from './dashboard-reference-model.js';
 import {chartPickerIllustration} from './training-load-gallery-picker.js';
 import {dashboardDisclosureOpen} from './training-load-dashboard-disclosures.js';
@@ -203,7 +203,7 @@ function renderDashboardPickerHtml() {
   const a = state.trainingLoad.analysis;
   const current = (a.dashboards || []).find((d) => d.id === a.selectedDashboardId) || a.dashboard;
   const open = a.picker.open;
-  const groups = dashboardPickerGroups(a.dashboards.filter(d => !d.is_template || a.clubTemplateScopeId), a.picker.search);
+  const groups = dashboardPickerGroups(a.dashboards.filter(d => dashboardSelectable(d, a)), a.picker.search);
   return `
     <div class="tl-popover-anchor tl-dash-picker-anchor">
       <button type="button" class="plain-button tl-dash-picker-trigger ${open ? "is-open" : ""}" data-action="training-load-analysis-open-picker" aria-haspopup="dialog" aria-expanded="${open ? "true" : "false"}" aria-label="Choose dashboard">

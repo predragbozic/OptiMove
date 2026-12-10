@@ -687,6 +687,7 @@ export const emptyTrainingLoadAnalysisState = (overrides = {}) => ({
   dashboardCanManage: null,
   activeDashboardId: "",
   selectedDashboardId: "",
+  detailUnavailable: false,
   dashboard: null,
   widgets: [],
   queryResult: null,
