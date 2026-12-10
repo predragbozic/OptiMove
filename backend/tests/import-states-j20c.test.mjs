@@ -37,7 +37,7 @@ let createSession;
 let appPool;
 
 before(async () => {
-  db = await createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "j20c", roleRead: true, migrations: GPEXE_TEST_MIGRATIONS.filter((m) => !m.includes("app_error_events")) }); // every migration but the error-tracking one (an injected failure would be recorded as a row)
+  db = await createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "j20c", roleRead: true, migrations: [...GPEXE_TEST_MIGRATIONS.filter((m) => !m.includes("app_error_events")), "202701151238_training_load_activity_injury_annotations.sql", "202701151239_activity_attendance_optional_reason.sql"] }); // every migration but the error-tracking one (an injected failure would be recorded as a row)
   admin = new pg.Client({ connectionString: db.url });
   await admin.connect();
   assert.equal((await admin.query("select current_database() as db")).rows[0].db, db.name, "SAFETY: unexpected database");

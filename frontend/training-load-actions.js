@@ -107,6 +107,8 @@ import {
   invalidateTrainingLoadCalendarContext,
   loadActivityDetail,
   loadCalendarMetricDefinitions,
+  persistCalendarMetricSelection,
+  restoreCalendarMetricSelection,
   loadOverviewCoverage,
   loadResultsAthleteActivities,
   loadTrainingLoadCalendarMonth,
@@ -2714,7 +2716,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     cal.selectedActivityId = activityId;
     cal.selectedComponentId = null;
     cal.activityDetailTab = "overview";
-    cal.metricPicker.selectedIds = null;
+    if (!restoreCalendarMetricSelection()) cal.metricPicker.selectedIds = null;
     cal.resultsSort = { column: "athlete", direction: "asc" };
     // Item 4 (mobile): after picking a specific activity, an EXPANDED
     // month grid collapses back to the 7-day strip to leave room for
@@ -2828,31 +2830,38 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     if (!picker.open || !["rpe", "srpe", "duration"].includes(key)) return true;
     picker.hiddenBuiltIns = (picker.hiddenBuiltIns || []).includes(key)
       ? picker.hiddenBuiltIns.filter((id) => id !== key) : [...(picker.hiddenBuiltIns || []), key];
+    persistCalendarMetricSelection();
     renderTrainingLoad();
     return true;
   }
   if (type === "training-load-calendar-metric-toggle") {
     const picker = state.trainingLoad.calendar.metricPicker;
     const metricId = action.dataset.metricId;
-    if (!metricId) return true;
+    if (!metricId || !picker.open) return true;
+    const cal = state.trainingLoad.calendar;
+    const detail = cal.activityDetail.activityId === cal.selectedActivityId ? cal.activityDetail.data : null;
+    const definition = picker.definitions?.find(d => d.id === metricId);
     // The FIRST toggle interaction materializes `selectedIds` out of
     // whatever the smart default currently implies (see
     // pickedMetricColumns in training-load-calendar-view.js), so unchecking
     // one metric never silently discards every other one that was showing
     // by default a moment ago.
-    if (picker.selectedIds === null) {
-      const cal = state.trainingLoad.calendar;
-      const detail = cal.activityDetail.data;
+    let selectedIds = picker.selectedIds;
+    if (selectedIds === null) {
       const currentIds = new Set();
       if (detail) {
         for (const f of detail.facts) if (f.factKind === "metric_value") currentIds.add(f.detail.metricDefinitionId);
       }
-      picker.selectedIds = currentIds.size <= 4 ? [...currentIds] : [];
+      selectedIds = currentIds.size <= 4 ? [...currentIds] : [];
     }
-    const idx = picker.selectedIds.indexOf(metricId);
-    if (idx >= 0) picker.selectedIds.splice(idx, 1);
-    // A variable the club hides is not added (7i-B2); one already shown can still be removed.
-    else if (!isHiddenInClub((picker.definitions || []).find((d) => d.id === metricId))) picker.selectedIds.push(metricId);
+    if (!selectedIds.includes(metricId) && (
+      isHiddenInClub(definition) ||
+      (!definition && !Object.hasOwn(detail?.variableNamesById ?? {}, metricId) &&
+        !detail?.facts?.some(f => f.factKind === "metric_value" && f.detail.metricDefinitionId === metricId))
+    )) return true;
+    picker.selectedIds = selectedIds.includes(metricId)
+      ? selectedIds.filter(id => id !== metricId) : [...selectedIds, metricId];
+    persistCalendarMetricSelection();
     renderTrainingLoad();
     return true;
   }

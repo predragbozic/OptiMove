@@ -49,8 +49,8 @@ function cleanBody(body) {
   if (!body || typeof body !== "object" || !UUID.test(String(body.requestKey || ""))) return null;
   const athletes = (Array.isArray(body.athletes) ? body.athletes : []).filter((a) => UUID.test(String(a?.athleteId || ""))).map((a) => ({ athleteId: a.athleteId, expectedDecisionId: null }));
   if (!athletes.length || !STATE_KINDS.includes(body.kind)) return null;
-  if (body.kind === "did_not_participate" ? !reasonOk(body.reasonKey) : body.reasonKey) return null;
-  return { requestKey: body.requestKey, kind: body.kind, ...(body.reasonKey ? { reasonKey: body.reasonKey } : {}), athletes };
+  if (body.kind === "did_not_participate" ? body.reasonKey !== null && !reasonOk(body.reasonKey) : body.reasonKey) return null;
+  return { requestKey: body.requestKey, kind: body.kind, ...(body.kind === "did_not_participate" ? { reasonKey: body.reasonKey } : {}), athletes };
 }
 
 // The allowlist that is stored and the one that is read back: the same shape both ways.
@@ -58,14 +58,14 @@ function storable(s) {
   const choices = {};
   for (const [id, c] of Object.entries(s.choices || {})) {
     if (!UUID.test(id) || !c || !STATE_KINDS.includes(c.kind)) continue;
-    if (c.kind === "did_not_participate" && !reasonOk(c.reasonKey)) continue;
+    if (c.kind === "did_not_participate" && c.reasonKey !== null && !reasonOk(c.reasonKey)) continue;
     choices[id] = { kind: c.kind, reasonKey: c.kind === "did_not_participate" ? c.reasonKey : null };
   }
   const groups = {};
   for (const [k, v] of Object.entries(s.groups || {})) {
     if (!v || !UUID.test(String(v.requestKey || ""))) continue;
     const [gk, gr = ""] = String(k).split("|");
-    if (k.split("|").length !== 2 || !STATE_KINDS.includes(gk) || (gk === "did_not_participate" ? !reasonOk(gr) : gr)) continue;
+    if (k.split("|").length !== 2 || !STATE_KINDS.includes(gk) || (gk === "did_not_participate" ? gr !== "" && !reasonOk(gr) : gr)) continue;
     groups[k] = {
       requestKey: v.requestKey,
       status: STATUSES.has(v.status) ? v.status : "pending",
@@ -130,6 +130,7 @@ export function chooseState(detail, athleteId, value) {
   const v = String(value || "");
   if (!v) delete s.choices[athleteId];
   else if (v === "participated_no_values") s.choices[athleteId] = { kind: v, reasonKey: null };
+  else if (v === "did_not_participate:") s.choices[athleteId] = { kind: "did_not_participate", reasonKey: null };
   else if (v.startsWith("did_not_participate:")) {
     // Only a reason of the catalog this review loaded (the server checks it again: unknown_reason).
     const reasonKey = v.slice("did_not_participate:".length);
@@ -216,7 +217,7 @@ export async function saveImportStates(detail, approval, render) {
           continue;
         }
         const { kind, reasonKey } = kindOf(k);
-        const body = { requestKey: entry.requestKey, kind, ...(reasonKey ? { reasonKey } : {}), athletes: ids.map((athleteId) => ({ athleteId, expectedDecisionId: null })) };
+        const body = { requestKey: entry.requestKey, kind, ...(kind === "did_not_participate" ? { reasonKey } : {}), athletes: ids.map((athleteId) => ({ athleteId, expectedDecisionId: null })) };
         entry = s.groups[k] = { ...entry, body, alreadySet };
       }
       // Stored as sent BEFORE the request: from here on, until an answer, it is "we can't tell yet", never "not saved".

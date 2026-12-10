@@ -27,6 +27,7 @@ import {
 } from "../trainingActivityMaterialize.js";
 import { athleteHasRecordedSessions, getCanonicalActivityResults, listActivities } from "../trainingActivityResults.js";
 import { getActivityRoster, RosterError } from "../activityRoster.js";
+import { setActivityInjury } from "../activityInjuryCommands.js";
 import { getEstimateProposal, saveEstimate } from "../metricEstimateService.js";
 import { getManualValueForm, removeManualValues, restoreMeasuredValues, saveManualValues } from "../manualValueService.js";
 import { resolveVariableEditor } from "../canonicalVariableAdminService.js";
@@ -361,6 +362,8 @@ function rosterCommandRoute(run) {
   };
 }
 
+router.put("/:activityId/roster/:athleteId/injury", rosterCommandRoute((ctx, activityId, req) =>
+  setActivityInjury(ctx, activityId, req.params.athleteId, req.body)));
 router.put("/:activityId/roster/:athleteId/decision", rosterCommandRoute((ctx, activityId, req) =>
   decideAthlete(ctx, activityId, req.params.athleteId, req.body)));
 router.delete("/:activityId/roster/:athleteId/decision", rosterCommandRoute((ctx, activityId, req) =>

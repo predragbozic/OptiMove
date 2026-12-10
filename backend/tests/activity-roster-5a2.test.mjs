@@ -338,7 +338,7 @@ function gate() {
 // Setup
 // ---------------------------------------------------------------------------
 before(async () => {
-  db = await createGpexeDisposableDb({ roleRead: true, baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "roster5a2" });
+  db = await createGpexeDisposableDb({ roleRead: true, baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "roster5a2", migrations: [...GPEXE_TEST_MIGRATIONS, "202701151238_training_load_activity_injury_annotations.sql", "202701151239_activity_attendance_optional_reason.sql"] });
   admin = new pg.Client({ connectionString: db.url });
   await admin.connect();
   assert.equal((await admin.query("select current_database() as db")).rows[0].db, db.name, "SAFETY: unexpected database");
@@ -2357,7 +2357,9 @@ test("M-3a exposure: Settings can remove and restore a team's roster write permi
   assert.equal(after.body.viewer.basis, before.body.viewer.basis);
   assert.equal(after.body.viewer.canDecideRoster, false);
   assert.equal(after.body.canComplete, false);
-  assert.deepEqual(after.body.athletes, originalRoster.body.athletes);
+  assert.ok(after.body.athletes.every((athlete) => !Object.hasOwn(athlete, "attendanceRevision")));
+  assert.deepEqual(after.body.athletes, originalRoster.body.athletes.map(({ attendanceRevision, ...athlete }) => athlete));
+  assert.deepEqual(originalRoster.body.athletes.find((athlete) => athlete.athleteId === first).attendanceRevision, [saved.body.decision.id]);
   assert.deepEqual((await permissions()).sort(), originalWords.filter((item) => item !== word).sort());
   const rowsBeforeDenial = await rowCounts();
   const newBody = pnv();
