@@ -391,7 +391,7 @@ export async function approveLinkedBoracTemplateInBrowser({ server, cookie, dash
   } finally { await browser.close(); }
 }
 
-export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboard, matchDate, activityId, artifacts, systemPreview = false, platform = false }) {
+export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboard, matchDate, activityId, artifacts, systemPreview = false, platform = false, componentPreview = false }) {
   const role = platform ? "platform_admin" : systemPreview ? "club_admin" : "team_coach";
   const world = { baseUrl: server.base, accounts: [{ role, sessionToken: cookie.slice("optimove_session=".length) }] };
   const browser = await launch();
@@ -419,6 +419,41 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
           assert.deepEqual(request.shellFilter?.teamIds ?? [], [], "Calendar match works without selecting a team");
         }
         if (systemPreview) await page.getByRole("status").filter({ hasText: "Live preview" }).waitFor();
+        if (componentPreview) {
+          const component = page.getByRole("combobox", {name:"Analysis component filter"});
+          const chart = page.locator(".tl-analysis-sizing-radar optimove-dashboard-chart").first();
+          const rows = page.locator(".tl-analysis-widget table tbody tr");
+          for (const [index,labels] of [["I pol","II pol"],["I pol"],["II pol"]].entries()) {
+            if (index) {
+              if (!await component.isVisible()) {
+                await page.getByRole("button", {name:/^Period:/}).click();
+                const calendar = page.getByRole("button", {name:/^Calendar Choose an activity$/});
+                if (await calendar.isVisible()) await calendar.click();
+              }
+              const halfId = await component.locator("option").filter({hasText:new RegExp("^"+labels[0]+"$")}).getAttribute("value");
+              const loaded=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith("/query")
+                && response.request().postDataJSON()?.componentId===halfId);
+              await component.selectOption(halfId);
+              assert.equal((await loaded).status(),200);
+            }
+            await page.waitForFunction(expected=> {
+              const element=document.querySelector(".tl-analysis-sizing-radar optimove-dashboard-chart");
+              return element && JSON.parse(element.dataset.chart).option.series[0].data.slice(1).map(item=>item.name).join()===expected.join();
+            },labels);
+            assert.equal(await rows.count(), labels.length);
+            assert.deepEqual(await rows.locator("th").allTextContents(),labels);
+            const cells=await rows.locator("td").allTextContents();
+            assert.equal(cells.length,7*labels.length);
+            assert.ok(cells.every(cell=>cell.trim() && Number.isFinite(Number(cell.trim()))));
+            const data=await chart.evaluate(element=>JSON.parse(element.dataset.chart));
+            assert.equal(data.option.radar.indicator.length,7);
+            assert.ok(data.option.series[0].data.every(item=>item.value.length===7 && item.value.every(Number.isFinite)));
+            await chart.locator("canvas, svg").first().waitFor({state:"attached"});
+            await page.screenshot({path:join(artifacts,"borac-component-"+width+"-"+index+".png"),fullPage:true});
+          }
+          assert.deepEqual(pageErrors,[]);
+          continue;
+        }
         const list = page.locator(".tl-analysis-widget table tbody").first();
         await list.locator("tr").nth(13).waitFor({ state: "attached" });
         assert.equal(await list.locator("tr").count(), 14);
@@ -436,4 +471,8 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }
+}
+
+export function verifyBoracComponentPreviewInBrowser(options) {
+  return verifyLinkedBoracReportInBrowser({...options,systemPreview:true,componentPreview:true});
 }
