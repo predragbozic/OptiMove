@@ -17,7 +17,7 @@ test("Home calendar only reads load and opens reports with active workspace perm
 
 test("Home team filter does not send the club and team union to either read", () => {
   const { plan, load } = homeCalendarUrls({ from: "2026-11-30", to: "2026-12-06", today: "2026-12-06", clubId: "club", teamId: "team", mode: "load" });
-  assert.equal(new URL(plan, "http://localhost").searchParams.get("kinds"), "activity");
+  assert.equal(new URL(plan, "http://localhost").searchParams.get("kinds"), "planned,external");
   for (const path of [plan, load]) {
     const query = new URL(path, "http://localhost").searchParams;
     assert.equal(query.get("teamIds"), "team");
@@ -71,6 +71,7 @@ test("Home date marks require actual scoped data, not matching names or unanswer
   assert.deepEqual(keys(day, { load: false, wellness: false }, true), ["training", "match"]);
   assert.deepEqual(keys(day, { load: true, wellness: false }, true, "load"), ["match", "gps", "rpe"]);
   assert.deepEqual(keys({ plan: [], load: [{ name: "Training session", rpe: { requested: 3 }, metrics: { withData: 3 } }] }, { load: true }), []);
+  assert.deepEqual(keys({ plan: [], load: [], recordedRpe: true }, { load: true }, false, "load"), ["rpe"]);
   const urls = homeCalendarUrls({ mode: "players", wellness: true });
   assert.equal(new URL(urls.plan, "http://localhost").searchParams.get("include"), "athletes");
   assert.equal(new URL(urls.wellness, "http://localhost").searchParams.get("include"), "homeWellness");

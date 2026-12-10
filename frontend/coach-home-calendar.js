@@ -23,7 +23,7 @@ export function homeCalendarAccess(user) {
 }
 
 export function homeCalendarUrls({ from, to, today, clubId, teamId, mode = "plan", wellness = false }) {
-  const plan = new URLSearchParams(centralCalendarUrl(from, to, today, { kinds: mode === "players" ? "planned" : mode === "load" ? "activity" : "event,planned" }).split("?")[1]);
+  const plan = new URLSearchParams(centralCalendarUrl(from, to, today, { kinds: mode === "players" ? "planned" : mode === "load" ? "planned,external" : "event,planned" }).split("?")[1]);
   const includes = [mode === "players" && "athletes"].filter(Boolean);
   if (includes.length) plan.set("include", includes.join(","));
   const load = new URLSearchParams({ dateFrom: from, dateTo: to, activityOrganizationOnly: "true" });
@@ -42,6 +42,7 @@ export function homeCalendarDays(plans, measured) {
   const days = new Map((plans?.days || []).map(({ date, items }) => [date, {
     plan: items.filter((item) => !item.cancelled && (item.kind === "planned" || ["training", "match"].includes(item.eventKind))),
     load: [],
+    recordedRpe: items.some((item) => !item.cancelled && item.rpe?.submitted > 0),
   }]));
   for (const { date, items } of measured?.days || []) {
     const day = days.get(date) || { plan: [], load: [] };
@@ -85,7 +86,7 @@ export function homeCalendarDateMarks(day, { access, mode, wellness }) {
       measured.some((item) => item.activityTypeKey === "training_session")],
     match: [plans.some((item) => item.eventKind === "match"), measured.some((item) => item.activityTypeKey === "match")],
     gps: access.load && measured.some((item) => item.hasGps === true),
-    rpe: access.load && (plans.some((item) => item.rpe?.submitted > 0) || measured.some((item) => item.rpe?.rated > 0)),
+    rpe: access.load && (day.recordedRpe === true || plans.some((item) => item.rpe?.submitted > 0) || measured.some((item) => item.rpe?.rated > 0)),
     wellness: access.wellness && wellness === true,
   };
   return HOME_CALENDAR_MARKS.flatMap((mark) => {
