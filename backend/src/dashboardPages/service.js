@@ -18,6 +18,7 @@ import { canUseSimplePlatformPilot } from '../dashboardSimple/platformPilot.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {loadAuthorizationContext} from '../authz.js';
 import {pickFallbackWorkspace,resolveActiveWorkspaceReadOnly} from '../workspace.js';
+import { can } from "../permissions.js";
 import {canView,viewReadScope} from '../moduleView.js';
 import {athleteTrainingLoadAllowed} from '../athleteTrainingLoadLicence.js';
 import {canViewDashboardRow,canManageDashboardRow,dashboardWidgetsForViewer,dashboardNamedAthletesAllowed,dashboardActivityDescriptionsAllowed,dashboardSelectedClubActivityAllowed,dataWorkspaceForActiveWorkspace,dataWorkspaceMatches,redactDashboardAthleteFilters} from '../trainingLoadDashboardAccess.js';
@@ -260,7 +261,26 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    }
    if(preview)selected=await previewTemplateWidgets(q,target,preview,selected);
    if(!preview)selected=await revalidateClubMetricWidgets(q,selected);
-   const result=await queryDashboardForViewer(target.workspace,selected,period,{defaultFilter,requestFilter:filter,shellFilter,queryRunner:q,includeClubDistance:body.referencePreview===undefined,includeSelectedClubActivity:body.referencePreview===undefined&&dashboardSelectedClubActivityAllowed(target.req,target.workspace),includeActivityDescriptions:dashboardActivityDescriptionsAllowed(target.req,target.workspace)},{namedAthletes:dashboardNamedAthletesAllowed(target.req,target.workspace)});
+   const options={defaultFilter,requestFilter:filter,shellFilter,queryRunner:q,
+    includeClubDistance:body.referencePreview===undefined,
+    includeSelectedClubActivity:body.referencePreview===undefined&&dashboardSelectedClubActivityAllowed(target.req,target.workspace),
+    includeActivityDescriptions:dashboardActivityDescriptionsAllowed(target.req,target.workspace)};
+   const viewer={namedAthletes:dashboardNamedAthletesAllowed(target.req,target.workspace)};
+   // The club GPS fallback serves session facts only. The selected activity was
+   // independently resolved to its active team in this club. Use team reads for
+   // its component radar without changing the active workspace or other widgets.
+   const teamScope=preview&&{type:"team",id:preview.teamId};
+   const componentWidgets=teamScope&&can(target.req.authz,"load.view.team",teamScope)&&can(target.req.authz,"load.view.athlete",teamScope)
+    ?selected.filter(w=>w.widget_type==="table"&&w.group_by==="component"&&w.display_config?.tablePresentation?.componentRadar===true)
+    :[];
+   const result=await queryDashboardForViewer(target.workspace,selected.filter(w=>!componentWidgets.includes(w)),period,options,viewer);
+   if(componentWidgets.length){
+    const componentResult=await queryDashboardForViewer({dataWorkspaceType:"team",dataWorkspaceScopeId:preview.teamId},
+     componentWidgets,period,{...options,includeClubDistance:false,includeSelectedClubActivity:false},viewer);
+    result.push(...componentResult);
+    const order=new Map(selected.map((widget,index)=>[widget.id,index]));
+    result.sort((a,b)=>order.get(a.widgetId)-order.get(b.widgetId));
+   }
    const galleryWidgets=await hydrateGalleryWidgets(q,selected);
    const referenceEnabled=process.env.DASHBOARD_REFERENCES_ENABLED==='true';
    const referenceContext=referenceEnabled&&selected.some(w=>w.presentation_config?.referenceConfig||w.display_config?.tableCriteria)?await resolveReferenceContext(referenceRequest):null;

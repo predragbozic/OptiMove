@@ -692,10 +692,12 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         assert.ok(bindings.every(item=>item.tableId===expectedTable));
       }
     }
-    if (process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS) {
+    const halves = [];
+    let recordedMetrics;
+    if (process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS || process.env.BORAC_SYSTEM_COMPONENT_PREVIEW) {
       const sourceIds=[...match.people.values()].map(person=>person.occasionId);
-      const {rows:recordedMetrics}=await client.query(`select distinct metric_definition_id id from training_load.metric_values
-        where occasion_id=any($1::uuid[]) and value_numeric is not null and not is_derived order by id`, [sourceIds]);
+      ({rows:recordedMetrics}=await client.query(`select distinct metric_definition_id id from training_load.metric_values
+        where occasion_id=any($1::uuid[]) and value_numeric is not null and not is_derived order by id`, [sourceIds]));
       await client.query(`insert into training_load.metric_definition_scope_capabilities
         select id,'component' from unnest($1::uuid[]) id on conflict do nothing`, [recordedMetrics.map(metric=>metric.id)]);
       for (const [order, name] of [[1, 'I pol'], [2, 'II pol']]) {
@@ -707,6 +709,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         await client.query(`insert into training.activity_component_metric_segment_links
           (activity_component_id,metric_event_segment_id,link_method,link_status) values($1,$2,'manual','confirmed')`, [component.id,segment.id]);
 
+        halves.push({ ...component, name, segmentId:segment.id });
         await client.query(`with targets as (
           insert into training_load.metric_measurement_occasions(event_participant_id,segment_id,entry_method)
           select event_participant_id,$2,entry_method from training_load.metric_measurement_occasions where id=any($1::uuid[])
@@ -717,6 +720,8 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         from targets t join training_load.metric_measurement_occasions o on o.event_participant_id=t.event_participant_id and o.id=any($1::uuid[])
         join training_load.metric_values v on v.occasion_id=o.id where v.value_numeric is not null and not v.is_derived`, [sourceIds,segment.id,1+order]);
       }
+    }
+    if (process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS) {
       const otherActivity=await one(client,`insert into training.activities
         (activity_type_key,name,occurred_local_date,started_at,timezone_snapshot,owner_scope,owner_team_id,origin,lifecycle_state,created_by_user_id)
         values('training_session','Second session',$1,$2,'Europe/Sarajevo','team',$3,'manual','confirmed',$4) returning id`,
@@ -724,6 +729,136 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const {verifyTrainingLoadCalendarInBrowser}=await import('./support/dashboard-borac-browser.mjs');
       await verifyTrainingLoadCalendarInBrowser({server,cookie:teamCookie,matchDate,dashboardId:firstTeam.dashboard.id,
         matchId:match.activity.id,trainingId:otherActivity.id,recordedMetrics,artifacts:process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS});
+    }
+    if (process.env.BORAC_SYSTEM_COMPONENT_PREVIEW) {
+      const durationMetric = definition('duration');
+      const partMetrics = [definition('distance_per_minute'), definition('maximal_running_speed')];
+      for (const [key,unit] of [['hmld_sum','m/min'],['sprint_distance','m/min'],['exp_distance','m/min'],
+        ['total_accelerations_decelerations','count/min'],['total_burst_brakes','count/min']]) {
+        const input = definition(key);
+        const id = randomUUID();
+        await client.query(`insert into training_load.metric_definitions(id,key,label,owner_scope,state,created_by_user_id)
+          values($1,$2,$3,'system','active',$4)`,[id,'preview_test_'+key,input.label+' per minute',actor]);
+        await client.query("insert into training_load.metric_definition_scope_capabilities values($1,'session')",[id]);
+        const ver = await one(client,`insert into training_load.metric_definition_versions
+          (metric_definition_id,version_number,unit,value_type,daily_aggregation_method,created_by_user_id,calculation)
+          values($1,1,$2,'numeric','ratio',$3,$4) returning id`,[id,unit,actor,{kind:'ratio',inputs:[input.id,durationMetric.id],scale:1}]);
+        await client.query('update training_load.metric_definitions set current_version_id=$2 where id=$1',[id,ver.id]);
+        partMetrics.push({id,key:'preview_test_'+key,unit});
+      }
+      // The Borac replay's original evidence contains whole-match facts. The
+      // two segment fixtures borrow those players with controlled drill facts.
+      const {rows:drillOccasions} = await client.query("select id from training_load.metric_measurement_occasions where segment_id=any($1::uuid[])",[halves.map(half=>half.segmentId)]);
+      const sumIds = snapshot.definitions.filter(metric=>metric.owner_scope==='system' && metric.calculation?.kind==='sum').map(metric=>metric.id);
+      await client.query("insert into training_load.metric_definition_scope_capabilities select id,'component' from unnest($1::uuid[]) id on conflict do nothing",[sumIds]);
+      for (const {id} of drillOccasions) await writeCalculatedValues(client,{occasionId:id,level:'drill',ownerTeamId:team,kinds:['sum']});
+      const thresholds = Object.fromEntries(partMetrics.map(metric=>[metric.id,{
+        sharedZones:GAME_LOAD_ZONES,targets:[{name:'game_reference',when:{},baseline:40}],
+      }]));
+      let reference;
+      await client.query('begin');
+      try {
+        await client.query("select set_config('optimove.reference_writer',txid_current()::text,true)");
+        const table = await one(client,"insert into training_load.dashboard_reference_tables(club_id,name,created_by) values($1,'Borac component reference',$2) returning id",[club,actor]);
+        const version = await one(client,"insert into training_load.dashboard_reference_versions(table_id,version,fixed_thresholds,created_by) values($1,1,$2,$3) returning id",[table.id,thresholds,actor]);
+        for (const [i,metric] of partMetrics.entries()) {
+          await client.query("insert into training_load.dashboard_reference_columns values($1,$2,$3,$4,$5,$6)",
+            [version.id,metric.id,metric.unit,metric.key==='maximal_running_speed'?'max':'ratio',
+              metric.key==='maximal_running_speed'?'component':'session',i]);
+        }
+        await client.query("update training_load.dashboard_reference_versions set published=true,published_at=now() where id=$1",[version.id]);
+        await client.query("update training_load.dashboard_reference_tables set published_version_id=$2 where id=$1",[table.id,version.id]);
+        await client.query('commit');
+        reference={tableId:table.id,versionId:version.id,targetName:'game_reference'};
+      } catch (error) {
+        await client.query('rollback');
+        throw error;
+      }
+      const sourceReference=await platformReference('','POST',{...createBody,requestId:randomUUID(),name:'Borac component reference',seedVersionId:reference.versionId});
+      assert.equal(sourceReference.status,201,sourceReference.text);
+      const publishedReference=await platformReference('/'+sourceReference.body.id+'/publish','POST',{requestId:randomUUID(),expectedRevision:sourceReference.body.revision});
+      assert.equal(publishedReference.status,200,publishedReference.text);
+      const series=partMetrics.map((metric,i)=>({
+        id:metric.id,series_order:i+1,resolution_status:'resolved',axis:'primary',source_policy:'all_with_conflicts',
+        data_scope_level:metric.key==='maximal_running_speed'?'component':'session',
+        analytical_aggregation:metric.key==='maximal_running_speed'?'max':'ratio',
+        aggregation_role_policy:'all_including_derived',coverage_policy:'complete_and_partial',pinned:false,
+      }));
+      const screen={
+        widget:{...snapshot.widget,title:'Exercise Intensity',group_by:'component',presentation_config:null,
+          display_config:{schemaVersion:1,tablePresentation:{componentRadar:true}}},
+        series,
+      };
+      const platformParts=await seedReport(client,screen,{actor:platformActor,club,platform:true});
+      const published=await server.api(platformCookie,dashboardApi+'/'+platformParts.dashboard.id+'/clone',{
+        method:'POST',body:{publishSystemTemplate:true,systemReferenceTemplateId:publishedReference.body.publishedVersionId},
+      });
+      assert.equal(published.status,201,published.text);
+      const teamParts=await seedReport(client,{widget:{...screen.widget,display_config:{...screen.widget.display_config,
+        tableCriteria:Object.fromEntries(partMetrics.map(metric=>[metric.id,reference]))}},series},{actor,club,team,ownerScope:'team'});
+      const endpoint=async dashboard=>{
+        const page=await one(client,'select id from training_load.dashboard_pages where dashboard_id=$1 and is_home',[dashboard.id]);
+        return dashboardApi+'/'+dashboard.id+'/pages/'+page.id+'/query';
+      };
+      const systemEndpoint=await endpoint(published.body.dashboard);
+      const teamEndpoint=await endpoint(teamParts.dashboard);
+      const scoped=await must(200,systemEndpoint,'POST',filter);
+      assert.equal(scoped.systemPreview.missingMetrics,false);
+      assert.equal(scoped.systemPreview.missingReferences,false);
+      const orderedFacts=answer=>answer.widgets[0].series.map(entry=>entry.data?.current?.map(({athleteId,bucketKey,value,unit,fixedReference})=>
+        [athleteId,bucketKey,value,unit,fixedReference?.gameBaseline?.value]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))));
+      for (const half of [null,...halves]) {
+        const body=half ? {...filter,componentId:half.id} : filter;
+        const actual=half ? await must(200,systemEndpoint,'POST',body) : scoped;
+        const control=await server.api(teamCookie,teamEndpoint,{method:'POST',body});
+        assert.equal(control.status,200,control.text);
+        const actualFacts=orderedFacts(actual);
+        assert.equal(actualFacts.length,7);
+        assert.ok(actualFacts.every(column=>column?.length===(half?14:28) && column.every(row=>Number.isFinite(row[2]) && row[4]===40)),JSON.stringify(actualFacts.map(column=>[column?.length,column?.[0]])));
+        assert.deepEqual(actualFacts,orderedFacts(control.body));
+        if(half) assert.ok(actualFacts.every(column=>column.every(row=>row[1]===half.id)));
+      }
+      const anotherActivity=await one(client,`insert into training.activities
+        (activity_type_key,name,occurred_local_date,started_at,timezone_snapshot,owner_scope,owner_team_id,origin,lifecycle_state,created_by_user_id)
+        values('training_session','Other same-team session',$1,$2,'Europe/Sarajevo','team',$3,'manual','confirmed',$4) returning id`,
+      [matchDate,'2026-12-06T10:00:00Z',team,actor]);
+      const unrelatedHalf=await one(client,`insert into training.activity_components
+        (activity_id,component_type_key,name_snapshot,sort_order,origin)
+        select $1,key,'Other component',0,'manual' from training.component_types order by key limit 1 returning id`,[anotherActivity.id]);
+      const foreignComponent=await must(200,systemEndpoint,'POST',{...filter,componentId:unrelatedHalf.id});
+      assert.ok(foreignComponent.widgets[0].series.every(series=>!series.data?.current?.length));
+      if (process.env.BORAC_SYSTEM_PREVIEW_ARTIFACTS) {
+        const {verifyBoracComponentPreviewInBrowser}=await import('./support/dashboard-borac-browser.mjs');
+        await verifyBoracComponentPreviewInBrowser({server,cookie,dashboard:published.body.dashboard,matchDate,
+          activityId:match.activity.id,artifacts:process.env.BORAC_SYSTEM_PREVIEW_ARTIFACTS});
+      }
+      const teamLoadRoles=(await client.query("select role_id from public.permission_role_items where permission_word='load.view.team'")).rows;
+      const setTeamLoad=async allowed=>{
+        await client.query('begin');
+        try {
+          await takeFixtureCeilings(client);
+          for (const {role_id} of teamLoadRoles) await reviseFixtureRole(client,'load.view.team',allowed,role_id);
+          await client.query('commit');
+        } catch (error) {
+          await client.query('rollback');
+          throw error;
+        }
+      };
+      await setTeamLoad(false);
+      const denied=await call(systemEndpoint,'POST',filter);
+      assert.ok([403,404,409].includes(denied.status),denied.text);
+      assert.equal(denied.body.widgets,undefined);
+      await setTeamLoad(true);
+      // Keep the unrelated Platform auto-discovery probes below independent.
+      await client.query('begin');
+      try {
+        await client.query("select set_config('optimove.reference_writer',txid_current()::text,true)");
+        await client.query("update training_load.dashboard_reference_tables set archived=true where id=$1",[reference.tableId]);
+        await client.query('commit');
+      } catch (error) {
+        await client.query('rollback');
+        throw error;
+      }
     }
     await client.query('begin');
     try {
