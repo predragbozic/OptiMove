@@ -23,7 +23,8 @@ const WEEKLY_CACHE_NAMESPACE = "weekly";
 // deliberately NOT part of it - including it would fragment one identical,
 // perfectly cacheable payload into many redundant entries for no reason.
 export function weeklyContextKey(athleteId = state.selectedAthleteId) {
-  return buildContextKey([...currentUserWorkspaceContextParts(), athleteId]);
+  const exactHomeAthlete = state.centralCalendar.weeklyFlow?.homeAthleteUuid === athleteId;
+  return buildContextKey([...currentUserWorkspaceContextParts(), athleteId, ...(exactHomeAthlete ? ["home-uuid"] : [])]);
 }
 
 export function invalidateWeeklyCache() {
@@ -55,7 +56,7 @@ export async function loadWeekly(
     namespace: WEEKLY_CACHE_NAMESPACE,
     contextKey: weeklyContextKey(athleteId),
     forceRefresh,
-    fetcher: () => api(`/api/athletes/${encodeURIComponent(athleteId)}/program-data?program=__weekly__`),
+    fetcher: () => api(`/api/athletes/${encodeURIComponent(athleteId)}/program-data?program=__weekly__${state.centralCalendar.weeklyFlow?.homeAthleteUuid === athleteId ? "&homeAthlete=uuid" : ""}`),
     showLoading: () => setLoading?.("Loading weekly plans..."),
     applyData: (data) => {
       state.lastWeeklyData = data;
