@@ -117,6 +117,27 @@ test("(1280 px) an item field saves 500 ms after typing, a session field on chan
     await page.waitForTimeout(600);
     const after = await sectionItems(context, ids);
     assert.deepEqual(after.map((i) => i.title), ["Romanian deadlift", "Back squat", "Split squat"], "the dragged item is now second");
+    const [firstItem, secondItem, lastItem] = after;
+    const movedToEnd = await call(context, `/api/builder/items/${firstItem.id}/move`, "POST", { anchorItemId: lastItem.id, placement: "after" });
+    assert.deepEqual(movedToEnd.blocks[0].sessions[0].nodes.find((n) => n.id === ids.sectionId).items.map((i) => i.id), [secondItem.id, lastItem.id, firstItem.id]);
+    const stored = await sectionItems(context, ids);
+    assert.deepEqual(stored.map((i) => i.id), [secondItem.id, lastItem.id, firstItem.id]);
+    assert.equal(stored[0].sets, "4");
+    const rejected = await context.request.post(`${world.baseUrl}/api/builder/items/${firstItem.id}/move`, {
+      headers: { origin: world.baseUrl },
+      data: { anchorItemId: "00000000-0000-4000-8000-000000000001", placement: "before" },
+    });
+    assert.equal(rejected.status(), 409);
+    assert.deepEqual((await sectionItems(context, ids)).map((i) => i.id), stored.map((i) => i.id));
+    await Promise.all([
+      call(context, `/api/builder/items/${firstItem.id}/move`, "POST", { anchorItemId: secondItem.id, placement: "before" }),
+      call(context, `/api/builder/items/${secondItem.id}/move`, "POST", { anchorItemId: lastItem.id, placement: "after" }),
+    ]);
+    const concurrent = await sectionItems(context, ids);
+    const order = concurrent.map((i) => i.id).join(",");
+    assert.ok([[firstItem.id, lastItem.id, secondItem.id], [lastItem.id, firstItem.id, secondItem.id]]
+      .some((serialOrder) => serialOrder.join(",") === order), "parallel moves must have a serial outcome");
+    assert.equal(concurrent.find((i) => i.id === secondItem.id).sets, "4");
     assert.deepEqual(pageErrors, []);
   } finally { await context.close(); }
 });

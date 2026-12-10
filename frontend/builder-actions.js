@@ -729,40 +729,28 @@ export async function handleBuilderPlanAction(action, handlers) {
   return false;
 }
 
-// Moves one added exercise of the open section to a new zero-based position
-// (the up/down buttons: one step; a drag: any distance). The new order shows
-// at once and stays on screen while the server catches up; the server only
-// knows a one-step swap with the neighbour (POST /items/:id/move), so a move
-// of N positions is N of those swaps in a row through the builder's request
-// queue - batch sync and ownership checks exactly as for a button press.
-// One move at a time; if any swap fails, the draft is read again from the
-// server so the screen never keeps an order that was not saved.
+// Show the new order immediately, then save the whole move in one request.
+// The server resolves the destination exercise under the plan lock.
 export async function moveBuilderItemTo(itemId, targetIndex, handlers) {
   if (state.builder.itemMovePending) return false;
   const node = findBuilderNode(state.builder.draft, state.builder.selectedNodeId);
   const fromIndex = node?.items.findIndex((item) => item.id === itemId) ?? -1;
   if (!node || fromIndex < 0 || !Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= node.items.length || targetIndex === fromIndex) return false;
+  const anchorItemId = node.items[targetIndex].id;
   const [moved] = node.items.splice(fromIndex, 1);
   node.items.splice(targetIndex, 0, moved);
   state.builder.itemMovePending = { planId: state.builder.draft.plan.id, nodeId: node.id, itemIds: node.items.map((item) => item.id) };
   if (!handlers.renderBuilderSectionItems?.()) handlers.renderBuilder();
-  const direction = targetIndex < fromIndex ? "up" : "down";
   try {
-    let lastAnswer = null;
-    for (let step = 0; step < Math.abs(targetIndex - fromIndex); step += 1) {
-      const answer = await queuedBuilderApi(`/api/builder/items/${encodeURIComponent(itemId)}/move`, {
-        method: "POST",
-        body: JSON.stringify(withBatchSyncPayload({ direction })),
-      });
-      // setBuilderDraft sorts the answer by the pending order in place;
-      // keep the server's own order for the final paint.
-      lastAnswer = structuredClone(answer);
-      setBuilderDraft(answer);
-    }
+    const answer = await queuedBuilderApi(`/api/builder/items/${encodeURIComponent(itemId)}/move`, {
+      method: "POST",
+      body: JSON.stringify(withBatchSyncPayload({
+        anchorItemId,
+        placement: targetIndex < fromIndex ? "before" : "after",
+      })),
+    });
     state.builder.itemMovePending = null;
-    // The last answer as the server sent it: the screen ends on the order
-    // the server really has, whatever else landed between the swaps.
-    setBuilderDraft(lastAnswer);
+    setBuilderDraft(answer);
     if (!handlers.renderBuilderSectionItems?.()) handlers.renderBuilder();
   } catch (error) {
     state.builder.itemMovePending = null;
@@ -807,7 +795,7 @@ export function builderLibraryDropBlocked() {
 // An exercise dragged from the library and dropped on the Added list at a
 // zero-based position (computers; builder-library-drag.js): added like Add -
 // with the typed dose, at the end - and then moved to where it was dropped
-// through the same one-step moves as a reorder drag. One drop at a time.
+// through one reorder request when it belongs before another exercise.
 export async function dropBuilderLibraryExercise(exerciseId, targetIndex, handlers) {
   const section = findBuilderNode(state.builder.draft, state.builder.selectedNodeId);
   if (!exerciseId || !section || section.type !== "section" || builderLibraryDropBlocked()) return false;

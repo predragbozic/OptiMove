@@ -2,8 +2,8 @@ import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 
 // Drag-to-reorder of the exercises added to a Builder section: the drop
-// position, the move of N positions as N one-step swaps through the existing
-// route, the order kept on screen meanwhile, the failure path, and the grips.
+// position, one anchored write, the order kept on screen meanwhile, the
+// failure path, and the grips.
 
 globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
 globalThis.window = { confirm: () => true };
@@ -23,17 +23,19 @@ function draft(order = ids) {
 const order = () => state.builder.draft.blocks[0].sessions[0].nodes[0].items.map((item) => item.id);
 const response = (body) => ({ ok: true, status: 200, json: async () => body });
 
-// A fake server that swaps an item with its neighbour, like POST /items/:id/move.
 let serverOrder;
 let calls;
+function applyMove(url, body) {
+  const id = decodeURIComponent(url.match(/items\/([^/]+)\/move/)[1]);
+  serverOrder.splice(serverOrder.indexOf(id), 1);
+  const anchor = serverOrder.indexOf(body.anchorItemId);
+  serverOrder.splice(anchor + Number(body.placement === "after"), 0, id);
+}
 function server({ failOnCall = 0 } = {}) {
   globalThis.fetch = async (url, options) => {
     calls.push({ url, body: JSON.parse(options.body) });
     if (failOnCall && calls.length === failOnCall) return { ok: false, status: 500, json: async () => ({ error: "boom" }) };
-    const id = decodeURIComponent(url.match(/items\/([^/]+)\/move/)[1]);
-    const index = serverOrder.indexOf(id);
-    const other = index + (JSON.parse(options.body).direction === "up" ? -1 : 1);
-    [serverOrder[index], serverOrder[other]] = [serverOrder[other], serverOrder[index]];
+    applyMove(url, JSON.parse(options.body));
     return response(draft(serverOrder));
   };
 }
@@ -63,23 +65,22 @@ test("1. the drop position counts the other items whose middle is above the poin
   assert.equal(dropIndexFor(10, [10, 30, 50]), 0, "exactly on a middle stays above it");
 });
 
-test("2. a drag of three positions down shows the new order at once and sends three one-step swaps", async () => {
+test("2. a drag of three positions shows the new order at once and sends one move", async () => {
   server();
   assert.equal(await moveBuilderItemTo("a", 3, handlers()), true);
   assert.deepEqual(paints[0], { how: "items", order: ["b", "c", "d", "a", "e"] }, "painted before any answer");
-  assert.equal(calls.length, 3);
-  assert.ok(calls.every((call) => call.url === "/api/builder/items/a/move" && call.body.direction === "down"));
+  assert.deepEqual(calls, [{ url: "/api/builder/items/a/move", body: { anchorItemId: "d", placement: "after" } }]);
   assert.deepEqual(serverOrder, ["b", "c", "d", "a", "e"]);
   assert.deepEqual(order(), ["b", "c", "d", "a", "e"]);
   assert.equal(state.builder.itemMovePending, null);
   assert.equal(paints.length, 2);
 });
 
-test("3. a drag up sends 'up' swaps, and the up/down buttons are one-step moves through the same path", async () => {
+test("3. a drag up and the arrow buttons use the same anchored move", async () => {
   server();
   await moveBuilderItemTo("e", 1, handlers());
   assert.deepEqual(serverOrder, ["a", "e", "b", "c", "d"]);
-  assert.ok(calls.every((call) => call.body.direction === "up"));
+  assert.deepEqual(calls[0].body, { anchorItemId: "b", placement: "before" });
   calls = [];
   await handleBuilderItemAction({ dataset: { action: "builder-move-item", itemId: "c", direction: "up" } }, handlers());
   assert.deepEqual(serverOrder, ["a", "e", "c", "b", "d"]);
@@ -93,10 +94,7 @@ test("4. while the swaps are on their way the screen keeps the final order, and 
   globalThis.fetch = async (url, options) => {
     calls.push({ url, body: JSON.parse(options.body) });
     if (calls.length === 1) await gate;
-    const id = decodeURIComponent(url.match(/items\/([^/]+)\/move/)[1]);
-    const index = serverOrder.indexOf(id);
-    const other = index + (JSON.parse(options.body).direction === "up" ? -1 : 1);
-    [serverOrder[index], serverOrder[other]] = [serverOrder[other], serverOrder[index]];
+    applyMove(url, JSON.parse(options.body));
     return response(draft(serverOrder));
   };
   const move = moveBuilderItemTo("a", 2, handlers());
@@ -105,15 +103,15 @@ test("4. while the swaps are on their way the screen keeps the final order, and 
   release();
   await move;
   assert.deepEqual(order(), ["b", "c", "a", "d", "e"]);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
 });
 
 test("5. if a swap fails the draft is read again, so the screen never keeps an order that was not saved", async () => {
-  server({ failOnCall: 2 });
+  server({ failOnCall: 1 });
   await assert.rejects(moveBuilderItemTo("a", 3, handlers()));
   assert.equal(refreshed, 1);
   assert.equal(state.builder.itemMovePending, null);
-  assert.deepEqual(order(), ["b", "a", "c", "d", "e"], "what the server really has after the one swap that landed");
+  assert.deepEqual(order(), ids, "a failed move leaves no partial reorder");
 });
 
 test("6. nothing is sent for the same position, a position outside the list or an unknown item", async () => {
@@ -152,10 +150,7 @@ test("8. a delete during a multi-step move is refused, and the screen ends on th
       return response(draft(serverOrder));
     }
     if (calls.length === 1) await gate;
-    const id = decodeURIComponent(url.match(/items\/([^/]+)\/move/)[1]);
-    const index = serverOrder.indexOf(id);
-    const other = index + (JSON.parse(options.body).direction === "up" ? -1 : 1);
-    [serverOrder[index], serverOrder[other]] = [serverOrder[other], serverOrder[index]];
+    applyMove(url, JSON.parse(options.body));
     return response(draft(serverOrder));
   };
   const move = moveBuilderItemTo("a", 3, handlers());

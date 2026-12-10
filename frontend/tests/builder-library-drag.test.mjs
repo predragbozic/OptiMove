@@ -203,6 +203,24 @@ test("4b. a card re-rendered while it is dragged (its dragend never comes) leave
   assert.deepEqual(drops, [["lib-new", 0]]);
 });
 
+test("a compact desktop window can drop on the Added summary while the column is hidden", () => {
+  addedColumn(["a"]);
+  const panel = content.querySelector(".builder-section-panel");
+  panel.querySelector(".builder-section-added").getClientRects = () => [];
+  const summary = document.createElement("button");
+  summary.setAttribute("data-builder-library-drop-end", "");
+  summary.getClientRects = () => [{}];
+  panel.append(summary);
+  const transfer = beginDrag();
+  const over = dragEvent(summary, { transfer });
+  assert.equal(drag.overBuilderLibraryDrag(over), true);
+  assert.equal(over.defaultPrevented, true);
+  assert.ok(summary.classList.contains("is-library-drop-target"));
+  const drops = [];
+  drag.dropBuilderLibraryDrag(dragEvent(summary, { transfer }), { onDrop: (...args) => drops.push(args) });
+  assert.deepEqual(drops, [["lib-new", Number.MAX_SAFE_INTEGER]]);
+});
+
 test("5. on a computer the library cards are draggable as their exercise; the Add button stays", () => {
   const html = renderBuilderExerciseResults([{ id: "e1", name: "Skip" }], new Set(), null);
   assert.match(html, /<article class="builder-exercise-result " draggable="true" data-builder-library-drag data-exercise-id="e1">/);
@@ -221,9 +239,8 @@ test("6. a dropped exercise is added with the typed dose and moved to where it w
     if (url.endsWith("/exercises")) serverOrder = [...serverOrder, "n"];
     else {
       const id = decodeURIComponent(url.match(/items\/([^/]+)\/move/)[1]);
-      const index = serverOrder.indexOf(id);
-      const other = index + (body.direction === "up" ? -1 : 1);
-      [serverOrder[index], serverOrder[other]] = [serverOrder[other], serverOrder[index]];
+      serverOrder.splice(serverOrder.indexOf(id), 1);
+      serverOrder.splice(serverOrder.indexOf(body.anchorItemId) + Number(body.placement === "after"), 0, id);
     }
     return response(draft(serverOrder));
   };
@@ -236,7 +253,8 @@ test("6. a dropped exercise is added with the typed dose and moved to where it w
   };
   assert.equal(await dropBuilderLibraryExercise("lib-new", 1, handlers), true);
   assert.deepEqual(calls[0], { url: "/api/builder/nodes/section-1/exercises", body: { exerciseId: "lib-new", sets: "3", reps: "8", load: "" } });
-  assert.deepEqual(calls.slice(1).map((call) => [call.url, call.body.direction]), [["/api/builder/items/n/move", "up"], ["/api/builder/items/n/move", "up"]]);
+  assert.deepEqual(calls[1], { url: "/api/builder/items/n/move", body: { anchorItemId: "b", placement: "before" } });
+  assert.equal(calls.length, 2);
   assert.deepEqual(order(), ["a", "n", "b", "c"]);
   assert.equal(state.builder.addConfirmation?.itemId, "n", "the added confirmation names it");
   assert.equal(paints[0], "added");
@@ -353,8 +371,7 @@ test("10. the app wires the drag to the drop action, and every section opening t
   assert.match(app, /dropBuilderLibraryDrag\(event, \{\s*onDrop: \(exerciseId, index\) => \{\s*void dropBuilderLibraryExercise\(exerciseId, index, \{ renderBuilder, renderBuilderSectionItems, renderBuilderAddFeedback, refreshBuilderDraft \}\)\.catch\(renderBuilderError\);/);
   assert.equal(app.match(/ensureBuilderExercises: ensureBuilderExercisesQuietly/g)?.length, 3, "both form paths and the workspace actions");
   const css = await readFile(new URL("../styles.css", import.meta.url), "utf8");
-  assert.match(css, /\.builder-section-panel\.is-library-dragging \.builder-section-added \{ outline: 2px dashed var\(--accent\);/);
-  assert.match(css, /\.builder-section-added\.is-library-drop-target \{ background: var\(--accent-soft\); \}/);
-  assert.match(css, /@media \(max-width: 560px\) \{\s*\.builder-exercise-result\[draggable="true"\] \{ cursor: default; \}/, "no grab hand where nothing can be dropped");
+  assert.match(css, /\.builder-section-panel\.is-library-dragging :is\(\.builder-section-added, \[data-builder-library-drop-end\]\) \{ outline: 2px dashed var\(--accent\);/);
+  assert.match(css, /:is\(\.builder-section-added, \[data-builder-library-drop-end\]\)\.is-library-drop-target \{ background: var\(--accent-soft\); \}/);
   assert.match(css, /@media \(max-width: 760px\), \(pointer: coarse\) \{\s*\.builder-exercise-load-failed \.text-action \{ display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; \}/, "Try again is a whole touch target");
 });
