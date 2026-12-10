@@ -371,6 +371,13 @@ function athleteGroup(athlete) {
   return "done";
 }
 
+export function canSelectForGroup(roster, athlete) {
+  if (bulkEligible(athlete)) return true;
+  return Boolean(roster.groupAttendance && Array.isArray(athlete?.attendanceRevision)
+    && ["did_not_participate", "participated_no_values"].includes(athlete.decision?.kind)
+    && athleteGroup(athlete) === "done" && !isTwoStates(athlete));
+}
+
 export function matchesRecordedAttendanceFilter(athlete, filter) {
   if (filter === "missing") return bulkEligible(athlete);
   if (filter === "set") return Boolean(athlete) && athleteGroup(athlete) === "done";
@@ -488,8 +495,9 @@ function confirmHtml(roster, athlete) {
 function reasonListHtml(roster, picker, reasons, { forTwoStates = false } = {}) {
   const disabled = picker.sending ? "disabled" : "";
   return `
-    <p class="tl-roster-picker-hint">${forTwoStates ? "Choose a reason, then confirm that it replaces both states." : picker.scope === "bulk" ? "Choose a reason and apply it below:" : "Choose a reason to save:"}</p>
+    <p class="tl-roster-picker-hint">${forTwoStates ? "Choose a reason or select No reason, then confirm that it replaces both states." : picker.scope === "bulk" ? "Choose a reason or select No reason:" : "Choose a reason or select No reason to save:"}</p>
     <ul class="tl-roster-reasons" role="list">
+      <li>${button("No reason", "training-load-roster-reason", `data-reason-key="" aria-pressed="${Boolean(picker.reasonChosen && !picker.reasonKey)}" ${disabled}`)}</li>
       ${reasons.map((r) => `
         <li>
           <button type="button" class="plain-button tl-roster-reason ${picker.reasonKey === r.key ? "is-chosen" : ""}" data-action="training-load-roster-reason" data-reason-key="${escapeAttr(r.key)}" aria-pressed="${picker.reasonKey === r.key ? "true" : "false"}" ${disabled}>${escapeHtml(r.label)}</button>
@@ -577,16 +585,18 @@ function bulkPickerBodyHtml(roster, reasons) {
       </div>
     `;
   }
-  const plan = bulkPlan(roster, picker.kind);
+  const plan = picker.preview || bulkPlan(roster, picker.kind);
+  const replacing = plan.included.filter(({ athlete }) => athlete.decision).length;
   const names = plan.included.map(({ athlete, visible }) => `${athleteName(athlete)}${visible ? "" : " (not shown in this filter)"}`);
   const n = plan.included.length;
-  const applyLabel = `Apply to ${plural(n, "athlete", "athletes")}`;
-  const canApply = n > 0 && !picker.sending && (picker.kind !== "did_not_participate" || Boolean(picker.reasonKey));
+  const applyLabel = replacing ? `Confirm ${replacing === 1 ? "replacement" : "replacements"}` : `Apply to ${plural(n, "athlete", "athletes")}`;
+  const canApply = n > 0 && !picker.sending && (picker.kind !== "did_not_participate" || picker.reasonChosen || Boolean(picker.reasonKey));
   const excludedLines = plan.excluded.map((athlete) => `${athleteName(athlete)} is left out: ${sourceName({ midSentence: true })} has a record for ${athleteName(athlete)}. Set this state on the row.`);
   return `
     <p class="tl-roster-picker-title">${picker.kind === "did_not_participate"
       ? `Why did ${escapeHtml(plural(n, "athlete", "athletes"))} not participate?`
       : `Set "${escapeHtml(DECISION_LABELS.participated_no_values)}" for ${escapeHtml(plural(n, "athlete", "athletes"))}?`}</p>
+    ${replacing ? `<p class="tl-roster-picker-title">${replacing} saved ${replacing === 1 ? "decision" : "decisions"} will be replaced · ${n - replacing} new</p>` : ""}
     ${n ? `<p class="tl-roster-picker-names">${escapeHtml(names.join(", "))}.</p>` : `<p class="muted">Nobody in the selection can take this state here. Set it on each row.</p>`}
     ${excludedLines.map((line) => `<p class="tl-roster-picker-excluded">${escapeHtml(line)}</p>`).join("")}
     ${picker.kind === "did_not_participate" ? `${noteFieldHtml(picker)}${reasonListHtml(roster, picker, reasons)}` : ""}
@@ -624,6 +634,14 @@ function rowPickerHtml(roster, athlete, reasons) {
   const picker = roster.picker;
   if (!picker || picker.scope !== "row" || picker.athleteId !== athlete.athleteId || isPhone()) return "";
   return `<div class="tl-roster-picker" role="group" aria-label="Choose a reason">${rowPickerBodyHtml(roster, athlete, reasons)}</div>`;
+}
+
+function injuryControlHtml(roster, athlete, canDecide) {
+  if (!canDecide || !athlete.injury) return "";
+  const locked = rowLocked(roster, athlete.athleteId);
+  const label = athlete.injury.marked ? "Remove injury mark" : "Mark injury";
+  const action = button(label, "training-load-roster-injury", `data-athlete-id="${escapeAttr(athlete.athleteId)}" aria-label="${escapeAttr(label + " for " + athleteName(athlete))}" ${locked ? "disabled" : ""}`);
+  return `<div class="tl-roster-actions tl-roster-injury-control" role="group" aria-label="Injury annotation">${athlete.injury.marked ? '<span class="tl-roster-tag">Injury</span>' : ""}${action}</div>`;
 }
 
 function rowActionsHtml(roster, athlete, canDecide, inline = false) {
@@ -686,7 +704,7 @@ function rowActionsHtml(roster, athlete, canDecide, inline = false) {
 }
 
 export function pickBoxHtml(roster, athlete, canDecide) {
-  if (!canDecide || !bulkEligible(athlete)) return `<span class="tl-roster-pick" aria-hidden="true"></span>`;
+  if (!canDecide || !canSelectForGroup(roster, athlete)) return `<span class="tl-roster-pick" aria-hidden="true"></span>`;
   const checked = (roster.selected || []).includes(athlete.athleteId);
   const full = !checked && (roster.selected || []).length >= MAX_BULK_ATHLETES;
   const disabled = rowLocked(roster, athlete.athleteId) || bulkLocked(roster) || full ? "disabled" : "";
@@ -726,6 +744,7 @@ function athleteRowHtml(roster, athlete, columns, reasons, { outside = false, ca
       </div>
       ${notes.length ? `<div class="tl-roster-row-notes">${notes.map((note) => `<p>${escapeHtml(note)}</p>`).join("")}</div>` : ""}
       ${outside || !canUseEditors ? "" : rowActionsHtml(roster, athlete, canDecide)}
+      ${outside ? "" : injuryControlHtml(roster, athlete, canDecide)}
       ${outside ? "" : noticeHtml(notice, { cls: "tl-roster-row-notice", roster })}
       ${outside ? "" : athleteTypeNoticeHtml(roster, athlete.athleteId)}
       ${outside || !canDecide ? "" : confirmHtml(roster, athlete)}
@@ -1016,6 +1035,7 @@ export function renderActivityAttendanceCell(roster, athlete) {
       ${actions}${canDecide ? confirmHtml(roster, athlete) + rowPickerHtml(roster, athlete, reasons) : ""}
       ${editor}${type}
     </div></details></div>` : ""}
+    ${injuryControlHtml(roster, athlete, canDecide)}
     ${noticeHtml(notice, { cls: "tl-roster-row-notice", roster })}${athleteTypeNoticeHtml(roster, id)}
   </div>`;
 }

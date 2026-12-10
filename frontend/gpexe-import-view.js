@@ -2820,6 +2820,7 @@ function attendanceOptions(reasons = [], selected = "") {
   const option = (value, label) => `<option value="${escapeAttr(value)}"${selected === value ? " selected" : ""}>${escapeHtml(label)}</option>`;
   return [
     option("participated_no_values", "Participated · no device data"),
+    option("did_not_participate:", "Did not participate · No reason specified"),
     ...reasons.map(reason => option(`did_not_participate:${reason.key}`, `Did not participate · ${reason.label}`)),
   ].join("");
 }
@@ -2916,6 +2917,16 @@ function renderReviewTableHtml(preview, c, detail = state.trainingLoad.gpexe.det
   const bulk = lo.states && eligible.size ? `<div class="gpexe-attendance-bulk"><button type="button" class="plain-button compact-button" data-action="training-load-gpexe-attendance-all" ${lo.statesLocked || selectedCount === eligible.size ? "disabled" : ""}>Select all ${eligible.size} eligible in this session</button><button type="button" class="plain-button compact-button" data-action="training-load-gpexe-attendance-clear" ${lo.statesLocked || !selectedCount ? "disabled" : ""}>Clear selection</button><span role="status">${selectedCount} selected for attendance${hiddenCount ? ` · ${hiddenCount} outside this filter` : ""}</span>
     <label>Attendance for selected <select class="gpexe-select" data-action="training-load-gpexe-attendance-bulk" ${!selectedCount || lo.statesLocked ? "disabled" : ""}>
     <option value="">Choose status</option><option value="clear">Not set</option>${attendanceOptions(lo.reasons)}</select></label></div>` : "";
+  const attendanceHint = detail?.outcome?.kind === "unknown" && detail.outcome.verified !== "imported"
+    ? "Attendance is locked while the import result is pending."
+    : c.status === "imported" || detail?.outcome?.kind === "imported" || detail?.outcome?.verified === "imported"
+      ? "To change attendance after import, open the activity’s Roster."
+      : lo.statesLocked || detail?.approving
+        ? "Attendance is locked while this import is processed."
+        : !lo.states
+          ? gx.status?.viewer?.canApprove === true ? "Attendance becomes available when this review is ready to import." : "Attendance in Imports requires permission to approve this session."
+          : eligible.size ? "Choose attendance for athletes without GPS data or whose new recording you leave out. Edit saved attendance in the activity’s Roster."
+            : "Athletes whose GPS results are kept are recorded as measured.";
   const updating = detail?.updating ? `<p class="muted" role="status">Updating the review...</p>` : "";
   const updateError = detail?.updateError && gx.status?.viewer?.canCheck !== false ? `
       <div class="gpexe-warning" role="alert"><p>${escapeHtml(detail.updateError.status === 429 || detail.updateError.code === "try_again" ? "The review could not be updated right now. Try again in a moment." : "The link was made, but the review could not be updated.")}</p>
@@ -2927,7 +2938,7 @@ function renderReviewTableHtml(preview, c, detail = state.trainingLoad.gpexe.det
       ${manualValueAthletes(c).length && c?.status === "pending" && !!renderApproveHtml(c, detail, state.trainingLoad.gpexe.status)?.body?.includes('id="gpexe-manual-choice"') ? manualSummaryHtml(c) : ""}
       ${updating}${updateError}
       ${lo.offered && rows.some((r) => r.status === "importable" || r.status === "participation") ? `<p class="muted">To import without someone, tick Leave out on their row${fine.length && shown.length && filter !== "all" ? ` (open "${escapeHtml(plural(fine.length, "athlete is fine", "athletes are fine"))}" below)` : ""}.</p>` : ""}
-      ${lo.states && stateAthleteIds(c, detail).length ? `<p class="muted">Attendance you choose on a row is optional. It is saved right after the import, and you can change it later in the Roster tab.</p>` : ""}
+      <p class="muted">${escapeHtml(attendanceHint)}</p>
       ${needLink ? `<p class="muted gpexe-review-howto">Link each GPEXE athlete to the right athlete of your team.${c?.helperValues ? " The values on the row help you find them in GPEXE; if you are not sure, check there first." : ""}</p>` : ""}
       <div class="gpexe-chips" role="group" aria-label="Athlete review filter">${primaryChips}</div>
       ${otherChips ? `<details class="gpexe-review-extra-filters"${["not_linked","short","review"].includes(filter) ? " open" : ""}><summary>More filters</summary><div class="gpexe-chips">${otherChips}</div></details>` : ""}

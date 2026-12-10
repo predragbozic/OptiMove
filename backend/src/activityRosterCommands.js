@@ -85,7 +85,8 @@ function kindOf(body) {
 function reasonOf(body, kind) {
   const reasonKey = body?.reasonKey;
   if (kind === "did_not_participate") {
-    if (reasonKey === undefined || reasonKey === null || reasonKey === "") throw bad("reason_required", "A reason is required for Did not participate.");
+    if (reasonKey === null) return null;
+    if (reasonKey === undefined || reasonKey === "") throw bad("reason_required", "Choose a reason or explicitly choose No reason.");
     if (typeof reasonKey !== "string" || !REASON_KEY_PATTERN.test(reasonKey)) throw bad("unknown_reason", "Unknown reason.");
     return reasonKey;
   }
@@ -134,7 +135,7 @@ export function validateClear(body, athleteId) {
   return { requestKey, canonical: { operation: "clear", athleteId: athleteId.toLowerCase(), expectedDecisionId } };
 }
 
-export function validateBulk(body) {
+export function validateBulk(body, { exactRevision = false } = {}) {
   const requestKey = requestKeyOf(body);
   const kind = kindOf(body);
   const reasonKey = reasonOf(body, kind);
@@ -144,14 +145,23 @@ export function validateBulk(body) {
   if (list.length > MAX_BULK_ATHLETES) throw bad("too_many_athletes", `At most ${MAX_BULK_ATHLETES} athletes at once.`);
   const seen = new Set();
   const athletes = list.map((entry) => {
-    if (!entry || typeof entry !== "object" || !isUuid(entry.athleteId) || !Object.prototype.hasOwnProperty.call(entry, "expectedDecisionId")) {
+    if (!entry || typeof entry !== "object" || !isUuid(entry.athleteId)) {
       throw bad("invalid_athletes", "Each athlete needs athleteId and expectedDecisionId.");
     }
     const athleteId = entry.athleteId.toLowerCase();
     if (seen.has(athleteId)) throw bad("duplicate_athlete", "An athlete is listed twice.");
     seen.add(athleteId);
+    if (exactRevision && Object.hasOwn(entry, "expectedDecisionIds")) {
+      const ids = entry.expectedDecisionIds;
+      if (!Array.isArray(ids) || ids.length > MAX_BULK_ATHLETES || !ids.every(isUuid)) throw bad("invalid_athletes", "Each athlete needs the attendance revisions being confirmed.");
+      const expectedDecisionIds = [...new Set(ids.map((id) => id.toLowerCase()))].sort();
+      if (expectedDecisionIds.length !== ids.length || Object.hasOwn(entry, "expectedDecisionId")) throw bad("invalid_athletes", "Each athlete needs one attendance revision list.");
+      return { athleteId, expectedDecisionIds };
+    }
+    if (!Object.hasOwn(entry, "expectedDecisionId")) throw bad("invalid_athletes", "Each athlete needs athleteId and expectedDecisionId.");
     return { athleteId, expectedDecisionId: expectedDecisionOf(entry.expectedDecisionId, { allowNull: true }) };
   }).sort((a, b) => a.athleteId.localeCompare(b.athleteId));
+  if (athletes.some((entry) => entry.expectedDecisionIds) && !athletes.every((entry) => entry.expectedDecisionIds)) throw bad("invalid_athletes", "Use attendance revisions for every athlete in the group.");
   return { requestKey, canonical: { operation: "decide_bulk", kind, reasonKey, note, athletes } };
 }
 
@@ -256,7 +266,7 @@ function completionFromRow(row) {
 }
 
 
-async function lockRosterDecider(client, ctx, target, staffWrite) {
+export async function lockRosterDecider(client, ctx, target, staffWrite) {
   const teamId = String(target.team.id);
   const scopeType = ctx.workspace?.type;
   const scopeId = ctx.workspace?.scopeId;
@@ -640,7 +650,17 @@ async function applyBulk(cmd, canonical) {
   const failed = [];
   for (const entry of canonical.athletes) {
     const athlete = athleteById(cmd.snap, entry.athleteId);
-    const refusal = decisionRefusal(athlete, canonical.kind, entry.expectedDecisionId);
+    const ids = entry.expectedDecisionIds;
+    const currentIds = athlete?.currentDecisions.map((decision) => String(decision.id)).sort();
+    let refusal = decisionRefusal(athlete, canonical.kind, ids?.[0] ?? entry.expectedDecisionId ?? null);
+    if (ids && athlete) {
+      if (ids.length !== currentIds.length || ids.some((id, index) => id !== currentIds[index])) refusal = "decision_changed";
+      else if (!refusal && (athlete.flags.includes("decisions_disagree") || athlete.currentDecisions.some((decision) => LATER_KINDS.has(decision.decision_kind)))) {
+        refusal = "individual_decision_required";
+      } else if (!refusal && canonical.kind === "did_not_participate" && (athlete.sourceReason || athlete.state === "no_usable_device_record")) {
+        refusal = "individual_decision_required";
+      }
+    }
     if (refusal) failed.push({ athleteId: entry.athleteId, error: refusal, ...(athlete ? { current: currentStateView(athlete) } : {}) });
   }
   if (failed.length) throw conflict("bulk_conflict", "Nothing was saved: some athletes changed.", { failed });
@@ -657,7 +677,7 @@ async function applyBulk(cmd, canonical) {
 }
 
 export function decideAthletesBulk(ctx, activityId, body) {
-  const validated = validateBulk(body);
+  const validated = validateBulk(body, { exactRevision: true });
   return runStaffRosterCommand(ctx, activityId, validated, applyBulk);
 }
 

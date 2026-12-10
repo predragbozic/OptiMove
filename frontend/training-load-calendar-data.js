@@ -292,12 +292,48 @@ export async function loadOverviewCoverage(weekStart, onPainted) {
   }
 }
 
+const calendarBuiltInMetrics = new Set(["rpe", "srpe", "duration"]);
+
+function calendarMetricSelectionKey() {
+  const [userId, type, scopeId] = currentUserWorkspaceContextParts();
+  if (!userId || !type || (!scopeId && type !== "platform")) return null;
+  return "training-load:recorded-metrics:v1:" + buildContextKey([userId, type, scopeId]);
+}
+
+export function restoreCalendarMetricSelection() {
+  const picker = state.trainingLoad.calendar.metricPicker;
+  const key = calendarMetricSelectionKey();
+  if (!key) return false;
+  if (picker.selectionKey === key) return true;
+  picker.selectionKey = key;
+  let saved;
+  try { saved = JSON.parse(globalThis.localStorage?.getItem(key) ?? "null"); } catch {}
+  picker.selectedIds = Array.isArray(saved?.selectedIds)
+    ? [...new Set(saved.selectedIds.filter(id => typeof id === "string" && id))] : null;
+  picker.hiddenBuiltIns = Array.isArray(saved?.hiddenBuiltIns)
+    ? [...new Set(saved.hiddenBuiltIns.filter(id => calendarBuiltInMetrics.has(id)))] : [];
+  return true;
+}
+
+export function persistCalendarMetricSelection() {
+  const picker = state.trainingLoad.calendar.metricPicker;
+  const key = calendarMetricSelectionKey();
+  if (!key || picker.selectionKey !== key) return;
+  try {
+    globalThis.localStorage?.setItem(key, JSON.stringify({
+      selectedIds: picker.selectedIds,
+      hiddenBuiltIns: picker.hiddenBuiltIns ?? [],
+    }));
+  } catch {}
+}
+
 // Activity Detail (item 7) — the canonical read contract
 // (GET /api/training-activity/:activityId), cached by activityId so
 // flipping back to an already-open activity this session repaints
 // instantly. A DIFFERENT activityId always starts a fresh fetch and never
 // shows the PREVIOUS activity's stale detail while loading.
 export async function loadActivityDetail(activityId, onPainted) {
+  restoreCalendarMetricSelection();
   const nav = state.trainingLoad.calendar.activityDetail;
   if (nav.activityId !== activityId) {
     nav.activityId = activityId;

@@ -255,8 +255,8 @@ export function clearCommand(activityId, athleteId, { expectedDecisionId, reques
   };
 }
 
-export function bulkCommand(activityId, { kind, reasonKey, note, athleteIds, requestKey }) {
-  const body = { kind, athletes: athleteIds.map((athleteId) => ({ athleteId, expectedDecisionId: null })), requestKey };
+export function bulkCommand(activityId, { kind, reasonKey, note, athleteIds, revisions, requestKey }) {
+  const body = { kind, athletes: athleteIds.map((athleteId) => revisions ? { athleteId, expectedDecisionIds: revisions[athleteId] } : { athleteId, expectedDecisionId: null }), requestKey };
   if (kind === "did_not_participate") body.reasonKey = reasonKey;
   if (note) body.note = note;
   return {

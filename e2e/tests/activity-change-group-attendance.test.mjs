@@ -128,6 +128,17 @@ for (const width of [1280, 390, 320]) {
         await page.getByRole("heading", { name: "Recorded metrics" }).waitFor();
         const current = page.locator(`[data-recorded-activity="${activityId}"]`);
         await current.waitFor();
+        await current.getByRole("button", { name: "Choose metrics" }).click();
+        const metricOption = page.locator('[data-action="training-load-calendar-metric-toggle"]:visible').first();
+        await metricOption.waitFor();
+        const chosenMetric = await metricOption.getAttribute("data-metric-id");
+        if (!(await metricOption.isChecked())) await metricOption.check();
+        else { await metricOption.uncheck(); await metricOption.check(); }
+        const rpeOption = page.locator('[data-action="training-load-calendar-builtin-metric-toggle"][data-metric-id="rpe"]:visible');
+        await rpeOption.uncheck();
+        await page.getByRole("button", { name: "Done", exact: true }).click();
+        const preference = await page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith("training-load:recorded-metrics:v1:")));
+        assert.ok(JSON.parse(preference[1]).selectedIds.includes(chosenMetric));
         await page.getByRole("button", { name: "Group attendance", exact: true }).click();
         const checkbox = current.locator('.tl-sticky-col input[type="checkbox"]').first();
         const name = current.locator('[data-action="training-load-roster-group-name"]').first();
@@ -154,6 +165,65 @@ for (const width of [1280, 390, 320]) {
         await page.getByText("Saved for 1 athlete.", { exact: true }).waitFor();
         const saved = await setup.call("team_coach", "GET", `/api/training-activity/${activityId}/roster`);
         assert.equal(saved.body.athletes.find(row => row.athleteId === checkedId)?.state, "participated_no_values");
+        // Replace an existing decision together with one new attendance state, without an absence reason.
+        const existing = saved.body.athletes.find(row => row.athleteId === checkedId);
+        const other = saved.body.athletes.find(row => row.state === "unknown" && !row.sourceReason && row.athleteId !== checkedId);
+        assert.ok(!existing.sourceReason && other, "fixture has two athletes with no source values to preserve");
+        await filter.selectOption("set");
+        await current.locator(`[data-recorded-athlete="${checkedId}"] input[type="checkbox"]`).check();
+        await filter.selectOption("missing");
+        await current.locator(`[data-recorded-athlete="${other.athleteId}"] input[type="checkbox"]`).check();
+        await page.getByText("1 hidden by filter", { exact: true }).waitFor();
+        await tray.getByRole("button", { name: "Set attendance" }).click();
+        await page.locator('[data-action="training-load-roster-bulk-kind"][data-kind="did_not_participate"]').click();
+        await page.getByText("1 saved decision will be replaced · 1 new", { exact: true }).waitFor();
+        await page.getByRole("button", { name: "No reason", exact: true }).click();
+        if (process.env.ACTIVITIES_ATTENDANCE_ARTIFACTS) await page.screenshot({path: `${process.env.ACTIVITIES_ATTENDANCE_ARTIFACTS}/confirm-replacement-${width}.png`});
+        await page.getByRole("button", { name: "Confirm replacement", exact: true }).click();
+        await page.getByText("Saved for 2 athletes.", { exact: true }).waitFor();
+        const updated = (await setup.call("team_coach", "GET", `/api/training-activity/${activityId}/roster`)).body;
+        for (const id of [checkedId, other.athleteId]) {
+          const { decision } = updated.athletes.find(row => row.athleteId === id);
+          assert.equal(decision.kind, "did_not_participate");
+          assert.equal(decision.reasonKey, null);
+        }
+        if (width === 1280) {
+          const [first, second] = updated.athletes.filter(row => row.state === "unknown" && !row.sourceReason);
+          const endpoint = `/api/training-activity/${activityId}/roster`;
+          const command = await setup.call("team_coach", "PUT", endpoint + "/" + first.athleteId + "/decision", {
+            kind: "did_not_participate", reasonKey: null, expectedDecisionId: null, requestKey: randomUUID(),
+          });
+          assert.equal(command.status, 200, JSON.stringify(command.body));
+          const stale = await setup.call("team_coach", "POST", endpoint + "/decisions", {
+            kind: "participated_no_values", requestKey: randomUUID(),
+            athletes: [first, second].map(person => ({ athleteId: person.athleteId, expectedDecisionIds: person.attendanceRevision })),
+          });
+          assert.equal(stale.status, 409, JSON.stringify(stale.body));
+          assert.deepEqual(stale.body.failed.map(row => row.athleteId), [first.athleteId]);
+          const afterConflict = (await setup.call("team_coach", "GET", endpoint)).body;
+          assert.equal(afterConflict.athletes.find(row => row.athleteId === first.athleteId).decision.reasonKey, null);
+          assert.deepEqual(afterConflict.athletes.find(row => row.athleteId === second.athleteId).attendanceRevision, second.attendanceRevision);
+          const clear = await setup.call("team_coach", "DELETE", endpoint + "/" + first.athleteId + "/decision", {
+            expectedDecisionId: command.body.decision.id, requestKey: randomUUID(),
+          });
+          assert.equal(clear.status, 200, JSON.stringify(clear.body));
+          const afterClear = await setup.call("team_coach", "POST", endpoint + "/decisions", {
+            kind: "participated_no_values", requestKey: randomUUID(),
+            athletes: [first, second].map(person => ({ athleteId: person.athleteId, expectedDecisionIds: person.attendanceRevision })),
+          });
+          assert.equal(afterClear.status, 409);
+          assert.deepEqual(afterClear.body.failed.map(row => row.athleteId), [first.athleteId]);
+          const measured = updated.athletes.find(row => row.state === "measured");
+          const withMeasured = await setup.call("team_coach", "POST", endpoint + "/decisions", {
+            kind: "did_not_participate", reasonKey: null, requestKey: randomUUID(),
+            athletes: [measured, second].map(person => ({ athleteId: person.athleteId, expectedDecisionIds: person.attendanceRevision })),
+          });
+          assert.equal(withMeasured.status, 409);
+          assert.equal(withMeasured.body.failed[0].error, "measured_record_exists");
+          const protectedRows = (await setup.call("team_coach", "GET", endpoint)).body;
+          assert.equal(protectedRows.athletes.find(row => row.athleteId === measured.athleteId).state, "measured");
+          assert.deepEqual(protectedRows.athletes.find(row => row.athleteId === second.athleteId).attendanceRevision, second.attendanceRevision);
+        }
         await page.getByRole("button", { name: "Done", exact: true }).click();
         assert.equal(await current.locator('.tl-sticky-col input[type="checkbox"]').count(), 0);
         if (process.env.ACTIVITIES_ATTENDANCE_ARTIFACTS) await page.screenshot({path: `${process.env.ACTIVITIES_ATTENDANCE_ARTIFACTS}/activity-${width}.png`});
@@ -182,6 +252,34 @@ for (const width of [1280, 390, 320]) {
         if (process.env.ACTIVITIES_ATTENDANCE_ARTIFACTS) await page.screenshot({path: `${process.env.ACTIVITIES_ATTENDANCE_ARTIFACTS}/change-activity-${width}.png`});
         await dialog.getByRole("button", { name: "Open activity", exact: true }).click();
         await page.locator(`[data-recorded-activity="${alternatives.same}"]`).waitFor();
+        await page.getByRole("button", { name: "Choose metrics" }).click();
+        const selectedMetric = page.locator(`[data-action="training-load-calendar-metric-toggle"][data-metric-id="${chosenMetric}"]:visible`);
+        await selectedMetric.waitFor();
+        assert.equal(await selectedMetric.isChecked(), true);
+        await page.reload();
+        await page.getByRole("button", { name: "Sign out", exact: true }).waitFor();
+        await openTrainingLoad(page);
+        await showDay(page, DAY);
+        await page.click(`[data-action="training-load-calendar-select-day"][data-date="${DAY}"]`);
+        await page.locator(`[data-action="training-load-calendar-select-activity"][data-activity-id="${activityId}"]`).click();
+        await page.getByRole("button", { name: "Choose metrics" }).click();
+        await selectedMetric.waitFor();
+        assert.equal(await selectedMetric.isChecked(), true);
+
+        assert.equal(await rpeOption.isChecked(), false);
+        if (width === 1280) {
+          const account = world.accounts.find(row => row.role === "club_admin");
+          await context.addCookies([{ name: "optimove_session", value: account.sessionToken, url: world.baseUrl }]);
+          await page.reload();
+          await page.getByRole("button", { name: "Sign out", exact: true }).waitFor();
+          await openTrainingLoad(page);
+          await showDay(page, DAY);
+          await page.click(`[data-action="training-load-calendar-select-day"][data-date="${DAY}"]`);
+          await page.locator(`[data-action="training-load-calendar-select-activity"][data-activity-id="${activityId}"]`).click();
+          await page.getByRole("button", { name: "Choose metrics" }).click();
+          await rpeOption.waitFor();
+          assert.equal(await rpeOption.isChecked(), true, "another account and workspace keep their own default");
+        }
         assert.deepEqual(pageErrors, []);
       } finally { await context.close(); }
       console.log(JSON.stringify({width, groupSaved: true, hiddenSelected: true, keyboardOptions: true, touchCalendar: width < 600, sameOwnerRead: true}));

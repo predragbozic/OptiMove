@@ -14,7 +14,7 @@ import {
   sendRosterCommand,
 } from "./activity-roster-data.js";
 import {
-  DECISION_LABELS, MAX_BULK_ATHLETES, athleteName, bulkEligible, bulkLocked, bulkPlan, currentStateText, expectedDecisionIdOf,
+  DECISION_LABELS, MAX_BULK_ATHLETES, athleteName, bulkEligible, bulkLocked, bulkPlan, canSelectForGroup, currentStateText, expectedDecisionIdOf,
   findRosterAthlete, hasSourceRecord, isPhone, isTwoStates, measuredAfterDecision, rowLocked, selectableAthletes, sourceName, stateWord,
   viewerCanDecide,
 } from "./activity-roster-view.js";
@@ -103,7 +103,7 @@ function pruneSelection(roster) {
   const keep = [];
   for (const id of roster.selected || []) {
     const athlete = findRosterAthlete(roster.data, id);
-    if (athlete && bulkEligible(athlete)) {
+    if (athlete && canSelectForGroup(roster, athlete)) {
       keep.push(id);
       continue;
     }
@@ -123,7 +123,7 @@ function togglePick(roster, athleteId, checked) {
   }
   if (has) return false;
   const athlete = findRosterAthlete(roster.data, athleteId);
-  if (!athlete || !bulkEligible(athlete) || rowLocked(roster, athleteId) || bulkLocked(roster)) return false;
+  if (!athlete || !canSelectForGroup(roster, athlete) || rowLocked(roster, athleteId) || bulkLocked(roster)) return false;
   if (selected.length >= MAX_BULK_ATHLETES) {
     roster.notices.top = { tone: "info", text: `Choose at most ${MAX_BULK_ATHLETES} athletes at once.` };
     return false;
@@ -186,15 +186,16 @@ function refusalNotice(roster, result, ctx) {
       if (f.error === "not_on_roster") return `${who} (no longer on the roster)`;
       if (f.error === "measured_record_exists") return `${who} (now Measured)`;
       if (f.error === "manual_values_present") return `${who} (values were entered on the roster)`;
+      if (f.error === "individual_decision_required") return `${who} (set attendance individually)`;
       return `${who} (now ${currentText(roster, f.current)})`;
     });
     const remaining = (ctx.athleteIds || []).filter((id) => !failedIds.has(id));
     setSelection(roster, (roster.selected || []).filter((id) => !failedIds.has(id)));
-    roster.retryBulk = remaining.length ? { kind: ctx.kind, reasonKey: ctx.reasonKey ?? null, note: ctx.note ?? null, athleteIds: remaining } : null;
+    roster.retryBulk = remaining.length ? { kind: ctx.kind, reasonKey: ctx.reasonKey ?? null, note: ctx.note ?? null, athleteIds: remaining, revisions: ctx.revisions } : null;
     return {
       tone: "refused",
       text: `${NOTHING_SAVED} ${plural(failed.length, "athlete", "athletes")} changed: ${changed.join(", ")}.`,
-      action: remaining.length ? { label: `Apply to the other ${remaining.length}`, action: "training-load-roster-bulk-retry", primary: true } : null,
+      action: remaining.length ? { label: ctx.revisions ? `Review the other ${remaining.length}` : `Apply to the other ${remaining.length}`, action: "training-load-roster-bulk-retry", primary: true } : null,
       code,
     };
   }
@@ -341,11 +342,11 @@ function clear(roster, athleteId, { useMeasured = false } = {}, render) {
   return runWrite(command, { type: "clear", athleteIds: [athleteId], athleteId, name: athleteName(athlete), useMeasured }, render);
 }
 
-function bulk(roster, { kind, reasonKey = null, note = null, athleteIds }, render) {
+function bulk(roster, { kind, reasonKey = null, note = null, athleteIds, revisions }, render) {
   if (!athleteIds.length) return Promise.resolve();
   const requestKey = newRosterRequestKey();
-  const command = bulkCommand(roster.activityId, { kind, reasonKey, note, athleteIds, requestKey });
-  return runWrite(command, { type: "bulk", athleteIds: [...athleteIds], kind, reasonKey, note }, render);
+  const command = bulkCommand(roster.activityId, { kind, reasonKey, note, athleteIds, revisions, requestKey });
+  return runWrite(command, { type: "bulk", athleteIds: [...athleteIds], kind, reasonKey, note, revisions }, render);
 }
 
 // Try again after roster_busy / internal_error / request_key_reused: the
@@ -356,6 +357,7 @@ function retryLast(roster, render) {
   if (!ctx) return Promise.resolve();
   roster.retry = null;
   if (ctx.type === "bulk") {
+    if (ctx.revisions) return bulk(roster, ctx, render);
     const ids = ctx.athleteIds.filter((id) => bulkEligible(findRosterAthlete(roster.data, id)));
     return bulk(roster, { kind: ctx.kind, reasonKey: ctx.reasonKey, note: ctx.note, athleteIds: ids }, render);
   }
@@ -396,7 +398,8 @@ function openRowPicker(roster, athleteId) {
 function openBulkPicker(roster, kind) {
   roster.confirm = null;
   roster.changing = null;
-  roster.picker = { scope: "bulk", kind: kind || null, reasonKey: null, note: "", error: null, sending: false };
+  roster.picker = { scope: "bulk", kind: kind || null, reasonKey: null, reasonChosen: false, note: "", error: null, sending: false };
+  if (roster.groupAttendance && kind) roster.picker.preview = bulkPlan(roster, kind);
 }
 
 function liveNote(roster) {
@@ -417,6 +420,32 @@ export async function handleActivityRosterAction(action, { render }) {
   const roster = rosterState();
   const athleteId = action.dataset.athleteId || null;
 
+  if (type === "training-load-roster-injury") {
+    const athlete = findRosterAthlete(roster.data, athleteId);
+    if (!viewerCanDecide(roster.data) || !athlete?.injury || rowLocked(roster, athleteId)) return true;
+    const activityId = roster.activityId;
+    const generation = currentRosterResetGeneration();
+    const { eventId, marked } = athlete.injury;
+    if (!globalThis.window?.confirm?.(marked ? "Remove the injury annotation? GPS values and attendance stay as recorded." : "Mark an injury for this athlete? GPS values and attendance stay as recorded.")) return true;
+    roster.busy[athleteId] = true;
+    render();
+    const outcome = await sendRosterCommand({
+      method: "PUT", path: "/api/training-activity/" + encodeURIComponent(activityId) + "/roster/" + encodeURIComponent(athleteId) + "/injury",
+      body: { expectedEventId: eventId, marked: !marked, requestId: newRosterRequestKey() },
+    });
+    if (currentRosterResetGeneration() !== generation || rosterState() !== roster) return true;
+    delete roster.busy[athleteId];
+    if (outcome.outcome === "saved") {
+      const currentAthlete = findRosterAthlete(roster.data, athleteId);
+      if (currentAthlete?.injury?.eventId === eventId) currentAthlete.injury = outcome.body.injury;
+      roster.notices.rows[athleteId] = { tone: "saved", text: outcome.body.injury.marked ? "Injury marked. GPS values retained." : "Injury annotation removed." };
+    } else {
+      roster.notices.rows[athleteId] = { tone: "refused", text: outcome.outcome === "unconfirmed" ? "Injury update could not be confirmed. Check the roster before trying again." : "Injury was not changed. Check the refreshed roster and try again." };
+      await refreshActivityRoster(activityId, render);
+    }
+    if (currentRosterResetGeneration() === generation) render();
+    return true;
+  }
   if (type === "training-load-roster-filter") {
     const filter = action.dataset.rosterFilter;
     if (["needs_state", "needs_review", "done", "all"].includes(filter)) roster.filter = filter;
@@ -532,6 +561,8 @@ export async function handleActivityRosterAction(action, { render }) {
     if (roster.picker?.scope === "bulk" && !roster.picker.sending) {
       roster.picker.kind = action.dataset.kind || null;
       roster.picker.reasonKey = null;
+      roster.picker.reasonChosen = false;
+      roster.picker.preview = roster.groupAttendance && roster.picker.kind ? bulkPlan(roster, roster.picker.kind) : null;
       roster.picker.error = null;
       render();
     }
@@ -540,12 +571,15 @@ export async function handleActivityRosterAction(action, { render }) {
   if (type === "training-load-roster-bulk-apply") {
     const picker = roster.picker;
     if (!picker || picker.scope !== "bulk" || picker.sending || !picker.kind) return true;
-    if (picker.kind === "did_not_participate" && !picker.reasonKey) return true;
+    if (picker.kind === "did_not_participate" && !picker.reasonChosen && !picker.reasonKey) return true;
     picker.note = liveNote(roster);
-    const plan = bulkPlan(roster, picker.kind);
+    const plan = picker.preview || bulkPlan(roster, picker.kind);
     const ids = plan.included.map(({ athlete }) => athlete.athleteId);
     if (!ids.length) return true;
-    await bulk(roster, { kind: picker.kind, reasonKey: picker.reasonKey, note: picker.note.trim() || null, athleteIds: ids }, render);
+    const revisions = picker.preview && plan.included.every(({ athlete }) => Array.isArray(athlete.attendanceRevision))
+      ? Object.fromEntries(plan.included.map(({ athlete }) => [athlete.athleteId, athlete.attendanceRevision])) : undefined;
+    if (picker.preview && plan.included.some(({ athlete }) => athlete.decision) && !revisions) return true;
+    await bulk(roster, { kind: picker.kind, reasonKey: picker.reasonKey, note: picker.note.trim() || null, athleteIds: ids, revisions }, render);
     return true;
   }
   if (type === "training-load-roster-bulk-retry") {
@@ -553,6 +587,13 @@ export async function handleActivityRosterAction(action, { render }) {
     if (!plan || bulkLocked(roster)) return true;
     roster.retryBulk = null;
     roster.notices.top = null;
+    if (plan.revisions) {
+      setSelection(roster, plan.athleteIds);
+      openBulkPicker(roster, plan.kind);
+      Object.assign(roster.picker, { reasonKey: plan.reasonKey, reasonChosen: true, note: plan.note || "" });
+      render();
+      return true;
+    }
     const ids = plan.athleteIds.filter((id) => bulkEligible(findRosterAthlete(roster.data, id)));
     await bulk(roster, { ...plan, athleteIds: ids }, render);
     return true;
@@ -655,9 +696,10 @@ export async function handleActivityRosterAction(action, { render }) {
   if (type === "training-load-roster-reason") {
     const picker = roster.picker;
     if (!picker || picker.sending) return true;
-    const reasonKey = action.dataset.reasonKey;
-    if (!reasonsOf(roster).some((r) => r.key === reasonKey)) return true;
+    const reasonKey = action.dataset.reasonKey === "" ? null : action.dataset.reasonKey;
+    if (reasonKey !== null && !reasonsOf(roster).some((r) => r.key === reasonKey)) return true;
     picker.reasonKey = reasonKey;
+    picker.reasonChosen = true;
     picker.error = null;
     picker.note = liveNote(roster);
     if (picker.scope === "bulk") { render(); return true; }
@@ -677,7 +719,7 @@ export async function handleActivityRosterAction(action, { render }) {
   }
   if (type === "training-load-roster-picker-confirm") {
     const picker = roster.picker;
-    if (!picker || picker.scope !== "row" || picker.sending || !picker.reasonKey) return true;
+    if (!picker || picker.scope !== "row" || picker.sending || (!picker.reasonChosen && !picker.reasonKey)) return true;
     if (rowLocked(roster, picker.athleteId)) return true;
     await decide(roster, picker.athleteId, "did_not_participate", { reasonKey: picker.reasonKey, note: (picker.note || "").trim() || null }, render);
     return true;
