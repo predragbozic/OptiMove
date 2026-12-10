@@ -29,6 +29,8 @@
 import crypto from "node:crypto";
 import pg from "pg";
 import { pool } from "./db.js";
+import { hashPassword } from "./auth.js";
+import { isPlatformAdministrator } from "./authz.js";
 import {importsApproveAvailable} from './importsApprovePhase.js';
 import {importsUndoAvailable} from './importsUndoPhase.js';
 import { can, clubScope, GLOBAL_SCOPE, HONOURED_PERMISSIONS, PERMISSION_GROUPS, PERMISSIONS, STORABLE_PERMISSIONS, teamScope } from "./permissions.js";
@@ -1104,9 +1106,28 @@ const assignmentReread = async (client, rec) => {
   return view ? { assignment: view } : null;
 };
 
+export async function createAccountWithRole(ctx, body) {
+  if (!isPlatformAdministrator(ctx.authz) && !ctx.authz?.clubRoles?.length) throw NOT_FOUND();
+  const email = requireText(body?.email, "email", 320).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+$/.test(email)) throw bad("Enter a valid email address.");
+  const name = typeof body.fullName === "string" ? body.fullName.trim() : body.fullName;
+  const fullName = name === "" ? email : optionalText(name, "fullName", 200) || email;
+  if (typeof body.password !== "string" || body.password.length < 8) {
+    throw bad("Password must be at least 8 characters.");
+  }
+  const [firstName, ...lastName] = fullName.split(/\s+/);
+  return grantRole(ctx, { ...body, reason: "Initial access when creating the account" }, {
+    email, fullName, firstName, lastName: lastName.join(" "), passwordHash: hashPassword(body.password),
+  });
+}
+
 export async function assignRole(ctx, body) {
+  return grantRole(ctx, body);
+}
+
+async function grantRole(ctx, body, account = null) {
   const requestKey = requireUuid(body?.requestKey, "requestKey");
-  const userId = requireUuid(body.userId, "userId");
+  const userId = account ? null : requireUuid(body.userId, "userId");
   const roleId = requireUuid(body.roleId, "roleId");
   if (!ROLE_SCOPE_TYPES.includes(body.scopeType)) throw bad("scopeType must be club or team.");
   const scopeType = body.scopeType;
@@ -1134,12 +1155,14 @@ export async function assignRole(ctx, body) {
   // body-level refusal tells another club's role id from a random one.
   if (!role) throw NOT_FOUND();
   if (clubId && role.owner_scope === "club" && String(role.owner_club_id) !== String(clubId)) throw NOT_FOUND();
-  const target = (await pool.query(`select is_active from public.users where id = $1`, [userId])).rows[0];
-  if (!target) throw NOT_FOUND();
+  if (!account && !(await pool.query(`select is_active from public.users where id = $1`, [userId])).rows[0]) throw NOT_FOUND();
   if (userId === String(ctx.userId).toLowerCase()) throw refuse("self_assignment");
   // A global or private scope (a platform admin only gets here): never in R2 (O9).
   if (!clubId) throw refuse("role_not_assignable_here");
-  const requestHash = requestHashOf("assignment_grant", { userId, roleId, scopeType, scopeId, displayTitle, expiresAt, reason });
+  const requestHash = requestHashOf("assignment_grant", {
+    userId, roleId, scopeType, scopeId, displayTitle, expiresAt, reason,
+    ...(account ? { account: { email: account.email, fullName: account.fullName } } : {}),
+  });
   return runWrite(ctx, {
     operation: "assignment_grant", requestKey, requestHash,
     standingFor: staffStanding(ctx),
@@ -1148,10 +1171,11 @@ export async function assignRole(ctx, body) {
       // R4 contract 7.6 place 0: the club's ceiling lock (shared) before any row lock.
       await takeClubLock(client, scopeType, scopeId);
       // Contract 4.3 place 2: both users rows, in id order, one statement, no is_active filter.
-      await client.query(PAIR_SQL, [ctx.userId, userId]);
+      if (!account) await client.query(PAIR_SQL, [ctx.userId, userId]);
+      else await client.query(`select id from public.users where id = $1 for share`, [ctx.userId]);
       const basis = await lockActor(client, ctx, { scopeType, scopeId, roleForShare: roleId });
       if (!basis || !(await staffStanding(ctx)(client, clubId))) throw NOT_FOUND();
-      if (scopeType === "team" && !(await client.query(`select 1 from public.teams where id = $1 and coalesce(is_active, true)`, [scopeId])).rowCount) throw NOT_FOUND();
+      if (scopeType === "team" && !(await client.query(`select 1 from public.teams where id = $1 and club_id = $2 and coalesce(is_active, true)`, [scopeId, clubId])).rowCount) throw NOT_FOUND();
       const r = await lockedRole(client, roleId);
       if (r.basic_key) throw refuse("role_not_assignable_here");
       if (r.archived_at) throw refuse("role_archived");
@@ -1159,6 +1183,7 @@ export async function assignRole(ctx, body) {
       if (basis !== "platform_admin" && !(await client.query(`select public.user_holds_role_items($1, $2, $3, $4) as ok`, [ctx.userId, roleId, scopeType, scopeId])).rows[0].ok) {
         throw refuse("role_exceeds_your_permissions");
       }
+      if (account) return { basis, lapsed: null };
       const u = (await client.query(`select is_active from public.users where id = $1`, [userId])).rows[0];
       if (!u) throw NOT_FOUND();
       if (!u.is_active) throw refuse("user_inactive");
@@ -1173,9 +1198,18 @@ export async function assignRole(ctx, body) {
       if (p.lapsed) {
         await client.query(`update public.user_role_assignments set revoked_at = now(), revoked_by_user_id = $2, revoke_kind = 'expired' where id = $1 and revoked_at is null`, [p.lapsed, ctx.userId]);
       }
+      let targetUserId = userId;
+      if (account) {
+        targetUserId = (await client.query(
+          `insert into public.users (email, first_name, last_name, password_hash, full_name, display_name, role_hint, created_by_user_id, is_active)
+           values ($1, $2, $3, $4, $5, $5, 'user', $6, true) on conflict (email) do nothing returning id`,
+          [account.email, account.firstName, account.lastName, account.passwordHash, account.fullName, ctx.userId],
+        )).rows[0]?.id;
+        if (!targetUserId) throw refusal(409, "email_in_use", "An account with this email already exists. Use Give access to assign its role.");
+      }
       const assignmentId = (await client.query(`insert into public.user_role_assignments (user_id, role_id, scope_type, scope_id, display_title, granted_by_user_id, grant_basis, grant_reason, expires_at)
           values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
-      [userId, roleId, scopeType, scopeId, displayTitle, ctx.userId, p.basis, reason, expiresAt])).rows[0].id;
+      [targetUserId, roleId, scopeType, scopeId, displayTitle, ctx.userId, p.basis, reason, expiresAt])).rows[0].id;
       return { assignmentId, ownerClubId: clubId, ids: { assignmentId } };
     },
   });

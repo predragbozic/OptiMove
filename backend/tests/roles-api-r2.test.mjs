@@ -811,3 +811,53 @@ test("30b. a replay re-evaluates the caller's standing inside its transaction: t
   });
   code(await srv.api(w.adminA.cookie, R, { method: "POST", body }), 404, "notFound");
 });
+
+test("New account atomically creates a scoped role holder and can safely replay", async () => {
+  const w = await world();
+  const role = ok(await createRole(w.pa, { items: ["org.view"] })).role;
+  const payload = {
+    requestKey: key(), email: "scoped-" + hex() + "@test.local",
+    password: "Local test password!", fullName: "",
+    scopeType: "team", scopeId: w.T1, roleId: role.id,
+  };
+  const add = (who, body = payload) => srv.api(who.cookie, R + "/accounts", { method: "POST", body });
+  code(await add(w.adminB), 404, "notFound");
+  code(await add(w.coachA), 404, "notFound");
+  code(await add(w.pa, { ...payload, roleId: ROLE_IDS.team_coach }), 409, "role_not_assignable_here");
+  assert.equal(await one("select id from public.users where email = $1", [payload.email]), undefined);
+
+  const saved = ok(await add(w.pa), 201);
+  const repeated = ok(await add(w.pa), 201);
+  assert.equal(repeated.replayed, true);
+  assert.equal(saved.assignment.id, repeated.assignment.id);
+  assert.equal(saved.assignment.scopeId, w.T1);
+  assert.equal(saved.assignment.roleId, role.id);
+  code(await add(w.pa, { ...payload, requestKey: key() }), 409, "email_in_use");
+  const created = await one("select id, role_hint from public.users where email = $1", [payload.email]);
+  assert.deepEqual(created, { id: saved.assignment.userId, role_hint: "user" });
+
+  const login = await fetch(srv.base + "/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: payload.email, password: payload.password }),
+  });
+  assert.equal(login.status, 200);
+  const me = ok(await srv.api(login.headers.getSetCookie()[0].split(";")[0], "/api/auth/me")).user;
+  assert.deepEqual(me.availableWorkspaces.map(({ type, scopeId }) => [type, scopeId]), [["team_view", w.T1]]);
+});
+
+test("New account writes a built-in team role only in its selected scope", async () => {
+  const w = await world();
+  const payload = {
+    email: "basic-" + hex() + "@test.local", password: "Local test password!",
+    scopeType: "team", scopeId: w.T1, roleHint: "team_coach",
+  };
+  const add = (who, body = payload) => srv.api(who.cookie, "/api/organization/users", { method: "POST", body });
+  assert.equal((await add(w.adminB)).status, 404);
+  assert.equal((await add(w.adminA, { ...payload, roleHint: "coach" })).status, 400);
+  assert.equal(await one("select id from public.users where email = $1", [payload.email]), undefined);
+  const { user } = ok(await add(w.adminA), 201);
+  assert.deepEqual(await one("select team_id, role from public.user_team_roles where user_id = $1 and is_active", [user.id]), {
+    team_id: w.T1, role: "team_coach",
+  });
+});

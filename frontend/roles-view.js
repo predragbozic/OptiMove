@@ -278,6 +278,12 @@ export function assignableRoles(roles, scopeType) {
     && (r.actions?.assign || BASIC_ASSIGNABLE[r.basicKey] === scopeType));
 }
 
+export function assignmentRoleLabel(role, roles) {
+  if (role.isBasic) return role.name + " (basic role)";
+  if (!roles.some((other) => other.id !== role.id && other.name === role.name)) return role.name;
+  return role.name + (role.owner?.scope === "system" ? " (System)" : " (Club)");
+}
+
 export function renderRolesAssignHtml(data, { userId = "", scoped = true } = {}) {
   const d = rs();
   const a = d.assign;
@@ -313,7 +319,7 @@ export function renderRolesAssignHtml(data, { userId = "", scoped = true } = {})
         <label class="search-field"><span>Role</span>
           <select name="roleId" data-roles-assign-field="roleId" required${scope && roles.length && !accountPending ? "" : " disabled"}>
             <option value="">${!scope ? "Choose where first" : list?.loading ? "Loading roles…" : roles.length ? "Choose a role" : "No role can be given here"}</option>
-            ${roles.map((r) => `<option value="${escapeAttr(r.id)}"${r.id === a.draft.roleId ? " selected" : ""}>${escapeHtml(r.name)}${r.isBasic ? " (basic role)" : ""}</option>`).join("")}
+            ${roles.map((r) => `<option value="${escapeAttr(r.id)}"${r.id === a.draft.roleId ? " selected" : ""}>${escapeHtml(assignmentRoleLabel(r, roles))}</option>`).join("")}
           </select>
         </label>
         ${list?.error ? `<p class="builder-error" role="alert">${escapeHtml(list.error)}</p>` : ""}
