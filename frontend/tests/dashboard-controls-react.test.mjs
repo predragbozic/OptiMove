@@ -290,7 +290,8 @@ test("linking to the published system layout remains distinct from an independen
     },
   });
   const buttons = Array.from(host.querySelectorAll("button"));
-  assert.equal(buttons.find(button => button.textContent === "Copy added to club templates").disabled, true);
+  assert.equal(host.querySelector(".tl-club-template-status").textContent, "Club copy added");
+  assert.deepEqual(buttons.map(button => button.textContent), ["Link to club"]);
   buttons.find(button => button.textContent === "Link to club").click();
   await new Promise(resolve => setTimeout(resolve, 20));
   host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
@@ -298,6 +299,22 @@ test("linking to the published system layout remains distinct from an independen
     { preview: true, linkTemplate: true },
     { metricConfirmation: { revision: "linked-review", selections: [] }, linkTemplate: true },
   ]);
+});
+
+test("completed club template actions become one status while a missing copy stays actionable", () => {
+  const club = { id: "club", scope: "club", name: "Borac", linkingAvailable: true, linkedAdded: true };
+  const onAdopt = () => {};
+  const linked = mount("DashboardTemplateDestination", { destinations: [club], busy: false, onAdopt });
+  assert.equal(linked.querySelector("[role=status]").textContent, "Linked to club");
+  assert.deepEqual(Array.from(linked.querySelectorAll("button"), button => button.textContent),
+    ["Add independent club copy"]);
+  const both = mount("DashboardTemplateDestination", {
+    destinations: [{ ...club, added: true }], busy: false, onAdopt,
+  });
+  assert.equal(both.querySelector("[role=status]").getAttribute("aria-label"),
+    "Club templates: linked and independent copy added");
+  assert.equal(both.querySelector("[role=status]").textContent, "Linked · Copy added");
+  assert.equal(both.querySelectorAll("button").length, 0);
 });
 
 test("approval keeps a compatible manual choice after stale settings and leaves optional reference unset", async () => {
