@@ -153,7 +153,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
   snapshot.definitions.push(...await load('borac-input-definitions.json'), ...await load('borac-nested-definitions.json'));
   snapshot.facts.push(...await load('borac-input-facts.json'), ...await load('borac-nested-facts.json'));
   snapshot.series = await load('borac-all-series.json');
-  const database = await createPagesDatabase({ through: '202701151238', label: 'borac_metric_review' });
+  const database = await createPagesDatabase({ through: process.env.BORAC_LINKED_APPROVAL_ARTIFACTS ? '202701151240' : '202701151238', label: 'borac_metric_review' });
   const client = database.client;
   let server;
   try {
@@ -591,6 +591,14 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const baselines=response.body.widgets[0].series.flatMap(series=>series.data?.current?.[0]?.fixedReference?.gameBaseline??[]);
       assert.deepEqual(baselines.map(baseline=>baseline.value).sort((a,b)=>a-b),[100,101,102]);
       assert.ok(baselines.every(baseline=>baseline.table===tableName));
+    }
+    if (process.env.BORAC_LINKED_APPROVAL_ARTIFACTS) {
+      const { approveLinkedBoracTemplateInBrowser, verifyLinkedBoracReportInBrowser } = await import("./support/dashboard-borac-browser.mjs");
+      const artifacts = process.env.BORAC_LINKED_APPROVAL_ARTIFACTS;
+      await (await import("node:fs/promises")).mkdir(artifacts,{recursive:true});
+      const linkedDashboard = await approveLinkedBoracTemplateInBrowser({server,cookie,dashboard:secondPublished.body.dashboard,artifacts});
+      const linkedTeam = await must(201,dashboardApi+"/"+linkedDashboard.id+"/clone","POST",teamDestination);
+      await verifyLinkedBoracReportInBrowser({server,cookie:teamCookie,dashboard:linkedTeam.dashboard,matchDate,activityId:match.activity.id,artifacts});
     }
     if (process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS) {
       const sourceIds=[...match.people.values()].map(person=>person.occasionId);

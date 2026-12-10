@@ -215,6 +215,8 @@ export function DashboardPageStrip({ pages, selectedPageId, page, busy, canManag
 
 function ClubTemplateMetricReview({ review, existing = false, saving = false, linked = false, draft, onCancel, onConfirm }) {
   const dialog = useRef(null);
+  const advanced = useRef(null);
+  const referenceField = useRef(null);
   const recommendedReference = !existing && review.mayImportReference ? review.recommendedReference ?? "" : "";
   const sourceMetric = column => column.options.find(item => item.id===item.sourceId && review.referenceMetricIds?.includes(item.id));
   const [clubReference, setClubReference] = useState(draft?.reference ?? recommendedReference);
@@ -234,6 +236,14 @@ function ClubTemplateMetricReview({ review, existing = false, saving = false, li
   const referenceName = clubReference === "system" ? review.referenceOffer?.name
     : clubReference.startsWith("system:") ? review.alternatives?.find(entry => "system:" + entry.id === clubReference)?.name
     : review.referenceChoices?.find(entry => entry.id === clubReference)?.name;
+  const missingReference = Boolean(review.referenceOffer && !referenceName);
+  const referenceChoicesAvailable = Boolean(review.mayImportReference || review.referenceChoices?.length);
+  const unmatchedCount = review.columns.filter(column => selections[column.seriesId] === "unmatched").length;
+  const approvalLabel = unmatchedCount ? "Approve partial settings" : missingReference ? "Approve without reference" : "Approve recommended settings";
+  function chooseReference() {
+    advanced.current.open = true;
+    referenceField.current.focus();
+  }
   const form = <form className={existing ? undefined : "tl-dashboard-template-approval"} aria-label={existing ? undefined : "Approve dashboard settings"} onSubmit={event => {
       event.preventDefault();
       onConfirm({ revision: review.revision, selections: review.columns.map(({ seriesId }) => ({
@@ -243,17 +253,22 @@ function ClubTemplateMetricReview({ review, existing = false, saving = false, li
       <fieldset disabled={saving}>
       {!existing && <>
         <p>{linked ? "The club will follow published layout updates." : "The club can edit this copy independently."}</p>
-        <p className="muted">{recommended.length} {recommended.length === 1 ? "metric ready" : "metrics ready"}{referenceName ? " · Reference: " + referenceName : review.referenceOffer ? " · Reference can be set later" : ""}</p>
+        <p className="muted">{recommended.length} {recommended.length === 1 ? "metric ready" : "metrics ready"}{referenceName ? " · Reference: " + referenceName : ""}</p>
       </>}
+      {!existing && missingReference && <p className="muted">
+        Reference comparison is off. {referenceChoicesAvailable
+          ? <button type="button" className="plain-button compact-button" onClick={chooseReference}>Choose reference</button>
+          : "A club administrator with reference access can set it up later."}
+      </p>}
       {!existing && unavailable.length > 0 && <p className="muted">{unavailable.length} {unavailable.length === 1 ? "metric has" : "metrics have"} no compatible match and will be blank.</p>}
       {!existing && conflicts.length > 0 && <div>
         <strong>Metrics that need attention</strong>
         {conflicts.map(renderMetricChoice)}
       </div>}
-      {!existing && <details><summary>Advanced settings</summary>
+      {!existing && <details ref={advanced}><summary>Advanced settings</summary>
       {review.referenceOffer && <label className="search-field">
         <span>Reference table</span>
-        <select value={clubReference} onChange={event => {
+        <select ref={referenceField} value={clubReference} onChange={event => {
           const value = event.target.value;
           setClubReference(value);
           if (draft) draft.reference = value;
@@ -283,7 +298,7 @@ function ClubTemplateMetricReview({ review, existing = false, saving = false, li
       </fieldset>
       <div className={existing ? "builder-rpe-review-actions" : "tl-dashboard-template-actions"}>
         <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={saving} onClick={onCancel}>Cancel</button>
-        <button type="submit" className={existing ? "plain-button" : "plain-button tl-analysis-primary"} style={{ minHeight: 44 }} disabled={saving}>{existing ? "Confirm metrics" : "Approve recommended settings"}</button>
+        <button type="submit" className={existing ? "plain-button" : "plain-button tl-analysis-primary"} style={{ minHeight: 44 }} disabled={saving}>{existing ? "Confirm metrics" : approvalLabel}</button>
       </div>
     </form>;
   if (!existing) return form;

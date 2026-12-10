@@ -746,7 +746,7 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
         }
         acceptedReference = await resolveClubReference(runQuery, {
           owner:ctx.ownerClubId, actorId:req.user.id, selection:useSystem?"system":selection, offerId:alternateId??offerId,
-          dashboardTemplateId:templateId, rules:referenceRules,
+          dashboardTemplateId:templateId, linked:linkRequested, rules:referenceRules,
         });
         if (!acceptedReference) throw httpError(409, "The reference does not cover the dashboard metrics.", "incompatibleClubReference");
         if (useSystem && !isPlatformAdministrator(actor.authz)) await recordVariableManageUse(c);

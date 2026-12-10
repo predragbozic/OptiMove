@@ -122,6 +122,7 @@ test("club adoption reviews every metric before sending one confirmation", async
   assert.equal(host.querySelector("dialog"), null);
   assert.match(form.textContent, /1 metric ready/);
   assert.match(form.textContent, /No compatible metric found/);
+  assert.match(form.textContent, /Approve partial settings/);
   assert.equal(form.querySelector("details").open, false);
   assert.equal(calls.length, 1);
   form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
@@ -310,7 +311,7 @@ test("approval keeps a compatible manual choice after stale settings and leaves 
       if (options.preview) return { metricReview: {
         revision: revisions.shift(),
         referenceOffer: { name: "GPEXE" },
-        referenceChoices: [],
+        referenceChoices: [{ id: "club-reference", name: "Borac reference" }],
         columns: [{ seriesId: "distance", widget: "Daily Report", label: "Distance", scopeLevel: "session",
           options: [option("map-A"), option("map-B")] }],
       } };
@@ -321,8 +322,12 @@ test("approval keeps a compatible manual choice after stale settings and leaves 
   Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Link to club").click();
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.match(host.textContent, /Metrics that need attention/);
-  assert.match(host.textContent, /Reference can be set later/);
+  assert.match(host.textContent, /Reference comparison is off/);
   assert.equal(host.querySelector("details").open, false);
+  Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Choose reference").click();
+  assert.equal(host.querySelector("details").open, true);
+  assert.equal(document.activeElement, host.querySelector("details select"));
+  assert.match(host.textContent, /Approve without reference/);
   const list = host.querySelector("fieldset > div select");
   list.value = "map-B";
   list.dispatchEvent(new window.Event("change", { bubbles: true }));
