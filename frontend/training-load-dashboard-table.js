@@ -7,6 +7,12 @@ import { sortAthletes } from "./athlete-list-tools.js";
 import { renderTableMetricDetails } from "./training-load-calculation-view.js";
 
 const uuid = /[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i;
+const mobileGpsLabels = new Map(Object.entries({
+  duration: "Dur.", total_distance: "Dist.", distance_per_minute: "Dist./min",
+  hmld_sum: "HMLD", high_metabolic_load_distance: "HMLD", sprint_distance: "Sprint",
+  maximal_running_speed: "Max.", high_speed_running_distance: "HSR", high_speed_running: "HSR",
+  exp_distance: "ExpDist", total_accelerations_decelerations: "ACC+DEC", total_burst_brakes: "B+B",
+}));
 const dateKey = /^\d{4}-\d{2}-\d{2}$/;
 const conflictLabels = { conflict: "Conflict", unitConflict: "Unit conflict", typeConflict: "Type conflict", semanticConflict: "Semantic conflict" };
 
@@ -100,8 +106,8 @@ function tableHeadingGroups(columns, field) {
     `<th ${label?'scope="colgroup"':''} colspan="${span}">${escapeHtml(label)}</th>`).join('') + '</tr>';
 }
 export function wrapDashboardMetricTable(body, label = "Metric values", presentation = {}) {
-  const { freezeColumns, freezeHeader } = { ...tablePresentationDefaults, ...presentation };
-  return `<div class="tl-dashboard-table-shell" data-freeze-columns="${[0,1,2].includes(freezeColumns) ? freezeColumns : 1}"${freezeHeader ? ' data-freeze-header' : ''}><div class="tl-dashboard-table-scroll" data-dashboard-controls="table-scroll"></div><div class="tl-analysis-table-wrap" role="region" aria-label="${escapeAttr(label)}" tabindex="0">${body}</div></div>`;
+  const { freezeColumns, freezeHeader, compactAthletes } = { ...tablePresentationDefaults, ...presentation };
+  return `<div class="tl-dashboard-table-shell"${compactAthletes ? " data-compact-athletes" : ""} data-freeze-columns="${[0,1,2].includes(freezeColumns) ? freezeColumns : 1}"${freezeHeader ? ' data-freeze-header' : ''}><div class="tl-dashboard-table-scroll" data-dashboard-controls="table-scroll"></div><div class="tl-analysis-table-wrap" role="region" aria-label="${escapeAttr(label)}" tabindex="0">${body}</div></div>`;
 }
 
 export function renderDashboardTableInfo(content) {
@@ -163,9 +169,12 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
     ? renderComponentRadar(columns, [...rows.values()], components, options, wrapDashboardMetricTable)
     : '<p class="muted">Set the rows to Athlete and segment to compare component intensities.</p>';
   if (options.gameRadarOnly) return renderBoracRadar(columns, [...rows.values()], options);
+  const compactAthletes = descriptions.some(column => column.key === "athlete" && column.position === 0)
+    && columns.some(column => column.metric?.key !== "duration" && mobileGpsLabels.has(column.metric?.key));
   const metricDetails = renderTableMetricDetails(model.series, (_, index) => {
     const { label, shortLabel, unit, metric, icon } = columns[index];
-    return { label, shortLabel, unit: uuid.test(unit ?? "") ? null : unit, metric, icon };
+    return { label, shortLabel, unit: uuid.test(unit ?? "") ? null : unit, metric, icon,
+      mobileLabel: compactAthletes ? mobileGpsLabels.get(metric?.key) : null };
   }, options.info && rows.size > 0);
   if (!rows.size) return renderDashboardTableInfo(metricDetails) + (model.series.some(series => series.status === "error") ? '<p role="status">Metric data could not be loaded.</p>' : '<p class="muted">No data for this period.</p>');
   for (const { key, position } of descriptions.slice().sort((a, b) => a.position - b.position)) {
@@ -279,15 +288,24 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
   const headings = (options.domains ? tableHeadingGroups(columns, 'domain') : '')
     + (options.categories ? tableHeadingGroups(columns, 'category') : '');
   return renderDashboardTableInfo(metricDetails + legend) + wrapDashboardMetricTable('<table class="tl-analysis-table tl-analysis-pivot-table tl-configured-dashboard-table"><caption>Current period values</caption><thead>' + headings + '<tr>'
-    + columns.map(({ key, label, shortLabel, icon, unit }) => {
+    + columns.map(({ key, label, shortLabel, icon, unit, metric }) => {
       const showName = key || options.names || !icon || !options.icons;
       const unitText = options.units && unit && unit !== (shortLabel || label) && !uuid.test(unit) ? ` (${unit})` : "";
       const cellClass = key === "athlete" ? ' class="tl-configured-athlete-cell"' : !key ? ' class="tl-configured-metric-cell"' : "";
       const iconOnlyClass = !showName ? ' data-icon-only' : "";
-      const accessibleName = shortLabel ? `${shortLabel} – ${label}${unitText}` : label;
-      return `<th scope="col"${cellClass}${iconOnlyClass}${showName && !shortLabel?'':` aria-label="${escapeAttr(accessibleName)}"`}>${options.icons?(icon||''):''}${showName?escapeHtml(shortLabel || label):''}${escapeHtml(unitText)}</th>`;
+      const caption = options.icons ? (icon || '') : '';
+      const desktop = caption + (showName ? escapeHtml(shortLabel || label) : '') + escapeHtml(unitText);
+      const mobile = compactAthletes && !key ? mobileGpsLabels.get(metric?.key) || shortLabel || label : null;
+      const accessibleName = mobile ? (metric?.label || label) + unitText
+        : shortLabel ? `${shortLabel} – ${label}${unitText}` : label;
+      const heading = mobile
+        ? `<span class="tl-table-desktop-heading">${desktop}</span><span class="tl-table-mobile-heading">
+           <span class="tl-table-mobile-label">${caption}${showName ? escapeHtml(mobile) : ""}</span>
+           ${options.units && unit && !uuid.test(unit) ? `<small>${escapeHtml(unit)}</small>` : ""}</span>`
+        : desktop;
+      return `<th scope="col"${cellClass}${iconOnlyClass}${showName && !shortLabel && !mobile ? '' : ` aria-label="${escapeAttr(accessibleName)}"`}>${heading}</th>`;
     }).join('')
-    + '</tr></thead><tbody>' + body + '</tbody>' + (totals ? '<tfoot>' + totals + '</tfoot>' : '') + '</table>', "Metric values", options) + (options.boracGameRadar ? renderBoracRadar(columns, sorted, options) : '');
+    + '</tr></thead><tbody>' + body + '</tbody>' + (totals ? '<tfoot>' + totals + '</tfoot>' : '') + '</table>', "Metric values", { ...options, compactAthletes }) + (options.boracGameRadar ? renderBoracRadar(columns, sorted, options) : '');
 }
 
 export function renderDashboardPivotTable(model, athletes, describeSeries) {

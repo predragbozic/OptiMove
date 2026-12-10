@@ -567,11 +567,28 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.ok(withoutReferences.widgets.every(widget=>widget.series.every(series=>(series.data?.current??[]).every(row=>!row.fixedReference))));
       await setVariablesView(true);
       if (process.env.BORAC_SYSTEM_PREVIEW_ARTIFACTS) {
+        const compactTable = process.env.BORAC_MOBILE_GPEXE_TABLE === '1';
+        if (compactTable) {
+          const athlete = [...match.people.values()][0];
+          await client.query("update public.athletes set first_name=$2,last_name=$3,display_name=$4,full_name=$4 where id=$1",
+            [athlete.athleteId,'Aleksandar','Petrović-Đorđević','Aleksandar Petrović-Đorđević']);
+        }
         const { verifyLinkedBoracReportInBrowser } = await import('./support/dashboard-borac-browser.mjs');
         const artifacts = process.env.BORAC_SYSTEM_PREVIEW_ARTIFACTS;
         await (await import('node:fs/promises')).mkdir(artifacts,{ recursive:true });
         await verifyLinkedBoracReportInBrowser({server,cookie,dashboard:{id:source.split('/').at(-1)},
-          matchDate,activityId:match.activity.id,artifacts,systemPreview:true});
+          matchDate,activityId:match.activity.id,artifacts,systemPreview:true,compactTable});
+        if (compactTable) {
+          const saved=await one(client,"select id,display_config from training_load.dashboard_widgets where dashboard_id=$1 order by widget_order limit 1",[systemPublished.body.dashboard.id]);
+          const options={...saved.display_config.tablePresentation,freezeHeader:true,freezeColumns:2};
+          await client.query("update training_load.dashboard_widgets set display_config=$2 where id=$1",[saved.id,{...saved.display_config,tablePresentation:options}]);
+          try {
+            await verifyLinkedBoracReportInBrowser({server,cookie,dashboard:systemPublished.body.dashboard,
+              matchDate,activityId:match.activity.id,artifacts,systemPreview:true,compactTable,freezeCheck:true});
+          } finally {
+            await client.query("update training_load.dashboard_widgets set display_config=$2 where id=$1",[saved.id,saved.display_config]);
+          }
+        }
         await verifyLinkedBoracReportInBrowser({server,cookie:platformCookie,dashboard:platformReport.dashboard,
           matchDate,activityId:match.activity.id,artifacts,platform:true});
       }
@@ -583,9 +600,11 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.deepEqual(denied,{error:'notFound',message:'Reference not found.'});
     }
     await setVariablesView(true);
+    const adoptionReview = process.env.BORAC_MOBILE_GPEXE_TABLE === '1'
+      ? (await must(200,systemClone,'POST',{...clubDestination,previewMetrics:true})).metricReview : metricReview;
     const adoption = await must(201,systemClone,'POST',{
-      ...clubDestination,clubReference:radarTableId,metricConfirmation:{revision:metricReview.revision,
-        selections:metricReview.columns.map(column=>({seriesId:column.seriesId,metricDefinitionId:column.options.find(option=>option.id===option.sourceId)?.id??column.suggestedId??null}))},
+      ...clubDestination,clubReference:radarTableId,metricConfirmation:{revision:adoptionReview.revision,
+        selections:adoptionReview.columns.map(column=>({seriesId:column.seriesId,metricDefinitionId:column.options.find(option=>option.id===option.sourceId)?.id??column.suggestedId??null}))},
     });
     const adoptedWidget=await one(client,'select display_config from training_load.dashboard_widgets where dashboard_id=$1',[adoption.dashboard.id]);
     assert.equal(Object.values(adoptedWidget.display_config.tableCriteria)[0].tableId,radarTableId);
