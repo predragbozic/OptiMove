@@ -1167,15 +1167,15 @@ export function centralCalendarBackToBuilder(render) {
   return true;
 }
 
-async function openCreateForm(render) {
+export async function openCreateForm(render, home = null) {
   const cal = state.centralCalendar;
-  if (!centralCalendarCanCreateEvents() || cal.form) return;
+  if (!(home ? canCreateCalendarEvents(state.currentUser?.activeWorkspace?.type) : centralCalendarCanCreateEvents()) || cal.form) return;
   // A create the coach left unconfirmed is checked first (HIGH-1): a second
   // one could be a duplicate.
   const waiting = pendingEntryFor({ mode: "create" });
   if (waiting) return openPendingCheck(cal, waiting, render);
   dropStaleEventTypes(cal);
-  const owner = workspaceOwner(cal);
+  const owner = home ? ownerOfWorkspace() : workspaceOwner(cal);
   const teams = cal.data?.teams || [];
   // A team workspace's own team; a club's teams the Groups chips chose.
   const targets = owner.scope === "team"
@@ -1183,7 +1183,7 @@ async function openCreateForm(render) {
     : owner.scope === "club"
       ? teams.filter((team) => cal.filters.teamIds.includes(team.teamId)).map((team) => ({ kind: "team", id: team.teamId, name: team.name || "" }))
       : [];
-  const form = newCentralCalendarCreateForm({ day: newEventDay(cal), owner, types: cal.eventTypes, targets, catalog: cal.eventTypes ? centralCalendarCatalogOf(cal) : null });
+  const form = newCentralCalendarCreateForm({ day: home?.day || newEventDay(cal), owner, types: cal.eventTypes, targets: home?.target && owner.scope === "club" ? [home.target] : targets, catalog: cal.eventTypes ? centralCalendarCatalogOf(cal) : null });
   form.loading = !cal.eventTypes;
   cal.form = form;
   render?.();

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
-import { homeCalendarDays, homeCalendarUrls } from "../coach-home-calendar.js";
+import { homeCalendarDays, homeCalendarPlayers, homeCalendarUrls } from "../coach-home-calendar.js";
 import { centralCalendarRange } from "../central-calendar-data.js";
 import { addDaysIso, localDateIso, monthLabel } from "../utils.js";
 
@@ -30,49 +30,65 @@ function Segmented({ options, selected, onSelect, label }) {
   )}</div>;
 }
 
-function Agenda({ selected, day, mode, dashboard, onPlan, onReports, scope, loading, error, onRetry }) {
-  const planned = mode !== "load" ? day.plan : [];
-  const measured = mode !== "plan" ? day.load : [];
-  const visibleKeys = new Set(planned.map((item) => item.key));
-  const separate = measured.filter((item) => !visibleKeys.has(item.planKey));
-  const count = planned.length + separate.length;
-  const renderLoad = (item) => <div className="home-calendar-lane is-measured" key={item.activityId}>
-    <span className="home-calendar-kicker">Recorded · {loadType(item)}</span>
-    <strong>{item.name || loadType(item)}</strong>
-    <span className="muted">{[clock(item), Number.isFinite(item.participantCount) ? `${item.participantCount} athletes` : null].filter(Boolean).join(" · ")}</span>
-    {dashboard && <button className="plain-button" type="button" onClick={() => onReports({ scope, date: selected, activityId: item.activityId })}>Open in dashboard</button>}
-  </div>;
+function Agenda({ selected, day, players, mode, dashboard, onPlan, onPlayer, onReports, scope, loading, error, onRetry }) {
+  const dayTitle = dayLabel.format(new Date(`${selected}T12:00:00Z`));
+  const rows = mode === "players" ? players : day[mode] || [];
+  const noun = mode === "players" ? "player" : "session";
+  const dialog = useRef(null);
+  const showMore = useRef(null);
+  const close = () => dialog.current?.close();
+  const renderRow = (item) => {
+    if (mode === "players") return <button className="home-calendar-player" type="button" key={item.id} onClick={() => { close(); onPlayer({ athlete: item, date: selected, players }); }}>
+      <strong>{item.name}</strong><span className="muted">{item.sessions.size} {item.sessions.size === 1 ? "session" : "sessions"}</span>
+    </button>;
+    if (mode === "load") return <article className="home-calendar-entry" key={item.activityId}>
+      <div className="home-calendar-lane is-measured">
+        <span className="home-calendar-kicker">Recorded · {loadType(item)}</span>
+        <strong>{item.name || loadType(item)}</strong>
+        <span className="muted">{[clock(item), Number.isFinite(item.participantCount) ? `${item.participantCount} athletes` : null].filter(Boolean).join(" · ")}</span>
+        {dashboard && <button className="plain-button" type="button" onClick={() => { close(); onReports({ scope, date: selected, activityId: item.activityId }); }}>Open in dashboard</button>}
+      </div>
+    </article>;
+    const matchingTeams = scope.requiresPlanTeam ? scope.teamIds.filter((teamId) => item.teamIds?.includes(teamId)) : [];
+    const planScope = scope.requiresPlanTeam ? (matchingTeams.length === 1 ? { ...scope, teamIds: matchingTeams } : null) : scope;
+    return <article className="home-calendar-entry" key={item.key}>
+      <div className="home-calendar-lane is-planned">
+        <span className="home-calendar-kicker">Planned · {planType(item)}</span>
+        <strong>{item.title || planType(item)}</strong>
+        {item.startTime && <span className="muted">{item.startTime.slice(0, 5)}</span>}
+        {planScope ? <button className="plain-button" type="button" onClick={() => { close(); onPlan({ date: selected, key: item.key, scope: planScope }); }}>View plan</button> : <span className="muted">Choose a team to open the plan.</span>}
+      </div>
+    </article>;
+  };
   return <section className="coach-home-panel home-calendar-agenda" aria-label="Selected day">
-    <header><h3>{dayLabel.format(new Date(`${selected}T12:00:00Z`))}</h3>{!loading && !error && <span className="muted">{count} {count === 1 ? "session" : "sessions"}</span>}</header>
-    {loading && <p role="status" className="muted">Loading sessions…</p>}
+    <header><h3>{dayTitle}</h3>{!loading && !error && <span className="muted">{rows.length} {noun}{rows.length === 1 ? "" : "s"}</span>}</header>
+    {loading && <p role="status" className="muted">Loading {noun}s…</p>}
     {error && <p role="status" className="muted">{error} <button type="button" className="text-action" onClick={onRetry}>Try again</button></p>}
-    {!loading && !error && !planned.length && !measured.length && <p className="muted">No sessions for this day.</p>}
-    {planned.map((item) => {
-      const linked = measured.filter((activity) => activity.planKey === item.key);
-
-      const matchingTeams = scope.requiresPlanTeam ? scope.teamIds.filter((teamId) => item.teamIds?.includes(teamId)) : [];
-      const planScope = scope.requiresPlanTeam ? (matchingTeams.length === 1 ? { ...scope, teamIds: matchingTeams } : null) : scope;
-      return <article className={linked.length ? "home-calendar-entry is-linked" : "home-calendar-entry"} key={item.key}>
-        {linked.length > 0 && <span className="home-calendar-linked">Linked session</span>}
-        <div className="home-calendar-lane is-planned">
-          <span className="home-calendar-kicker">Planned · {planType(item)}</span>
-          <strong>{item.title || planType(item)}</strong>
-          {item.startTime && <span className="muted">{item.startTime.slice(0, 5)}</span>}
-          {planScope ? <button className="plain-button" type="button" onClick={() => onPlan({ date: selected, key: item.key, scope: planScope })}>View plan</button> : <span className="muted">Choose a team to open the plan.</span>}
-        </div>
-        {linked.map(renderLoad)}
-      </article>;
-    })}
-    {separate.map((item) => <article key={item.activityId} className="home-calendar-entry">{renderLoad(item)}</article>)}
+    {!loading && !error && !rows.length && <p className="muted">{mode === "players" ? "No players have a training plan for this day." : "No sessions for this day."}</p>}
+    {rows.slice(0, 5).map(renderRow)}
+    {rows.length > 5 && <>
+      <button ref={showMore} className="plain-button home-calendar-show-more" type="button" onClick={() => dialog.current.showModal()}>Show all {rows.length} {noun}s</button>
+      <dialog ref={dialog} className="home-calendar-more" aria-label={`${dayTitle} · ${rows.length} ${noun}s`} onClose={() => showMore.current?.focus()} onClick={(event) => { if (event.target === dialog.current) close(); }}>
+        <section>
+          <header><div><h3>{dayTitle}</h3><span className="muted">{rows.length} {noun}s</span></div><button className="plain-button" type="button" onClick={close}>Close</button></header>
+          <div className="home-calendar-more-list">{rows.map(renderRow)}</div>
+        </section>
+      </dialog>
+    </>}
   </section>;
 }
 
-export function CoachHomeCalendar({ identity, workspace, access, clubs, onPlan, onReports }) {
+export function CoachHomeCalendar({ identity, workspace, access, clubs, onPlan, onPlayer, onReports, onCreate }) {
+  const modes = [
+    ...(access.players ? [["players", "Players"]] : []),
+    ...(access.plan ? [["plan", "Training plan"]] : []),
+    ...(access.load ? [["load", "Training load"]] : []),
+  ];
   const today = localDateIso();
   const [selection, setSelection] = useState(() => remembered?.identity === identity ? remembered.selection :
-    { selected: today, view: "week", mode: access.load ? "all" : "plan", clubId: "", teamId: workspace.type.startsWith("team") ? workspace.scopeId : "" });
+    { selected: today, view: "week", mode: modes[0]?.[0], clubId: "", teamId: workspace.type.startsWith("team") ? workspace.scopeId : "" });
   const { selected, view, clubId, teamId } = selection;
-  const mode = access.load ? selection.mode : "plan";
+  const mode = modes.some(([key]) => key === selection.mode) ? selection.mode : modes[0]?.[0];
 
   const { from, to } = centralCalendarRange(view, selected);
   const [answer, setAnswer] = useState(null);
@@ -89,16 +105,18 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, onPlan, 
   });
   const step = (delta) => change({ selected: view === "week" ? addDaysIso(selected, delta * 7) : shiftMonth(selected, delta) });
   useEffect(() => {
+    if (!mode) return undefined;
     const abort = new AbortController();
-    const urls = homeCalendarUrls({ from, to, today, clubId, teamId, includeLinks: access.load && mode === "all" });
-    const requests = [api(urls.plan, { signal: abort.signal }), access.load && mode !== "plan" ? api(urls.load, { signal: abort.signal }) : Promise.resolve(null)];
+    const urls = homeCalendarUrls({ from, to, today, clubId, teamId, mode });
+    const requests = [api(urls.plan, { signal: abort.signal }), mode === "load" ? api(urls.load, { signal: abort.signal }) : Promise.resolve(null)];
     Promise.allSettled(requests).then(([plan, load]) => {
       if (abort.signal.aborted) return;
       if (plan.status === "fulfilled") setTeams(plan.value.teams || []);
       setAnswer({
         token,
         days: homeCalendarDays(plan.value, load.value),
-        error: plan.status === "rejected" ? "Plans could not be loaded." : load.status === "rejected" ? "Recorded sessions could not be loaded." : "",
+        players: mode === "players" ? homeCalendarPlayers(plan.value) : null,
+        error: plan.status === "rejected" && mode !== "load" ? (mode === "players" ? "Players could not be loaded." : "Plans could not be loaded.") : load.status === "rejected" ? "Recorded sessions could not be loaded." : "",
       });
     });
     return () => abort.abort();
@@ -109,15 +127,19 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, onPlan, 
   const hasScopeControl = !workspace.type.startsWith("team");
   const dates = [];
   for (let date = from; date <= to; date = addDaysIso(date, 1)) dates.push(date);
+  if (!mode) return null;
   return <section className="home-calendar" aria-label="Team calendar">
     <header className="home-calendar-header">
       <h2>Team calendar</h2>
-      {access.dashboard && <button className="primary-button" type="button" onClick={() => onReports({ scope, date: selected })}>Open dashboard</button>}
+      <div className="home-calendar-header-actions">
+        {access.create && mode !== "players" && <button className="plain-button home-calendar-action" type="button" onClick={() => onCreate({ date: selected, scope, teamName: available.find((team) => team.teamId === teamId)?.name })}>New event</button>}
+        {access.dashboard && <button className="plain-button home-calendar-action" type="button" onClick={() => onReports({ scope, date: selected })}>Open dashboard</button>}
+      </div>
     </header>
     <div className="home-calendar-filters">
       {workspace.type === "platform" && <label>Club <select aria-label="Club" value={clubId} onChange={(event) => change({ clubId: event.target.value, teamId: "" })}><option value="">All clubs</option>{availableClubs.map((club) => <option value={club.id} key={club.id}>{club.name}</option>)}</select></label>}
       {hasScopeControl && <label>Team <select aria-label="Team" value={teamId} onChange={(event) => change({ teamId: event.target.value })}><option value="">All teams</option>{available.map((team) => <option value={team.teamId} key={team.teamId}>{!clubId && workspace.type === "platform" ? `${team.name} · ${team.clubName}` : team.name}</option>)}</select></label>}
-      {access.load && <Segmented options={[["all", "All"], ["plan", "Training plan"], ["load", "Training load"]]} selected={mode} onSelect={(value) => change({ mode: value })} label="Session visibility" />}
+      {modes.length > 1 && <Segmented options={modes} selected={mode} onSelect={(value) => change({ mode: value })} label="Session visibility" />}
     </div>
     <div className="home-calendar-layout">
       <section className="coach-home-panel home-calendar-grid" aria-label="Calendar dates">
@@ -146,16 +168,16 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, onPlan, 
           {["M", "T", "W", "T", "F", "S", "S"].map((day, index) => <span key={index} className="home-calendar-weekday" aria-hidden="true">{day}</span>)}
           {dates.map((date) => {
             const sessions = current?.days.get(date) || emptyDay;
-            const plan = mode !== "load" && sessions.plan.length > 0;
-            const load = mode !== "plan" && sessions.load.length > 0;
-            return <button type="button" key={date} data-date={date} className={view === "month" && date.slice(0, 7) !== selected.slice(0, 7) ? "is-outside" : ""} aria-pressed={date === selected} aria-current={date === today ? "date" : undefined} aria-label={[dayLabel.format(new Date(`${date}T12:00:00Z`)), plan && "planned sessions", load && "recorded sessions"].filter(Boolean).join(", ")} onClick={() => { if (!moved.current) change({ selected: date }); moved.current = false; }}>
+            const plan = mode === "players" ? current?.players.get(date)?.length > 0 : mode === "plan" && sessions.plan.length > 0;
+            const load = mode === "load" && sessions.load.length > 0;
+            return <button type="button" key={date} data-date={date} className={view === "month" && date.slice(0, 7) !== selected.slice(0, 7) ? "is-outside" : ""} aria-pressed={date === selected} aria-current={date === today ? "date" : undefined} aria-label={[dayLabel.format(new Date(`${date}T12:00:00Z`)), plan && (mode === "players" ? "players with a plan" : "planned sessions"), load && "recorded sessions"].filter(Boolean).join(", ")} onClick={() => { if (!moved.current) change({ selected: date }); moved.current = false; }}>
               {dayNumber(date)}<span className="home-calendar-dots" aria-hidden="true">{plan && <i className="is-planned" />}{load && <i className="is-measured" />}</span>
             </button>;
           })}
         </div>
-        {access.load && <div className="home-calendar-legend">{mode !== "load" && <span><i className="is-planned" /> Training plan</span>}{mode !== "plan" && <span><i className="is-measured" /> Training load</span>}</div>}
+        {access.load && <div className="home-calendar-legend">{mode === "players" && <span><i className="is-planned" /> Players with a plan</span>}{mode === "plan" && <span><i className="is-planned" /> Training plan</span>}{mode === "load" && <span><i className="is-measured" /> Training load</span>}</div>}
       </section>
-      <Agenda selected={selected} scope={scope} day={current?.days.get(selected) || emptyDay} mode={mode} dashboard={access.dashboard} onPlan={onPlan} onReports={onReports} loading={!current} error={current?.error} onRetry={() => setRetry((old) => old + 1)} />
+      <Agenda key={JSON.stringify([selected, mode, clubId, teamId])} selected={selected} scope={scope} day={current?.days.get(selected) || emptyDay} mode={mode} players={current?.players?.get(selected) || []} dashboard={access.dashboard} onPlan={onPlan} onPlayer={onPlayer} onReports={onReports} loading={!current} error={current?.error} onRetry={() => setRetry((old) => old + 1)} />
     </div>
   </section>;
 }

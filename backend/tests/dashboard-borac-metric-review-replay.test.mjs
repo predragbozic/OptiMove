@@ -748,6 +748,21 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         requestKey:randomUUID(), expectedRevision:ev.revision, activityId:match.activity.id,
       }});
       assert.equal(attached.status, 200, attached.text);
+      for (const [index, player] of [...match.people.values()].slice(0, 6).entries()) {
+        const playerId = player.athleteId;
+        const plan = await one(client, `insert into plans.plans
+          (plan_type, created_by_user_id, athlete_id, name, status, week_start, is_active, is_edit_draft)
+          values ('weekly',$1,$2,'Home fixture','active','2026-11-30',true,false) returning id`, [actor, playerId]);
+        await client.query(`insert into training_load.plan_workspace_ownership
+          (plan_id, owner_scope, owner_team_id) values ($1,'team',$2)`, [plan.id, team]);
+        const day = await one(client, "insert into plans.plan_days (plan_id,date,day_order) values ($1,$2,7) returning id", [plan.id, matchDate]);
+        await client.query(`insert into plans.plan_sessions
+          (plan_day_id,name,am_pm,bta,session_order,logical_session_id)
+          values ($1,$2,'PM','T',1,$3)`, [day.id, `Fixture session ${index + 1}`, randomUUID()]);
+      }
+      const foreignPlayerId = [...otherMatch.people.values()][0].athleteId;
+      const forbidden = await server.api(cookie, `/api/athletes/${foreignPlayerId}/program-data?program=__weekly__&homeAthlete=uuid`);
+      assert.equal(forbidden.status, 403, forbidden.text);
       const {verifyClubHomeCalendar} = await import('./support/coach-home-calendar-browser.mjs');
       const input = { server, date:matchDate, club, team, matchName, planName, artifacts:process.env.CLUB_HOME_CALENDAR_BROWSER_ARTIFACTS };
       await verifyClubHomeCalendar({...input, cases:[{role:'club',cookie,load:true},{role:'platform',cookie:platformCookie,load:true}]});

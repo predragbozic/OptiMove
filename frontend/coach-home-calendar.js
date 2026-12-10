@@ -1,4 +1,5 @@
 import { clubModuleMenuState } from "./club-module-navigation.js";
+import { canCreateCalendarEvents } from "./permission-nav.js";
 import { centralCalendarUrl } from "./central-calendar-data.js";
 
 export function homeCalendarAccess(user) {
@@ -7,11 +8,17 @@ export function homeCalendarAccess(user) {
   const words = new Set(user.permissionsUnavailable ? [] : user.permissions || []);
   if (!words.has("calendar.view") || clubModuleMenuState("calendar", user)) return null;
   const load = words.has("load.view.team") && !clubModuleMenuState("training_load", user);
-  return { load, dashboard: load && words.has("dashboards.view") };
+  const plan = words.has("programs.view") && !clubModuleMenuState("programs", user);
+  return {
+    plan, players: plan && words.has("athletes.view") && !clubModuleMenuState("athletes", user),
+    load, dashboard: load && words.has("dashboards.view"),
+    create: canCreateCalendarEvents(type, user),
+  };
 }
 
-export function homeCalendarUrls({ from, to, today, clubId, teamId, includeLinks = false }) {
-  const plan = new URLSearchParams(centralCalendarUrl(from, to, today, { kinds: includeLinks ? "event,planned,activity" : "event,planned" }).split("?")[1]);
+export function homeCalendarUrls({ from, to, today, clubId, teamId, mode = "plan" }) {
+  const plan = new URLSearchParams(centralCalendarUrl(from, to, today, { kinds: mode === "players" ? "planned" : mode === "load" ? "activity" : "event,planned" }).split("?")[1]);
+  if (mode === "players") plan.set("include", "athletes");
   const load = new URLSearchParams({ dateFrom: from, dateTo: to, activityOrganizationOnly: "true" });
   const scope = teamId ? ["teamIds", teamId] : clubId ? ["clubIds", clubId] : null;
   if (scope) {
@@ -29,11 +36,25 @@ export function homeCalendarDays(plans, measured) {
   for (const { date, items } of measured?.days || []) {
     const day = days.get(date) || { plan: [], load: [] };
     const activities = items.filter((item) => item.kind === "activity" && item.activityId && (item.hasGps || item.metrics?.withData > 0 || item.rpe?.rated > 0));
-    day.load = activities.map((item) => {
-      const matches = day.plan.filter((plan) => plan.links?.activityIds?.includes(item.activityId));
-      return { ...item, planKey: matches.length === 1 ? matches[0].key : null };
-    });
+    day.load = activities;
     days.set(date, day);
   }
   return days;
+}
+
+export function homeCalendarPlayers(plans) {
+  return new Map((plans?.days || []).map(({ date, items }) => {
+    const players = new Map();
+    for (const item of items.filter((entry) => entry.kind === "planned" && !entry.cancelled)) {
+      for (const athlete of item.athletes || []) {
+        const id = athlete.athleteId;
+        if (!id || !athlete.name) continue;
+        const player = players.get(id) || { id, name: athlete.name, sessions: new Set() };
+        const session = athlete.sessionId || athlete.logicalSessionId || item.key;
+        player.sessions.add(session);
+        players.set(id, player);
+      }
+    }
+    return [date, [...players.values()].sort((a, b) => a.name.localeCompare(b.name))];
+  }));
 }

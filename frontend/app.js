@@ -108,7 +108,7 @@ import { mountWeeklyLayout, unmountWeeklyLayout, readWeeklyLayout } from "./week
 import { chooseWeeklyGroup, noteNotInSession, renderWeeklyK6Html, switchWeeklyAthlete, toggleWeeklyStrip, weeklyBackToCalendar, weeklyFlowFromHome } from "./weekly-k6-actions.js";
 import { slotPathFor, weeklyDayItems } from "./weekly-k6.js";
 import { findExistingWeeklyPlan, openExistingWeeklyPlan, renderWeeklyExistingHtml } from "./weekly-open-existing.js";
-import { captureCentralCalendarView, centralCalendarCanCreateEvents, centralCalendarEventRoster, centralCalendarLayout, centralCalendarMayBeLeft, centralCalendarRosterIndex, centralCalendarUncertainWrites, closeCentralCalendarPanel, handleCentralCalendarAction, handleCentralCalendarBeforeUnload, handleCentralCalendarInput, handleCentralCalendarKeydown, openCentralCalendarAt, openCentralCalendarCreateForBuilder, restoreCentralCalendarPlace, restoreCentralCalendarView, setCentralCalendarBuilderReturn, submitCentralCalendarEventForm } from "./central-calendar-actions.js";
+import { captureCentralCalendarView, centralCalendarCanCreateEvents, centralCalendarEventRoster, centralCalendarLayout, centralCalendarMayBeLeft, centralCalendarRosterIndex, centralCalendarUncertainWrites, closeCentralCalendarPanel, handleCentralCalendarAction, handleCentralCalendarBeforeUnload, handleCentralCalendarInput, handleCentralCalendarKeydown, openCentralCalendarAt, openCentralCalendarCreateForBuilder, openCreateForm, restoreCentralCalendarPlace, restoreCentralCalendarView, setCentralCalendarBuilderReturn, submitCentralCalendarEventForm } from "./central-calendar-actions.js";
 import { invalidateCentralCalendarCache, loadCentralCalendar as loadCentralCalendarData, resetCentralCalendarForWorkspaceChange } from "./central-calendar-data.js";
 import { claimImportsReturn, clearGpsReview, importsReturnFor, setImportsReturn, setImportsReturnOutcome } from "./central-calendar-gps-review.js";
 import { centralCalendarLongDate, renderCentralCalendarHtml } from "./central-calendar-view.js";
@@ -2961,6 +2961,26 @@ function mountCoachHomeCalendar(home, clubs) {
         openCentralCalendarAt({ date, key });
         openCentralCalendarFromRail();
       },
+      onPlayer: ({ athlete, date, players }) => {
+        if (state.activeTab !== "coach-home" || user !== state.currentUser || !homeCalendarAccess(user)?.players) return;
+        const rosterId = centralCalendarRosterIndex().get(athlete.id);
+        const platform = workspace.type === "platform";
+        if (!rosterId && !platform) return;
+        const flow = weeklyFlowFromHome(players.map(({ id }) => id), athlete.id);
+        if (!rosterId) {
+          void openWeeklyPlanForAthleteOnDate(athlete.id, date, { flow: { ...flow, homeAthleteUuid: athlete.id } });
+          return;
+        }
+        void openWeeklyPlanForAthleteOnDate(rosterId, date, { flow });
+      },
+      onCreate: ({ date, scope, teamName }) => {
+        if (state.activeTab !== "coach-home" || user !== state.currentUser || !homeCalendarAccess(user)?.create) return;
+        state.centralCalendar.filters = { teamIds: scope.teamIds, kinds: [], eventKinds: [], showCancelled: false };
+        openCentralCalendarAt({ date });
+        openCentralCalendarFromRail();
+        const target = scope.teamId && teamName ? { kind: "team", id: scope.teamId, name: teamName } : null;
+        detached(openCreateForm(renderCentralCalendar, { day: date, target }), "home-calendar-new-event");
+      },
       onReports: (target) => {
         if (state.activeTab !== "coach-home" || user !== state.currentUser || !homeCalendarAccess(user)?.dashboard) return;
         detached(openCoachHomeDashboard(target), "home-calendar");
@@ -4516,8 +4536,9 @@ function renderAthleteList() {
 function renderAthleteHeader(data) {
   const athlete = state.athletes.find((entry) => entry.athlete_id === state.selectedAthleteId);
   const isAthleteMode = document.body.classList.contains("athlete-mode");
-  els.context.textContent = athlete ? (isAthleteMode ? "Athlete" : "Selected athlete") : "Program view";
-  els.title.textContent = athlete?.athlete || "Plans";
+  const homeAthlete = data?.homeAthlete && data.homeAthlete.id === state.selectedAthleteId ? data.homeAthlete : null;
+  els.context.textContent = athlete || homeAthlete ? (isAthleteMode ? "Athlete" : "Selected athlete") : "Program view";
+  els.title.textContent = athlete?.athlete || homeAthlete?.name || "Plans";
   els.toolbar.innerHTML = "";
 
   if (!athlete) return;

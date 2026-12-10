@@ -3,14 +3,16 @@ import { decoratePlanItemEnglish } from '../planItemEnglish.js';
 import { Router } from "express";
 import { query } from "../db.js";
 import { buildPrograms, buildWeeks } from "../utils/grouping.js";
-import { canAccessAthletePlans, canViewProgramsAt } from "../access.js";
+import { canAccessAllAthletes, canAccessAthletePlans, canViewProgramsAt } from "../access.js";
 import { currentAthleteRosterScope, viewMembershipScope } from "../athleteRosterScope.js";
+import { resolveActiveWorkspace } from "../workspace.js";
 import { linkedSessionTimes } from "../linkedSessionTimes.js";
 import { canView, coachModuleGate, viewEntryGate } from "../moduleView.js";
 
 const router = Router();
 // An athlete's code, source id or uuid in a path (a closed pattern for the programs view gate).
 const ATHLETE_CODE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
+const ATHLETE_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 // Roles V-2 (docs/ai/roles-v-steps-plan.md section 9): a view workspace (club_view / team_view) with athletes.view at its
 // club or team reads the athlete list of its workspace (GET /) and nothing else here. Every other request of a view
@@ -228,10 +230,21 @@ router.get("/:athleteId/program-data", programsCoachGate, async (req, res, next)
     // Roles V-7: a view workspace the programs gate let through reads the plans of an athlete of ITS club or team only,
     // and only with athletes.view there too (P-1: the page names the athlete); everything else is today's 403.
     const viewScope = req.moduleView?.module === "programs" ? req.moduleView.scope : null;
-    const athleteUuid = viewScope && canView(req.authz, req.moduleView.workspace, "athletes")
+    const platformHome = req.query.homeAthlete === "uuid" && req.query.program === "__weekly__";
+    let homeAthlete = null;
+    if (platformHome) {
+      const { workspace } = await resolveActiveWorkspace(req.user.id, req.authz);
+      if (workspace?.type !== "platform" || !canAccessAllAthletes(req)) return res.status(403).json({ error: "Forbidden" });
+      if (!ATHLETE_UUID.test(athleteId)) return res.status(404).json({ error: "Athlete not found." });
+      homeAthlete = (await query(`select id, coalesce(display_name, full_name, concat_ws(' ', first_name, last_name), athlete_id) as name
+        from public.athletes where id = $1::uuid and coalesce(is_active, true)`, [athleteId])).rows[0];
+      if (!homeAthlete) return res.status(404).json({ error: "Athlete not found." });
+    }
+    const viewAthleteUuid = viewScope && canView(req.authz, req.moduleView.workspace, "athletes")
       ? await resolveViewAthleteUuid(viewScope, athleteId)
       : null;
-    const allowed = viewScope ? Boolean(athleteUuid) : await canAccessAthletePlans(query, req, athleteId);
+    const athleteUuid = homeAthlete?.id ?? viewAthleteUuid;
+    const allowed = viewScope ? Boolean(viewAthleteUuid) : Boolean(homeAthlete) || await canAccessAthletePlans(query, req, athleteId);
     if (!allowed) return res.status(403).json({ error: "Forbidden" });
     const requestedProgram = String(req.query.program || "");
     const planAthleteKey = athleteUuid ?? athleteId;
@@ -297,7 +310,7 @@ router.get("/:athleteId/program-data", programsCoachGate, async (req, res, next)
 
     if (requestedProgram === "__weekly__") {
       const availablePrograms = await loadPrograms(programPlans.rows);
-      return res.json({ ...weeklyData, adminRows, hasWeekly, availablePrograms });
+      return res.json({ ...weeklyData, adminRows, hasWeekly, availablePrograms, ...(homeAthlete ? { homeAthlete } : {}) });
     }
 
     if (hasWeekly) {
