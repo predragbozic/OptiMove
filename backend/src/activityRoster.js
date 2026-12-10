@@ -30,6 +30,7 @@
 // effective api_import / csv_import values in canonical_activity_results()
 // (ADR-001), never from activity_participants.participation_status (the
 // GPEXE path writes 'planned' for a measured athlete).
+import { activityInjuryAnnotations, injuryAnnotationView } from "./activityInjuryAnnotations.js";
 import { estimateLabelFor, readEstimateLabels } from "./estimateLabels.js";
 import { athleteSessionTypeView, effectiveTypeAt, effectiveTypeOf, readSessionTypeState, sessionTypeLabels } from "./activitySessionTypes.js";
 import crypto from "node:crypto";
@@ -548,7 +549,7 @@ export function publicAthlete({ decisionIds, currentDecisions, occasionIds, meas
 // ctx = { userId, authz, workspace } — the workspace resolved once for the request.
 export async function getActivityRoster(ctx, activityId) {
   return readInSnapshot(async (client) => {
-    const { canonicalId, activity, basis } = await resolveRosterTarget(client, ctx, activityId, { viewScope: ctx.viewScope });
+    const { canonicalId, activity, basis, team } = await resolveRosterTarget(client, ctx, activityId, { viewScope: ctx.viewScope });
     const snap = await loadRosterSnapshot(client, canonicalId);
     if (ctx.viewScope) {
       const athletes = ctx.named ? snap.athletes.map(({ athleteId, name, state, stateLabel, group }) => ({ athleteId, name, state, stateLabel, group })) : [];
@@ -575,6 +576,8 @@ export async function getActivityRoster(ctx, activityId) {
       `select permissions.can_view
           and public.permission_word_honoured('load.roster.decide')
           and public.user_has_permission($1, 'load.roster.decide', $2, $3) as can_decide_roster,
+        public.user_has_permission($1, 'load.view.athlete', $2, $3)
+          and public.user_has_permission($1, 'athletes.view', $2, $3) as can_view_named_athletes,
         $4::boolean and permissions.can_view
           and public.permission_word_honoured('load.estimates.manage')
           and public.user_has_permission($1, 'load.estimates.manage', $2, $3) as can_estimate
@@ -583,6 +586,12 @@ export async function getActivityRoster(ctx, activityId) {
     )).rows[0];
     const canDecideRoster = platform || rights?.can_decide_roster === true;
     const canEstimate = estimatesEnabled && (platform || rights?.can_estimate === true);
+    const canSeeInjury = canDecideRoster && (platform || rights?.can_view_named_athletes === true);
+    const injuries = canSeeInjury ? await activityInjuryAnnotations(client, canonicalId, String(team.id), String(team.club_id)) : null;
+    const activeIds = canSeeInjury ? new Set((await client.query(
+      "select id from public.athletes where id = any($1::uuid[]) and is_active",
+      [snap.athletes.map(athlete => athlete.athleteId)],
+    )).rows.map(row => String(row.id))) : null;
     return {
       activity: {
         id: String(activityId),
@@ -607,7 +616,15 @@ export async function getActivityRoster(ctx, activityId) {
       // Phase 5a2: the token a Complete sends back as expectedFingerprint —
       // the roster the coach looked at.
       rosterFingerprint: snap.fingerprint,
-      athletes: snap.athletes.map(publicAthlete),
+      athletes: snap.athletes.map((athlete) => {
+        const injury = injuries?.get(athlete.athleteId);
+        const visible = activeIds?.has(athlete.athleteId) && (athlete.measured || injury?.marked);
+        return {
+          ...publicAthlete(athlete),
+          ...(canDecideRoster ? { attendanceRevision: athlete.decisionIds } : {}),
+          ...(visible ? { injury: injury ?? injuryAnnotationView(null) } : {}),
+        };
+      }),
       recordedOutsideRoster: snap.recordedOutsideRoster,
       reasons: snap.reasons.map((r) => ({ key: r.key, label: r.label })),
       counts: snap.counts,

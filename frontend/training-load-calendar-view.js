@@ -9,7 +9,7 @@ import { renderIconSvg, renderMetricIconHtml } from "./icon-render.js";
 import { renderOpenInCalendarHtml } from "./open-in-calendar.js";
 import { buildWeeklyCalendarMonth } from "./weekly-plan.js";
 import { formatSrpe } from "./training-load-view.js";
-import { bulkEligible, bulkLocked, matchesRecordedAttendanceFilter, pickBoxHtml, rosterCounts, renderRecordedAttendanceMode, viewerCanDecide, renderActivityAttendanceCell, renderActivityAttendanceFeedback, renderActivityAttendanceTools, renderActivitySessionType } from "./activity-roster-view.js";
+import { canSelectForGroup, bulkLocked, matchesRecordedAttendanceFilter, pickBoxHtml, rosterCounts, renderRecordedAttendanceMode, viewerCanDecide, renderActivityAttendanceCell, renderActivityAttendanceFeedback, renderActivityAttendanceTools, renderActivitySessionType } from "./activity-roster-view.js";
 import { pickable, pickerName } from "./metric-picker-visibility.js";
 import { renderSessionImportUndoHtml } from "./training-load-import-undo.js";
 import { sessionTypeLabelOf } from "./activity-session-type.js";
@@ -631,7 +631,7 @@ function renderResultsTableHtml(nav, detail, athleteNamesById) {
     const id = escapeAttr(row.athleteId);
     const name = escapeHtml(athleteNamesById.get(row.athleteId) || person?.name || "Athlete");
     if (!group) return `<button type="button" class="plain-button tl-results-athlete-link" data-action="training-load-calendar-select-athlete" data-athlete-id="${id}">${name}</button>`;
-    if (!bulkEligible(person)) return `<span class="tl-recorded-athlete-name">${name}</span>`;
+    if (!canSelectForGroup(nav.roster, person)) return `<span class="tl-recorded-athlete-name">${name}</span>`;
     const selected = nav.roster.selected.includes(row.athleteId);
     return `${pickBoxHtml(nav.roster, person, true)}<button type="button" class="plain-button tl-results-athlete-link" data-action="training-load-roster-group-name" data-athlete-id="${id}" aria-pressed="${selected}" ${bulkLocked(nav.roster) ? "disabled" : ""}>${name}</button>`;
   };

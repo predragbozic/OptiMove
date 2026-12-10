@@ -1517,3 +1517,47 @@ test("dashboard calendar stages a match without changing the report and rejects 
   assert.deepEqual(a.componentOptions,[{id:"first-half",name:"I pol"}]);
   assert.deepEqual(a.organizationFilter.teamIds,["first-team"]);
 });
+
+test("Recorded metrics preferences are scoped and preserve an explicit empty selection", async () => {
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const entries = new Map();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: key => entries.get(key) ?? null,
+    setItem: (key, value) => entries.set(key, value),
+  } });
+  try {
+    resetState();
+    const detail = activityDetailPayload({ facts: [metricValueFact("ath-1", { metricDefinitionId: "def-a" })] });
+    installFetchMock(rulesResponder([["/api/training-activity/", detail]]));
+    const nav = state.trainingLoad.calendar;
+    withActivitySelected(nav, { detail });
+    await loadActivityDetail(nav.selectedActivityId);
+    nav.metricPicker.open = true;
+    const toggle = metricId => handleTrainingLoadAction(fakeAction({ action: "training-load-calendar-metric-toggle", metricId }), { renderTrainingLoad });
+    await toggle("injected-private-id");
+    assert.equal(entries.size, 0, "an ID not available in the active workspace or activity is ignored");
+    await toggle("def-a");
+    assert.deepEqual(nav.metricPicker.selectedIds, []);
+    await handleTrainingLoadAction(fakeAction({ action: "training-load-calendar-builtin-metric-toggle", metricId: "rpe" }), { renderTrainingLoad });
+    assert.deepEqual(JSON.parse([...entries.values()][0]), { selectedIds: [], hiddenBuiltIns: ["rpe"] });
+
+    await loadActivityDetail("other-activity");
+    assert.deepEqual(nav.metricPicker.selectedIds, []);
+    resetState();
+    await loadActivityDetail("act-1");
+    assert.deepEqual(state.trainingLoad.calendar.metricPicker.selectedIds, []);
+    assert.deepEqual(state.trainingLoad.calendar.metricPicker.hiddenBuiltIns, ["rpe"]);
+
+    state.currentUser.activeWorkspace.scopeId = "other-club";
+    await loadActivityDetail("act-1");
+    assert.equal(state.trainingLoad.calendar.metricPicker.selectedIds, null);
+    assert.deepEqual(state.trainingLoad.calendar.metricPicker.hiddenBuiltIns, []);
+    state.currentUser = { id: "other-account", activeWorkspace: { type: "club", scopeId: "club-1" } };
+    await loadActivityDetail("act-1");
+    assert.equal(state.trainingLoad.calendar.metricPicker.selectedIds, null);
+    assert.equal(entries.size, 1);
+  } finally {
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+  }
+});

@@ -3,6 +3,7 @@
 // Invented data only; the import writes into the disposable database. 1280 and 390 px.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { startWorld } from "../lib/world.mjs";
 import { prepareImports } from "../lib/imports-setup.mjs";
@@ -33,6 +34,20 @@ const openSession = async (page, day) => {
 };
 const importButtonText = (page) => page.locator('[data-action="training-load-gpexe-approve"]').first().textContent().then((t) => t.trim());
 
+async function openActivityRoster(page, day, activityId) {
+  await page.click('.gpexe-session-review [data-action="training-load-gpexe-close"]');
+  await page.click('[data-action="training-load-section"][data-section="today"]');
+  const date = page.locator('[data-action="training-load-calendar-select-day"][data-date="' + day + '"]');
+  const first = page.locator('[data-action="training-load-calendar-select-day"]').first();
+  await first.waitFor();
+  for (let step = 0; step < 60 && !(await date.count()); step += 1) {
+    const before = await first.getAttribute("data-date");
+    await page.click('[data-action="training-load-calendar-' + (day < before ? "prev" : "next") + '"]');
+    await page.waitForFunction(previous => document.querySelector('[data-action="training-load-calendar-select-day"]')?.dataset.date !== previous, before);
+  }
+  await date.click();
+  await page.click('[data-action="training-load-calendar-select-activity"][data-activity-id="' + activityId + '"]');
+}
 // Each width gets its own world: the flow writes links and an import, so it cannot be repeated on the same data.
 for (const [label, width] of [["1280 px", WIDTHS.desktop], ["390 px", WIDTHS.phone], ["320 px", 320]]) {
 test(`7. (${label}) the coach links the unlinked athlete from the row, the review recomputes, an administrator imports the session`, async () => {
@@ -104,12 +119,26 @@ test(`7. (${label}) the coach links the unlinked athlete from the row, the revie
     for (const item of ["3 GPS athletes", "0 participation only", "0 attendance statuses", "0 estimate drafts"]) {
       assert.ok((await footer.innerText()).includes(item), item);
     }
+    const attendance = review.getByRole("combobox", { name: /^Attendance for (?!selected)/ }).first();
+    const opened = await attendance.elementHandle();
+    if (width < 600) await attendance.tap();
+    else await attendance.click();
+    assert.ok(await opened.evaluate(select => select.isConnected), "opening the native list preserves the select");
+    await attendance.press("Escape");
+    await attendance.selectOption("participated_no_values");
+    assert.equal(await attendance.inputValue(), "participated_no_values");
+    assert.match(await footer.innerText(), /1 attendance statuses/);
+    await attendance.selectOption("did_not_participate:");
+    const absenceAthleteId = await attendance.getAttribute("data-athlete-id");
     const footerBox = await footer.boundingBox();
     assert.ok(footerBox && footerBox.y + footerBox.height <= admin.page.viewportSize().height + 1, JSON.stringify(footerBox));
     if (process.env.OPTIMOVE_IMPORT_REVIEW_SCREENSHOTS) {
       await admin.page.screenshot({ path: process.env.OPTIMOVE_IMPORT_REVIEW_SCREENSHOTS + "/gpexe-import-review-" + width + ".png" });
     }
+    const statesWritten = admin.page.waitForResponse(response =>
+      response.request().method() === "POST" && /\/approvals\/[^/]+\/states$/.test(new URL(response.url()).pathname));
     await admin.page.click('[data-action="training-load-gpexe-approve"]');
+    assert.equal((await statesWritten).status(), 200);
     let after = null;
     for (let i = 0; i < 60; i += 1) {
       after = (await setup.call("platform_admin", "GET", `${G}/teams/${setup.teamId}/candidates/${needs.id}`)).body.candidate;
@@ -128,6 +157,57 @@ test(`7. (${label}) the coach links the unlinked athlete from the row, the revie
       assert.ok(values > 0, "values were written");
       assert.equal(await n(`select count(*) n from training_load.metric_value_source_provenance`), values, "every written value has its source provenance");
       assert.equal(await n(`select count(*) n from training_load.metric_measurement_occasions`), 9, "nine results: three athletes, the whole session and two drills each");
+      const { activity_id: activityId } = (await db.query("select activity_id from training_load.gpexe_import_approvals where candidate_id = $1", [needs.id])).rows[0];
+      const rosterPath = "/api/training-activity/" + activityId + "/roster";
+      const before = (await setup.call("platform_admin", "GET", rosterPath)).body;
+      const absence = before.athletes.find(athlete => athlete.athleteId === absenceAthleteId);
+      assert.equal(absence?.decision?.kind, "did_not_participate", JSON.stringify(absence));
+      assert.equal(absence.decision.reasonKey, null);
+      const measured = before.athletes.find(athlete => athlete.state === "measured");
+      assert.ok(measured?.injury && measured.values.length, JSON.stringify(measured));
+      const injuryPath = rosterPath + "/" + measured.athleteId + "/injury";
+      const mark = { requestId: randomUUID(), marked: true, expectedEventId: null };
+      assert.equal((await setup.call("other_team_coach", "PUT", injuryPath, mark)).status, 404);
+      assert.equal((await setup.call("athlete", "PUT", injuryPath, mark)).status, 404);
+      const missingPath = rosterPath + "/" + randomUUID() + "/injury";
+      assert.equal((await setup.call("platform_admin", "PUT", missingPath, mark)).status, 404);
+      const withoutGps = before.athletes.find(athlete => athlete.state === "unknown");
+      assert.ok(withoutGps);
+      const unknownPath = rosterPath + "/" + withoutGps.athleteId + "/injury";
+      assert.equal((await setup.call("platform_admin", "PUT", unknownPath, mark)).body.error, "injury_requires_measured");
+      const marked = await setup.call("platform_admin", "PUT", injuryPath, mark);
+      assert.equal(marked.status, 200, JSON.stringify(marked.body));
+      assert.equal(marked.body.injury.marked, true);
+      assert.deepEqual(await setup.call("platform_admin", "PUT", injuryPath, mark), marked);
+      assert.equal((await setup.call("platform_admin", "PUT", injuryPath, { ...mark, requestId: randomUUID(), marked: false })).body.error, "injury_changed");
+      const whileMarked = (await setup.call("platform_admin", "GET", rosterPath)).body.athletes.find(athlete => athlete.athleteId === measured.athleteId);
+      assert.deepEqual(whileMarked, { ...measured, injury: { eventId: mark.requestId, marked: true } });
+      const unmarked = await setup.call("platform_admin", "PUT", injuryPath, { requestId: randomUUID(), marked: false, expectedEventId: mark.requestId });
+      assert.equal(unmarked.status, 200);
+      assert.equal(unmarked.body.injury.marked, false);
+      assert.equal(await n("select count(*) n from training.activity_injury_annotations"), 2, "mark + remove; replay adds no event");
+      assert.equal(await n("select count(*) n from training_load.metric_values"), values);
+      assert.equal(await n("select count(*) n from training_load.metric_value_source_provenance"), values);
+      assert.equal(await n("select count(*) n from training.activity_athlete_decisions"), 1, "injury writes no attendance decision in addition to the imported absence");
+      const acl = (await db.query("select r.relrowsecurity, pg_get_userbyid(r.relowner) as owner from pg_class r where r.oid = 'training.activity_injury_annotations'::regclass")).rows[0];
+      assert.equal(acl.relrowsecurity, true);
+      assert.equal(acl.owner, (await db.query("select current_user as role")).rows[0].role);
+      const roles = (await db.query("select rolname, has_table_privilege(rolname, 'training.activity_injury_annotations', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE') as allowed from pg_roles where rolname in ('anon', 'authenticated', 'authenticator', 'service_role')")).rows;
+      assert.ok(roles.every(role => role.allowed === false), JSON.stringify(roles));
+      const teamRoster = await setup.call("team_coach", "GET", rosterPath);
+      assert.equal(teamRoster.status, 200);
+      assert.equal(teamRoster.body.athletes.find(row => row.athleteId === measured.athleteId).injury?.marked, false);
+      await openActivityRoster(admin.page, "2026-11-05", activityId);
+      const markInjury = admin.page.getByRole("button", { name: "Mark injury for " + measured.name });
+      await markInjury.waitFor({ timeout: 15000 });
+      if (width < 600) await markInjury.tap();
+      else await markInjury.press("Enter");
+      const removeInjury = admin.page.getByRole("button", { name: "Remove injury mark for " + measured.name });
+      await removeInjury.waitFor();
+      assert.equal(await n("select count(*) n from training.activity_injury_annotations"), 3);
+      await removeInjury.click();
+      await markInjury.waitFor();
+      assert.equal(await n("select count(*) n from training.activity_injury_annotations"), 4);
     } finally {
       await db.end();
     }

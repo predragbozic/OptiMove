@@ -558,7 +558,10 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     return true;
   }
   if (type === "training-load-gpexe-state") {
-    if (chooseState(gx.detail, action.dataset.athleteId, action.value)) {
+    const detail = gx.detail;
+    const athleteId = action.dataset.athleteId;
+    if (!stateAthleteIds(detail?.candidate, detail).includes(athleteId) || choiceValue(detail, athleteId) === action.value) return true;
+    if (chooseState(detail, athleteId, action.value)) {
       if (action.value !== "participated_no_values") {
         gx.detail.estimateDrafts?.delete(action.dataset.athleteId);
         if (gx.detail.estimateEditorAthleteId === action.dataset.athleteId) gx.detail.estimateEditorAthleteId = null;

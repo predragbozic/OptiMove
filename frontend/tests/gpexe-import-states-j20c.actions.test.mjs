@@ -191,6 +191,21 @@ test("3. after the confirmed import: the roster is read, then one request per gr
   assert.match(html(), /2 attendance states saved\./);
 });
 
+test("reasonless absence survives reopening and sends explicit null after import", async () => {
+  await openReview();
+  assert.match(html(), /Did not participate · No reason specified/);
+  await choose(NOREC1, "did_not_participate:");
+  await act("training-load-gpexe-close");
+  await act("training-load-gpexe-open", { candidateId: "cand-1" });
+  await act("training-load-gpexe-review-filter", { filter: "no_data" });
+  assert.match(html(), /value="did_not_participate:" selected/);
+  await act("training-load-gpexe-approve");
+  await flush();
+  assert.equal(statesCalls().length, 1);
+  assert.equal(statesCalls()[0].body.kind, "did_not_participate");
+  assert.equal(statesCalls()[0].body.reasonKey, null);
+});
+
 test("4. an athlete who got a state in the Roster tab meanwhile is not sent (never overwritten) and is named as kept", async () => {
   await openReview({ roster: [NOREC2] });
   await choose(NOREC1, "participated_no_values");

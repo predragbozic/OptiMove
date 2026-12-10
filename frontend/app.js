@@ -3536,7 +3536,8 @@ async function handleContentClick(event) {
   if (!action) return;
 
   const type = action.dataset.action;
-  if (action.matches("select") && action.closest(".tl-metric-panel, .tl-analysis-editor")) return;
+  // Opening a native list must not repaint the review before its change event.
+  if (action.matches("select") && action.closest(".tl-metric-panel, .tl-analysis-editor, .gpexe-session-review")) return;
   if (type?.startsWith("my-training-")) {
     await handleMyTrainingAction(action, { render: renderMyTraining, pushHistory: pushAppHistory });
     return;
