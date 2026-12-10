@@ -98,6 +98,7 @@ import {
   submitCoachProfileForm as submitCoachProfileFormAction,
 } from "./coach-profile-actions.js";
 import { renderCoachesHtml } from "./coach-profiles.js";
+import { homeCalendarAccess } from "./coach-home-calendar.js";
 import { coachHomeDayAthleteKeys, coachHomePickerRows, coachHomeWorkspaceLabel, renderCoachHomeHtml, renderCoachHomeAthleteRows, renderViewHomeHtml } from "./coach-home.js";
 import { bindCoachHomeCarousels, captureCoachHomeView, handleCoachHomeAction, renderCoachHomeSection, restoreCoachHomeView } from "./coach-home-actions.js";
 import { answerSaveFirst, builderEventMade, builderEventTargets, builderEventsResetForWorkspaceChange, checkBuilderEventsResult, chooseSessionEvent, chooseWholeDay, loadBuilderEvents, setBuilderEventsRender } from "./builder-events-row.js";
@@ -140,7 +141,7 @@ import { handleUndoReasonInput } from "./gpexe-undo-data.js";
 import { handleTimezoneInput } from "./gpexe-timezone-data.js";
 import { activityRosterDisclosureToggled, closeActivityRosterOverlay, rosterMayBeLeft } from "./activity-roster-actions.js";
 import { resetActivityRoster } from "./activity-roster-data.js";
-import { bindTrainingLoadAnalysisLayoutInteractions, closeTrainingLoadAnalysisOverlay, confirmLeaveTrainingLoad, discardTrainingLoadLeaveDrafts, handleTrainingLoadAction, handleTrainingLoadBeforeUnload, loadTrainingLoadSectionData, setTrainingLoadAnalysisEditorText, openExternalAssignmentFromNotification, openPlannedRpeFromNotification, openRpeChangeFormFromRow, openRpeFormOnDate, resetTrainingLoadForWorkspaceChange, setTrainingLoadAnalysisSearch, setTrainingLoadSection, syncDataAnalysisSharedWeek } from "./training-load-actions.js";
+import { bindTrainingLoadAnalysisLayoutInteractions, closeTrainingLoadAnalysisOverlay, confirmLeaveTrainingLoad, discardTrainingLoadLeaveDrafts, handleTrainingLoadAction, handleTrainingLoadBeforeUnload, loadTrainingLoadSectionData, setHomeDashboardOrganization, setTrainingLoadAnalysisEditorText, openExternalAssignmentFromNotification, openPlannedRpeFromNotification, openRpeChangeFormFromRow, openRpeFormOnDate, resetTrainingLoadForWorkspaceChange, setTrainingLoadAnalysisSearch, setTrainingLoadSection, syncDataAnalysisSharedWeek } from "./training-load-actions.js";
 import { loadPlannedRpeSetting, loadTrainingLoadAthleteHomeWeek, loadTrainingLoadAthleteToday, loadTrainingLoadWeekly } from "./training-load-data.js";
 import { renderTrainingLoadAthleteOverlaysHtml, renderTrainingLoadCoachHtml } from "./training-load-view.js";
 import "./training-load-analysis-echarts.js";
@@ -2925,6 +2926,7 @@ function renderCoachHome({ rows, error, clubs = [] }) {
     })
     : renderCoachHomeHtml({ ...viewHome, error, user: state.currentUser, clubs });
   const home = els.content.querySelector(".coach-home");
+  mountCoachHomeCalendar(home, clubs);
   void renderHomeInstallReminder(home);
   restoreCoachHomeView(home, view);
   bindCoachHomeCarousels(home, { onNearEnd: loadMoreCoachHomeOnNearEnd });
@@ -2939,6 +2941,53 @@ function renderCoachHome({ rows, error, clubs = [] }) {
     });
     dialog.querySelector("input")?.focus();
   }
+}
+
+function mountCoachHomeCalendar(home, clubs) {
+  const container = home?.querySelector("[data-coach-home-calendar]");
+  const user = state.currentUser;
+  const access = homeCalendarAccess(user);
+  if (!container || !access) return;
+  const workspace = user.activeWorkspace;
+  void import("./react-build/islands.js").then(({ mountIsland, CoachHomeCalendar }) => {
+    if (!container.isConnected || user !== state.currentUser || state.activeTab !== "coach-home") return;
+    const mounted = mountIsland(container, CoachHomeCalendar, {
+      identity: JSON.stringify([user.id, workspace.type, workspace.scopeId, access]),
+      workspace, access, clubs,
+      onPlan: ({ date, key, scope }) => {
+        if (state.activeTab !== "coach-home" || user !== state.currentUser) return;
+        state.centralCalendar.filters = { teamIds: scope.teamIds, kinds: [], eventKinds: [], showCancelled: false };
+        Object.assign(state.centralCalendar.switcher, { athleteKey: "", answer: null, status: "idle" });
+        openCentralCalendarAt({ date, key });
+        openCentralCalendarFromRail();
+      },
+      onReports: (target) => {
+        if (state.activeTab !== "coach-home" || user !== state.currentUser || !homeCalendarAccess(user)?.dashboard) return;
+        detached(openCoachHomeDashboard(target), "home-calendar");
+      },
+    }, { name: "coach_home_calendar" });
+    const cleanup = new MutationObserver(() => {
+      if (container.isConnected) return;
+      cleanup.disconnect();
+      mounted.unmount();
+    });
+    cleanup.observe(els.content, { childList: true });
+  });
+}
+
+async function openCoachHomeDashboard({ scope, date, activityId }) {
+  if (!confirmLeaveTrainingLoad("training-load")) return;
+  const user = state.currentUser;
+  setHomeDashboardOrganization(scope);
+  const options = { renderTrainingLoad, openWeeklyPlanForAthleteOnDate };
+  if (activityId) {
+    await openTrainingLoadFromCalendar({ activityId, date });
+    if (state.activeTab !== "training-load" || state.currentUser !== user || state.trainingLoad.calendar.selectedActivityId !== activityId) return;
+    return handleTrainingLoadAction({ dataset: { action: "training-load-analysis-open-in-analysis" } }, options);
+  }
+  setTrainingLoadSection("analysis");
+  if (!await openLibraryTab({ libraryTab: "training-load" }) || state.activeTab !== "training-load" || state.currentUser !== user) return;
+  return handleTrainingLoadAction({ dataset: { action: "training-load-analysis-choose-activity", date } }, options);
 }
 
 // One Home card drawn again once its data changed (coach-home-actions.js

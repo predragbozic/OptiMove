@@ -168,6 +168,16 @@ export function loadTrainingLoadSectionData(section, render) {
   return loadTrainingLoadWeekly(section, render);
 }
 
+export function setHomeDashboardOrganization({ clubId, teamId }) {
+  if (!dashboardUsesOrganizationFilter()) return;
+  const a = state.trainingLoad.analysis;
+  const filter = { clubIds: !teamId && clubId ? [clubId] : [], teamIds: teamId ? [teamId] : [], athleteIds: [] };
+  if (["clubIds", "teamIds"].every((key) => JSON.stringify(a.organizationFilter[key]) === JSON.stringify(filter[key]))) return;
+  a.organizationFilter = filter;
+  clearAnalysisActivity();
+  resetAnalysisDashboardQuery();
+}
+
 export function setTrainingLoadSection(asked) {
   // Roles V-1: a view workspace stays on the sections of its open modules (view-modules.js).
   const section = viewSafeTrainingLoadSection(asked);
@@ -1531,8 +1541,9 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const nav = state.trainingLoad.calendar;
     a.pickingActivity = true;
     a.activityCandidateId = a.runtimeFilter.activityId;
-    if (a.selectedActivity?.date) {
-      nav.selectedDate = a.selectedActivity.date;
+    const date = action.dataset.date || a.selectedActivity?.date;
+    if (date) {
+      nav.selectedDate = date;
       nav.weekStart = weekMondayIso(nav.selectedDate);
       nav.monthCursor = monthStartIso(nav.selectedDate);
     }
@@ -1582,7 +1593,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     a.runtimeFilter.componentId = "";
     const activityType = item?.activityTypeKey ?? detail.activity?.activityTypeKey;
     const typeLabel = sessionTypeLabelOf(activityType, ["match", "training_session"].includes(activityType) ? null : nav.roster);
-    a.selectedActivity = { id: activityId, name: item?.name || "Activity", typeLabel, date };
+    a.selectedActivity = { id: activityId, name: item?.name || detail.activity?.name || "Activity", typeLabel, date };
     a.componentOptions = (detail.components || []).map((c) => ({ id: c.id, name: c.name }));
     persistAnalysisDateSelection();
     a.pickingActivity = false;

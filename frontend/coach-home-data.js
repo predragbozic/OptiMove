@@ -1,3 +1,4 @@
+import { homeCalendarAccess } from "./coach-home-calendar.js";
 import { api } from "./api.js";
 import { emptyCoachHomeState, state } from "./state.js";
 import { currentUserWorkspaceContextParts, isViewWorkspace } from "./access.js";
@@ -287,6 +288,7 @@ export async function loadCoachHomePrograms({ onChange, forceRefresh = false } =
 // dots, the chosen day (unless it is today, which the roster read already
 // answers) and the two library strips.
 export function loadCoachHomeExtras({ onChange, forceRefresh = false } = {}) {
+  const hasTeamCalendar = Boolean(homeCalendarAccess(state.currentUser));
   const today = localDateIso();
   const selected = coachHomeSelectedDate(today);
   if (isViewWorkspace()) {
@@ -298,8 +300,8 @@ export function loadCoachHomeExtras({ onChange, forceRefresh = false } = {}) {
     ]);
   }
   return Promise.all([
-    loadCoachHomeTrainingDays({ onChange, forceRefresh }),
-    selected === today ? null : loadCoachHomeDay(selected, { onChange, forceRefresh }),
+    !hasTeamCalendar && loadCoachHomeTrainingDays({ onChange, forceRefresh }),
+    hasTeamCalendar || selected === today ? null : loadCoachHomeDay(selected, { onChange, forceRefresh }),
     loadCoachHomeExercises({ onChange, forceRefresh }),
     loadCoachHomePrograms({ onChange, forceRefresh }),
   ]);
