@@ -515,7 +515,7 @@ async function dashboardTemplateDestinations(req, workspace, template) {
     referenceTables: references.filter(reference => reference.team_id === team.id) }));
 }
 
-async function dashboardReferenceView(runQuery, actor, clubId, teamId = null) {
+export async function dashboardReferenceView(runQuery, actor, clubId, teamId = null) {
   if (process.env.DASHBOARD_REFERENCES_ENABLED !== "true") return false;
   if (isPlatformAdministrator(actor.authz)) return true;
   const {rows:[rights]} = await runQuery(

@@ -90,7 +90,7 @@ export function evaluateFixedReference({ rules, profile, value, unit, referenceU
   return { status: zone ? 'matched' : 'outsideZones', baseline: rule.baseline, percent: value / rule.baseline * 100, unit, zone, bands };
 }
 
-export async function attachFixedReferenceResults(query, widget, result, clubId, workspace, calendarAllowed) {
+export async function attachFixedReferenceResults(query, widget, result, clubId, workspace, calendarAllowed, selectedTeamId = null) {
   const bindings = widget.widget_type === 'table' && widget.display_config?.tableCriteria;
   if (!clubId || !bindings || !result) return result;
   const profiles = new Map();
@@ -119,7 +119,7 @@ export async function attachFixedReferenceResults(query, widget, result, clubId,
           where h.club_id=t.club_id and h.metric_definition_id=d.id and h.shown_at is null)`,
     [clubId,binding.tableId,binding.versionId,metricId]);
     if (!validFixedReferencePolicy(reference?.rules) || !referenceTableVisible(reference,
-      workspace.dataWorkspaceType==='team'?workspace.dataWorkspaceScopeId:null)) return answer;
+      selectedTeamId ?? (workspace.dataWorkspaceType==='team'?workspace.dataWorkspaceScopeId:null))) return answer;
     const rules = namedReferenceRules(reference.rules,binding.targetName);
     if (!rules.length) return answer;
     const overallRules = (widget.display_config.tablePresentation?.boracGameRadar || widget.display_config.tablePresentation?.gameRadarOnly || widget.display_config.tablePresentation?.componentRadar)

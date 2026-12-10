@@ -391,12 +391,13 @@ export async function approveLinkedBoracTemplateInBrowser({ server, cookie, dash
   } finally { await browser.close(); }
 }
 
-export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboard, matchDate, activityId, artifacts }) {
-  const world = { baseUrl: server.base, accounts: [{ role: "team_coach", sessionToken: cookie.slice("optimove_session=".length) }] };
+export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboard, matchDate, activityId, artifacts, systemPreview = false, platform = false }) {
+  const role = platform ? "platform_admin" : systemPreview ? "club_admin" : "team_coach";
+  const world = { baseUrl: server.base, accounts: [{ role, sessionToken: cookie.slice("optimove_session=".length) }] };
   const browser = await launch();
   try {
     for (const width of [1280, 390]) {
-      const { page, context, pageErrors } = await openAs(browser, world, "team_coach", width);
+      const { page, context, pageErrors } = await openAs(browser, world, role, width);
       try {
         await page.clock.setFixedTime(new Date(matchDate + "T12:00:00"));
         await openTrainingLoad(page);
@@ -411,7 +412,13 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
         await page.locator('[data-action="training-load-calendar-select-activity"][data-activity-id="' + activityId + '"]').first().click();
         const matchQuery = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/query") && response.request().postDataJSON()?.activityId === activityId);
         await page.getByRole("button", { name: "Use this activity", exact: true }).click();
-        assert.equal((await matchQuery).status(), 200);
+        const matchResponse = await matchQuery;
+        assert.equal(matchResponse.status(), 200);
+        if (systemPreview || platform) {
+          const request = matchResponse.request().postDataJSON();
+          assert.deepEqual(request.shellFilter?.teamIds ?? [], [], "Calendar match works without selecting a team");
+        }
+        if (systemPreview) await page.getByRole("status").filter({ hasText: "Live preview" }).waitFor();
         const list = page.locator(".tl-analysis-widget table tbody").first();
         await list.locator("tr").nth(13).waitFor({ state: "attached" });
         assert.equal(await list.locator("tr").count(), 14);
@@ -421,9 +428,10 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
         assert.ok(chartData.axes.length >= 3);
         assert.ok(chartData.axes.every(axis => axis.gameReference > 0 && Number.isFinite(axis.percentage)));
         await chart.locator("canvas, svg").first().waitFor({ state: "attached" });
-        assert.match(await page.locator(".tl-analysis-sizing-radar figcaption").first().textContent(), /game reference \(100%\).*match reference/i);
-        await page.screenshot({ path: join(artifacts, "borac-linked-report-" + width + ".png"), fullPage: true });
-        await chart.screenshot({ path: join(artifacts, "borac-linked-radar-" + width + ".png") });
+        assert.match(await page.locator(".tl-analysis-sizing-radar figcaption").first().textContent(), /game reference \(100%\).*(match reference|Game Reference – Borac)/i);
+        const prefix = platform ? "borac-platform" : systemPreview ? "borac-system-preview" : "borac-linked";
+        await page.screenshot({ path: join(artifacts, prefix + "-report-" + width + ".png"), fullPage: true });
+        await chart.screenshot({ path: join(artifacts, prefix + "-radar-" + width + ".png") });
         assert.deepEqual(pageErrors, []);
       } finally { await context.close(); }
     }

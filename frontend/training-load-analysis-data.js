@@ -489,9 +489,18 @@ export async function loadDashboardDetail(dashboardId, onPainted) {
   if (generation === detailGeneration && analysis.selectedDashboardId === dashboardId && analysis.pagesAvailable) await loadDashboardPages(onPainted);
 }
 
+export function canPreviewSystemDashboard(a = state.trainingLoad.analysis) {
+  return Boolean(a.pagesAvailable && a.selectedPageId && a.dashboard?.is_template &&
+    a.dashboard.owner_scope === "system" && a.dashboard.status === "active" &&
+    ["club", "club_view"].includes(state.currentUser?.activeWorkspace?.type));
+}
+
 export async function queryAnalysisDashboard(onPainted, { force = false } = {}) {
   const a = state.trainingLoad.analysis;
-  if (!a.selectedDashboardId || !a.dashboard || a.detailError || a.dashboard.status === "archived" || a.dashboard.is_template) {
+  if (!a.selectedDashboardId || !a.dashboard || a.detailError || a.dashboard.status === "archived" || a.dashboard.is_template && (!canPreviewSystemDashboard(a) || !a.runtimeFilter.activityId)) {
+    if (canPreviewSystemDashboard(a) && !a.runtimeFilter.activityId) {
+      queryGeneration += 1; a.queryResult = null; a.queryLoading = false; a.queryError = "";
+    }
     onPainted?.();
     return;
   }

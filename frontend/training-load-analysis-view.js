@@ -1,7 +1,7 @@
 import { dashboardUsesOrganizationFilter } from "./access.js";
 import { canSumComponentMetric, componentMetricKey, isComponentTableMetric } from "./daily-report-component-radar.js";
 import {namedReferenceRules} from './fixed-reference-zones.js';
-import {analysisEditorCanPreview,analysisEditorPreviewBody,metricPanelCanPreview,metricPanelPreviewBody} from './training-load-analysis-data.js';
+import {canPreviewSystemDashboard,analysisEditorCanPreview,analysisEditorPreviewBody,metricPanelCanPreview,metricPanelPreviewBody} from './training-load-analysis-data.js';
 import {referenceChartModel,referenceReason} from './dashboard-reference-model.js';
 import {chartPickerIllustration} from './training-load-gallery-picker.js';
 import {dashboardDisclosureOpen} from './training-load-dashboard-disclosures.js';
@@ -632,7 +632,16 @@ function renderGridHtml() {
   if (a.detailLoading && !a.dashboard) return `<p class="muted training-load-empty tl-analysis-loading" aria-live="polite">Loading dashboard...</p>`;
   if (a.detailError) return `<p class="builder-error" role="alert">${escapeHtml(a.detailError)}</p>${a.outsideWorkspace ? `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-open-workspaces">Switch workspace</button>` : ""}`;
   if (!a.dashboard) return renderEmptyHtml();
-  const allWidgets = a.widgets ?? [];
+  const preview = canPreviewSystemDashboard(a);
+  const previewResult = preview ? a.queryResult?.systemPreview : null;
+  const previewWidgets = new Map((previewResult?.widgets ?? []).map(widget => [widget.id, widget]));
+  const allWidgets = (a.widgets ?? []).map(widget => {
+    const previewWidget = previewWidgets.get(widget.id);
+    if (!previewWidget) return widget;
+    const resolved = new Map(previewWidget.series.map(series => [series.id, series]));
+    return { ...widget, display_config: previewWidget.display_config,
+      series: widget.series.map(series => ({ ...series, ...resolved.get(series.id) })) };
+  });
   const widgets = allWidgets.filter(widget => a.editMode && canEdit() || !widget.display_config?.tablePresentation?.widgetHidden)
     .sort((l, r) => Number(layoutFor(l).mobileOrder || 0) - Number(layoutFor(r).mobileOrder || 0));
   return `
@@ -659,9 +668,10 @@ function renderGridHtml() {
     ${!a.dashboard.is_template && a.templateDestinations?.length && !a.editMode ? `<div class="tl-analysis-template-banner" data-dashboard-controls="template"></div>` : ""}
     ${a.dashboard.is_template ? `
       <div class="tl-analysis-template-banner">
+        ${preview ? `<p class="tl-analysis-status" role="status">${!a.runtimeFilter.activityId ? "Choose a team activity in Calendar to preview this report. Nothing is saved." : previewResult?.missingMetrics || previewResult?.missingReferences ? "Live preview · Some metrics or reference values aren’t available for this activity. A club admin can review the bindings when adding the report." : "Live preview · Changes are not saved."}</p>` : ""}
         ${!canCreateDashboard()
-          ? `<p class="tl-analysis-status is-unresolved">This is a template. It shows data only once someone with editing rights uses it.</p>`
-          : `<p class="tl-analysis-status is-unresolved">${a.dashboard.owner_scope === "club" ? "Assign this template to a team to view its data." : "Use this template to create a dashboard."}</p>
+          ? preview ? "" : `<p class="tl-analysis-status is-unresolved">This is a template. It shows data only once someone with editing rights uses it.</p>`
+          : ` ${preview ? "" : `<p class="tl-analysis-status is-unresolved">${a.dashboard.owner_scope === "club" ? "Assign this template to a team to view its data." : "Use this template to create a dashboard."}</p>`}
         <button type="button" class="plain-button compact-button tl-analysis-primary" data-action="training-load-analysis-clone-template" data-template-id="${escapeAttr(a.dashboard.id)}">${a.templateDestinations?.length ? "Copy to my dashboards" : "Use template"}</button>
         ${a.templateDestinations?.length && !a.editMode ? `<div data-dashboard-controls="template"></div>` : ""}`}
       </div>
