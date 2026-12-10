@@ -37,6 +37,7 @@
 //             athlete workspace gets the reduced card of D21.
 import crypto from "node:crypto";
 import { query } from "./db.js";
+import { canManageSchedule, TESTS_RESULTS_VIEW } from "./testsAccess.js";
 import { athleteTrainingLoadAllowed } from "./athleteTrainingLoadLicence.js";
 import {
   calendarActivityFilterSql, calendarActivityScopeSql, calendarAthleteFilterSql, calendarAthleteScopeSql,
@@ -401,6 +402,36 @@ async function readTestAssignmentRows(ctx, { from, to, filters, teamIds }) {
     params,
   );
   return result.rows;
+}
+
+// Home needs date presence only. Keep the Calendar's dated athlete scope and
+// require Tests' result permission at each real schedule owner as well.
+async function readHomeWellnessDates(ctx, { from, to, filters }) {
+  const params = [from, to];
+  const scope = calendarAthleteScopeSql(ctx, "ath", params, "asg.local_scheduled_date");
+  const extra = calendarAthleteFilterSql("ath", filters, params, "asg.local_scheduled_date");
+  params.push(ctx.workspace.type === "club" ? ctx.workspace.scopeId : ctx.workspace.clubId ?? null,
+    filters.clubIds, filters.teamIds || (ctx.workspace.type === "team" ? [ctx.workspace.scopeId] : null));
+  const workspaceClub = `$${params.length - 2}::uuid`;
+  const clubFilter = `$${params.length - 1}::uuid[]`;
+  const teamFilter = `$${params.length}::uuid[]`;
+  const { rows } = await query(`select distinct asg.local_scheduled_date as day, sch.owner_scope, sch.owner_club_id, sch.owner_team_id
+    from tests.test_assessments ta
+    join tests.test_assignments asg on asg.id = ta.assignment_id
+    join tests.test_schedule_occurrences occ on occ.id = asg.occurrence_id
+    join tests.test_schedules sch on sch.id = occ.schedule_id
+    join public.athletes ath on ath.id = asg.athlete_id
+    left join public.teams owner_team on owner_team.id = sch.owner_team_id
+    where asg.local_scheduled_date between $1::date and $2::date
+      and (${scope})${extra}
+      and ta.status = 'completed' and ta.superseded_by_assessment_id is null
+      and calendar.is_wellness_version(ta.test_version_id)
+      and sch.owner_scope in ('club', 'team')
+      and (${workspaceClub} is null or coalesce(sch.owner_club_id, owner_team.club_id) = ${workspaceClub})
+      and (${clubFilter} is null or coalesce(sch.owner_club_id, owner_team.club_id) = any(${clubFilter}))
+      and (${teamFilter} is null or sch.owner_scope = 'club' or sch.owner_team_id = any(${teamFilter}))`, params);
+  return uniq(rows.filter((row) => canManageSchedule({ authz: ctx.authz, user: { id: ctx.userId } }, row, { word: TESTS_RESULTS_VIEW }))
+    .map((row) => dateStr(row.day))).sort();
 }
 
 // The same for test schedules (candidates with their structural relation).
@@ -856,7 +887,7 @@ function newCard(fields) {
   };
 }
 
-export async function readCalendar(ctx, { from, to, today, kinds, filters, includeAthletes }) {
+export async function readCalendar(ctx, { from, to, today, kinds, filters, includeAthletes, includeHomeWellness = false }) {
   const wantPlanned = kinds.has("planned");
   const allowRpe = ctx.type !== "athlete" || await athleteTrainingLoadAllowed(ctx.athleteId);
   const wantActivity = allowRpe && kinds.has("activity");
@@ -1373,7 +1404,9 @@ export async function readCalendar(ctx, { from, to, today, kinds, filters, inclu
     items.sort(compareCards);
     days.push({ date, items: items.map((card) => publicCard(card, includeAthletes, { athleteViewer: ctx.type === "athlete", hideAthleteIds: ctx.athleteNames === false })) });
   }
-  return { from, to, today, workspace: { type: ctx.workspace.type, scopeId: ctx.workspace.scopeId ?? null }, teams, days };
+  const homeWellnessDates = includeHomeWellness ? await readHomeWellnessDates(ctx, { from, to, filters }) : null;
+  return { from, to, today, workspace: { type: ctx.workspace.type, scopeId: ctx.workspace.scopeId ?? null }, teams, days,
+    ...(homeWellnessDates ? { homeWellnessDates } : {}) };
 }
 
 // Q-FOLD (plan 9.3.5): `${eventId}|${windowDate}` -> the Tests schedule ids

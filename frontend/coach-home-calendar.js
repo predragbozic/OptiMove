@@ -13,24 +13,29 @@ export function homeCalendarAccess(user) {
   const words = new Set(user.permissionsUnavailable ? [] : user.permissions || []);
   if (!words.has("calendar.view") || clubModuleMenuState("calendar", user)) return null;
   const load = words.has("load.view.team") && !clubModuleMenuState("training_load", user);
+  const wellness = load && words.has("tests.view") && words.has("tests.results.view") && !clubModuleMenuState("tests", user);
   const plan = words.has("programs.view") && !clubModuleMenuState("programs", user);
   return {
     plan, players: plan && words.has("athletes.view") && !clubModuleMenuState("athletes", user),
-    load, dashboard: homeDashboardAccess(user),
+    load, wellness, dashboard: homeDashboardAccess(user),
     create: canCreateCalendarEvents(type, user),
   };
 }
 
-export function homeCalendarUrls({ from, to, today, clubId, teamId, mode = "plan" }) {
+export function homeCalendarUrls({ from, to, today, clubId, teamId, mode = "plan", wellness = false }) {
   const plan = new URLSearchParams(centralCalendarUrl(from, to, today, { kinds: mode === "players" ? "planned" : mode === "load" ? "activity" : "event,planned" }).split("?")[1]);
-  if (mode === "players") plan.set("include", "athletes");
+  const includes = [mode === "players" && "athletes"].filter(Boolean);
+  if (includes.length) plan.set("include", includes.join(","));
   const load = new URLSearchParams({ dateFrom: from, dateTo: to, activityOrganizationOnly: "true" });
   const scope = teamId ? ["teamIds", teamId] : clubId ? ["clubIds", clubId] : null;
   if (scope) {
     plan.set(...scope);
     load.set(...scope);
   }
-  return { plan: `/api/calendar?${plan}`, load: `/api/training-load/calendar?${load}` };
+  const wellnessParams = new URLSearchParams(plan);
+  wellnessParams.set("include", "homeWellness");
+  return { plan: `/api/calendar?${plan}`, load: `/api/training-load/calendar?${load}`,
+    wellness: wellness ? `/api/calendar?${wellnessParams}` : null };
 }
 
 export function homeCalendarDays(plans, measured) {
@@ -62,4 +67,33 @@ export function homeCalendarPlayers(plans) {
     }
     return [date, [...players.values()].sort((a, b) => a.name.localeCompare(b.name))];
   }));
+}
+
+export const HOME_CALENDAR_MARKS = Object.freeze([
+  { id: "training", icon: "cone", label: "Training" },
+  { id: "match", icon: "football", label: "Match" },
+  { id: "gps", icon: "gps", label: "GPS recorded" },
+  { id: "rpe", icon: "gauge", label: "RPE recorded" },
+  { id: "wellness", icon: "mood-good", label: "Wellness recorded" },
+]);
+
+export function homeCalendarDateMarks(day, { access, mode, wellness }) {
+  const plans = mode !== "load" ? day.plan : [];
+  const measured = access.load ? day.load : [];
+  const present = {
+    training: [plans.some((item) => item.kind === "planned" || item.eventKind === "training"),
+      measured.some((item) => item.activityTypeKey === "training_session")],
+    match: [plans.some((item) => item.eventKind === "match"), measured.some((item) => item.activityTypeKey === "match")],
+    gps: access.load && measured.some((item) => item.hasGps === true),
+    rpe: access.load && (plans.some((item) => item.rpe?.submitted > 0) || measured.some((item) => item.rpe?.rated > 0)),
+    wellness: access.wellness && wellness === true,
+  };
+  return HOME_CALENDAR_MARKS.flatMap((mark) => {
+    const value = present[mark.id];
+    if (!Array.isArray(value)) return value ? [mark] : [];
+    const [planned, recorded] = value;
+    if (!planned && !recorded) return [];
+    const context = [planned && "planned", recorded && "recorded"].filter(Boolean).join(" and ");
+    return [{ ...mark, label: `${mark.label} ${context}` }];
+  });
 }

@@ -48,6 +48,35 @@ export async function verifyClubHomeCalendar({ server, cases, date, club, team, 
           if (width === 390 || width === 1280) await page.screenshot({ path: join(artifacts, `club-home-players-${role}-${width}.png`) });
           await agenda.getByRole("button", { name: "Show fewer", expanded: true }).click();
           assert.equal(await visible.count(), 5);
+          const matchDay = calendar.locator(`[data-date="${date}"]`);
+          const markers = matchDay.locator("[data-mark]");
+          const actual = await markers.evaluateAll((els) => els.map((el) => el.dataset.mark));
+          assert.deepEqual(actual, load ? ["training", "match", "gps", "rpe", "wellness"] : ["training"]);
+          assert.match(await matchDay.getAttribute("aria-label"), load ? /Training planned, Match recorded, GPS recorded, RPE recorded, Wellness recorded/ : /Training planned$/);
+          assert.equal(await calendar.locator('[data-date="2026-12-05"] [data-mark="wellness"]').count(), 0);
+          assert.equal(await calendar.locator('[data-date="2026-12-04"] [data-mark="wellness"]').count(), 0);
+          assert.ok(await markers.evaluateAll((els) => els.every((el) => {
+            const box = el.getBoundingClientRect(), parent = el.closest("button").getBoundingClientRect();
+            return box.left >= parent.left && box.right <= parent.right && box.top >= parent.top && box.bottom <= parent.bottom;
+          })));
+          if (width === 320 || width === 390 || width === 1280) await page.screenshot({ path: join(artifacts, `club-home-date-marks-${role}-${width}.png`), fullPage: true });
+          if (role === "club" && width === 320) {
+            const loadRoute = "**/api/training-load/calendar?**";
+            await page.route(loadRoute, (route) => route.fulfill({ status: 503, json: { error: "test_unavailable" } }));
+            await visibility.getByRole("button", { name: "Training plan", exact: true }).click();
+            await agenda.getByText(planName, { exact: true }).filter({ visible: true }).waitFor();
+            const retry = calendar.getByRole("button", { name: "Retry indicators" });
+            await retry.waitFor();
+            assert.equal(await matchDay.locator('[data-mark="gps"]').count(), 0);
+            assert.equal(await matchDay.locator('[data-mark="match"]').count(), 1);
+            await page.screenshot({ path: join(artifacts, "club-home-date-marks-retry-320.png"), fullPage: true });
+            await page.unroute(loadRoute);
+            await retry.click();
+            await matchDay.locator('[data-mark="gps"]').waitFor();
+            assert.equal(await retry.count(), 0);
+            await visibility.getByRole("button", { name: "Players", exact: true }).click();
+            await agenda.locator(".home-calendar-player").first().waitFor();
+          }
           const selectedPlayer = agenda.locator(".home-calendar-player").filter({ visible: true }).first();
           const playerName = await selectedPlayer.locator("strong").textContent();
           const weekly = page.waitForResponse((rsp) => rsp.url().includes("/program-data?program=__weekly__") && rsp.ok());

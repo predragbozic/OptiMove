@@ -121,8 +121,15 @@ async function seedMatch(client, {club, team, actor, facts, versions}) {
       await client.query(`insert into training.activity_participant_metric_participant_links
         (activity_participant_id,metric_event_participant_id,link_method,link_status) values($1,$2,'manual','confirmed')`,
         [participant.id,eventParticipant.id]);
-      const occasion=await one(client,`insert into training_load.metric_measurement_occasions(event_participant_id,entry_method)
-        values($1,'api_import') returning id`,[eventParticipant.id]);
+      const sourceIdentity = process.env.CLUB_HOME_CALENDAR_BROWSER_ARTIFACTS
+        ? await one(client, `insert into training_load.metric_source_identities
+          (source_connection_id,source_external_id) values($1,$2) returning id`,[connection.id,`home-icon-${fact.p}`])
+        : null;
+      const occasion=await one(client,`insert into training_load.metric_measurement_occasions
+        (event_participant_id,entry_method,source_identity_id,content_hash)
+        values($1,'api_import',$2,$3) returning id`,[eventParticipant.id,sourceIdentity?.id ?? null,sourceIdentity && `home-icon-${fact.p}`]);
+      if (sourceIdentity) await client.query(
+        "update training_load.metric_source_identities set current_occasion_id=$1 where id=$2", [occasion.id, sourceIdentity.id]);
       people.set(fact.p,{athleteId:athlete.id,occasionId:occasion.id});
     }
     const person=people.get(fact.p);
@@ -748,6 +755,8 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         requestKey:randomUUID(), expectedRevision:ev.revision, activityId:match.activity.id,
       }});
       assert.equal(attached.status, 200, attached.text);
+      await client.query(`insert into training_load.planned_rpe_workspace_settings
+        (owner_scope, owner_team_id, enabled, enabled_at) values ('team',$1,true,'2000-01-01T00:00:00Z') on conflict do nothing`, [team]);
       for (const [index, player] of [...match.people.values()].slice(0, 6).entries()) {
         const playerId = player.athleteId;
         const plan = await one(client, `insert into plans.plans
@@ -756,10 +765,50 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         await client.query(`insert into training_load.plan_workspace_ownership
           (plan_id, owner_scope, owner_team_id) values ($1,'team',$2)`, [plan.id, team]);
         const day = await one(client, "insert into plans.plan_days (plan_id,date,day_order) values ($1,$2,7) returning id", [plan.id, matchDate]);
+        const logical = randomUUID();
         await client.query(`insert into plans.plan_sessions
-          (plan_day_id,name,am_pm,bta,session_order,logical_session_id)
-          values ($1,$2,'PM','T',1,$3)`, [day.id, `Fixture session ${index + 1}`, randomUUID()]);
+          (plan_day_id,name,am_pm,bta,session_order,logical_session_id,rpe_enabled,training_load_enabled)
+          values ($1,$2,'PM','T',1,$3,true,true)`, [day.id, `Fixture session ${index + 1}`, logical]);
+        if (index === 0) {
+          const participant = await one(client, `select id from training.activity_participants where activity_id=$1 and athlete_id=$2`, [match.activity.id, playerId]);
+          await client.query(`insert into training.activity_participant_session_links
+            (activity_participant_id,athlete_id,logical_session_id,link_method,link_status,confirmed_at)
+            values ($1,$2,$3,'manual','confirmed',now())`, [participant.id, playerId, logical]);
+          await client.query(`insert into training_load.session_feedback
+            (athlete_id,session_date,logical_session_id,source,rpe,duration_minutes)
+            values ($1,$2,$3,'planned',6,90)`, [playerId, matchDate, logical]);
+        }
       }
+      const firstPlayer = [...match.people.values()][0];
+      const wellnessVersion = '7a386bd1-d25e-4651-9012-e76d9dc32559';
+      const seedWellness = async (day, teamId, athleteId, completed) => {
+        const schedule = await one(client, `insert into tests.test_schedules
+          (test_version_id,schedule_kind,timezone,start_date,opens_time,closes_time,status,created_by_user_id,owner_scope,owner_team_id)
+          values ($1,'one_time','UTC',$2,'07:00','09:00','active',$3,'team',$4) returning id`, [wellnessVersion, day, actor, teamId]);
+        const times = [`${day}T07:00:00Z`, `${day}T09:00:00Z`];
+        const occurrence = await one(client, `insert into tests.test_schedule_occurrences
+          (schedule_id,scheduled_date,opens_at,closes_at,status,snapshot_test_version_id) values ($1,$2,$3,$4,'closed',$5) returning id`,
+          [schedule.id, day, ...times, wellnessVersion]);
+        const assignment = await one(client, `insert into tests.test_assignments
+          (occurrence_id,athlete_id,snapshot_test_version_id,status,timezone,local_scheduled_date,opens_at,closes_at,completed_at)
+          values ($1,$2,$3,$4,'UTC',$5,$6,$7,$8) returning id`,
+          [occurrence.id, athleteId, wellnessVersion, completed ? 'completed' : 'pending', day, ...times, completed ? `${day}T08:00:00Z` : null]);
+        if (completed) await client.query(`insert into tests.test_assessments
+          (athlete_id,test_version_id,assignment_id,source,status,completed_at)
+          values ($1,$2,$3,'coach_manual','completed',$4)`, [athleteId, wellnessVersion, assignment.id, `${day}T08:00:00Z`]);
+      };
+      await seedWellness(matchDate, team, firstPlayer.athleteId, true);
+      await seedWellness('2026-12-05', team, firstPlayer.athleteId, false);
+      await seedWellness('2026-12-04', otherTeam, [...otherMatch.people.values()][0].athleteId, true);
+      const iconUrl = '/api/calendar?from=2026-11-30&to=2026-12-06&kinds=planned&include=homeWellness&teamIds=';
+      const ownIcons = await server.api(cookie, iconUrl + team);
+      assert.equal(ownIcons.status, 200, ownIcons.text);
+      assert.deepEqual(ownIcons.body.homeWellnessDates, [matchDate]);
+      const foreignIcons = await server.api(cookie, iconUrl + otherTeam);
+      assert.equal(foreignIcons.status, 200, foreignIcons.text);
+      assert.deepEqual(foreignIcons.body.homeWellnessDates, []);
+      const platformIcons = await server.api(platformCookie, iconUrl + otherTeam);
+      assert.deepEqual(platformIcons.body.homeWellnessDates, ['2026-12-04']);
       const playersWithPhotos = [...match.people.values()].slice(0, 6).map(({athleteId}) => athleteId);
       await client.query("update public.athletes set image_url = '/icons/icon-192.png' where id = any($1::uuid[])", [playersWithPhotos]);
       const foreignPlayerId = [...otherMatch.people.values()][0].athleteId;
@@ -785,6 +834,9 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         for (const {role_id} of rows) await reviseFixtureRole(client,'load.view.team',false,role_id);
         await client.query('commit');
       } catch (error) { await client.query('rollback'); throw error; }
+      const deniedIcons = await server.api(cookie, iconUrl + team);
+      assert.equal(deniedIcons.status, 200, deniedIcons.text);
+      assert.equal(Object.hasOwn(deniedIcons.body, 'homeWellnessDates'), false);
       await verifyClubHomeCalendar({...input, cases:[{role:'club_denied',cookie,load:false},{role:'team_denied',cookie:teamCookie,load:false}]});
     }
     await client.query("update public.user_club_roles set is_active=false where user_id=$1 and club_id=$2", [actor, club]);

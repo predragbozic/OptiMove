@@ -1,8 +1,9 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api.js";
+import { iconByKey } from "../icon-render.js";
 import { COACH_HOME_MENU_ICONS } from "../coach-home.js";
 import { imageSources } from "../media.js";
-import { homeCalendarDays, homeCalendarPlayers, homeCalendarUrls } from "../coach-home-calendar.js";
+import { HOME_CALENDAR_MARKS, homeCalendarDateMarks, homeCalendarDays, homeCalendarPlayers, homeCalendarUrls } from "../coach-home-calendar.js";
 import { centralCalendarRange } from "../central-calendar-data.js";
 import { addDaysIso, localDateIso, monthLabel, programInitials } from "../utils.js";
 
@@ -24,6 +25,13 @@ function shiftMonth(iso, delta) {
   const last = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
   target.setUTCDate(Math.min(day, last));
   return target.toISOString().slice(0, 10);
+}
+
+function DateMark({ mark, size }) {
+  return <svg className={`home-calendar-mark is-${mark.id}`} data-mark={mark.id} aria-hidden="true" width={size} height={size}
+    viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+    {iconByKey(mark.icon).paths.map((path) => <path key={path} d={path}/>)}
+  </svg>;
 }
 
 function Segmented({ options, selected, onSelect, label }) {
@@ -103,7 +111,7 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteI
   const { from, to } = centralCalendarRange(view, selected);
   const [answer, setAnswer] = useState(null);
   const [retry, setRetry] = useState(0);
-  const token = JSON.stringify([identity, from, to, clubId, teamId, access.load, mode, retry]);
+  const token = JSON.stringify([identity, from, to, clubId, teamId, access.load, access.wellness, mode]);
   const current = answer?.token === token ? answer : null;
   const [teams, setTeams] = useState([]);
   const swipe = useRef(null);
@@ -117,20 +125,23 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteI
   useEffect(() => {
     if (!mode) return undefined;
     const abort = new AbortController();
-    const urls = homeCalendarUrls({ from, to, today, clubId, teamId, mode });
-    const requests = [api(urls.plan, { signal: abort.signal }), mode === "load" ? api(urls.load, { signal: abort.signal }) : Promise.resolve(null)];
-    Promise.allSettled(requests).then(([plan, load]) => {
+    const urls = homeCalendarUrls({ from, to, today, clubId, teamId, mode, wellness: access.wellness });
+    const options = { signal: abort.signal };
+    const requests = [api(urls.plan, options), access.load ? api(urls.load, options) : null, urls.wellness ? api(urls.wellness, options) : null];
+    Promise.allSettled(requests).then(([plan, load, wellness]) => {
       if (abort.signal.aborted) return;
       if (plan.status === "fulfilled") setTeams(plan.value.teams || []);
       setAnswer({
         token,
         days: homeCalendarDays(plan.value, load.value),
+        wellness: new Set(wellness.value?.homeWellnessDates || []),
+        marksError: load.status === "rejected" || wellness.status === "rejected",
         players: mode === "players" ? homeCalendarPlayers(plan.value) : null,
-        error: plan.status === "rejected" && mode !== "load" ? (mode === "players" ? "Players could not be loaded." : "Plans could not be loaded.") : load.status === "rejected" ? "Recorded sessions could not be loaded." : "",
+        error: plan.status === "rejected" && mode !== "load" ? (mode === "players" ? "Players could not be loaded." : "Plans could not be loaded.") : mode === "load" && load.status === "rejected" ? "Recorded sessions could not be loaded." : "",
       });
     });
     return () => abort.abort();
-  }, [token, today]);
+  }, [token, today, retry]);
   const available = teams.filter((team) => !clubId || team.clubId === clubId || workspace.type !== "platform");
   const scope = { clubId, teamId, requiresPlanTeam: workspace.type === "platform" && Boolean(clubId) && !teamId, teamIds: teamId ? [teamId] : clubId ? available.map((team) => team.teamId) : [] };
   const availableClubs = clubs?.length ? clubs : [...new Map(teams.map((team) => [team.clubId, { id: team.clubId, name: team.clubName }])).values()].filter((club) => club.id);
@@ -178,14 +189,17 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteI
           {["M", "T", "W", "T", "F", "S", "S"].map((day, index) => <span key={index} className="home-calendar-weekday" aria-hidden="true">{day}</span>)}
           {dates.map((date) => {
             const sessions = current?.days.get(date) || emptyDay;
-            const plan = mode === "players" ? current?.players.get(date)?.length > 0 : mode === "plan" && sessions.plan.length > 0;
-            const load = mode === "load" && sessions.load.length > 0;
-            return <button type="button" key={date} data-date={date} className={view === "month" && date.slice(0, 7) !== selected.slice(0, 7) ? "is-outside" : ""} aria-pressed={date === selected} aria-current={date === today ? "date" : undefined} aria-label={[dayLabel.format(new Date(`${date}T12:00:00Z`)), plan && (mode === "players" ? "players with a plan" : "planned sessions"), load && "recorded sessions"].filter(Boolean).join(", ")} onClick={() => { if (!moved.current) change({ selected: date }); moved.current = false; }}>
-              {dayNumber(date)}<span className="home-calendar-dots" aria-hidden="true">{plan && <i className="is-planned" />}{load && <i className="is-measured" />}</span>
+            const marks = homeCalendarDateMarks(sessions, { access, mode, wellness: current?.wellness.has(date) });
+            return <button type="button" key={date} data-date={date} className={view === "month" && date.slice(0, 7) !== selected.slice(0, 7) ? "is-outside" : ""} aria-pressed={date === selected} aria-current={date === today ? "date" : undefined} aria-label={[dayLabel.format(new Date(`${date}T12:00:00Z`)), ...marks.map(({ label }) => label)].join(", ")} onClick={() => { if (!moved.current) change({ selected: date }); moved.current = false; }}>
+              {dayNumber(date)}<span className="home-calendar-marks" aria-hidden="true">{marks.map((mark) => <DateMark key={mark.id} mark={mark} size={10} />)}</span>
             </button>;
           })}
         </div>
-        {access.load && <div className="home-calendar-legend">{mode === "players" && <span><i className="is-planned" /> Players with a plan</span>}{mode === "plan" && <span><i className="is-planned" /> Training plan</span>}{mode === "load" && <span><i className="is-measured" /> Training load</span>}</div>}
+        {current?.marksError && <p className="home-calendar-mark-status" role="status">Some recorded indicators could not load. <button type="button" className="text-action" onClick={() => setRetry((old) => old + 1)}>Retry indicators</button></p>}
+        <div className="home-calendar-legend" aria-label="Day indicators across all sessions">{HOME_CALENDAR_MARKS.filter(({ id }) =>
+          (id === "training" || id === "match") || (id === "wellness" ? access.wellness : access.load)
+        ).map((mark) => <span key={mark.id}><DateMark mark={mark} size={15} />{mark.label}</span>)}</div>
+        {access.load && <p className="home-calendar-mark-status">Icons summarize the day. Open a session for its own data.</p>}
       </section>
       <Agenda key={JSON.stringify([selected, mode, clubId, teamId])} selected={selected} scope={scope} day={current?.days.get(selected) || emptyDay} mode={mode} players={current?.players?.get(selected) || []} athleteImages={athleteImages} dashboard={access.dashboard} onPlan={onPlan} onPlayer={onPlayer} onReports={onReports} loading={!current} error={current?.error} onRetry={() => setRetry((old) => old + 1)} />
     </div>
