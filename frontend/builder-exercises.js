@@ -271,7 +271,7 @@ export function renderBuilderStickyBar(node, mobileMode) {
     <div class="builder-mobile-sticky-bar">
       ${isAdded
         ? `<span class="builder-sticky-bar-summary">${summaryInner}</span>`
-        : `<button class="builder-sticky-bar-summary" type="button" data-action="builder-set-mobile-mode" data-mode="added">${summaryInner}</button>`}
+        : `<button class="builder-sticky-bar-summary" type="button" data-action="builder-set-mobile-mode" data-mode="added" data-builder-library-drop-end>${summaryInner}</button>`}
       <div class="builder-sticky-bar-actions">
         ${isAdded
           ? `<button class="text-action" type="button" data-action="builder-set-mobile-mode" data-mode="add">Add exercises</button>`

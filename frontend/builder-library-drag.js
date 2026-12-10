@@ -12,7 +12,7 @@ import { dropIndexFor } from "./builder-item-drag.js";
 
 export const LIBRARY_DRAG_TYPE = "application/x-optimove-exercise";
 const CARD_SELECTOR = "[data-builder-library-drag]";
-const ZONE_SELECTOR = ".builder-section-added";
+const ZONE_SELECTOR = ".builder-section-added, [data-builder-library-drop-end]";
 const PANEL_SELECTOR = ".builder-section-panel";
 
 // The id of the card being dragged, kept only to clean up after the drag:
@@ -83,10 +83,10 @@ export function startBuilderLibraryDrag(event, { isBlocked = () => false } = {})
   const card = event.target?.closest?.(CARD_SELECTOR);
   if (!card) return false;
   const exerciseId = card.dataset.exerciseId || "";
-  // Nothing to drop on while the Added column is not on screen (a narrow
-  // window shows the library and the Added list one at a time).
-  const zone = card.closest(PANEL_SELECTOR)?.querySelector(ZONE_SELECTOR);
-  if (!exerciseId || !event.dataTransfer || !libraryDragAvailable() || !zone?.getClientRects().length || isBlocked()) {
+  const panel = card.closest(PANEL_SELECTOR);
+  // A compact desktop window exposes the Added summary while the list is hidden.
+  const hasDropTarget = [...(panel?.querySelectorAll(ZONE_SELECTOR) ?? [])].some((zone) => zone.getClientRects().length);
+  if (!exerciseId || !event.dataTransfer || !libraryDragAvailable() || !hasDropTarget || isBlocked()) {
     event.preventDefault();
     return true;
   }
@@ -96,7 +96,7 @@ export function startBuilderLibraryDrag(event, { isBlocked = () => false } = {})
   event.dataTransfer.clearData();
   event.dataTransfer.setData(LIBRARY_DRAG_TYPE, exerciseId);
   event.dataTransfer.effectAllowed = "copy";
-  card.closest(PANEL_SELECTOR)?.classList.add("is-library-dragging");
+  panel.classList.add("is-library-dragging");
   return true;
 }
 

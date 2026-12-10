@@ -173,6 +173,23 @@ test("(1280 px, mouse) a click at the corner of Favourite, Mark, Tags and Add wo
   } finally { await context.close(); }
 });
 
+test("(540 px, mouse) the Added summary takes a library drop when the list is hidden", async () => {
+  const { context, page, pageErrors } = await openAs(browser, world, "team_coach", 1280);
+  try {
+    await page.setViewportSize({ width: 540, height: 900 });
+    const ids = await makeProgram(context, "Library in a narrow desktop window");
+    await openSection(page);
+    const count = await sectionCount(context, ids);
+    const addedColumn = page.locator(".builder-section-added");
+    assert.equal(await addedColumn.isVisible(), false);
+    const dropped = page.waitForResponse((res) => res.url().endsWith(`/nodes/${ids.sectionId}/exercises`) && res.request().method() === "POST");
+    await card(page, "Back squat").locator("[data-clamp-title]").dragTo(page.locator("[data-builder-library-drop-end]"));
+    assert.equal((await dropped).status(), 201);
+    assert.equal(await sectionCount(context, ids), count + 1);
+    assert.deepEqual(pageErrors, []);
+  } finally { await context.close(); }
+});
+
 // B5b: the library toolbar with a mouse - the Tile / Big / List switches and "Add custom exercise" are 44 px, the
 // switcher and the search field share their top, and the button still opens its form. A short window keeps the
 // phone toolbar (44 px icon switches and the "+ Add custom exercise" link).

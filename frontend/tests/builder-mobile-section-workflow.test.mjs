@@ -414,7 +414,7 @@ test("12a. move-item still swaps order locally and sends the correct move reques
   await handleBuilderItemAction(action, noopHandlers());
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "/api/builder/items/item-2/move");
-  assert.equal(calls[0].body.direction, "up");
+  assert.deepEqual(calls[0].body, { anchorItemId: "item-1", placement: "before" });
 });
 
 test("13a. Done (builder-finish-section) never makes an API call and fully resets the mobile UI state", async () => {

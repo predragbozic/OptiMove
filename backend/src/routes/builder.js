@@ -3254,6 +3254,43 @@ router.post("/items/:itemId/move", withBatchReuseGuard(async (req, res, next) =>
   try {
     const item = await getEditableItem(req, req.params.itemId);
     if (!item) return res.status(404).json({ error: "Program item not found" });
+    const anchorItemId = text(req.body?.anchorItemId).toLowerCase();
+    const placement = text(req.body?.placement);
+    if (anchorItemId || placement) {
+      if (!UUID_RE.test(anchorItemId) || !["before", "after"].includes(placement) || anchorItemId === item.id) {
+        return res.status(400).json({ error: "A different exercise and a placement are required." });
+      }
+      await withProgramChildEdit(req, item, getEditableItem, async (client, current) => {
+        const { rows } = await client.query(
+          `select id, item_order from plans.plan_items
+           where plan_node_id = $1 order by item_order nulls last, id`,
+          [current.plan_node_id],
+        );
+        const fromIndex = rows.findIndex(row => row.id === current.id);
+        const anchorIndex = rows.findIndex(row => row.id === anchorItemId);
+        if (fromIndex < 0 || anchorIndex < 0) {
+          throw refuseProgramEdit(409, "The section changed. Refresh it and try again.");
+        }
+        const targetIndex = anchorIndex + Number(placement === "after") - Number(fromIndex < anchorIndex);
+        if (targetIndex === fromIndex) return false;
+
+        const orders = rows.map(row => row.item_order);
+        const [moved] = rows.splice(fromIndex, 1);
+        rows.splice(targetIndex, 0, moved);
+        // Reuse distinct numeric slots. Sections with legacy ties or empty
+        // order values need a fresh sequence so the saved order is stable.
+        const reuseOrders = orders.every(order => order !== null) && new Set(orders).size === orders.length;
+        const first = reuseOrders ? Math.min(fromIndex, targetIndex) : 0;
+        const last = reuseOrders ? Math.max(fromIndex, targetIndex) + 1 : rows.length;
+        await client.query(
+          `update plans.plan_items p set item_order = moved.item_order, updated_at = now()
+           from unnest($1::uuid[], $2::numeric[]) as moved(id, item_order)
+           where p.id = moved.id`,
+          [rows.slice(first, last).map(row => row.id), reuseOrders ? orders.slice(first, last) : rows.map((_, index) => index + 1)],
+        );
+      });
+      return await respondWithDraft(req, res, req.user, item.plan);
+    }
     const direction = text(req.body?.direction);
     if (!['up', 'down'].includes(direction)) return res.status(400).json({ error: "Move direction is required." });
     const comparator = direction === 'up' ? '<' : '>';
