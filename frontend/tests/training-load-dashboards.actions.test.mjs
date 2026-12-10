@@ -31,7 +31,7 @@ function installFetchMock(responder) {
   };
 }
 
-const { handleTrainingLoadAction } = await import("../training-load-actions.js");
+const { handleTrainingLoadAction, setHomeDashboardAthlete, setHomeDashboardOrganization, resetTrainingLoadForWorkspaceChange } = await import("../training-load-actions.js");
 const { renderTrainingLoadAnalysisHtml } = await import("../training-load-analysis-view.js");
 const { renderTrainingLoadCoachHtml } = await import("../training-load-view.js");
 const { emptyTrainingLoadState, state } = await import("../state.js");
@@ -302,4 +302,40 @@ test("Platform and club Dashboard organization controls sit beside the period an
     assert.ok(renderTrainingLoadCoachHtml().includes('aria-label="' + label + '"'));
     state.trainingLoad.filterPicker.open = false;
   }
+});
+
+test("Club Home player deep link narrows Dashboards only and is visibly removable", async () => {
+  resetState();
+  state.currentUser.activeWorkspace = { type: "club", scopeId: "club-example" };
+  state.trainingLoad.section = "analysis";
+  const player = { id: "8d9f66d1-59c6-4ef9-9dd8-037431166e60", name: "Home Athlete" };
+  const analysis = state.trainingLoad.analysis;
+  const overview = { clubIds: [], teamIds: ["overview-team"], athleteIds: ["overview-athlete"] };
+  state.trainingLoad.filter = structuredClone(overview);
+  installFetchMock(dashboardsResponder());
+  const run = (action, extra) => handleTrainingLoadAction(fakeAction({ action, ...extra }), { renderTrainingLoad });
+  const { analysisShellFilterPayload } = await import("../training-load-analysis-data.js");
+
+  setHomeDashboardAthlete(player);
+  assert.deepEqual(analysisShellFilterPayload(), { clubIds: [], teamIds: [], athleteIds: [player.id] });
+  assert.match(renderTrainingLoadAnalysisHtml(), /Clear player filter: Home Athlete/);
+  await run("training-load-filter-open");
+  analysis.organizationFilterDraft.teamIds = ["chosen-team"];
+  await run("training-load-filter-confirm");
+  assert.deepEqual(analysisShellFilterPayload(), { clubIds: [], teamIds: ["chosen-team"], athleteIds: [player.id], organizationOnly: true });
+  await run("training-load-analysis-clear-home-athlete", { athleteId: "wrong" });
+  assert.deepEqual(analysisShellFilterPayload().athleteIds, [player.id]);
+  await run("training-load-analysis-clear-home-athlete", { athleteId: player.id });
+  assert.doesNotMatch(renderTrainingLoadAnalysisHtml(), /Clear player filter/);
+  assert.deepEqual(analysisShellFilterPayload(), { clubIds: [], teamIds: ["chosen-team"], athleteIds: [], organizationOnly: true });
+  assert.deepEqual(state.trainingLoad.filter, overview);
+
+  setHomeDashboardAthlete(player);
+  setHomeDashboardOrganization({});
+  assert.equal(analysisShellFilterPayload(), null);
+  assert.equal(analysis.homeAthleteFilter, null);
+  setHomeDashboardAthlete(player);
+  resetTrainingLoadForWorkspaceChange();
+  assert.equal(analysisShellFilterPayload(), null);
+  assert.equal(state.trainingLoad.analysis.homeAthleteFilter, null);
 });

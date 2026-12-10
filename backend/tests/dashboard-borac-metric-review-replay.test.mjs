@@ -760,12 +760,24 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
           (plan_day_id,name,am_pm,bta,session_order,logical_session_id)
           values ($1,$2,'PM','T',1,$3)`, [day.id, `Fixture session ${index + 1}`, randomUUID()]);
       }
+      const playersWithPhotos = [...match.people.values()].slice(0, 6).map(({athleteId}) => athleteId);
+      await client.query("update public.athletes set image_url = '/icons/icon-192.png' where id = any($1::uuid[])", [playersWithPhotos]);
       const foreignPlayerId = [...otherMatch.people.values()][0].athleteId;
       const forbidden = await server.api(cookie, `/api/athletes/${foreignPlayerId}/program-data?program=__weekly__&homeAthlete=uuid`);
       assert.equal(forbidden.status, 403, forbidden.text);
-      const {verifyClubHomeCalendar} = await import('./support/coach-home-calendar-browser.mjs');
+      const activeHomeDashboard = await server.api(cookie, dashboardApi + '/active', {method:'POST', body:{ dashboardId: dashboard.id }});
+      assert.equal(activeHomeDashboard.status, 200, activeHomeDashboard.text);
+      const {verifyClubHomeCalendar, verifyHomeAthleteFallback} = await import('./support/coach-home-calendar-browser.mjs');
       const input = { server, date:matchDate, club, team, matchName, planName, artifacts:process.env.CLUB_HOME_CALENDAR_BROWSER_ARTIFACTS };
       await verifyClubHomeCalendar({...input, cases:[{role:'club',cookie,load:true},{role:'platform',cookie:platformCookie,load:true}]});
+      await client.query('begin');
+      try {
+        await takeFixtureCeilings(client);
+        const {rows} = await client.query("select role_id from public.permission_role_items where permission_word='dashboards.view' order by role_id");
+        for (const {role_id} of rows) await reviseFixtureRole(client,'dashboards.view',false,role_id);
+        await client.query('commit');
+      } catch (error) { await client.query('rollback'); throw error; }
+      await verifyHomeAthleteFallback(server, cookie);
       await client.query('begin');
       try {
         await takeFixtureCeilings(client);

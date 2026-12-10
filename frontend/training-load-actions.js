@@ -172,8 +172,23 @@ export function setHomeDashboardOrganization({ clubId, teamId }) {
   if (!dashboardUsesOrganizationFilter()) return;
   const a = state.trainingLoad.analysis;
   const filter = { clubIds: !teamId && clubId ? [clubId] : [], teamIds: teamId ? [teamId] : [], athleteIds: [] };
-  if (["clubIds", "teamIds"].every((key) => JSON.stringify(a.organizationFilter[key]) === JSON.stringify(filter[key]))) return;
+  if (["clubIds", "teamIds", "athleteIds"].every((key) => JSON.stringify(a.organizationFilter[key]) === JSON.stringify(filter[key]))) return;
   a.organizationFilter = filter;
+  a.homeAthleteFilter = null;
+  clearAnalysisActivity();
+  resetAnalysisDashboardQuery();
+}
+
+export function setHomeDashboardAthlete(athlete) {
+  const a = state.trainingLoad.analysis;
+  const { id, name } = athlete;
+  ensureAnalysisPeriod();
+  a.organizationFilter = { clubIds: [], teamIds: [], athleteIds: [id] };
+  a.homeAthleteFilter = { id, name };
+  a.organizationFilterDraft = null;
+  state.trainingLoad.filterPicker.open = false;
+  state.trainingLoad.filterSnapshotAtOpen = null;
+  setAnalysisChartDay(null);
   clearAnalysisActivity();
   resetAnalysisDashboardQuery();
 }
@@ -1942,6 +1957,16 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     if(!/^\d{4}-\d{2}-\d{2}$/.test(from??'')||!/^\d{4}-\d{2}-\d{2}$/.test(to??'')||to<from)return true;
     setAnalysisDateRange({dateFrom:from,dateTo:to});await queryAnalysisDashboard(renderTrainingLoad);return true;
   }
+  if (type === "training-load-analysis-clear-home-athlete") {
+    const a = state.trainingLoad.analysis;
+    if (!a.homeAthleteFilter || action.dataset.athleteId !== a.homeAthleteFilter.id) return true;
+    a.organizationFilter.athleteIds = [];
+    if (a.organizationFilterDraft) a.organizationFilterDraft.athleteIds = [];
+    a.homeAthleteFilter = null;
+    resetAnalysisDashboardQuery();
+    await queryAnalysisDashboard(renderTrainingLoad);
+    return true;
+  }
   if(type==='training-load-analysis-clear-chart-day'||type==='training-load-analysis-chart-day'){
     const a=state.trainingLoad.analysis;
     const date=action.dataset.dateFrom;
@@ -2893,7 +2918,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     if (state.trainingLoad.section === "analysis" && dashboardUsesOrganizationFilter()) {
       const { organizationFilter } = state.trainingLoad.analysis;
       state.trainingLoad.analysis.organizationFilterDraft = {
-        clubIds: [...organizationFilter.clubIds], teamIds: [...organizationFilter.teamIds], athleteIds: [],
+        clubIds: [...organizationFilter.clubIds], teamIds: [...organizationFilter.teamIds], athleteIds: [...organizationFilter.athleteIds],
       };
     }
     state.trainingLoad.filterPicker.open = true;

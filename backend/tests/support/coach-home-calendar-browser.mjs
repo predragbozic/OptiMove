@@ -36,16 +36,18 @@ export async function verifyClubHomeCalendar({ server, cases, date, club, team, 
           assert.equal(await visibility.getByRole("button", { name: "All", exact: true }).count(), 0);
           await agenda.getByRole("button", { name: "Show all 6 players" }).waitFor();
           const dayPanel = await agenda.boundingBox();
-          await agenda.getByRole("button", { name: "Show all 6 players" }).click();
-          const players = page.getByRole("dialog", { name: /6 players/ });
-          assert.equal(await players.locator(".home-calendar-player").count(), 6);
-          assert.equal(await agenda.locator(".home-calendar-player").filter({ visible: true }).count(), 11);
-          assert.equal((await agenda.boundingBox()).height, dayPanel.height);
+          const visible = agenda.locator(".home-calendar-player:visible");
+          assert.equal(await visible.count(), 5);
+          assert.equal(await visible.first().locator(".coach-home-avatar").count(), 1);
+          if (role === "platform") assert.equal(await visible.first().locator(".coach-home-avatar-fallback").count(), 1);
+          else if (role === "club") assert.equal(await visible.first().locator("img.coach-home-avatar").count(), 1);
+          await agenda.getByRole("button", { name: "Show all 6 players", expanded: false }).click();
+          assert.equal(await visible.count(), 6);
+          assert.equal(await page.getByRole("dialog").count(), 0);
+          assert.ok((await agenda.boundingBox()).height > dayPanel.height);
           if (width === 390 || width === 1280) await page.screenshot({ path: join(artifacts, `club-home-players-${role}-${width}.png`) });
-          await page.keyboard.press("Escape");
-          await players.waitFor({ state: "hidden" });
-          assert.equal(await agenda.getByRole("button", { name: "Show all 6 players" }).evaluate((button) => document.activeElement === button), true);
-          assert.equal(await agenda.locator(".home-calendar-player").filter({ visible: true }).count(), 5);
+          await agenda.getByRole("button", { name: "Show fewer", expanded: true }).click();
+          assert.equal(await visible.count(), 5);
           const selectedPlayer = agenda.locator(".home-calendar-player").filter({ visible: true }).first();
           const playerName = await selectedPlayer.locator("strong").textContent();
           const weekly = page.waitForResponse((rsp) => rsp.url().includes("/program-data?program=__weekly__") && rsp.ok());
@@ -56,7 +58,9 @@ export async function verifyClubHomeCalendar({ server, cases, date, club, team, 
           await visibility.getByRole("button", { name: "Training plan", exact: true }).click();
           await agenda.getByText(planName, { exact: true }).filter({visible:true}).waitFor();
           await agenda.getByRole("button", { name: "Show all 7 sessions" }).click();
-          await page.getByRole("dialog", { name: /7 sessions/ }).getByRole("button", { name: "Close" }).click();
+          assert.equal(await agenda.locator(".home-calendar-entry").count(), 7);
+          await agenda.getByRole("button", { name: "Show fewer", expanded: true }).click();
+          assert.equal(await agenda.locator(".home-calendar-entry").count(), 5);
           assert.equal(await agenda.locator(".is-measured").count(), 0);
           if (role === "platform") assert.equal(await calendar.getByRole("button", { name: "New event", exact: true }).count(), 0);
           if (load) {
@@ -64,7 +68,9 @@ export async function verifyClubHomeCalendar({ server, cases, date, club, team, 
             await agenda.getByText(matchName, { exact: true }).waitFor();
             assert.equal(await agenda.locator(".is-planned").count(), 0);
             if (role === "club") {
-              await calendar.getByRole("button", { name: "New event", exact: true }).click();
+              const newEvent = calendar.getByRole("button", { name: "New event", exact: true });
+              assert.equal(await newEvent.locator("svg").count(), 1);
+              await newEvent.click();
               const form = page.locator("[data-cc-event-form]");
               await form.waitFor();
               assert.equal(await form.locator('input[type="date"]').first().inputValue(), date);
@@ -114,7 +120,9 @@ export async function verifyClubHomeCalendar({ server, cases, date, club, team, 
               const url = new URL(req.url());
               return url.pathname === "/api/training-load/calendar" && url.searchParams.get("activityOrganizationOnly") === "true" && url.searchParams.get("teamIds") === team;
             });
-            await calendar.getByRole("button", { name: "Open dashboard", exact: true }).click();
+            const dashboardButton = calendar.getByRole("button", { name: "Open dashboard", exact: true });
+            assert.equal(await dashboardButton.locator("svg").count(), 1);
+            await dashboardButton.click();
             await pickerRequest;
             await page.getByRole("button", { name: "Use this activity" }).waitFor();
             await page.locator('[data-action="training-load-analysis-cancel-choose-activity"]').click();
@@ -124,10 +132,75 @@ export async function verifyClubHomeCalendar({ server, cases, date, club, team, 
           await agenda.locator(".home-calendar-entry").filter({ hasText: planName, visible: true }).getByRole("button", { name: "View plan" }).click();
           await page.locator(".cc-panel-title").waitFor();
           assert.equal(await page.locator(".cc-panel-title").textContent(), planName);
+          if (role === "club") {
+            await page.locator(".cc-panel-close[data-action=central-calendar-close-panel]").click();
+            await navTo(page, '[data-action="brand-home"]');
+            await verifyHomeAthleteShortcut(page);
+          }
           assert.deepEqual(errors, []);
           console.log(JSON.stringify({ homeCalendar: role, width, load, players: 6, swipe: phone }));
         } finally { await context.close(); }
       }
     }
+  } finally { await browser.close(); }
+}
+
+async function verifyHomeAthleteShortcut(page) {
+  const athletes = page.locator('[data-coach-home-section="athletes"]');
+  await athletes.getByRole("button", { name: "Training load", exact: true }).click();
+  const player = athletes.locator(".coach-home-strip-athlete").first();
+  const id = await player.getAttribute("data-athlete-uuid");
+  const name = await player.locator(".coach-home-strip-label").textContent();
+  const workspace = await page.locator("#workspaceToggle").innerText();
+  for (const fromSearch of [false, true]) {
+    const query = page.waitForRequest((req) => {
+      if (!/\/api\/training-load\/dashboards\/.*\/query$/.test(new URL(req.url()).pathname) || req.method() !== "POST") return false;
+      return req.postDataJSON().shellFilter?.athleteIds?.[0] === id;
+    });
+    if (fromSearch) {
+      await athletes.getByRole("button", { name: /Search athletes/ }).click();
+      await page.getByRole("searchbox", { name: "Search athletes" }).fill(name);
+      await page.getByRole("dialog").locator(`.coach-home-athlete-row[data-athlete-uuid="${id}"]`).click();
+    } else await player.click();
+    const body = (await query).postDataJSON();
+    assert.deepEqual(body.shellFilter, { clubIds: [], teamIds: [], athleteIds: [id] });
+    assert.equal(await page.locator("#workspaceToggle").innerText(), workspace);
+    const filter = page.getByRole("button", { name: `Clear player filter: ${name}` });
+    await filter.waitFor();
+    assert.match(await page.locator(".tl-compact-dashboard-picker").innerText(), /Daily Report/);
+    const cleared = page.waitForRequest((req) => /\/api\/training-load\/dashboards\/.*\/query$/.test(new URL(req.url()).pathname)
+      && req.method() === "POST" && req.postDataJSON().shellFilter === null);
+    await filter.click();
+    await cleared;
+    await filter.waitFor({ state: "hidden" });
+    if (!fromSearch) await navTo(page, '[data-action="brand-home"]');
+  }
+}
+
+export async function verifyHomeAthleteFallback(server, cookie) {
+  const browser = await launch();
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 850 }, isMobile: true, hasTouch: true });
+    await ctx.addCookies([{ name: "optimove_session", value: cookie.slice("optimove_session=".length), url: server.base }]);
+    const page = await ctx.newPage();
+    const dashboardRequests = [];
+    page.on("request", (req) => {
+      if (new URL(req.url()).pathname.startsWith("/api/training-load/dashboards")) dashboardRequests.push(req.url());
+    });
+    await page.goto(server.base);
+    const athletes = page.locator('[data-coach-home-section="athletes"]');
+    await athletes.getByRole("button", { name: "Training load", exact: true }).click();
+    const player = athletes.locator(".coach-home-strip-athlete").first();
+    const id = await player.getAttribute("data-athlete-uuid");
+    const results = page.waitForRequest((req) => {
+      const url = new URL(req.url());
+      return url.pathname === "/api/training-load/weekly" && url.searchParams.get("athleteIds") === id;
+    });
+    await player.click();
+    await results;
+    await page.locator(".training-load-results-overview, .training-load-results-athlete-detail").waitFor();
+    assert.equal(await page.locator(".tl-dashboard-player-chip").count(), 0);
+    assert.deepEqual(dashboardRequests, []);
+    console.log(JSON.stringify({ homeAthleteShortcut: "results fallback", width: 390 }));
   } finally { await browser.close(); }
 }

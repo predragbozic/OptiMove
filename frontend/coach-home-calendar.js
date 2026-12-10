@@ -2,6 +2,11 @@ import { clubModuleMenuState } from "./club-module-navigation.js";
 import { canCreateCalendarEvents } from "./permission-nav.js";
 import { centralCalendarUrl } from "./central-calendar-data.js";
 
+export function homeDashboardAccess(user) {
+  return Boolean(user?.permissionsUnavailable !== true && user?.permissions?.includes("dashboards.view")
+    && user.permissions.includes("load.view.team") && !clubModuleMenuState("training_load", user));
+}
+
 export function homeCalendarAccess(user) {
   const type = user?.activeWorkspace?.type;
   if (!["platform", "club", "team"].includes(type)) return null;
@@ -11,7 +16,7 @@ export function homeCalendarAccess(user) {
   const plan = words.has("programs.view") && !clubModuleMenuState("programs", user);
   return {
     plan, players: plan && words.has("athletes.view") && !clubModuleMenuState("athletes", user),
-    load, dashboard: load && words.has("dashboards.view"),
+    load, dashboard: homeDashboardAccess(user),
     create: canCreateCalendarEvents(type, user),
   };
 }

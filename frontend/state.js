@@ -704,6 +704,7 @@ export const emptyTrainingLoadAnalysisState = (overrides = {}) => ({
   period: { dateFrom: "", dateTo: "" },
   organizationFilter: { clubIds: [], teamIds: [], athleteIds: [] },
   organizationFilterDraft: null,
+  homeAthleteFilter: null,
   runtimeFilter: { athleteIds: [], activityId: "", componentId: "" },
   // 3B3 UX slice: the runtime activity filter is now set via the Calendar
   // handoff (Choose activity -> activity detail -> Open in Analysis), never

@@ -34109,16 +34109,9 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
 .home-calendar-player:hover, .home-calendar-player:focus-visible { background: #edf5f3; }
 .home-calendar-player .muted { flex-shrink: 0; font-size: .8rem; }
 .home-calendar-show-more { margin-block-start: 8px; min-height: 44px; }
-.home-calendar-more {
-  width: min(480px, calc(100vw - 24px));
-  padding: 0;
-  border: 0;
-  border-radius: 14px;
-  color: inherit;
-  background: var(--surface, #fff);
-}
-.home-calendar-more::backdrop { background: #15243255; }
-.home-calendar-more > section { display: flex; flex-direction: column; max-height: min(72dvh, 620px); }
-.home-calendar-more header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px; border-bottom: 1px solid var(--line, #dce2e6); }
-.home-calendar-more h3 { margin: 0; }
-.home-calendar-more-list { overflow: auto; padding: 0 14px 12px; }
+.home-calendar-player-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.home-calendar-player-identity strong { overflow-wrap: anywhere; }
+.home-calendar-player-identity .coach-home-avatar { flex: none; width: 34px; height: 34px; }
+.home-calendar .home-calendar-action, .home-calendar .is-measured .plain-button { display: inline-flex; align-items: center; gap: 6px; }
+.tl-dashboard-player-chip { min-width: 0; max-width: 100%; justify-content: space-between; gap: 8px; }
+.tl-dashboard-player-chip span:first-child { overflow-wrap: anywhere; }
