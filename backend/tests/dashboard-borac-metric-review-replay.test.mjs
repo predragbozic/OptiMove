@@ -97,7 +97,7 @@ async function seedMatch(client, {club, team, actor, facts, versions}) {
   const activity=await one(client,`insert into training.activities
     (activity_type_key,name,occurred_local_date,started_at,timezone_snapshot,owner_scope,owner_team_id,origin,lifecycle_state,created_by_user_id)
     values($6,$1,$2,$3,'Europe/Sarajevo','team',$4,'manual','confirmed',$5) returning id`,
-    [matchName,matchDate,factDate,team,actor,process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS?'match':'training_session']);
+    [matchName,matchDate,factDate,team,actor,(process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS||process.env.CLUB_HOME_CALENDAR_BROWSER_ARTIFACTS)?'match':'training_session']);
   const event=await one(client,`insert into training_load.metric_events
     (event_name,occurred_date,occurred_instant,scope_level,owner_scope,owner_team_id,source_connection_id,created_by_user_id)
     values($1,$2,$3,'session','team',$4,$5,$6) returning id`,[
@@ -146,7 +146,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
   snapshot.definitions.push(...await load('borac-input-definitions.json'), ...await load('borac-nested-definitions.json'));
   snapshot.facts.push(...await load('borac-input-facts.json'), ...await load('borac-nested-facts.json'));
   snapshot.series = await load('borac-all-series.json');
-  const database = await createPagesDatabase({ through: '202701151237', label: 'borac_metric_review' });
+  const database = await createPagesDatabase({ through: '202701151238', label: 'borac_metric_review' });
   const client = database.client;
   let server;
   try {
@@ -731,6 +731,34 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         freshReport: () => seedReport(client, snapshot, { actor, club }),
         artifacts: process.env.BORAC_BROWSER_ARTIFACTS,
       });
+    }
+    if (process.env.CLUB_HOME_CALENDAR_BROWSER_ARTIFACTS) {
+      await client.query('select calendar.seed_club_event_types($1)',[club]);
+      const opts = await server.api(teamCookie, '/api/calendar/events/types');
+      assert.equal(opts.status, 200, opts.text);
+      const eventTypeId = opts.body.types.find(type => type.kind === 'match')?.id;
+      assert.ok(eventTypeId);
+      const planName = 'Borac home calendar match plan';
+      const created = await server.api(teamCookie, '/api/calendar/events', {method:'POST',body:{
+        requestKey:randomUUID(), timezone:'Europe/Sarajevo', day:matchDate, eventTypeId, title:planName, targets:[{kind:'team',id:team}],
+      }});
+      assert.equal(created.status, 201, created.text);
+      const ev = created.body.event;
+      const attached = await server.api(teamCookie, '/api/calendar/events/'+ev.id+'/activities', {method:'POST',body:{
+        requestKey:randomUUID(), expectedRevision:ev.revision, activityId:match.activity.id,
+      }});
+      assert.equal(attached.status, 200, attached.text);
+      const {verifyClubHomeCalendar} = await import('./support/coach-home-calendar-browser.mjs');
+      const input = { server, date:matchDate, club, team, matchName, planName, artifacts:process.env.CLUB_HOME_CALENDAR_BROWSER_ARTIFACTS };
+      await verifyClubHomeCalendar({...input, cases:[{role:'club',cookie,load:true},{role:'platform',cookie:platformCookie,load:true}]});
+      await client.query('begin');
+      try {
+        await takeFixtureCeilings(client);
+        const {rows} = await client.query("select role_id from public.permission_role_items where permission_word='load.view.team' order by role_id");
+        for (const {role_id} of rows) await reviseFixtureRole(client,'load.view.team',false,role_id);
+        await client.query('commit');
+      } catch (error) { await client.query('rollback'); throw error; }
+      await verifyClubHomeCalendar({...input, cases:[{role:'club_denied',cookie,load:false},{role:'team_denied',cookie:teamCookie,load:false}]});
     }
     await client.query("update public.user_club_roles set is_active=false where user_id=$1 and club_id=$2", [actor, club]);
     const revoked = await call(path + '/query', 'POST', filter);

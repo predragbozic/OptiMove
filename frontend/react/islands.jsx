@@ -21,3 +21,4 @@ export { DataConfigSearch } from "./data-config-search.jsx";
 export { ActivityAttendanceControl, ActivityMetricsControls, ActivityMetricChoices, ActivityCalendarNavigation } from "./activity-metrics-controls.jsx";
 export { ClubStorageAllocations } from "./club-storage-allocations.jsx";
 export { ActivitySwitchCalendar } from "./activity-switch-calendar.jsx";
+export { CoachHomeCalendar } from "./coach-home-calendar.jsx";

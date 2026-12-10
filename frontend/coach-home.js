@@ -1,3 +1,4 @@
+import { homeCalendarAccess } from "./coach-home-calendar.js";
 import { renderImage } from "./media.js";
 import { athleteMatches, sortAthletes } from "./athlete-list-tools.js";
 import { renderExerciseThumb } from "./exercise-view-modes.js";
@@ -423,13 +424,14 @@ export function renderViewHomeHtml(user, sections = [], { rows = [], home = empt
 export function renderCoachHomeHtml({ rows = [], error = "", user, picker = {}, home = emptyCoachHomeState(), today = localDateIso(), clubs = [] }) {
   const workspace = user?.activeWorkspace;
   const platform = workspace?.type === "platform";
+  const teamCalendar = homeCalendarAccess(user);
   const workspaces = (user?.availableWorkspaces || []).filter((entry) => entry.type !== "platform");
   // The athlete cards need at least one athlete: with nobody to show, the
   // strips and the day card would be empty dead ends.
   const athleteCards = error
     ? renderErrorStateHtml(error)
     : rows.length
-      ? `${renderCoachHomeDayHtml({ rows, home, today })}${renderCoachHomeAthletesHtml(rows, coachHomeAthletesMode(home))}`
+      ? `${teamCalendar ? "" : renderCoachHomeDayHtml({ rows, home, today })}${renderCoachHomeAthletesHtml(rows, teamCalendar && !teamCalendar.load ? "plan" : coachHomeAthletesMode(home), { planOnly: Boolean(teamCalendar && !teamCalendar.load) })}`
       : renderEmptyStateHtml();
   const body = platform
     ? `${error ? `<div role="alert"><p class="builder-error">${escapeHtml(error)}</p><button class="plain-button coach-home-state-button" type="button" data-action="coach-home-retry">Try again</button></div>` : ""}${clubs.length ? renderPlatformClubsHtml(clubs) : ""}${workspaces.length ? `<ul class="coach-home-workspaces">${renderWorkspaceList(workspaces)}</ul>` : clubs.length || error ? "" : `<p class="muted coach-home-empty">No clubs yet.</p>`}`
@@ -439,6 +441,7 @@ export function renderCoachHomeHtml({ rows = [], error = "", user, picker = {}, 
     <header class="coach-home-header"><h2>${escapeHtml(coachHomeWorkspaceLabel(workspace))}</h2>
       ${!platform ? `<button class="plain-button icon-button athlete-toolbar-add-button" type="button" data-action="home-add-athlete" aria-label="Add athlete" title="Add athlete">${ICON_ADD_ATHLETE}</button>` : ""}
     </header>
+    ${teamCalendar ? '<div data-coach-home-calendar></div>' : ""}
     ${body}
   </section>`;
 }
