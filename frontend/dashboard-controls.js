@@ -15,6 +15,7 @@ let repaint;
 let pageMenuOpen=false;
 let pageMenuContext;
 let metricReviewContext;
+let templateApprovalFlow = {};
 let metricReviewFlow;
 const hostSelector = "[data-dashboard-controls]";
 function releaseDisconnected() {
@@ -54,14 +55,17 @@ function paint(root) {
   if (metricReviewContext !== context) {
     metricReviewContext = context;
     metricReviewFlow = {};
+    templateApprovalFlow = {};
   }
   const flow = metricReviewFlow;
+  const approvalFlow = templateApprovalFlow;
   const props={
     metricReview:[islands.ExistingClubMetricReview,{
       busy, flow, onReview:body=>reviewExistingAnalysisMetrics(a.dashboard.id,body,repaint),
       onUpdate:()=>{ if (flow === metricReviewFlow && renderRoot?.isConnected) paint(renderRoot); },
     }],
-    template:[islands.DashboardTemplateDestination,{destinations:a.templateDestinations??[],busy,onAdopt:(destination,options)=>adoptAnalysisDashboard(a.dashboard.id,destination,repaint,options)}],
+    template:[islands.DashboardTemplateDestination,{destinations:a.templateDestinations??[],busy,approvalFlow,
+      onApprovalUpdate:()=>{if(approvalFlow===templateApprovalFlow&&renderRoot?.isConnected) paint(renderRoot);},onAdopt:(destination,options)=>adoptAnalysisDashboard(a.dashboard.id,destination,repaint,options)}],
     "organization-trigger":[islands.DashboardOrganizationButton,{
       label: dashboardOrganizationFilterLabel(),
       count: a.organizationFilter.clubIds.length + a.organizationFilter.teamIds.length,

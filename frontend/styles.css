@@ -15658,6 +15658,39 @@ button.tests-assignment-card {
   flex-wrap: wrap;
 }
 
+.tl-dashboard-template-approval {
+  flex: 1 1 100%;
+  padding-block: 8px 14px;
+}
+
+.tl-dashboard-template-approval fieldset {
+  display: grid;
+  gap: 10px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.tl-dashboard-template-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.tl-dashboard-template-approval p {
+  margin: 0;
+}
+
+.tl-dashboard-template-approval details > summary {
+  width: fit-content;
+  padding: 8px 0;
+  cursor: pointer;
+}
+
+
 .tl-analysis-picker-banner {
   display: flex;
   align-items: center;

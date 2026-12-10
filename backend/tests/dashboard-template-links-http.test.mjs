@@ -1,3 +1,5 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
@@ -76,6 +78,37 @@ test("linked dashboard layout reaches club and team in the real page APIs, while
         ...base, metricConfirmation: { revision: metricReview.revision, selections: metricReview.columns.map(column => ({ seriesId: column.seriesId, metricDefinitionId: column.suggestedId })) },
       } }, 201)).dashboard;
     };
+    if (process.env.LINKED_TEMPLATE_BROWSER_ARTIFACTS) {
+      const artifacts = process.env.LINKED_TEMPLATE_BROWSER_ARTIFACTS;
+      await mkdir(artifacts, { recursive: true });
+      const { launch, openAs, openTrainingLoad } = await import("../../e2e/lib/browser.mjs");
+      const browser = await launch();
+      try {
+        for (const width of [1280, 390]) {
+          const world = { baseUrl: server.base, accounts: [{ role: "club_admin", sessionToken: clubCookie.slice("optimove_session=".length) }] };
+          const { page, context, pageErrors } = await openAs(browser, world, "club_admin", width);
+          try {
+            await openTrainingLoad(page);
+            await page.getByRole("tab", { name: "Data & Analysis" }).click();
+            const dashboards = page.getByRole("tab", { name: "Dashboards", exact: true });
+            if (await dashboards.isVisible()) await dashboards.click();
+            await page.locator("[data-action=training-load-analysis-open-picker]").first().click();
+            await page.locator('[data-dashboard-id="' + source.id + '"]').first().click();
+            await page.getByRole("button", { name: "Link to club", exact: true }).click();
+            const approval = page.getByRole("form", { name: "Approve dashboard settings" });
+            await approval.waitFor();
+            assert.equal(await page.getByRole("dialog", { name: "Review club metrics" }).count(), 0);
+            assert.equal(await approval.locator("details").evaluate(element => element.open), false);
+            assert.equal(await approval.evaluate(element => element.scrollWidth <= element.clientWidth + 1), true);
+            assert.equal(await approval.getByRole("button", { name: "Approve recommended settings" }).count(), 1);
+            await approval.screenshot({ path: join(artifacts, "linked-template-approval-" + width + ".png") });
+            await approval.getByRole("button", { name: "Cancel" }).click();
+            await approval.waitFor({state:"hidden"});
+            assert.deepEqual(pageErrors, []);
+          } finally { await context.close(); }
+        }
+      } finally { await browser.close(); }
+    }
     const frozen = await adopt(false);
     const linked = await adopt(true);
     assert.notEqual(frozen.id, linked.id);

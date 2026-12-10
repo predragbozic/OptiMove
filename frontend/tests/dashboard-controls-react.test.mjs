@@ -117,12 +117,14 @@ test("club adoption reviews every metric before sending one confirmation", async
   });
   host.querySelector("button").click();
   await new Promise(resolve => setTimeout(resolve, 20));
-  const dialog = host.querySelector("dialog");
-  assert.equal(dialog.open, true);
-  assert.match(dialog.textContent, /Borac/);
-  assert.match(dialog.textContent, /No compatible metric found/);
+  const form = host.querySelector("form");
+  assert.ok(form);
+  assert.equal(host.querySelector("dialog"), null);
+  assert.match(form.textContent, /1 metric ready/);
+  assert.match(form.textContent, /No compatible metric found/);
+  assert.equal(form.querySelector("details").open, false);
   assert.equal(calls.length, 1);
-  dialog.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
   assert.deepEqual(calls, [
     { destination: club, options: { preview: true } },
     { destination: club, options: { metricConfirmation: { revision: "review", selections: [
@@ -290,9 +292,50 @@ test("linking to the published system layout remains distinct from an independen
   assert.equal(buttons.find(button => button.textContent === "Copy added to club templates").disabled, true);
   buttons.find(button => button.textContent === "Link to club").click();
   await new Promise(resolve => setTimeout(resolve, 20));
-  host.querySelector("dialog form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
   assert.deepEqual(calls.map(call => call.options), [
     { preview: true, linkTemplate: true },
     { metricConfirmation: { revision: "linked-review", selections: [] }, linkTemplate: true },
   ]);
+});
+
+test("approval keeps a compatible manual choice after stale settings and leaves optional reference unset", async () => {
+  const revisions = ["prior", "latest"];
+  const submitted = [];
+  const option = id => ({ id, sourceId: id, label: id, unit: "m", ownerScope: "club" });
+  const host = mount("DashboardTemplateDestination", {
+    destinations: [{ id: "club", scope: "club", linkingAvailable: true, name: "Borac" }],
+    busy: false,
+    onAdopt: async (_club, options) => {
+      if (options.preview) return { metricReview: {
+        revision: revisions.shift(),
+        referenceOffer: { name: "GPEXE" },
+        referenceChoices: [],
+        columns: [{ seriesId: "distance", widget: "Daily Report", label: "Distance", scopeLevel: "session",
+          options: [option("map-A"), option("map-B")] }],
+      } };
+      submitted.push(options);
+      return submitted.length === 1 ? { ok: false, stale: true } : { ok: true };
+    },
+  });
+  Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Link to club").click();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.match(host.textContent, /Metrics that need attention/);
+  assert.match(host.textContent, /Reference can be set later/);
+  assert.equal(host.querySelector("details").open, false);
+  const list = host.querySelector("fieldset > div select");
+  list.value = "map-B";
+  list.dispatchEvent(new window.Event("change", { bubbles: true }));
+  host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.match(host.textContent, /Available settings changed/);
+  assert.equal(host.querySelector("fieldset > div select").value, "map-B");
+  host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(submitted.map(({ metricConfirmation }) => metricConfirmation), [
+    { revision: "prior", selections: [{ seriesId: "distance", metricDefinitionId: "map-B" }] },
+    { revision: "latest", selections: [{ seriesId: "distance", metricDefinitionId: "map-B" }] },
+  ]);
+  assert.ok(submitted.every(options => options.clubReference === undefined));
+  assert.equal(host.querySelector("form"), null);
 });
