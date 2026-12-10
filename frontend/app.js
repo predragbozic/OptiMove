@@ -98,7 +98,7 @@ import {
   submitCoachProfileForm as submitCoachProfileFormAction,
 } from "./coach-profile-actions.js";
 import { renderCoachesHtml } from "./coach-profiles.js";
-import { homeCalendarAccess } from "./coach-home-calendar.js";
+import { homeCalendarAccess, homeDashboardAccess } from "./coach-home-calendar.js";
 import { coachHomeDayAthleteKeys, coachHomePickerRows, coachHomeWorkspaceLabel, renderCoachHomeHtml, renderCoachHomeAthleteRows, renderViewHomeHtml } from "./coach-home.js";
 import { bindCoachHomeCarousels, captureCoachHomeView, handleCoachHomeAction, renderCoachHomeSection, restoreCoachHomeView } from "./coach-home-actions.js";
 import { answerSaveFirst, builderEventMade, builderEventTargets, builderEventsResetForWorkspaceChange, checkBuilderEventsResult, chooseSessionEvent, chooseWholeDay, loadBuilderEvents, setBuilderEventsRender } from "./builder-events-row.js";
@@ -141,7 +141,7 @@ import { handleUndoReasonInput } from "./gpexe-undo-data.js";
 import { handleTimezoneInput } from "./gpexe-timezone-data.js";
 import { activityRosterDisclosureToggled, closeActivityRosterOverlay, rosterMayBeLeft } from "./activity-roster-actions.js";
 import { resetActivityRoster } from "./activity-roster-data.js";
-import { bindTrainingLoadAnalysisLayoutInteractions, closeTrainingLoadAnalysisOverlay, confirmLeaveTrainingLoad, discardTrainingLoadLeaveDrafts, handleTrainingLoadAction, handleTrainingLoadBeforeUnload, loadTrainingLoadSectionData, setHomeDashboardOrganization, setTrainingLoadAnalysisEditorText, openExternalAssignmentFromNotification, openPlannedRpeFromNotification, openRpeChangeFormFromRow, openRpeFormOnDate, resetTrainingLoadForWorkspaceChange, setTrainingLoadAnalysisSearch, setTrainingLoadSection, syncDataAnalysisSharedWeek } from "./training-load-actions.js";
+import { bindTrainingLoadAnalysisLayoutInteractions, closeTrainingLoadAnalysisOverlay, confirmLeaveTrainingLoad, discardTrainingLoadLeaveDrafts, handleTrainingLoadAction, handleTrainingLoadBeforeUnload, loadTrainingLoadSectionData, setHomeDashboardAthlete, setHomeDashboardOrganization, setTrainingLoadAnalysisEditorText, openExternalAssignmentFromNotification, openPlannedRpeFromNotification, openRpeChangeFormFromRow, openRpeFormOnDate, resetTrainingLoadForWorkspaceChange, setTrainingLoadAnalysisSearch, setTrainingLoadSection, syncDataAnalysisSharedWeek } from "./training-load-actions.js";
 import { loadPlannedRpeSetting, loadTrainingLoadAthleteHomeWeek, loadTrainingLoadAthleteToday, loadTrainingLoadWeekly } from "./training-load-data.js";
 import { renderTrainingLoadAthleteOverlaysHtml, renderTrainingLoadCoachHtml } from "./training-load-view.js";
 import "./training-load-analysis-echarts.js";
@@ -2954,6 +2954,8 @@ function mountCoachHomeCalendar(home, clubs) {
     const mounted = mountIsland(container, CoachHomeCalendar, {
       identity: JSON.stringify([user.id, workspace.type, workspace.scopeId, access]),
       workspace, access, clubs,
+      athleteImages: new Map((state.athletes || []).filter((athlete) => athlete.athlete_uuid && athlete.athlete_image_url)
+        .map((athlete) => [athlete.athlete_uuid, athlete.athlete_image_url])),
       onPlan: ({ date, key, scope }) => {
         if (state.activeTab !== "coach-home" || user !== state.currentUser) return;
         state.centralCalendar.filters = { teamIds: scope.teamIds, kinds: [], eventKinds: [], showCancelled: false };
@@ -3729,6 +3731,12 @@ async function handleContentClick(event) {
     if (action.dataset.mode === "load") {
       if (!row.athleteUuid) return;
       closeCoachHomePicker();
+      if (state.currentUser?.activeWorkspace?.type === "club" && homeDashboardAccess(state.currentUser)) {
+        setHomeDashboardAthlete({ id: row.athleteUuid, name: row.athlete });
+        setTrainingLoadSection("analysis");
+        await openLibraryTab({ libraryTab: "training-load" });
+        return;
+      }
       pushAppHistory();
       collapseRailAfterNav();
       state.trainingLoad.filter.athleteIds = [row.athleteUuid];

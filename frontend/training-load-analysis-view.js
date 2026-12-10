@@ -289,12 +289,17 @@ function renderDashboardMenuHtml() {
 function renderTopBarHtml() {
   const chartDay=analysisChartDay();
   const showOrganization = dashboardUsesOrganizationFilter();
+  const { homeAthleteFilter, organizationFilter } = state.trainingLoad.analysis;
+  const player = showOrganization && organizationFilter.athleteIds.includes(homeAthleteFilter?.id) ? homeAthleteFilter : null;
   return `
     <div class="tl-analysis-topbar tl-analysis-topbar-compact${showOrganization ? " tl-analysis-topbar-organizations" : ""}">
       <div class="tl-compact-dashboard-picker">${renderDashboardPickerHtml()}</div>
       <div data-dashboard-controls="period" class="tl-compact-period-host"></div>
       ${showOrganization ? '<div class="tl-compact-organization-host" data-dashboard-controls="organization-trigger"></div>' : ""}
       <div class="tl-compact-dashboard-menu">${renderDashboardMenuHtml()}</div>
+      ${player ? `<button class="plain-button compact-button tl-chart-day-chip tl-dashboard-player-chip" type="button"
+        data-action="training-load-analysis-clear-home-athlete" data-athlete-id="${escapeAttr(player.id)}"
+        aria-label="Clear player filter: ${escapeAttr(player.name)}"><span>Player · ${escapeHtml(player.name)}</span><span aria-hidden="true">×</span></button>` : ""}
       ${chartDay?`<button type="button" class="plain-button compact-button tl-chart-day-chip" data-action="training-load-analysis-clear-chart-day" aria-label="Clear chart day filter">Chart day · ${escapeHtml(formatDate(chartDay))} ×</button>`:''}
       <section id="dashboard-period-panel" class="tl-compact-filter-panel" aria-label="Period and activity" hidden>
         <div data-dashboard-controls="fields"></div>
