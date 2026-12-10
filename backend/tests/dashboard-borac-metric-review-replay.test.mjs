@@ -121,15 +121,8 @@ async function seedMatch(client, {club, team, actor, facts, versions}) {
       await client.query(`insert into training.activity_participant_metric_participant_links
         (activity_participant_id,metric_event_participant_id,link_method,link_status) values($1,$2,'manual','confirmed')`,
         [participant.id,eventParticipant.id]);
-      const sourceIdentity = process.env.CLUB_HOME_CALENDAR_BROWSER_ARTIFACTS
-        ? await one(client, `insert into training_load.metric_source_identities
-          (source_connection_id,source_external_id) values($1,$2) returning id`,[connection.id,`home-icon-${fact.p}`])
-        : null;
-      const occasion=await one(client,`insert into training_load.metric_measurement_occasions
-        (event_participant_id,entry_method,source_identity_id,content_hash)
-        values($1,'api_import',$2,$3) returning id`,[eventParticipant.id,sourceIdentity?.id ?? null,sourceIdentity && `home-icon-${fact.p}`]);
-      if (sourceIdentity) await client.query(
-        "update training_load.metric_source_identities set current_occasion_id=$1 where id=$2", [occasion.id, sourceIdentity.id]);
+      const occasion=await one(client,`insert into training_load.metric_measurement_occasions(event_participant_id,entry_method)
+        values($1,'api_import') returning id`,[eventParticipant.id]);
       people.set(fact.p,{athleteId:athlete.id,occasionId:occasion.id});
     }
     const person=people.get(fact.p);
@@ -1038,6 +1031,14 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
           await client.query(`insert into training_load.session_feedback
             (athlete_id,session_date,logical_session_id,source,rpe,duration_minutes)
             values ($1,$2,$3,'planned',6,90)`, [playerId, matchDate, logical]);
+          const otherDay = await one(client, "insert into plans.plan_days (plan_id,date,day_order) values ($1,'2026-12-05',6) returning id", [plan.id]);
+          const rpeOnly = randomUUID();
+          await client.query(`insert into plans.plan_sessions
+            (plan_day_id,name,am_pm,bta,session_order,logical_session_id,rpe_enabled,training_load_enabled)
+            values ($1,'RPE without GPS','PM','T',1,$2,true,true)`, [otherDay.id, rpeOnly]);
+          await client.query(`insert into training_load.session_feedback
+            (athlete_id,session_date,logical_session_id,source,rpe,duration_minutes)
+            values ($1,'2026-12-05',$2,'planned',5,45)`, [playerId, rpeOnly]);
         }
       }
       const firstPlayer = [...match.people.values()][0];

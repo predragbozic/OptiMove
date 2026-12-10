@@ -1734,7 +1734,7 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
        left join lateral (
          select count(distinct ap.id) as total, count(distinct ap.id) filter (where v.id is not null) as with_data,
            bool_or(v.id is not null and not v.is_derived and o.entry_method = 'api_import'
-             and connection.source_system = 'gpexe') as has_gps
+             and coalesce(connection.source_system, event_connection.source_system) = 'gpexe') as has_gps
          from training.activity_participants ap
          join training.activity_participant_metric_participant_links mpl on mpl.activity_participant_id = ap.id and mpl.link_status = 'confirmed'
          left join training_load.metric_measurement_occasions o on o.event_participant_id = mpl.metric_event_participant_id
@@ -1743,6 +1743,9 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
          left join training_load.metric_values v on v.occasion_id = o.id
          left join training_load.metric_source_identities identity on identity.id = o.source_identity_id
          left join training_load.metric_source_connections connection on connection.id = identity.source_connection_id
+         left join training_load.metric_event_participants source_participant on source_participant.id = o.event_participant_id
+         left join training_load.metric_events source_event on source_event.id = source_participant.event_id
+         left join training_load.metric_source_connections event_connection on event_connection.id = source_event.source_connection_id
          where ap.activity_id = a.id and ap.merge_status = 'canonical'
        ) mc on true
        left join lateral (

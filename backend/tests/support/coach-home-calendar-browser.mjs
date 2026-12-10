@@ -96,6 +96,14 @@ export async function verifyClubHomeCalendar({ server, cases, date, club, team, 
             await visibility.getByRole("button", { name: "Training load", exact: true }).click();
             await agenda.getByText(matchName, { exact: true }).waitFor();
             assert.equal(await agenda.locator(".is-planned").count(), 0);
+            assert.deepEqual(await matchDay.locator("[data-mark]").evaluateAll((els) => els.map((el) => el.dataset.mark)),
+              ["match", "gps", "rpe", "wellness"]);
+            const rpeOnlyDay = calendar.locator('[data-date="2026-12-05"]');
+            assert.deepEqual(await rpeOnlyDay.locator("[data-mark]").evaluateAll((els) => els.map((el) => el.dataset.mark)), ["rpe"]);
+            const legend = calendar.locator(".home-calendar-legend");
+            assert.deepEqual(await legend.locator("[data-mark]").evaluateAll((els) => els.map((el) => el.dataset.mark)),
+              ["match", "gps", "rpe", "wellness"]);
+            await page.screenshot({ path: join(artifacts, `club-home-load-markers-${role}-${width}.png`), fullPage: true });
             if (role === "club") {
               const newEvent = calendar.getByRole("button", { name: "New event", exact: true });
               assert.equal(await newEvent.locator("svg").count(), 1);

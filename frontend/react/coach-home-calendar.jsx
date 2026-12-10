@@ -148,6 +148,10 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteI
   const hasScopeControl = !workspace.type.startsWith("team");
   const dates = [];
   for (let date = from; date <= to; date = addDaysIso(date, 1)) dates.push(date);
+  const marksByDate = new Map(dates.map((date) => [date, homeCalendarDateMarks(current?.days.get(date) || emptyDay,
+    { access, mode, wellness: current?.wellness.has(date) })]));
+  const shownMarkIds = new Set([...marksByDate.values()].flatMap((marks) => marks.map(({ id }) => id)));
+  const legend = HOME_CALENDAR_MARKS.filter(({ id }) => shownMarkIds.has(id));
   if (!mode) return null;
   return <section className="home-calendar" aria-label="Team calendar">
     <header className="home-calendar-header">
@@ -188,18 +192,15 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteI
         }} onPointerCancel={() => { swipe.current = null; }}>
           {["M", "T", "W", "T", "F", "S", "S"].map((day, index) => <span key={index} className="home-calendar-weekday" aria-hidden="true">{day}</span>)}
           {dates.map((date) => {
-            const sessions = current?.days.get(date) || emptyDay;
-            const marks = homeCalendarDateMarks(sessions, { access, mode, wellness: current?.wellness.has(date) });
+            const marks = marksByDate.get(date);
             return <button type="button" key={date} data-date={date} className={view === "month" && date.slice(0, 7) !== selected.slice(0, 7) ? "is-outside" : ""} aria-pressed={date === selected} aria-current={date === today ? "date" : undefined} aria-label={[dayLabel.format(new Date(`${date}T12:00:00Z`)), ...marks.map(({ label }) => label)].join(", ")} onClick={() => { if (!moved.current) change({ selected: date }); moved.current = false; }}>
               {dayNumber(date)}<span className="home-calendar-marks" aria-hidden="true">{marks.map((mark) => <DateMark key={mark.id} mark={mark} size={10} />)}</span>
             </button>;
           })}
         </div>
         {current?.marksError && <p className="home-calendar-mark-status" role="status">Some recorded indicators could not load. <button type="button" className="text-action" onClick={() => setRetry((old) => old + 1)}>Retry indicators</button></p>}
-        <div className="home-calendar-legend" aria-label="Day indicators across all sessions">{HOME_CALENDAR_MARKS.filter(({ id }) =>
-          (id === "training" || id === "match") || (id === "wellness" ? access.wellness : access.load)
-        ).map((mark) => <span key={mark.id}><DateMark mark={mark} size={15} />{mark.label}</span>)}</div>
-        {access.load && <p className="home-calendar-mark-status">Icons summarize the day. Open a session for its own data.</p>}
+        {legend.length > 0 && <div className="home-calendar-legend" aria-label="Day indicators across all sessions">{legend.map((mark) => <span key={mark.id}><DateMark mark={mark} size={15} />{mark.label}</span>)}</div>}
+        {access.load && legend.length > 0 && <p className="home-calendar-mark-status">Icons summarize the day. Open a session for its own data.</p>}
       </section>
       <Agenda key={JSON.stringify([selected, mode, clubId, teamId])} selected={selected} scope={scope} day={current?.days.get(selected) || emptyDay} mode={mode} players={current?.players?.get(selected) || []} athleteImages={athleteImages} dashboard={access.dashboard} onPlan={onPlan} onPlayer={onPlayer} onReports={onReports} loading={!current} error={current?.error} onRetry={() => setRetry((old) => old + 1)} />
     </div>
