@@ -487,6 +487,32 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
           if (width < 720) {
             assert.ok(Math.abs(firstBox.width-(width===320?98:109))<1, JSON.stringify(firstBox));
             assert.ok(firstBox.height>=34);
+            const placement=await shell.evaluate(element=>{
+              const widget=element.closest(".tl-analysis-widget");
+              const title=widget.querySelector("h3").getBoundingClientRect();
+              const info=widget.querySelector(".tl-table-legend summary").getBoundingClientRect();
+              const slider=element.querySelector(".tl-table-mobile-track").getBoundingClientRect();
+              const table=element.querySelector(".tl-analysis-table-wrap");
+              const header=table.querySelector("thead").getBoundingClientRect();
+              const view=table.getBoundingClientRect();
+              const cells=Array.from(table.querySelector("thead tr:last-child").cells);
+              const pin=cells[0].getBoundingClientRect().right;
+              const complete=cells.slice(1).filter(cell=>{
+                const rect=cell.getBoundingClientRect();
+                return rect.left>=pin-1 && rect.right<=view.right+1;
+              }).length;
+              const useTemplate=document.querySelector("[data-live-template-preview] [data-action=training-load-analysis-clone-template]");
+              const action=useTemplate.getBoundingClientRect();
+              return {titleTop:title.top,titleBottom:title.bottom,titleRight:title.right,infoTop:info.top,infoBottom:info.bottom,
+                infoLeft:info.left,sliderTop:slider.top,sliderBottom:slider.bottom,headerTop:header.top,complete,
+                actionWidth:action.width,actionHeight:action.height,parentWidth:useTemplate.parentElement.getBoundingClientRect().width};
+            });
+            assert.ok(placement.infoTop<placement.titleBottom && placement.infoBottom>placement.titleTop
+              && placement.infoLeft>=placement.titleRight-1,JSON.stringify(placement));
+            assert.ok(placement.sliderTop-placement.titleBottom<=15
+              && Math.abs(placement.sliderBottom-placement.headerTop)<=2,JSON.stringify(placement));
+            assert.ok(placement.actionWidth<placement.parentWidth-20 && placement.actionHeight>=44,JSON.stringify(placement));
+            assert.ok(placement.complete>=(width===390?3:2),JSON.stringify(placement));
             const nameFits=await athlete.evaluate(cell=>{
               const bounds=cell.getBoundingClientRect();
               const text=document.createRange();

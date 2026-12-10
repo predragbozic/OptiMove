@@ -667,7 +667,7 @@ function renderGridHtml() {
     </details>` : ""}
     ${!a.dashboard.is_template && a.templateDestinations?.length && !a.editMode ? `<div class="tl-analysis-template-banner" data-dashboard-controls="template"></div>` : ""}
     ${a.dashboard.is_template ? `
-      <div class="tl-analysis-template-banner">
+      <div class="tl-analysis-template-banner"${preview ? " data-live-template-preview" : ""}>
         ${preview ? `<p class="tl-analysis-status" role="status">${!a.runtimeFilter.activityId ? "Choose a team activity in Calendar to preview this report. Nothing is saved." : previewResult?.missingMetrics || previewResult?.missingReferences ? "Live preview · Some metrics or reference values aren’t available for this activity. A club admin can review the bindings when adding the report." : "Live preview · Changes are not saved."}</p>` : ""}
         ${!canCreateDashboard()
           ? preview ? "" : `<p class="tl-analysis-status is-unresolved">This is a template. It shows data only once someone with editing rights uses it.</p>`

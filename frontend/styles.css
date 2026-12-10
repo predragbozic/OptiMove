@@ -32444,6 +32444,56 @@ body.athlete-questions-prompt-open {
     white-space: nowrap;
   }
 
+  .tl-analysis-widget:has(.tl-table-legend + .tl-dashboard-table-shell[data-compact-athletes]) {
+    gap: 4px;
+  }
+
+  .tl-analysis-widget:has(.tl-table-legend + .tl-dashboard-table-shell[data-compact-athletes])
+    .tl-analysis-widget-head {
+    padding-inline-end: 64px;
+  }
+
+  .tl-analysis-widget:has(.tl-table-legend + .tl-dashboard-table-shell[data-compact-athletes])
+    .tl-analysis-widget-head.has-menu {
+    padding-inline-end: 104px;
+  }
+
+  .tl-table-legend:has(+ .tl-dashboard-table-shell[data-compact-athletes]) {
+    margin-block: 0;
+  }
+
+  .tl-table-legend:has(+ .tl-dashboard-table-shell[data-compact-athletes]) > summary {
+    position: absolute;
+    z-index: 3;
+    inset-block-start: 29px;
+    inset-inline-end: 16px;
+    min-inline-size: 48px;
+    padding-inline: 4px;
+    color: var(--tl-accent);
+    font-size: 12px;
+  }
+
+  .tl-analysis-widget:has(.tl-analysis-widget-head.has-menu)
+    .tl-table-legend:has(+ .tl-dashboard-table-shell[data-compact-athletes]) > summary {
+    inset-inline-end: 56px;
+  }
+
+  .tl-table-legend[open]:has(+ .tl-dashboard-table-shell[data-compact-athletes]) {
+    margin-block-start: 8px;
+  }
+
+  .tl-analysis-template-banner[data-live-template-preview] {
+    gap: 6px;
+  }
+
+  .tl-analysis-template-banner[data-live-template-preview] > [data-action="training-load-analysis-clone-template"] {
+    align-self: flex-start;
+    width: auto;
+    min-height: 44px;
+    padding-inline: 12px;
+    font-size: 13px;
+  }
+
   .tl-dashboard-table-shell[data-compact-athletes] .tl-table-mobile-track input {
     flex: 1;
     min-width: 0;
@@ -32457,7 +32507,7 @@ body.athlete-questions-prompt-open {
 @media (min-width: 361px) and (max-width: 720px) {
   .tl-dashboard-table-shell[data-compact-athletes] {
     --tl-athlete-column: 109px;
-    --tl-metric-column: 88px;
+    --tl-metric-column: clamp(68px, calc((100vw - 164px) / 3), 88px);
   }
 }
 
