@@ -586,14 +586,14 @@ export async function cloneAnalysisDashboard(templateId, onPainted) {
   }), onPainted);
 }
 
-export async function adoptAnalysisDashboard(templateId, destination, onPainted, { revoke = false, preview = false, metricConfirmation, referenceTableId, clubReference } = {}) {
+export async function adoptAnalysisDashboard(templateId, destination, onPainted, { revoke = false, preview = false, metricConfirmation, referenceTableId, clubReference, linkTemplate } = {}) {
   const analysis = state.trainingLoad.analysis;
   if (analysis.saving || analysis.dashboard?.id !== templateId) return;
   const workspace = listContextKey();
   if (preview) {
     const result = await api(`/api/training-load/dashboards/${encodeURIComponent(templateId)}/clone`, {
       method: "POST",
-      body: JSON.stringify({ adoptTemplate: true, ownerScope: "club", ownerClubId: destination.id, previewMetrics: true }),
+      body: JSON.stringify({ adoptTemplate: true, ownerScope: "club", ownerClubId: destination.id, previewMetrics: true, linkTemplate }),
     });
     return listContextKey() === workspace && analysis.dashboard?.id === templateId ? result : null;
   }
@@ -608,7 +608,7 @@ export async function adoptAnalysisDashboard(templateId, destination, onPainted,
       : await api(`/api/training-load/dashboards/${encodeURIComponent(templateId)}/clone`, {
       method: "POST",
       body: JSON.stringify(destination.publishClub ? { publishClubTemplate: true } : destination.scope === "club"
-        ? { adoptTemplate: true, ownerScope: "club", ownerClubId: destination.id, metricConfirmation, clubReference }
+        ? { adoptTemplate: true, ownerScope: "club", ownerClubId: destination.id, metricConfirmation, clubReference, linkTemplate }
         : { adoptTemplate: true, ownerScope: "team", ownerTeamId: destination.id, referenceTableId }),
     });
     invalidateTrainingLoadAnalysis();

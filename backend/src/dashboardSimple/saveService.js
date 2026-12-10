@@ -1,3 +1,4 @@
+import { hasLinkedTemplate } from "../dashboardTemplateLinks.js";
 import { pageSchemaInstalled } from '../dashboardPages/config.js';
 import { applySimplePage } from '../dashboardPages/simple.js';
 import { isUuid } from './schema.js';
@@ -28,6 +29,7 @@ async function lockManagedSaveTarget(queryRunner, req, dashboardId, { receipt = 
   const dashboard = (await queryRunner('select * from training_load.dashboards where id=$1 ' + lock, [dashboardId])).rows[0];
   if (!dashboard || !canManageDashboardRow(target.req, dashboard) || !dataWorkspaceMatches(target.workspace, dashboard) ||
       canonicalKey(dashboardOwnerWriteScope(dashboard)) !== canonicalKey(dashboardOwnerWriteScope(initial.dashboard))) throw previewError('notFound', 404);
+  if (!receipt && await hasLinkedTemplate(queryRunner, dashboard)) throw previewError("linkedTemplateReadOnly", 409);
   return { ...target, dashboard, manageScopes: scopes };
 }
 

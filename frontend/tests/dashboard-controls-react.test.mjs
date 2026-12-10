@@ -275,3 +275,24 @@ test("Borac assignment defaults to the club reference and offers First team’s 
   host.querySelector("button").click();
   assert.deepEqual(calls, [[first.id, undefined], [first.id, "team-table"], [sibling.id, undefined]]);
 });
+
+test("linking to the published system layout remains distinct from an independent copy", async () => {
+  const club = { id: "club", scope: "club", name: "Borac", linkingAvailable: true, added: true };
+  const calls = [];
+  const host = mount("DashboardTemplateDestination", {
+    destinations: [club], busy: false,
+    onAdopt: async (destination, options) => {
+      calls.push({ destination, options });
+      if (options.preview) return { metricReview: { revision: "linked-review", columns: [] } };
+    },
+  });
+  const buttons = Array.from(host.querySelectorAll("button"));
+  assert.equal(buttons.find(button => button.textContent === "Copy added to club templates").disabled, true);
+  buttons.find(button => button.textContent === "Link to club").click();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  host.querySelector("dialog form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  assert.deepEqual(calls.map(call => call.options), [
+    { preview: true, linkTemplate: true },
+    { metricConfirmation: { revision: "linked-review", selections: [] }, linkTemplate: true },
+  ]);
+});

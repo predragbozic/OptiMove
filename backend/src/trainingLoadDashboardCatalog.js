@@ -1,3 +1,4 @@
+import { confirmLinkedTemplateMetrics, linkedDashboardContent, readDashboardTemplateRows, templateLinksInstalled, writeTemplateLink } from "./dashboardTemplateLinks.js";
 import { validRadarStyles } from '../../frontend/dashboard-radar-style.js';
 import { nativeSystemReferenceInstalled, configuredReferenceProvider, providerLabel } from './dashboardReferences/systemCatalog.js';
 import { recordVariableManageUse } from './variableManageFirstUse.js';
@@ -142,7 +143,8 @@ export async function listDashboards(req, dataWorkspace, { includeTemplates = tr
 export async function getDashboardDetail(req, dataWorkspace, dashboardId, { includeConfirmation = false } = {}) {
   const dashboard = await fetchVisibleDashboard(req, dataWorkspace, dashboardId);
   const pagesInstalled = await pageSchemaInstalled(query);
-  const widgets = await query(
+  const linked = pagesInstalled && await linkedDashboardContent(query, dashboard, readDashboardTemplateRows);
+  const widgets = linked ? { rows: linked.widgets.filter(widget => widget.page_id === linked.pages.find(page => page.is_home)?.id) } : await query(
     // Row JSON lets legacy reads run while the Simple sidecar migration is pending.
     `select id, widget_type, title, widget_order, x, y, width, height, mobile_order, group_by, state, display_config, to_jsonb(dashboard_widgets)->'presentation_config' as presentation_config, local_filter_override, revision
      from training_load.dashboard_widgets where dashboard_id = $1 ${pagesInstalled ? "and page_id=(select id from training_load.dashboard_pages where dashboard_id=$1 and is_home)" : ""} order by widget_order`,
@@ -151,7 +153,7 @@ export async function getDashboardDetail(req, dataWorkspace, dashboardId, { incl
   const widgetIds = widgets.rows.map((w) => w.id);
   let seriesByWidget = new Map();
   if (widgetIds.length) {
-    const series = await query(
+    const series = linked ? { rows: linked.series.filter(series => widgetIds.includes(series.widget_id)) } : await query(
       `select id, widget_id, series_order, metric_definition_id, built_in_series_key, template_metric_key_hints,
               resolution_status, template_resolution_candidates, axis, color, display_label, source_policy,
               source_connection_id, data_scope_level, analytical_aggregation, aggregation_role_policy, coverage_policy, comparison_period,
@@ -162,17 +164,18 @@ export async function getDashboardDetail(req, dataWorkspace, dashboardId, { incl
     if (includeConfirmation) await readDashboardMetricProofs(query, series.rows);
     for (const s of series.rows) {
       delete s.metric_proof_storage;
+      if (!includeConfirmation) delete s.club_metric_confirmation;
       if (!seriesByWidget.has(s.widget_id)) seriesByWidget.set(s.widget_id, []);
       seriesByWidget.get(s.widget_id).push(s);
     }
   }
   return {
-    dashboard,
+    dashboard: linked ? { ...dashboard, linked_template: true } : dashboard,
     inActiveWorkspace: dashboard.is_template || dataWorkspaceMatches(dataWorkspace, dashboard),
     canPublishSystemTemplate: canPublishSystemTemplate(req, dataWorkspace, dashboard),
     systemReferenceChoices: canPublishSystemTemplate(req, dataWorkspace, dashboard) ? await systemReferenceChoices(query) : [],
     templateDestinations: await dashboardTemplateDestinations(req, dataWorkspace, dashboard),
-    canManage: canManageDashboardRow(req, dashboard) && dashboardManageOffered(req, dataWorkspace, dashboard),
+    canManage: !linked && canManageDashboardRow(req, dashboard) && dashboardManageOffered(req, dataWorkspace, dashboard),
     canReviewClubMetrics: canReviewExistingClubMetrics(req, dataWorkspace, dashboard) && dashboardManageOffered(req, dataWorkspace, dashboard),
     widgets: widgets.rows.map((w) => ({ ...w, series: seriesByWidget.get(w.id) || [] })),
   };
@@ -357,7 +360,7 @@ export async function deleteDashboard(req, dataWorkspace, dashboardId, { expecte
     // future FK, or the active-selection RESTRICT if delete_dashboard()
     // ever stopped clearing it first) must never be misreported as
     // "has clones" - it falls through to the route's generic mapping.
-    if (error?.code === "23503" && error?.constraint === "dashboards_cloned_from_dashboard_id_fkey") {
+    if (error?.code === "23503" && ["dashboards_cloned_from_dashboard_id_fkey", "dashboard_template_links_source_dashboard_id_fkey"].includes(error?.constraint)) {
       throw httpError(409, "This dashboard has been cloned into other dashboards and cannot be permanently deleted. Archive it instead.", "dashboardHasClones");
     }
     throw error;
@@ -470,6 +473,14 @@ async function dashboardTemplateDestinations(req, workspace, template) {
   if (!clubId) return [];
   if (personalClub || template.owner_scope === "system") {
     if (personalClub && !await clubPublicationInstalled(query)) return [];
+    if (!personalClub && await templateLinksInstalled(query)) {
+      const { rows } = await query(`select (l.dashboard_id is not null) as linked
+        from training_load.dashboards d left join training_load.dashboard_template_links l on l.dashboard_id=d.id
+        where d.cloned_from_dashboard_id=$1 and d.owner_scope='club' and d.owner_club_id=$2 and d.is_template and d.status='active'`,
+        [template.id, clubId]);
+      return [{ id: clubId, scope: "club", name: "Club templates", added: rows.some(row=>!row.linked),
+        linkedAdded: rows.some(row=>row.linked), linkingAvailable: true }];
+    }
     const { rowCount } = await query(personalClub
       ? "select 1 from training_load.dashboard_club_template_publications p join training_load.dashboards d on d.id=p.club_template_id where p.source_dashboard_id=$1 and d.owner_club_id=$2 and d.status='active' limit 1"
       : "select 1 from training_load.dashboards where cloned_from_dashboard_id=$1 and owner_scope='club' and owner_club_id=$2 and is_template and status='active' limit 1",
@@ -577,6 +588,13 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
       }
     }
 
+    const linkRequested = body.linkTemplate === true;
+    if (body.linkTemplate !== undefined && (!linkRequested || !adopt || publishClub || templateRow.owner_scope !== "system")) {
+      throw httpError(400, "Invalid linked template request.", "invalidRequest");
+    }
+    if (linkRequested && !await templateLinksInstalled(runQuery)) {
+      throw httpError(409, "Linked templates are unavailable.", "linkedTemplateUnavailable");
+    }
     const referenceTableId = body.referenceTableId;
     if (referenceTableId !== undefined && (typeof referenceTableId !== "string"
       || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(referenceTableId)
@@ -598,6 +616,7 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
       const targetId = (targetBody.ownerClubId ?? targetBody.ownerTeamId).toLowerCase();
       await runQuery("select pg_advisory_xact_lock(hashtextextended($1,0))",
         [`dashboard-template:${templateRow.id}:${targetBody.ownerScope}:${targetId}`]);
+      const filterLinkMode = !publishClub && templateRow.owner_scope === "system" && await templateLinksInstalled(runQuery);
       const { rows: [existing] } = await runQuery(
         publishClub
           ? `select d.* from training_load.dashboard_club_template_publications p join training_load.dashboards d on d.id=p.club_template_id
@@ -605,8 +624,8 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
                and d.status='active' and d.is_template=$4 order by d.created_at,d.id limit 1`
           : `select * from training_load.dashboards where cloned_from_dashboard_id=$1
          and owner_scope=$2 and data_workspace_type=$2 and data_workspace_scope_id=$3
-         and status='active' and is_template=$4 order by created_at,id limit 1`,
-        [templateId, targetBody.ownerScope, targetId, targetBody.isTemplate],
+         and status='active' and is_template=$4 ${filterLinkMode ? 'and exists (select 1 from training_load.dashboard_template_links l where l.dashboard_id=dashboards.id)=$5' : ''} order by created_at,id limit 1`,
+        [templateId, targetBody.ownerScope, targetId, targetBody.isTemplate, ...(filterLinkMode ? [linkRequested] : [])],
       );
       if (existing) {
         await c.query("commit");
@@ -616,10 +635,12 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
 
     // P1: freeze the full source hierarchy before the first target write.
     const pagesInstalled = await pageSchemaInstalled(c.query.bind(c));
-    const sourcePages = pagesInstalled ? (await c.query('select * from training_load.dashboard_pages where dashboard_id=$1 order by id for share', [templateId])).rows : [];
-    const widgets = await c.query('select * from training_load.dashboard_widgets where dashboard_id=$1 order by id for share', [templateId]);
-    const series = await c.query("select *, to_regclass('training_load.dashboard_club_metric_proofs') is not null as metric_proof_storage from training_load.dashboard_widget_series where widget_id=any($1::uuid[]) order by id for share", [widgets.rows.map(w => w.id)]);
-    if (publishClub || adopt && templateRow.owner_scope === "club") await readDashboardMetricProofs(runQuery, series.rows);
+    const linkedSource = pagesInstalled && await linkedDashboardContent(runQuery, templateRow, readDashboardTemplateRows);
+    if (adopt && linkedSource?.sourceRetired) throw httpError(409, "The system template is archived.", "dashboardArchived");
+    const sourcePages = linkedSource ? linkedSource.pages : pagesInstalled ? (await c.query('select * from training_load.dashboard_pages where dashboard_id=$1 order by id for share', [templateId])).rows : [];
+    const widgets = linkedSource ? { rows: linkedSource.widgets } : await c.query('select * from training_load.dashboard_widgets where dashboard_id=$1 order by id for share', [templateId]);
+    const series = linkedSource ? { rows: linkedSource.series } : await c.query("select *, to_regclass('training_load.dashboard_club_metric_proofs') is not null as metric_proof_storage from training_load.dashboard_widget_series where widget_id=any($1::uuid[]) order by id for share", [widgets.rows.map(w => w.id)]);
+    if (linkedSource || publishClub || adopt && templateRow.owner_scope === "club") await readDashboardMetricProofs(runQuery, series.rows);
 
     const selectedReferenceId = body.systemReferenceTemplateId;
     if (selectedReferenceId !== undefined && (!publish || typeof selectedReferenceId !== "string" ||
@@ -779,7 +800,7 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     }
     const widgetPageMap = new Map(widgets.rows.map(w => [w.id, pageIdMap.get(w.page_id)]));
     const widgetIdMap = new Map();
-    const preserveBindings = publishClub || (adopt && templateRow.owner_scope === "club");
+    const preserveBindings = linkedSource || publishClub || (adopt && templateRow.owner_scope === "club");
     const referenceBindings = widgets.rows.flatMap(widget => Object.entries(widget.display_config?.tableCriteria ?? {}));
     if (adopt && !publishClub && templateRow.owner_scope === "club" && !referenceTableId && referenceBindings.length) {
       const currentUnits = await currentReferenceMetricUnits(runQuery,referenceBindings.map(([id]) => id));
@@ -989,11 +1010,17 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
        select series_id, proof from jsonb_to_recordset($1::jsonb) as entries(series_id uuid, proof jsonb)`,
       [JSON.stringify(clonedProofs)],
     );
-    const clonedSeries = widgets.rows.some(w=>w.presentation_config?.schemaVersion===1&&(w.presentation_config?.chartShape||w.presentation_config?.referenceConfig))
+    const createsLink = linkRequested || Boolean(adopt && linkedSource);
+    const clonedSeries = createsLink || widgets.rows.some(w=>w.presentation_config?.schemaVersion===1&&(w.presentation_config?.chartShape||w.presentation_config?.referenceConfig))
       ? (await c.query('select id,widget_id,series_order from training_load.dashboard_widget_series where widget_id=any($1::uuid[])',[[...widgetIdMap.values()]])).rows : [];
     for (const sourceWidget of widgets.rows) {
       if (pagesInstalled) await c.query("select set_config('optimove.dashboard_page',pg_current_xact_id()::text||':'||$1,true)", [widgetPageMap.get(sourceWidget.id)]);
       if(sourceWidget.presentation_config?.schemaVersion!==1||(!sourceWidget.presentation_config.chartShape&&!sourceWidget.presentation_config.referenceConfig)){
+        if (linkedSource) {
+          await c.query('update training_load.dashboard_widgets set presentation_config=$2 where id=$1',
+            [widgetIdMap.get(sourceWidget.id), sourceWidget.presentation_config ? JSON.stringify(sourceWidget.presentation_config) : null]);
+          continue;
+        }
         // Preserve unknown/opaque JSON in PostgreSQL, including numeric precision.
         await c.query(`update training_load.dashboard_widgets as cloned_widget
           set presentation_config = source_widget.presentation_config
@@ -1007,6 +1034,16 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
       const presentation=remapGalleryPresentation(config,idMap);
       await c.query('update training_load.dashboard_widgets set presentation_config=$2 where id=$1',[widgetIdMap.get(sourceWidget.id),JSON.stringify(presentation)]);
     }
+    if (createsLink) await writeTemplateLink(runQuery, {
+      dashboardId: newDashboard.id,
+      sourceId: templateRow.id,
+      pages: pageIdMap,
+      widgets: widgetIdMap,
+      series: series.rows.flatMap(source => {
+        const local = clonedSeries.find(entry => entry.widget_id === widgetIdMap.get(source.widget_id) && entry.series_order === source.series_order)?.id;
+        return local ? [{ source, local }] : [];
+      }),
+    });
     if (checkedDestination) await markDashboardManageWrite(runQuery, actor, [checkedDestination]);
     await c.query("commit");
     return { dashboard: newDashboard, cloneReport };
@@ -1091,10 +1128,11 @@ export async function reviewExistingClubMetrics(req, workspace, dashboardId, bod
     const dashboard = await read(" for update");
     if (!canReviewExistingClubMetrics(actor, freshWorkspace, dashboard)) throw deny();
 
-    const { rows: widgets } = await q(
+    const linked = await linkedDashboardContent(q, dashboard, readDashboardTemplateRows);
+    const { rows: widgets } = linked ? { rows: linked.widgets } : await q(
       "select * from training_load.dashboard_widgets where dashboard_id=$1 order by id for update", [dashboardId],
     );
-    const { rows: series } = await q(
+    const { rows: series } = linked ? { rows: linked.series.map(row => ({ ...row, linkedSourceMetricId: linked.sourceSeries.get(row.id)?.metricId })) } : await q(
       "select *, to_regclass('training_load.dashboard_club_metric_proofs') is not null as metric_proof_storage from training_load.dashboard_widget_series where widget_id=any($1::uuid[]) order by id for update",
       [widgets.map(widget => widget.id)],
     );
@@ -1110,6 +1148,16 @@ export async function reviewExistingClubMetrics(req, workspace, dashboardId, bod
       const option = column.options.find(candidate => candidate.id === selectedId);
       return [{ seriesId: column.seriesId, clubId, selectedId, sourceId: option.sourceId, scope: column.scopeLevel, proof: option.proof, includeDerived: option.includeDerived }];
     });
+    if (linked) {
+      const changedCount = await confirmLinkedTemplateMetrics(q, dashboardId, updates.flatMap(update => {
+        const source = linked.sourceSeries.get(update.seriesId);
+        if (!source) return [];
+        const { seriesId, ...proof } = update;
+        return [{ source: source.id, local: seriesId, signature: source.signature, proof }];
+      }));
+      if (changedCount) await markDashboardManageWrite(q, actor, [scope]);
+      return { confirmed: true, changedCount };
+    }
     const changedCount = updates.length ? (await q(
       "select training_load.confirm_existing_club_dashboard_metrics($1,$2,$3,$4) as count",
       [dashboardId, clubId, dashboard.revision, JSON.stringify(updates)],

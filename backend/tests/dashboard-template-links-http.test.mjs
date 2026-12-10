@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createPagesDatabase } from "./support/dashboard-pages-db.mjs";
+import { fixtures, startServer } from "./support/permission-roles-world.mjs";
+
+const path = "/api/training-load/dashboards";
+const workspace = (sql, userId, type, id = null) => sql.query(
+  `insert into public.user_workspace_preferences(user_id,workspace_type,scope_id) values ($1,$2,$3)
+   on conflict(user_id) do update set workspace_type=excluded.workspace_type,scope_id=excluded.scope_id`,
+  [userId, type, id],
+);
+
+test("linked dashboard layout reaches club and team in the real page APIs, while the independent copy stays frozen", async () => {
+  const database = await createPagesDatabase({ through: "202701151240", label: "template_link" });
+  const sql = database.client;
+  const priorFlag = process.env.DASHBOARD_PAGES_ENABLED;
+  const priorDatabase = process.env.DATABASE_URL;
+  let server;
+  try {
+    const f = fixtures(sql);
+    const platform = await f.user("Platform dashboard author");
+    const admin = await f.user("Club dashboard admin");
+    const coach = await f.user("First team dashboard coach");
+    const club = await f.club("Dashboard club");
+    const team = await f.team(club, "First team");
+    const outsider = await f.team(await f.club("Other club"), "Other first team");
+    await f.grantPlatform(platform);
+    await f.grantClub(admin, club);
+    await f.grantTeam(coach, team);
+    await workspace(sql, platform, "platform");
+    await workspace(sql, admin, "club", club);
+    await workspace(sql, coach, "team", team);
+    await sql.query("update training_load.dashboard_pages_activation set enabled=true where singleton");
+    process.env.DASHBOARD_PAGES_ENABLED = "true";
+    server = await startServer(database.url);
+    const platformCookie = await server.cookieFor(platform);
+    const clubCookie = await server.cookieFor(admin);
+    const coachCookie = await server.cookieFor(coach);
+    const request = async (cookie, url, options, expected = 200) => {
+      const reply = await server.api(cookie, url, options);
+      assert.equal(reply.status, expected, reply.text);
+      return reply.body;
+    };
+    const source = (await request(platformCookie, path,
+      { method: "POST", body: { ownerScope: "system", name: "System match report" } }, 201)).dashboard;
+    const { rows: [sourceWidget] } = await sql.query(
+      `insert into training_load.dashboard_widgets(dashboard_id,widget_type,title,widget_order,x,y,width,height,mobile_order,group_by)
+       values($1,'table','Match report',0,0,0,6,4,0,'athlete') returning id,revision`,
+      [source.id],
+    );
+    const makeMetric = async (key, label) => {
+      const { rows: [metric] } = await sql.query(
+        "insert into training_load.metric_definitions(key,label,owner_scope,state,created_by_user_id) values($1,$2,'system','active',$3) returning id",
+        [key, label, platform],
+      );
+      const { rows: [version] } = await sql.query(
+        "insert into training_load.metric_definition_versions(metric_definition_id,version_number,unit,value_type,daily_aggregation_method,created_by_user_id) values($1,1,'m','numeric','sum',$2) returning id",
+        [metric.id, platform],
+      );
+      await sql.query("update training_load.metric_definitions set current_version_id=$2 where id=$1", [metric.id, version.id]);
+      return metric.id;
+    };
+    const distance = await makeMetric("linked_total_distance", "TotDist");
+    const hmld = await makeMetric("linked_hmld", "HMLD");
+    const addMetric = async (metric, position) => {
+      const { rows: [current] } = await sql.query("select revision from training_load.dashboard_widgets where id=$1", [sourceWidget.id]);
+      await sql.query("select * from training_load.add_series($1,$2,$3,$4,null,null,'primary',null,null,'all_with_conflicts',null,'session','sum')",
+        [sourceWidget.id, current.revision, position, metric]);
+    };
+    await addMetric(distance, 0);
+    const adopt = async linked => {
+      const base = { adoptTemplate: true, ownerScope: "club", ownerClubId: club, linkTemplate: linked || undefined };
+      const url = `${path}/${source.id}/clone`;
+      const { metricReview } = await request(clubCookie, url, { method: "POST", body: { ...base, previewMetrics: true } });
+      return (await request(clubCookie, url, { method: "POST", body: {
+        ...base, metricConfirmation: { revision: metricReview.revision, selections: metricReview.columns.map(column => ({ seriesId: column.seriesId, metricDefinitionId: column.suggestedId })) },
+      } }, 201)).dashboard;
+    };
+    const frozen = await adopt(false);
+    const linked = await adopt(true);
+    assert.notEqual(frozen.id, linked.id);
+    const assign = (teamId, expected) => request(clubCookie, `${path}/${linked.id}/clone`,
+      { method: "POST", body: { adoptTemplate: true, ownerScope: "team", ownerTeamId: teamId } }, expected);
+    await assign(outsider, 404);
+    const assigned = (await assign(team, 201)).dashboard;
+    const snapshot = await request(clubCookie, `${path}/${linked.id}`);
+    const originalLocalId = snapshot.widgets[0].id;
+    assert.equal(snapshot.widgets[0].width, 6);
+
+    const srcPages = await request(platformCookie, `${path}/${source.id}/pages`);
+    const srcPagePath = `${path}/${source.id}/pages/${srcPages.pages[0].id}`;
+    const original = await request(platformCookie, srcPagePath);
+    assert.equal(original.canManage, true);
+    await request(platformCookie, `${srcPagePath}/widgets/${sourceWidget.id}/layout`, { method: "PATCH", body: {
+      expectedPageRevision: original.page.revision, expectedWidgetRevision: original.widgets[0].revision,
+      x: 1, y: 2, width: 8, height: 5,
+    } });
+    await addMetric(hmld, 1);
+    const read = dashboard => request(clubCookie, `${path}/${dashboard.id}`);
+    const [linkedClub, linkedTeam, frozenClub] = await Promise.all([read(linked), read(assigned), read(frozen)]);
+    assert.equal(linkedClub.dashboard.linked_template, true);
+    assert.equal(linkedTeam.dashboard.linked_template, true);
+    assert.equal(linkedClub.widgets[0].id, originalLocalId);
+    for (const actual of [linkedClub, linkedTeam]) {
+      assert.deepEqual([actual.widgets[0].x, actual.widgets[0].y, actual.widgets[0].width, actual.widgets[0].height], [1, 2, 8, 5]);
+    }
+    assert.deepEqual([frozenClub.widgets[0].x, frozenClub.widgets[0].y, frozenClub.widgets[0].width, frozenClub.widgets[0].height], [0, 0, 6, 4]);
+    const pages = await request(clubCookie, `${path}/${assigned.id}/pages`);
+    const detail = await request(clubCookie, `${path}/${assigned.id}/pages/${pages.pages[0].id}`);
+    assert.equal(detail.widgets[0].width, 8);
+    assert.equal(detail.canManage, false);
+    assert.deepEqual(linkedClub.widgets[0].series.map(series => series.metric_definition_id), [distance, null]);
+    assert.deepEqual(linkedTeam.widgets[0].series.map(series => series.metric_definition_id), [distance, null]);
+    assert.deepEqual(frozenClub.widgets[0].series.map(series => series.metric_definition_id), [distance]);
+    const metricPath = `${path}/${linked.id}/metric-review`;
+    const { metricReview } = await request(clubCookie, metricPath, { method: "POST", body: { previewMetrics: true } });
+    const selected = metricReview.columns.find(column => column.options.some(option => option.id === hmld));
+    assert.ok(selected);
+    await request(clubCookie, metricPath, { method: "POST", body: { metricConfirmation: {
+      revision: metricReview.revision, selections: metricReview.columns.map(column => ({
+        seriesId: column.seriesId, metricDefinitionId: column === selected ? hmld : null,
+      })),
+    } } });
+    assert.deepEqual((await read(linked)).widgets[0].series.map(series => series.metric_definition_id), [distance, hmld]);
+    assert.deepEqual((await read(assigned)).widgets[0].series.map(series => series.metric_definition_id), [distance, hmld]);
+    const answer = await request(coachCookie, `${path}/${assigned.id}/pages/${pages.pages[0].id}/query`, {
+      method: "POST", body: { dateFrom: "2026-12-06", dateTo: "2026-12-06" },
+    });
+    assert.equal(answer.widgets[0].widgetId, detail.widgets[0].id);
+    const afterResize = await request(platformCookie, `${path}/${source.id}`);
+    await request(platformCookie, `${path}/${source.id}/archive`, {
+      method: "POST", body: { expectedRevision: afterResize.dashboard.revision },
+    });
+    assert.equal((await read(assigned)).widgets[0].width, 8);
+    assert.deepEqual((await read(assigned)).widgets[0].series.map(series => series.metric_definition_id), [distance, hmld]);
+
+  } finally {
+    await server?.stop();
+    if (priorFlag === undefined) delete process.env.DASHBOARD_PAGES_ENABLED;
+    else process.env.DASHBOARD_PAGES_ENABLED = priorFlag;
+    if (priorDatabase === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = priorDatabase;
+    await database.drop();
+  }
+});

@@ -1,3 +1,4 @@
+import { hasLinkedTemplate } from "../dashboardTemplateLinks.js";
 import { validRadarStyles } from '../../../frontend/dashboard-radar-style.js';
 import { dailyReportAthletePositions } from "../dashboardAthletePositions.js";
 import {validReferencePreview,referencePreviewWidgets,referencePreviewFingerprint,assertReferenceSource} from '../dashboardReferences/preview.js';
@@ -278,8 +279,11 @@ async function requireManageableDashboard(req, res, dataWorkspace, dashboardId) 
 }
 
 async function writeDashboardContent(req, res, dataWorkspace, dashboardRow, operation, status = 200, options) {
-  const result = await withLegacyDashboardWrite(req, dataWorkspace, dashboardRow, (runQuery, current) =>
-    current.status === "archived" ? null : operation(runQuery, current), options);
+  const result = await withLegacyDashboardWrite(req, dataWorkspace, dashboardRow, async (runQuery, current) => {
+    if (current.status === "archived") return null;
+    if (await hasLinkedTemplate(runQuery, current)) throw httpError(409, "Edit the source or make an independent copy.", "linkedTemplateReadOnly");
+    return operation(runQuery, current);
+  }, options);
   if (result === null) return res.status(409).json({ error: "dashboardArchived" });
   return res.status(status).json(result);
 }
@@ -415,7 +419,7 @@ router.post("/", async (req, res, next) => {
   }
 });
 
-const CLONE_DASHBOARD_KEYS = ["name", "ownerScope", "ownerClubId", "ownerTeamId", "isTemplate", "publishSystemTemplate", "publishClubTemplate", "adoptTemplate", "previewMetrics", "metricConfirmation", "referenceTableId", "clubReference", "systemReferenceTemplateId"];
+const CLONE_DASHBOARD_KEYS = ["name", "ownerScope", "ownerClubId", "ownerTeamId", "isTemplate", "publishSystemTemplate", "publishClubTemplate", "adoptTemplate", "previewMetrics", "metricConfirmation", "referenceTableId", "clubReference", "systemReferenceTemplateId", "linkTemplate"];
 router.post("/:dashboardId/clone", async (req, res, next) => {
   try {
     if (!validUuid(req.params.dashboardId)) return res.status(400).json({ error: "invalidRequest", message: "Invalid dashboardId." });

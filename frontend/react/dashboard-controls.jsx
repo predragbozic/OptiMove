@@ -289,34 +289,39 @@ export function DashboardTemplateDestination({ destinations, busy, onAdopt }) {
   const [teamId, setTeamId] = useState("");
   const [referenceTableId, setReferenceTableId] = useState("");
   const [review, setReview] = useState(null);
+  const [linkTemplate, setLinkTemplate] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const club = destinations.find(destination => destination.scope === "club");
   const team = destinations.find(destination => destination.id === teamId);
+  async function reviewClub(linked) {
+    setLinkTemplate(linked);
+    setLoading(true);
+    setError("");
+    try {
+      const result = await onAdopt(club, { preview: true, ...(linked ? { linkTemplate: true } : {}) });
+      if (result?.alreadyAdded) await onAdopt(club, linked ? { linkTemplate: true } : {});
+      else if (result?.metricReview) setReview(result.metricReview);
+    } catch {
+      setError("Could not load club metrics. Try again.");
+    } finally {
+      setLoading(false);
+    }
+  }
   if (club) return <>
-    <button type="button" className="plain-button" style={{ minHeight: 44 }}
-    disabled={busy || loading || (club.added && !club.publishClub)} onClick={async () => {
-      if (club.publishClub && !club.added && !globalThis.confirm("Copy this dashboard’s layout and metric settings to club templates?")) return;
-      if (club.publishClub) { onAdopt(club); return; }
-      if (club.added) return;
-      setLoading(true);
-      setError("");
-      try {
-        const result = await onAdopt(club, { preview: true });
-        if (result?.alreadyAdded) await onAdopt(club);
-        else if (result?.metricReview) setReview(result.metricReview);
-      } catch {
-        setError("Could not load club metrics. Try again.");
-      } finally {
-        setLoading(false);
-      }
-    }}>{club.publishClub
-      ? (club.added ? "Open club template" : "Save as club template")
-      : (club.added ? "Added to club templates" : loading ? "Loading metrics…" : "Add to club templates")}</button>
+    {club.publishClub ? <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={busy}
+      onClick={() => { if (club.added || globalThis.confirm("Copy this dashboard’s layout and metric settings to club templates?")) onAdopt(club); }}>
+      {club.added ? "Open club template" : "Save as club template"}</button> : <>
+      {club.linkingAvailable && <button type="button" className="plain-button" style={{ minHeight: 44 }}
+        disabled={busy || loading || club.linkedAdded} onClick={() => reviewClub(true)}>{club.linkedAdded ? "Linked in club templates" : "Link to club"}</button>}
+      <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={busy || loading || club.added}
+        onClick={() => reviewClub(false)}>{club.added ? "Copy added to club templates" : "Add independent club copy"}</button>
+    </>}
+    {loading && <p role="status">Loading metrics…</p>}
     {error && <p role="alert">{error}</p>}
     {review && <ClubTemplateMetricReview review={review} clubName={club.name} onCancel={() => setReview(null)} onConfirm={(metricConfirmation, clubReference) => {
       setReview(null);
-      onAdopt(club, clubReference ? { metricConfirmation, clubReference } : { metricConfirmation });
+      onAdopt(club, { metricConfirmation, ...(clubReference ? { clubReference } : {}), ...(linkTemplate ? { linkTemplate: true } : {}) });
     }} />}
   </>;
   return <div className="tl-analysis-layout-actions">
