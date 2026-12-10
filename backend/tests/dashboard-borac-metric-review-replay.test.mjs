@@ -525,7 +525,25 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       ]) assert.equal((await call(path,'POST',body)).status,404);
       const activityPrompt = await must(200,path,'POST',{ ...filter, activityId: null, shellFilter });
       assert.equal(activityPrompt.systemPreview.status,'chooseActivity');
-      const result = await must(200,path,'POST',{...filter,shellFilter});
+      const inferred = { ...shellFilter, teamIds: [] };
+      const result = await must(200,path,'POST',{...filter,shellFilter:inferred});
+      const selected = await must(200,path,'POST',{...filter,shellFilter});
+      const plain = await must(200,path,'POST',filter);
+      const platform = await server.api(platformCookie,platformPath.replace('/query','/pages/'+platformPage.id+'/query'),{
+        method:'POST', body:filter,
+      });
+      assert.equal(platform.status,200,platform.text);
+      assert.deepEqual(selected.widgets,result.widgets);
+      assert.deepEqual(plain.widgets,result.widgets);
+      assert.deepEqual(selected.systemPreview,result.systemPreview);
+      assert.deepEqual(plain.systemPreview,result.systemPreview);
+      const byMetric = (widgets, series) => Object.fromEntries(series.flatMap(entry => {
+        const rows = widgets[0].series.find(answer=>answer.seriesId===entry.id)?.data?.current;
+        return entry.metric_definition_id && rows ? [[entry.metric_definition_id,
+          rows.map(({athleteId,value,unit})=>({athleteId,value,unit})).sort((a,b)=>a.athleteId.localeCompare(b.athleteId))]] : [];
+      }));
+      const platformSeries = (await client.query('select id,metric_definition_id from training_load.dashboard_widget_series where widget_id=$1',[platformReport.widget.id])).rows;
+      assert.deepEqual(byMetric(result.widgets,result.systemPreview.widgets[0].series),byMetric(platform.body.widgets,platformSeries));
       assert.equal(result.systemPreview.status,'ready');
       const playerRows = result.widgets[0].series.filter(series => series.data?.current?.length === 14);
       const previewSeries = result.systemPreview.widgets[0].series;
@@ -554,6 +572,8 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         await (await import('node:fs/promises')).mkdir(artifacts,{ recursive:true });
         await verifyLinkedBoracReportInBrowser({server,cookie,dashboard:{id:source.split('/').at(-1)},
           matchDate,activityId:match.activity.id,artifacts,systemPreview:true});
+        await verifyLinkedBoracReportInBrowser({server,cookie:platformCookie,dashboard:platformReport.dashboard,
+          matchDate,activityId:match.activity.id,artifacts,platform:true});
       }
       assert.deepEqual(await counts(),beforePreview);
       await setVariablesView(false);
