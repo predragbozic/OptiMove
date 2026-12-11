@@ -8,6 +8,26 @@ import { namedReferenceRules } from "../../../frontend/fixed-reference-zones.js"
 
 const notFound = () => Object.assign(new Error("notFound"), { code: "notFound", httpStatus: 404 });
 
+export async function resolvePlatformTemplateActivity(query, filter, period, shell) {
+  if (!filter.activityId) return null;
+  const { rows: [activity] } = await query(
+    `select coalesce(t.club_id,a.owner_club_id) as "clubId", t.id as "teamId",
+       a.occurred_local_date::text as "day"
+      from training.activities a
+      left join public.teams t on t.id=a.owner_team_id and a.owner_scope='team' and coalesce(t.is_active,true)
+      where a.id=$1 and a.lifecycle_state<>'superseded'
+        and (a.owner_scope='club' and a.owner_club_id is not null or t.club_id is not null)`,
+    [filter.activityId],
+  );
+  if (!activity || activity.day < period.dateFrom || activity.day > period.dateTo
+    || shell?.clubIds.length && !shell.clubIds.includes(activity.clubId)
+    || shell?.teamIds.length && !shell.teamIds.includes(activity.teamId)) throw notFound();
+  return {
+    organizationOnly: true, clubIds: [activity.clubId],
+    teamIds: activity.teamId ? [activity.teamId] : [], athleteIds: shell?.athleteIds ?? [],
+  };
+}
+
 export async function resolveSystemTemplatePreview(query, target, filter, period, shell) {
   if (!filter.activityId) return { status: "chooseActivity" };
   const clubId = target.workspace.dataWorkspaceScopeId;

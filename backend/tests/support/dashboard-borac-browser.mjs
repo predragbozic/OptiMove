@@ -391,7 +391,7 @@ export async function approveLinkedBoracTemplateInBrowser({ server, cookie, dash
   } finally { await browser.close(); }
 }
 
-export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboard, matchDate, activityId, artifacts, systemPreview = false, platform = false, componentPreview = false, compactTable = false, freezeCheck = false, templateStatus = null }) {
+export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboard, matchDate, activityId, artifacts, systemPreview = false, platform = false, componentPreview = false, expectedReference, compactTable = false, freezeCheck = false, templateStatus = null }) {
   const role = platform ? "platform_admin" : systemPreview ? "club_admin" : "team_coach";
   const world = { baseUrl: server.base, accounts: [{ role, sessionToken: cookie.slice("optimove_session=".length) }] };
   const browser = await launch();
@@ -478,7 +478,7 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
             assert.equal(data.option.radar.indicator.length,7);
             assert.ok(data.option.series[0].data.every(item=>item.value.length===7 && item.value.every(Number.isFinite)));
             await chart.locator("canvas, svg").first().waitFor({state:"attached"});
-            await page.screenshot({path:join(artifacts,"borac-component-"+width+"-"+index+".png"),fullPage:true});
+            await page.screenshot({path:join(artifacts,(platform ? "borac-platform-component-" : "borac-component-")+width+"-"+index+".png"),fullPage:true});
           }
           assert.deepEqual(pageErrors,[]);
           continue;
@@ -650,8 +650,8 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
         assert.ok(chartData.axes.length >= 3);
         assert.ok(chartData.axes.every(axis => axis.gameReference > 0 && Number.isFinite(axis.percentage)));
         await chart.locator("canvas, svg").first().waitFor({ state: "attached" });
-        assert.match(await page.locator(".tl-analysis-sizing-radar figcaption").first().textContent(), /game reference \(100%\).*(match reference|Game Reference – Borac)/i);
-        const prefix = platform ? "borac-platform" : systemPreview ? "borac-system-preview" : "borac-linked";
+        assert.match(await page.locator(".tl-analysis-sizing-radar figcaption").first().textContent(), expectedReference ?? /game reference \(100%\).*(match reference|Game Reference – Borac)/i);
+        const prefix = platform ? systemPreview ? "borac-platform-published" : "borac-platform" : systemPreview ? "borac-system-preview" : "borac-linked";
         await page.screenshot({ path: join(artifacts, prefix + "-report-" + width + ".png"), fullPage: true });
         await chart.screenshot({ path: join(artifacts, prefix + "-radar-" + width + ".png") });
         assert.deepEqual(pageErrors, []);

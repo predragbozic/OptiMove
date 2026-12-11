@@ -9,27 +9,34 @@ export function systemCriteriaActivityId(defaultFilter, requestFilter, widget) {
   return mergeFilters(defaultFilter, requestFilter, widget?.local_filter_override).activityId;
 }
 
-export async function attachSystemTableCriteria(query, { req, workspace, widget, result, activityId, shellFilter }) {
-  const bindings = widget?.widget_type === 'table' && widget.display_config?.tableCriteria;
+export async function attachSystemTableCriteria(query, { req, workspace, widget, result, activityId, shellFilter, useSystemOffer = false }) {
+  const offer = useSystemOffer && widget?.display_config?.systemReferenceOffer;
+  const bindings = widget?.widget_type === 'table' && (offer
+    ? Object.fromEntries(Object.entries(offer.targets).map(([id,targetName]) =>
+      [id,{tableId:null,versionId:offer.id,targetName}]))
+    : widget.display_config?.tableCriteria);
   if (!bindings || !Object.keys(bindings).length || workspace.dataWorkspaceType !== 'platform'
     || !isPlatformAdministrator(req.authz) || !dashboardNamedAthletesAllowed(req, workspace)) return result;
   const athletes = [...new Set((result?.series ?? []).flatMap(series =>
     (series.data?.current ?? []).map(row => row.athleteId).filter(Boolean)))];
   if (!athletes.length || !await nativeSystemReferenceInstalled(query)) return result;
-  const { rows: references } = await query(`select binding.metric_id, catalog.name, snapshot.catalog_version as version,
+  const { rows: references } = await query(`select binding.metric_id, coalesce(catalog.name,snapshot.name) as name, snapshot.catalog_version as version,
+      snapshot.id as version_id, coalesce(catalog.id,snapshot.id) as table_id,
       column_info->>'unit' as unit, column_info->>'aggregation' as aggregation, column_info->>'dataLevel' as data_level,
       snapshot.structure->'fixedThresholds'->binding.metric_id::text as policy
     from jsonb_to_recordset($1::jsonb) as binding(metric_id uuid, table_id uuid, version_id uuid)
-    join training_load.system_reference_catalog catalog on catalog.id=binding.table_id and not catalog.archived
     join training_load.dashboard_reference_system_templates snapshot
-      on snapshot.id=binding.version_id and snapshot.id=catalog.published_template_id
-      and snapshot.source_version_id is null and snapshot.withdrawn_at is null
+      on snapshot.id=binding.version_id and snapshot.withdrawn_at is null
+    left join training_load.system_reference_catalog catalog
+      on catalog.id=binding.table_id and not catalog.archived
+      and snapshot.id=catalog.published_template_id and snapshot.source_version_id is null
     join training_load.metric_definitions metric on metric.id=binding.metric_id
       and metric.owner_scope='system' and metric.state='active'
     cross join lateral jsonb_array_elements(snapshot.structure->'columns') column_info
-    where column_info->>'definitionId'=binding.metric_id::text`,
+    where column_info->>'definitionId'=binding.metric_id::text
+      and (catalog.id is not null or ($2 and binding.table_id is null))`,
   [JSON.stringify(Object.entries(bindings).map(([metric_id, binding]) =>
-    ({ metric_id, table_id:binding.tableId, version_id:binding.versionId })))]);
+    ({ metric_id, table_id:binding.tableId, version_id:binding.versionId }))),Boolean(offer)]);
   if (!references.length) return result;
 
   let clubId = shellFilter?.organizationOnly && shellFilter.clubIds?.length === 1 ? shellFilter.clubIds[0] : null;
@@ -66,7 +73,13 @@ export async function attachSystemTableCriteria(query, { req, workspace, widget,
       const date = row.activity?.date ?? row.tableLabels?.date ?? (widget.group_by === 'day' ? row.bucketKey : undefined);
       const evaluated = evaluateFixedReference({ rules, profile:{...person,age:ageOnActivityDate(person?.birthDate,date)},
         value:row.value, unit:row.unit, referenceUnit:reference.unit });
-      return {...row,fixedReference:{...evaluated,table:reference.name,version:reference.version}};
+      const overallRules = offer ? rules.filter(rule => !Object.keys(rule.when).length) : [];
+      const overall = overallRules.length === 1 ? overallRules[0] : null;
+      const gameBaseline = overall?.baseline > 0 && row.unit === reference.unit ?
+        {value:overall.baseline,unit:reference.unit,tableId:reference.table_id,table:reference.name,
+          version:reference.version ?? reference.version_id} : null;
+      return {...row,fixedReference:{...evaluated,table:reference.name,version:reference.version,
+        ...(gameBaseline ? {gameBaseline} : {})}};
     });
     return {...answer,data:{...answer.data,current}};
   }) };

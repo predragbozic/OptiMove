@@ -1,4 +1,4 @@
-import { resolveSystemTemplatePreview, previewTemplateWidgets } from "./systemTemplatePreview.js";
+import { resolvePlatformTemplateActivity, resolveSystemTemplatePreview, previewTemplateWidgets } from "./systemTemplatePreview.js";
 import { portableTemplateDisplay } from "../trainingLoadDashboardCatalog.js";
 import { hasLinkedTemplate, linkedDashboardContent, readDashboardTemplateRows } from "../dashboardTemplateLinks.js";
 import { dailyReportAthletePositions } from "../dashboardAthletePositions.js";
@@ -16,7 +16,7 @@ import { resolvePeriod } from '../dashboardSimple/compiler.js';
 import { validateContract } from '../dashboardSimple/schema.js';
 import { canUseSimplePlatformPilot } from '../dashboardSimple/platformPilot.js';
 import {createHash,randomUUID} from 'node:crypto';
-import {loadAuthorizationContext} from '../authz.js';
+import {isPlatformAdministrator,loadAuthorizationContext} from '../authz.js';
 import {pickFallbackWorkspace,resolveActiveWorkspaceReadOnly} from '../workspace.js';
 import { can } from "../permissions.js";
 import {canView,viewReadScope} from '../moduleView.js';
@@ -187,8 +187,11 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
  async function queryPage({req,dashboardId,pageId,body}){
   return transaction(async q=>{
    const target=await pageTarget(q,req,dashboardId);if(!await pageDatabaseEnabled(q))throw pageError();
-   const systemPreview=target.dashboard.is_template && target.dashboard.owner_scope==='system' &&
-    target.workspace.dataWorkspaceType==='club' && dashboardSelectedClubActivityAllowed(target.req,target.workspace);
+   const systemTemplate=target.dashboard.is_template && target.dashboard.owner_scope==='system';
+   const platformPreview=systemTemplate && target.workspace.dataWorkspaceType==='platform' && isPlatformAdministrator(target.req.authz);
+   const clubPreview=systemTemplate && target.workspace.dataWorkspaceType==='club'
+    && dashboardSelectedClubActivityAllowed(target.req,target.workspace);
+   const systemPreview=platformPreview || clubPreview;
    if(!systemPreview && target.dashboard.data_workspace_type===null)throw pageError('templateRequiresClone',409);
    if(!systemPreview && !dataWorkspaceMatches(target.workspace,target.dashboard))throw pageError();
    if(target.dashboard.status!=='active')throw pageError('dashboardArchived',409);
@@ -201,7 +204,11 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    if(!validateContract('runtimeFilter',filter).valid)throw pageError('invalidRequest',400);
    let shellFilter;try{shellFilter=normalizeShellFilter(body.shellFilter)}catch{throw pageError('invalidRequest',400)}
    if(systemPreview && ['galleryDraft','advancedPreview','metricPreview','referencePreview'].some(key=>Object.hasOwn(body,key)))throw pageError();
-   const preview=systemPreview ? await resolveSystemTemplatePreview(q,target,filter,period,shellFilter) : null;
+   if(platformPreview){
+    shellFilter=await resolvePlatformTemplateActivity(q,filter,period,shellFilter);
+    if(!shellFilter)return {systemPreview:{status:'chooseActivity'},widgets:[]};
+   }
+   const preview=clubPreview ? await resolveSystemTemplatePreview(q,target,filter,period,shellFilter) : null;
    if(preview && !preview.teamId)return {systemPreview:{status:preview.status},widgets:[]};
    if(preview)shellFilter=preview.shell;
    const defaultFilter=systemPreview?null:page.default_filter;
@@ -261,6 +268,7 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    }
    if(preview)selected=await previewTemplateWidgets(q,target,preview,selected);
    if(!preview)selected=await revalidateClubMetricWidgets(q,selected);
+   if(platformPreview)selected=selected.map(widget=>({...widget,local_filter_override:null}));
    const options={defaultFilter,requestFilter:filter,shellFilter,queryRunner:q,
     includeClubDistance:body.referencePreview===undefined,
     includeSelectedClubActivity:body.referencePreview===undefined&&dashboardSelectedClubActivityAllowed(target.req,target.workspace),
@@ -288,9 +296,9 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    const colored=referenceEnabled&&body.referencePreview===undefined?await Promise.all(formatted.map(answer=>{
     const widget=selected.find(w=>w.id===answer.widgetId);
     return attachSystemTableCriteria(q,{req:target.req,workspace:target.workspace,widget,result:answer,
-      activityId:systemCriteriaActivityId(defaultFilter,filter,widget),shellFilter});
+      activityId:systemCriteriaActivityId(defaultFilter,filter,widget),shellFilter,useSystemOffer:platformPreview});
    })):formatted;
-   const withRadar=referenceEnabled&&body.referencePreview===undefined?await Promise.all(colored.map(answer=>
+   const withRadar=referenceEnabled&&!platformPreview&&body.referencePreview===undefined?await Promise.all(colored.map(answer=>
     attachPlatformGameRadar(q,{req:target.req,workspace:target.workspace,widget:selected.find(w=>w.id===answer.widgetId),
       result:answer,activityId:filter.activityId,shellFilter}))):colored;
    const referenced=await attachReferenceResults({query:q,widgets:selected,results:withRadar,workspace:target.workspace,period,defaultFilter,requestFilter:filter,shellFilter,referenceClubId:referenceContext?.owner.clubId,enabled:referenceEnabled});
@@ -298,7 +306,7 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
     req: target.req, workspace: target.workspace, dashboard: target.dashboard, shellFilter, activityId: filter.activityId,
     widgets: selected, results: referenced,
    }) : undefined;
-   return {athletePositions,...(preview ? {systemPreview:{status:"ready",missingReferences:preview.missingReferences,missingMetrics:preview.missingMetrics,widgets:selected.map(widget=>({id:widget.id,display_config:widget.display_config,series:widget.series.map(({id,metric_definition_id,resolution_status})=>({id,metric_definition_id,resolution_status}))}))}} : {}),...(body.referencePreview?{referencePreviewFingerprint:referencePreviewFingerprint({binding:body.referencePreview,period,filter,shellFilter,results:referenced})}:{}),dashboardRevision:target.dashboard.revision,pageId:page.id,pageRevision:page.revision,defaultsRevision:page.defaults_revision,resolvedPeriod:period,widgets:referenced.map(w=>attachGalleryResult(galleryWidgets.find(x=>x.id===w.widgetId),{...w,presentation_config:selected.find(x=>x.id===w.widgetId)?.presentation_config}))};
+   return {athletePositions,...(platformPreview ? {systemPreview:{status:"ready"}} : {}),...(preview ? {systemPreview:{status:"ready",missingReferences:preview.missingReferences,missingMetrics:preview.missingMetrics,widgets:selected.map(widget=>({id:widget.id,display_config:widget.display_config,series:widget.series.map(({id,metric_definition_id,resolution_status})=>({id,metric_definition_id,resolution_status}))}))}} : {}),...(body.referencePreview?{referencePreviewFingerprint:referencePreviewFingerprint({binding:body.referencePreview,period,filter,shellFilter,results:referenced})}:{}),dashboardRevision:target.dashboard.revision,pageId:page.id,pageRevision:page.revision,defaultsRevision:page.defaults_revision,resolvedPeriod:period,widgets:referenced.map(w=>attachGalleryResult(galleryWidgets.find(x=>x.id===w.widgetId),{...w,presentation_config:selected.find(x=>x.id===w.widgetId)?.presentation_config}))};
   });
  }
  async function status({req,dashboardId,requestId}){

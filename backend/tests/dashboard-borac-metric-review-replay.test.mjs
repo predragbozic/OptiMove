@@ -475,7 +475,23 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         assert.deepEqual(rows.map(row=>row.title),['GPS athlete table','Team Load Radar','Exercise Intensity']);
         for(const row of rows)assert.deepEqual(row.display_config.systemReferenceOffer,{id:expectedId,targets:{[metric.id]:'game_reference'}});
       };
-      await verify(await publish({}),systemReference.id);
+      const ordinary=await publish({});
+      await verify(ordinary,systemReference.id);
+      const systemPage=await one(client,'select id from training_load.dashboard_pages where dashboard_id=$1 and is_home',[ordinary.body.dashboard.id]);
+      const previewPath=dashboardApi+'/'+ordinary.body.dashboard.id+'/pages/'+systemPage.id+'/query';
+      const preview=body=>server.api(platformCookie,previewPath,{method:'POST',body});
+      assert.equal((await preview({...filter,activityId:null})).body.systemPreview.status,'chooseActivity');
+      assert.equal((await preview({...filter,activityId:randomUUID()})).status,404);
+      assert.equal((await preview({...filter,shellFilter:{clubIds:[],teamIds:[randomUUID()],athleteIds:[],organizationOnly:true}})).status,404);
+      const measured=await preview(filter);
+      assert.equal(measured.status,200,measured.text);
+      assert.equal(measured.body.systemPreview.status,'ready');
+      assert.equal(measured.body.widgets.length,3);
+      for(const widget of measured.body.widgets.slice(0,2)){
+        const rows=widget.series[0].data.current;
+        assert.equal(rows.length,14);
+        assert.ok(rows.every(row=>row.fixedReference?.gameBaseline?.tableId===systemReference.id));
+      }
       await verify(await publish({systemReferenceTemplateId:publishedAlternate.body.publishedVersionId}),publishedAlternate.body.publishedVersionId);
       await client.query("update training_load.dashboard_widgets set display_config=jsonb_set(display_config,'{tableCriteria}',$2) where dashboard_id=$1",[saved.dashboard.id,bind(publishedAlternate.body.publishedVersionId)]);
       const invalid=await publish({});
@@ -616,6 +632,8 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         }
         await verifyLinkedBoracReportInBrowser({server,cookie:platformCookie,dashboard:platformReport.dashboard,
           matchDate,activityId:match.activity.id,artifacts,platform:true});
+        await verifyLinkedBoracReportInBrowser({server,cookie:platformCookie,dashboard:systemPublished.body.dashboard,
+          matchDate,activityId:match.activity.id,artifacts,systemPreview:true,platform:true,expectedReference:/Football match reference/});
       }
       assert.deepEqual(await counts(),beforePreview);
       await setVariablesView(false);
@@ -860,6 +878,13 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       };
       const systemEndpoint=await endpoint(published.body.dashboard);
       const teamEndpoint=await endpoint(teamParts.dashboard);
+      const platformComponent=await server.api(platformCookie,systemEndpoint,{method:'POST',body:filter});
+      assert.equal(platformComponent.status,200,platformComponent.text);
+      assert.equal(platformComponent.body.systemPreview.status,'ready');
+      assert.equal(platformComponent.body.widgets[0].series.length,7);
+      assert.ok(platformComponent.body.widgets[0].series.every(series=>series.data?.current?.length===28
+        && series.data.current.every(row=>row.fixedReference?.gameBaseline?.value===40)),
+      JSON.stringify(platformComponent.body.widgets[0].series.map(series=>[series.data?.current?.length,series.data?.current?.[0]?.fixedReference])));
       const scoped=await must(200,systemEndpoint,'POST',filter);
       assert.equal(scoped.systemPreview.missingMetrics,false);
       assert.equal(scoped.systemPreview.missingReferences,false);
@@ -889,6 +914,8 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         const {verifyBoracComponentPreviewInBrowser}=await import('./support/dashboard-borac-browser.mjs');
         await verifyBoracComponentPreviewInBrowser({server,cookie,dashboard:published.body.dashboard,matchDate,
           activityId:match.activity.id,artifacts:process.env.BORAC_SYSTEM_PREVIEW_ARTIFACTS});
+        await verifyBoracComponentPreviewInBrowser({server,cookie:platformCookie,dashboard:published.body.dashboard,matchDate,
+          activityId:match.activity.id,artifacts:process.env.BORAC_SYSTEM_PREVIEW_ARTIFACTS,platform:true});
       }
       const teamLoadRoles=(await client.query("select role_id from public.permission_role_items where permission_word='load.view.team'")).rows;
       const setTeamLoad=async allowed=>{
