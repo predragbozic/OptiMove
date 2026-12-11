@@ -525,7 +525,7 @@ export async function loadDashboardDetail(dashboardId, onPainted) {
 export function canPreviewSystemDashboard(a = state.trainingLoad.analysis) {
   return Boolean(a.pagesAvailable && a.selectedPageId && a.dashboard?.is_template &&
     a.dashboard.owner_scope === "system" && a.dashboard.status === "active" &&
-    ["club", "club_view"].includes(state.currentUser?.activeWorkspace?.type));
+    ["platform", "club", "club_view"].includes(state.currentUser?.activeWorkspace?.type));
 }
 
 export async function queryAnalysisDashboard(onPainted, { force = false } = {}) {
