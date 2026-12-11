@@ -1,6 +1,7 @@
+import { isReferenceRadar } from './radarReferenceComparison.js';
 import { referenceTableVisible } from './distribution.js';
 import {calculateDistanceHistory,readDistanceHistory,readHistoryMatchDays,validDistanceHistory} from './distanceHistory.js';
-import { resolveDistanceHistoryContext } from './historyAccess.js';
+import { evaluateAthleteMetricSample, prepareAthleteMetricHistory } from './metricHistory.js';
 import { referenceUuid } from './contract.js';
 import { FIXED_ZONE_TONES, fixedZoneBands, fixedZoneForValue, fixedZoneIssues, namedReferenceRules } from '../../../frontend/fixed-reference-zones.js';
 
@@ -94,31 +95,15 @@ export function evaluateFixedReference({ rules, profile, value, unit, referenceU
   return { status: zone ? 'matched' : 'outsideZones', baseline: rule.baseline, percent: value / rule.baseline * 100, unit, zone, bands };
 }
 
-export async function distanceHistoryWithFallback(query,{rows,historyRule,policy,metricId,scope,selected,profile,referenceUnit,calendarAllowed,includeDescriptions}) {
-  const eligible = rows.filter(row=>row.athleteId && !row.conflict && !row.unitConflict && !row.typeConflict
-    && !row.semanticConflict && !row.error && row.unit===referenceUnit);
-  const history = historyRule.history;
-  const readable = scope && selected?.id && selected?.date && !selected.componentId && eligible.length;
-  const observations = readable ? await readDistanceHistory(query,scope,metricId,{
-    athletes:[...new Set(eligible.map(row=>row.athleteId))],activities:[selected.id],type:history.activityTypes[0],
-  },new Date(Date.parse(selected.date)-(history.window.kind==='days'?history.window.value:365)*86_400_000).toISOString().slice(0,10),selected.date) : [];
-  const matchDays = readable && history.matchCycle && observations.length ? await readHistoryMatchDays(query,scope,
-    new Date(Date.parse(selected.date)-(history.window.kind==='days'?history.window.value:365)*86_400_000).toISOString().slice(0,10),
-    selected.date,calendarAllowed,history.matchCycle.daysBefore??3) : [];
-  const usable = new Set(eligible);
+export function applyAthleteMetricHistory({rows,historyRule,policy,metricId,context,profile,referenceUnit,table,version}) {
   return rows.map(row=>{
-    if(!usable.has(row))return row;
-    const recorded = observations.filter(item=>item.activityId===selected?.id&&item.athleteId===row.athleteId);
-    const verified=recorded.length===1&&row.rawCount===1&&recorded[0].distance===row.value?recorded[0]:null;
-    const sample=readable ? calculateDistanceHistory(history,{
-      activityId:selected.id,athleteId:row.athleteId,date:selected.date,startedAt:verified?.startedAt,minutes:verified?.minutes,
-    },observations,matchDays) : {status:'historyScopeUnavailable',included:[],required:history.minimumSessions};
-    const details = includeDescriptions ? sample : {...sample,included:sample.included.map(({name,...item})=>item)};
+    if(!row.athleteId||row.conflict||row.unitConflict||row.typeConflict||row.semanticConflict||row.error||row.unit!==referenceUnit)return row;
+    const sample=evaluateAthleteMetricSample(historyRule.history,context,metricId,row);
     const fromHistory=sample.status==='available';
     const rules=fromHistory ? [{when:{},baseline:sample.target,zones:historyRule.zones}]
-      : namedReferenceRules(policy,history.fallbackTargetName);
+      : namedReferenceRules(policy,historyRule.history.fallbackTargetName);
     const evaluation=evaluateFixedReference({rules,profile:profile(row),value:row.value,unit:row.unit,referenceUnit});
-    return {...row,fixedReference:{...evaluation,history:{...details,
+    return {...row,fixedReference:{...evaluation,table,version,history:{...sample,
       source:fromHistory?'athleteHistory':Number.isFinite(evaluation.baseline)?'fixedFallback':'unavailable',
       ...(fromHistory?{}:{fallbackReason:sample.status}),
     }}};
@@ -138,41 +123,48 @@ export async function attachFixedReferenceResults(query, widget, result, clubId,
       where a.id=any($1::uuid[])`, [athleteIds, clubId]);
     for (const person of people.rows) profiles.set(person.id, person);
   }
+  const {rows:references}=await query(`select binding.metric_id,t.id,t.club_id,to_jsonb(t)->>'owner_team_id' as owner_team_id,
+      t.name,v.version,c.unit,c.aggregation,c.data_level,d.key,v.fixed_thresholds->binding.metric_id::text as rules
+    from jsonb_to_recordset($2::jsonb) as binding(metric_id uuid,table_id uuid,version_id uuid)
+    join training_load.dashboard_reference_tables t on t.id=binding.table_id and t.club_id=$1
+    join training_load.dashboard_reference_versions v on v.table_id=t.id and v.id=binding.version_id and v.published
+    join training_load.dashboard_reference_columns c on c.version_id=v.id and c.definition_id=binding.metric_id
+    join training_load.metric_definitions d on d.id=c.definition_id and d.state='active'
+    where (d.owner_scope='system' or d.owner_scope='club' and d.owner_club_id=t.club_id)
+      and not exists(select 1 from training_load.metric_definition_club_hides h
+        where h.club_id=t.club_id and h.metric_definition_id=d.id and h.shown_at is null)`,[clubId,JSON.stringify(Object.entries(bindings)
+      .map(([metric_id,binding])=>({metric_id,table_id:binding.tableId,version_id:binding.versionId})))]);
+  const byMetric=new Map(references.filter(reference=>validFixedReferencePolicy(reference.rules)&&referenceTableVisible(reference,
+    selectedTeamId??(workspace.dataWorkspaceType==='team'?workspace.dataWorkspaceScopeId:null)))
+    .map(reference=>[reference.metric_id,reference]));
+  const historyEntries=!isReferenceRadar(widget)&&!widget.display_config?.tablePresentation?.boracGameRadar?result.series.flatMap(answer=>{
+    const definition=widget.series.find(item=>item.id===answer.seriesId);
+    const metricId=definition?.metric_definition_id,reference=byMetric.get(metricId);
+    const history=namedReferenceRules(reference?.rules,bindings[metricId]?.targetName)[0]?.history;
+    return history?.fallbackTargetName&&definition.data_scope_level==='session'
+      && ['athlete','session'].includes(widget.group_by)&&answer.data?.current?.length?
+        [{metricId,key:reference.key,unit:reference.unit,aggregation:reference.aggregation,history,rows:answer.data.current}]:[];
+  }):[];
+  const context=await prepareAthleteMetricHistory(query,workspace,historyContext,historyEntries);
   const series = await Promise.all(result.series.map(async answer => {
-    const definition = widget.series.find(item => item.id === answer.seriesId);
-    const metricId = definition?.metric_definition_id;
-    const binding = metricId && bindings[metricId];
-    if (!binding || !answer.data?.current?.length) return answer;
-    const { rows: [reference] } = await query(`select t.id,t.club_id,to_jsonb(t)->>'owner_team_id' as owner_team_id,t.name,v.version,c.unit, c.aggregation, c.data_level, v.fixed_thresholds->$4::text as rules
-      from training_load.dashboard_reference_tables t
-      join training_load.dashboard_reference_versions v on v.table_id=t.id and v.published
-      join training_load.dashboard_reference_columns c on c.version_id=v.id and c.definition_id=($4::text)::uuid
-      join training_load.metric_definitions d on d.id=c.definition_id and d.state='active'
-      where t.club_id=$1 and t.id=$2 and v.id=$3
-        and (d.owner_scope='system' or d.owner_scope='club' and d.owner_club_id=t.club_id)
-        and not exists(select 1 from training_load.metric_definition_club_hides h
-          where h.club_id=t.club_id and h.metric_definition_id=d.id and h.shown_at is null)`,
-    [clubId,binding.tableId,binding.versionId,metricId]);
-    if (!validFixedReferencePolicy(reference?.rules) || !referenceTableVisible(reference,
-      selectedTeamId ?? (workspace.dataWorkspaceType==='team'?workspace.dataWorkspaceScopeId:null))) return answer;
-    const rules = namedReferenceRules(reference.rules,binding.targetName);
-    if (!rules.length) return answer;
+    const definition=widget.series.find(item=>item.id===answer.seriesId);
+    const metricId=definition?.metric_definition_id,reference=byMetric.get(metricId);
+    if(!reference||!answer.data?.current?.length)return answer;
+    const rules=namedReferenceRules(reference.rules,bindings[metricId].targetName);
+    if(!rules.length)return answer;
     const overallRules = (widget.display_config.tablePresentation?.boracGameRadar || widget.display_config.tablePresentation?.gameRadarOnly || widget.display_config.tablePresentation?.componentRadar)
       ? rules.filter(rule => !rule.history && Object.keys(rule.when).length === 0)
       : [];
     const overallBaseline = overallRules.length === 1 ? overallRules[0].baseline : null;
     if (rules[0].history?.fallbackTargetName) {
-      const eligible=definition.data_scope_level==='session' && ['athlete','session'].includes(widget.group_by) && reference.unit==='m';
-      const context=await resolveDistanceHistoryContext(query,workspace,historyContext);
-      const current=await distanceHistoryWithFallback(query,{
-        rows:answer.data.current, historyRule:rules[0],policy:reference.rules,metricId,
-        scope:eligible?context?.scope:null,selected:context?.selected,
+      if(!historyEntries.some(entry=>entry.metricId===metricId))return answer;
+      const current=applyAthleteMetricHistory({
+        rows:answer.data.current,historyRule:rules[0],policy:reference.rules,metricId,context,
         profile:row=>{const person=profiles.get(row.athleteId);return {...person,
           age:ageOnActivityDate(person?.birthDate,context?.selected?.date??row.activity?.date??row.tableLabels?.date)};},
-        referenceUnit:reference.unit,calendarAllowed:context?.calendarAllowed,includeDescriptions:context?.includeDescriptions,
+        referenceUnit:reference.unit,table:reference.name,version:reference.version,
       });
-      return {...answer,data:{...answer.data,current:current.map(row=>row.fixedReference?
-        {...row,fixedReference:{...row.fixedReference,table:reference.name,version:reference.version}}:row)}};
+      return {...answer,data:{...answer.data,current}};
     }
     if (rules[0].history) {
       const history=rules[0].history;

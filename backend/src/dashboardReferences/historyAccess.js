@@ -2,7 +2,7 @@ export async function resolveDistanceHistoryContext(query, workspace, {req,activ
   if (!activityId || !req || !['platform','club','team'].includes(workspace?.dataWorkspaceType)) return null;
   const {rows:[activity]}=await query(`
     select a.id,a.owner_scope as type,coalesce(a.owner_club_id,t.club_id) as club_id,t.id as team_id,
-      a.occurred_local_date::text as date
+      a.occurred_local_date::text as date,a.started_at as "startedAt"
     from training.activities a
     left join public.teams t on a.owner_scope='team' and t.id=a.owner_team_id and coalesce(t.is_active,true)
     where a.id=$1 and a.lifecycle_state='confirmed'
@@ -16,7 +16,7 @@ export async function resolveDistanceHistoryContext(query, workspace, {req,activ
   const scoped={type:activity.type,scopeId};
   const permitted=canView(req.authz,scoped,'load_athlete')&&canView(req.authz,scoped,'load_team');
   return {scope:permitted?{dataWorkspaceType:activity.type,dataWorkspaceScopeId:scopeId}:null,
-    selected:{id:activity.id,date:activity.date,componentId},
+    selected:{id:activity.id,date:activity.date,startedAt:activity.startedAt?.toISOString()??null,componentId},
     calendarAllowed:permitted&&canView(req.authz,scoped,'calendar'),
     includeDescriptions:permitted};
 }
