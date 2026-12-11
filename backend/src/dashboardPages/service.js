@@ -10,7 +10,7 @@ import {attachGalleryResult,galleryAvailable,hydrateGalleryWidgets} from '../das
 import { isMetricVisibleToDashboard, isSourceConnectionVisibleToDashboard } from '../trainingLoadDashboardAccess.js';
 import { DASHBOARD_ANALYTICAL_AGGREGATIONS, assertDashboardAggregation } from '../dashboardRatios.js';
 import { readDashboardMetricProofs, revalidateClubMetricWidgets } from '../dashboardTemplateMetricReview.js';
-import { queryDashboardForViewer } from '../trainingLoadDashboardQuery.js';
+import { mergeFilters, queryDashboardForViewer } from '../trainingLoadDashboardQuery.js';
 import { hasDashboardTableDisplayConfig } from '../trainingLoadDashboardWidgets.js';
 import { normalizeShellFilter } from '../dashboardShellFilter.js';
 import { resolvePeriod } from '../dashboardSimple/compiler.js';
@@ -299,11 +299,18 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    const galleryWidgets=await hydrateGalleryWidgets(q,selected);
    const referenceEnabled=process.env.DASHBOARD_REFERENCES_ENABLED==='true';
    const referenceContext=referenceEnabled&&selected.some(w=>w.presentation_config?.referenceConfig||w.display_config?.tableCriteria)?await resolveReferenceContext(referenceRequest):null;
-   const formatted=await Promise.all(result.map(answer=>attachFixedReferenceResults(q,selected.find(w=>w.id===answer.widgetId),answer,preview?.clubId??referenceContext?.owner.clubId,target.workspace,canView(target.req.authz,{type:target.workspace.dataWorkspaceType,scopeId:target.workspace.dataWorkspaceScopeId},'calendar'),preview?.teamId)));
+   const formatted=await Promise.all(result.map(answer=>{
+    const widget=selected.find(w=>w.id===answer.widgetId);
+    const effective=mergeFilters(defaultFilter,filter,widget?.local_filter_override);
+    return attachFixedReferenceResults(q,widget,answer,preview?.clubId??referenceContext?.owner.clubId,target.workspace,
+      canView(target.req.authz,{type:target.workspace.dataWorkspaceType,scopeId:target.workspace.dataWorkspaceScopeId},'calendar'),preview?.teamId,
+      {req:target.req,activityId:effective.activityId,componentId:effective.componentId,shellFilter});
+   }));
    const colored=referenceEnabled&&body.referencePreview===undefined?await Promise.all(formatted.map(answer=>{
     const widget=selected.find(w=>w.id===answer.widgetId);
     return attachSystemTableCriteria(q,{req:target.req,workspace:target.workspace,widget,result:answer,
-      activityId:systemCriteriaActivityId(defaultFilter,filter,widget),shellFilter,useSystemOffer:platformPreview || Boolean(preview),allowResolvedClubOffer:Boolean(preview)});
+      activityId:systemCriteriaActivityId(defaultFilter,filter,widget),shellFilter,componentId:mergeFilters(defaultFilter,filter,widget?.local_filter_override).componentId,
+      useSystemOffer:platformPreview || Boolean(preview),allowResolvedClubOffer:Boolean(preview)});
    })):formatted;
    const withRadar=referenceEnabled&&!platformPreview&&body.referencePreview===undefined?await Promise.all(colored.map(answer=>
     attachPlatformGameRadar(q,{req:target.req,workspace:target.workspace,widget:selected.find(w=>w.id===answer.widgetId),

@@ -251,12 +251,13 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
         const sessions=history.included.map(session=>`<li>${escapeHtml(session.date)} · ${escapeHtml(session.name??session.activityType)}${session.matchCycle?` · ${escapeHtml(session.matchCycle.day.replace('-','−'))} · ${session.matchCycle.length===null?'unknown cycle length':escapeHtml(session.matchCycle.length)+' days'}`:''} · ${measurement(session.minutes,'min')} · ${measurement(session.distance,'m')}</li>`).join('');
         const sample=`${history.included.length} of ${history.required} required sessions`;
         const outcome=history.status==='available'?`Target ${measurement(history.target,'m')} · ${measurement(history.metersPerMinute,'m/min')}`:
-          ({insufficientHistory:'Not enough valid sessions',missingCurrentMinutes:'No comparable playing time for this session',noPositiveReference:'No positive historical distance'})[history.status];
+          ({insufficientHistory:'Not enough valid sessions',missingCurrentMinutes:'No comparable playing time for this session',noPositiveReference:'No positive historical distance',historyScopeUnavailable:'No eligible activity selected or history is unavailable in this workspace'})[history.status];
+        const fallback=history.source==='fixedFallback'?`Fixed game reference: ${measurement(reference.baseline,'m')} · ${outcome??'History unavailable'}`:outcome;
         const tone=FIXED_ZONE_TONES.includes(reference.zone?.tone)?reference.zone.tone:'neutral';
         const context = [text(row, { key: 'athlete' }), row.activity?.date ?? row.bucketKey, row.activity?.name, column.label]
           .filter(part => part && part !== '—' && !uuid.test(part)).join(' · ');
         historyDetails.push(`<details><summary>${escapeHtml(context)} · ${history.included.length} ${history.included.length === 1 ? 'session' : 'sessions'}</summary>
-          <p>${escapeHtml(reference.zone?.label ?? '')} ${outcome}</p><p>${sample}</p>${sessions ? `<ul>${sessions}</ul>` : ''}</details>`);
+          <p>${escapeHtml(reference.zone?.label ?? '')} ${fallback??""}</p><p>${sample}</p>${sessions ? `<ul>${sessions}</ul>` : ''}</details>`);
         return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${tone}">${value}</td>`;
       }
       if (reference?.status !== 'matched') return '<td class="tl-configured-metric-cell">' + value + '</td>';

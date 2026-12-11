@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { referenceWriterStillHolds } from './access.js';
 import { referenceUuid, validReferenceWrite, REFERENCE_LIMITS } from './contract.js';
-import { nativeSystemReferenceInstalled, nativeSystemReferenceDetail, systemReferenceOptions, providerKey, validateSystemDraft, copyPublishedReferenceDraft } from './systemCatalog.js';
+import { nativeSystemReferenceInstalled, nativeSystemReferenceDetail, systemReferenceOptions, providerKey, validateSystemDraft, cloneSystemDistanceHistoryDraft, copyPublishedReferenceDraft } from './systemCatalog.js';
 
 const legacyEmptyTemplateId = 'e2b0b01f-0b09-4c8c-bb8f-7db0d28c2a3c';
 
@@ -31,18 +31,20 @@ export function platformReferenceRouter({boundedRead,hashOf,handle,missing,inval
     ));
     return res.json({templates:[],withdrawable});
   }));
-  router.get('/:id',handle(async(req,res)=>{
-    if(!referenceUuid(req.params.id)) return missing(res);
-    const result=await boundedRead(client=>nativeSystemReferenceDetail(client.query.bind(client),req.params.id));
+  const detail=handle(async(req,res)=>{
+    if(!referenceUuid(req.params.id)||req.params.versionId&&!referenceUuid(req.params.versionId)) return missing(res);
+    const result=await boundedRead(client=>nativeSystemReferenceDetail(client.query.bind(client),req.params.id,req.params.versionId));
     return result ? res.json(result) : missing(res);
-  }));
+  });
+  router.get('/:id',detail);
+  router.get('/:id/versions/:versionId',detail);
   const write=action=>handle(async(req,res)=>{
     const create=action==='create',withdraw=action==='withdrawEmpty',body=req.body;
     if(!create && (!referenceUuid(req.params.id) || (withdraw && req.params.id.toLowerCase()!==legacyEmptyTemplateId))) return missing(res);
     const shape=create && body ? {requestId:body.requestId,name:body.name} : body;
     if(withdraw ? (!body || Object.keys(body).length!==1 || !referenceUuid(body.requestId))
       : (!validReferenceWrite(action,shape) || Buffer.byteLength(JSON.stringify(body))>REFERENCE_LIMITS.bytes ||
-        create && (!providerKey(body.sourceSystem) || body.seedVersionId!==undefined&&!referenceUuid(body.seedVersionId) || Object.keys(body).some(key=>!['requestId','name','sourceSystem','seedVersionId'].includes(key))))) return invalid(res);
+        create && (body.historyVariant!==undefined&&(body.historyVariant!==true||!body.seedVersionId)||!providerKey(body.sourceSystem) || body.seedVersionId!==undefined&&!referenceUuid(body.seedVersionId) || Object.keys(body).some(key=>!['requestId','name','sourceSystem','seedVersionId','historyVariant'].includes(key))))) return invalid(res);
     const ctx=req.referenceContext;
     const hash=hashOf({contract:'system-reference-catalog/v1',action,id:req.params.id??null,body});
     const result=await boundedRead(async client=>{
@@ -55,7 +57,8 @@ export function platformReferenceRouter({boundedRead,hashOf,handle,missing,inval
       }
       let payload=create ? {name:body.name.trim(),sourceSystem:body.sourceSystem} : {};
       if(create&&body.seedVersionId){
-        payload.draft=await copyPublishedReferenceDraft(run,body.seedVersionId);
+        payload.draft=body.historyVariant ? await cloneSystemDistanceHistoryDraft(run,body.seedVersionId,body.sourceSystem)
+          : await copyPublishedReferenceDraft(run,body.seedVersionId);
         if(!payload.draft)return null;
       }
       if(action==='draft') payload=await validateSystemDraft(run,body.draft);

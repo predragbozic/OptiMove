@@ -21,6 +21,10 @@ export function fixedZonePercentRange(band) {
   return `${lowerInclusive ? '≥' : '>'} ${lower}% to ${upperInclusive ? '≤' : '<'} ${upper}%`;
 }
 
+export const SYSTEM_HISTORY_ACTIVITY_TYPES = Object.freeze([
+  {key:"match",label:"Match",active:true}, {key:"friendly_match",label:"Friendly match",active:true},
+]);
+
 export const DEFAULT_REFERENCE_NAMES = Object.freeze([
   {key:'normal',name:'Normal'}, {key:'rtp',name:'RTP'}, {key:'prep',name:'Prep'},
 ]);

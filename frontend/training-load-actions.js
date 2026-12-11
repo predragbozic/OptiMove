@@ -707,14 +707,26 @@ function analysisIsInteractiveTarget(target) {
   return Boolean(target.closest?.("button, input, select, textarea, a, [role='button'], [data-action], .tl-popover, .tl-analysis-widget-body"));
 }
 
-async function loadCriteriaVersion(editor, binding, render) {
+async function loadCriteriaVersion(editor, binding, render, selectedMetric) {
   const versions = editor.tableCriteriaVersions ??= {};
-  if (Object.hasOwn(versions,binding.versionId)) return;
-  versions[binding.versionId] = null;
+  let pending=versions[binding.versionId];
+  if(!pending){
+    pending=api(`/api/training-load/reference-tables/${encodeURIComponent(binding.tableId)}/versions/${encodeURIComponent(binding.versionId)}`);
+    versions[binding.versionId]=pending;
+  }
   try {
-    versions[binding.versionId] = await api(`/api/training-load/reference-tables/${encodeURIComponent(binding.tableId)}/versions/${encodeURIComponent(binding.versionId)}`);
+    const detail=await pending;
+    versions[binding.versionId]=detail;
+    const draft=editor.draft;
+    const presentation=draft.tablePresentation;
+    if(selectedMetric && draft.tableCriteria?.[selectedMetric]===binding
+      && !presentation?.gameRadarOnly && !presentation?.boracGameRadar && !presentation?.componentRadar
+      && ['athlete','session'].includes(draft.groupBy)
+      && detail.fixedThresholds?.[selectedMetric]?.targets?.some(rule=>rule.name==='athlete_history'&&rule.history?.fallbackTargetName==='game_reference')){
+      binding.targetName='athlete_history';
+    }
   } catch {
-    delete versions[binding.versionId];
+    if(versions[binding.versionId]===pending)delete versions[binding.versionId];
     return;
   }
   if (editor===state.trainingLoad.analysis.editor) render?.();
@@ -2207,7 +2219,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
       const table = state.trainingLoad.references?.tables?.find(t=>t.id===action.value&&t.published_version_id&&!t.archived);
       if (!table) return true;
       next[id] = { tableId:table.id, versionId:table.published_version_id };
-      void loadCriteriaVersion(editor,next[id],renderTrainingLoad);
+      void loadCriteriaVersion(editor,next[id],renderTrainingLoad,id);
     }
     draft.tableCriteria = Object.keys(next).length ? next : null;
     renderTrainingLoad();

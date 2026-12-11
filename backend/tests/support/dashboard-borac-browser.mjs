@@ -180,6 +180,24 @@ export async function verifyPlatformSystemReferenceInBrowser({server,platformCoo
         await page.getByText(/Published.*Version 1/).waitFor();
         await page.getByText(/Saving…/).waitFor({state:"hidden"});
         await observeReferenceSwitches(page,width,"platform",["Football match reference","Catapult match reference"]);
+        if(process.env.BORAC_NATIVE_DISTANCE_HISTORY){
+          await page.getByRole("button").filter({hasText:"Football match reference"}).click();
+          await page.getByRole("heading",{name:"Football match reference",exact:true}).waitFor();
+          await page.getByRole("button",{name:"Create athlete history copy",exact:true}).click();
+          await page.getByRole("heading",{name:"Create athlete history copy",exact:true}).waitFor();
+          const variant="Football history browser "+width;
+          await page.getByLabel("Table name",{exact:true}).fill(variant);
+          const copied=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/training-load/reference-tables'
+            && response.request().method()==='POST' && response.request().postDataJSON()?.historyVariant===true);
+          await page.getByRole("button",{name:"Create table",exact:true}).click();
+          const response=await copied;
+          assert.equal(response.status(),201,await response.text());
+          await page.getByRole("heading",{name:variant,exact:true}).waitFor();
+          await page.getByRole("button",{name:"Publish version",exact:true}).click();
+          await page.getByText(/Published.*Version 1/).waitFor();
+          await page.getByText(/Saving…/).waitFor({state:"hidden"});
+          await page.screenshot({path:join(artifacts,"native-distance-history-"+width+".png")});
+        }
         await page.screenshot({path:join(artifacts,'system-reference-'+width+'.png')});
         assert.deepEqual(pageErrors,[]);
         console.log(JSON.stringify({browser:browser.version(),viewport:width,systemReferencePublished:name}));

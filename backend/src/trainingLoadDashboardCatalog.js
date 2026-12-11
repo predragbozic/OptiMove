@@ -730,7 +730,8 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
           alternatives=await alternativeSystemReferences(runQuery,referenceRules,offer.id);
           const preferred=await configuredReferenceProvider(runQuery,ctx.ownerClubId);
           const matching=preferred ? [offer,...alternatives].filter(item=>item.source_system===preferred) : [];
-          if (matching.length===1) recommendedReference=matching[0]===offer ? "system" : "system:"+matching[0].id;
+          if (preferred && offer.source_system===preferred) recommendedReference="system";
+          else if (matching.length===1) recommendedReference="system:"+matching[0].id;
           offer.recommended=recommendedReference==="system";
         }
         await c.query("commit");

@@ -2,7 +2,8 @@ import { isReferenceRadar, radarReferenceComparable } from './radarReferenceComp
 import { isPlatformAdministrator } from '../authz.js';
 import { dashboardNamedAthletesAllowed } from '../trainingLoadDashboardAccess.js';
 import { namedReferenceRules } from '../../../frontend/fixed-reference-zones.js';
-import { ageOnActivityDate, evaluateFixedReference, validFixedReferencePolicy } from './fixedThresholds.js';
+import { ageOnActivityDate, distanceHistoryWithFallback, evaluateFixedReference, validFixedReferencePolicy } from './fixedThresholds.js';
+import { resolveDistanceHistoryContext } from './historyAccess.js';
 import { mergeFilters } from '../trainingLoadDashboardQuery.js';
 import { nativeSystemReferenceInstalled } from './systemCatalog.js';
 
@@ -10,7 +11,7 @@ export function systemCriteriaActivityId(defaultFilter, requestFilter, widget) {
   return mergeFilters(defaultFilter, requestFilter, widget?.local_filter_override).activityId;
 }
 
-export async function attachSystemTableCriteria(query, { req, workspace, widget, result, activityId, shellFilter, useSystemOffer = false, allowResolvedClubOffer = false }) {
+export async function attachSystemTableCriteria(query, { req, workspace, widget, result, activityId, shellFilter, useSystemOffer = false, allowResolvedClubOffer = false, componentId }) {
   const offer = useSystemOffer && widget?.display_config?.systemReferenceOffer;
   const bindings = widget?.widget_type === 'table' && (offer
     ? Object.fromEntries(Object.entries(offer.targets).map(([id,targetName]) =>
@@ -62,7 +63,7 @@ export async function attachSystemTableCriteria(query, { req, workspace, widget,
     where a.id=any($1::uuid[])`, [athletes, clubId]);
   const profiles = new Map(people.map(person => [person.id, person]));
   const byMetric = new Map(references.map(ref => [ref.metric_id, ref]));
-  return { ...result, series: result.series.map(answer => {
+  const series = await Promise.all(result.series.map(async answer => {
     const definition = widget.series.find(series => series.id === answer.seriesId);
     const metricId = definition?.metric_definition_id;
     const reference = byMetric.get(metricId);
@@ -71,7 +72,22 @@ export async function attachSystemTableCriteria(query, { req, workspace, widget,
         {aggregation:reference.aggregation,dataLevel:reference.data_level},reference.metric_key,bindings[metricId].targetName)
         : reference.aggregation === definition.analytical_aggregation && reference.data_level === definition.data_scope_level)) return answer;
     const rules = namedReferenceRules(reference.policy, bindings[metricId].targetName);
-    if (!rules.length || rules.some(rule => rule.history)) return answer;
+    if (!rules.length) return answer;
+    if (rules[0].history?.fallbackTargetName) {
+      if (reference.metric_key!=='total_distance' || reference.unit!=='m' || !['session','athlete'].includes(widget.group_by)
+        || isReferenceRadar(widget)) return answer;
+      const history = await resolveDistanceHistoryContext(query,workspace,{req,activityId,componentId,shellFilter});
+      const current = await distanceHistoryWithFallback(query,{
+        rows:answer.data.current,historyRule:rules[0],policy:reference.policy,metricId,
+        scope:history?.scope,selected:history?.selected,calendarAllowed:history?.calendarAllowed,
+        includeDescriptions:history?.includeDescriptions,referenceUnit:reference.unit,
+        profile:row=>{const person=profiles.get(row.athleteId);return {...person,
+          age:ageOnActivityDate(person?.birthDate,history?.selected?.date??row.activity?.date??row.tableLabels?.date)};},
+      });
+      return {...answer,data:{...answer.data,current:current.map(row=>row.fixedReference?
+        {...row,fixedReference:{...row.fixedReference,table:reference.name,version:reference.version}}:row)}};
+    }
+    if (rules.some(rule => rule.history)) return answer;
     const current = answer.data.current.map(row => {
       if (!row.athleteId || row.conflict || row.unitConflict || row.typeConflict || row.semanticConflict || row.error) return row;
       const person = profiles.get(row.athleteId);
@@ -89,5 +105,6 @@ export async function attachSystemTableCriteria(query, { req, workspace, widget,
         ...(gameBaseline ? {gameBaseline} : {})}};
     });
     return {...answer,data:{...answer.data,current}};
-  }) };
+  }));
+  return {...result,series};
 }
