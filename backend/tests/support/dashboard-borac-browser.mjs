@@ -485,10 +485,13 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
         if (templateStatus) {
           const banner=page.locator("[data-live-template-preview]");
           const status=banner.locator(".tl-club-template-status");
-          const copy=banner.getByRole("button",{name:"Make a personal copy",exact:true});
+          const copy=banner.getByRole("button",{name:"Copy dashboard",exact:true});
           await status.waitFor();
           assert.ok(await copy.isEnabled());
-          assert.equal(await banner.getByRole("button",{name:"Make a club copy",exact:true}).count(),0);
+          await copy.click();
+          assert.ok(await banner.getByRole("button",{name:"My dashboards",exact:true}).isEnabled());
+          assert.ok(await banner.getByRole("button",{name:/^Club templates/}).isDisabled());
+          await copy.press("Escape");
           const link=banner.getByRole("button",{name:"Link to club",exact:true});
           if (templateStatus==="both") {
             assert.equal(await link.count(),0);
@@ -501,7 +504,7 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
           const placement=await banner.evaluate(node=>{
             const live=node.querySelector(".tl-analysis-status").getBoundingClientRect();
             const status=node.querySelector(".tl-club-template-status").getBoundingClientRect();
-            const copy=node.querySelector("[data-action=training-load-analysis-clone-template]").getBoundingClientRect();
+            const copy=node.querySelector(".tl-dashboard-copy > button").getBoundingClientRect();
             const bound=node.getBoundingClientRect();
             return {gap:status.top-live.bottom,right:status.right,bound:bound.right,height:status.height,copyHeight:copy.height};
           });

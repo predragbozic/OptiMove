@@ -86,7 +86,8 @@ function paint(root) {
       ? [islands.DashboardTableScroll, { scroller: node.nextElementSibling }]
       : props[kind] ?? [];
     if(!Component) continue;
-    islands.mountIsland(node,Component,model,{name:"dashboard_controls"});
+    const input = kind === "template" ? {...model,copyTemplateId:node.dataset.copyTemplateId} : model;
+    islands.mountIsland(node,Component,input,{name:"dashboard_controls"});
     if(!mounted.includes(node)) mounted.push(node);
   }
 }

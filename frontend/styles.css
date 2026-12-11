@@ -15676,6 +15676,33 @@ button.tests-assignment-card {
   gap: 8px;
 }
 
+.tl-template-action-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tl-template-action-icon { flex: 0 0 16px; }
+
+.tl-dashboard-copy { position: relative; }
+.tl-dashboard-copy > button { min-height: 44px; }
+.tl-dashboard-copy-options {
+  position: absolute;
+  z-index: 12;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-start: 0;
+  display: grid;
+  gap: 4px;
+  width: max-content;
+  padding: 6px;
+  border: 1px solid #d7dfe7;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(25 40 55 / 14%);
+}
+.tl-dashboard-copy-options button { min-height: 44px; text-align: start; }
+.tl-dashboard-copy-options small { display: block; }
+
 .tl-radar-reference-select {
   margin-inline-start: auto;
   max-width: 100%;
