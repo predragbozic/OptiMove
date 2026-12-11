@@ -106,6 +106,49 @@ export async function verifyBoracMetricReviewInBrowser({ server, cookie, matchDa
     await browser.close();
   }
 }
+async function observeReferenceSwitches(page,width,workspace,names) {
+  const switchCalls=[];
+  const referenceDetail=/\/api\/training-load\/reference-tables\/[a-z0-9-]{36}$/i;
+  page.on("request",request=>{if(referenceDetail.test(request.url()))switchCalls.push(request.url());});
+  let release;
+  const held=new Promise(resolve=>{release=resolve;});
+  await page.route(referenceDetail,async route=>{await held;await route.continue();},{times:1});
+  const switchTable = async name => {
+    const started=Date.now();
+    await page.getByRole("button").filter({hasText:name}).click();
+    await page.getByRole("heading",{name,exact:true}).waitFor();
+    return Date.now()-started;
+  };
+  const first = switchTable(names[0]);
+  try { await page.getByRole("status").filter({hasText:"Loading "+names[0]}).waitFor(); }
+  finally { release(); }
+  const cold=[await first,await switchTable(names[1])];
+  assert.equal(switchCalls.length,2);
+  const warm=[await switchTable(names[0]),await switchTable(names[1])];
+  assert.equal(switchCalls.length,2,"repeat switches should require no new detail request");
+  console.log(JSON.stringify({referenceSwitchViewport:width,workspace,cold,roundTripFree:warm,detailRequests:switchCalls.length}));
+}
+
+export async function verifyClubReferenceSwitchingInBrowser({server,cookie,artifacts}) {
+  const world={baseUrl:server.base,accounts:[{role:"club_admin",sessionToken:cookie.slice("optimove_session=".length)}]};
+  const browser=await launch();
+  try {
+    for(const width of [1280,390]){
+      const {page,context,pageErrors}=await openAs(browser,world,"club_admin",width);
+      page.setDefaultTimeout(12_000);
+      try {
+        await openTrainingLoad(page);
+        await page.getByRole("tab",{name:"Data configuration",exact:true}).click();
+        await page.getByRole("button",{name:"Reference tables →",exact:true}).click();
+        await page.getByRole("heading",{name:"Reference tables",exact:true}).waitFor();
+        await observeReferenceSwitches(page,width,"club",["Game Reference – Borac","Reference switch test draft"]);
+        await page.screenshot({path:join(artifacts,"club-reference-switch-"+width+".png")});
+        assert.deepEqual(pageErrors,[]);
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); }
+}
+
 export async function verifyPlatformSystemReferenceInBrowser({server,platformCookie,sourceVersionId,artifacts}) {
   const world={baseUrl:server.base,accounts:[{role:'platform_admin',sessionToken:platformCookie.slice('optimove_session='.length)}]};
   await mkdir(artifacts,{recursive:true});
@@ -135,6 +178,8 @@ export async function verifyPlatformSystemReferenceInBrowser({server,platformCoo
         const publish=page.getByRole('button',{name:'Publish version',exact:true});
         if(width<600) await publish.tap(); else await publish.click();
         await page.getByText(/Published.*Version 1/).waitFor();
+        await page.getByText(/Saving…/).waitFor({state:"hidden"});
+        await observeReferenceSwitches(page,width,"platform",["Football match reference","Catapult match reference"]);
         await page.screenshot({path:join(artifacts,'system-reference-'+width+'.png')});
         assert.deepEqual(pageErrors,[]);
         console.log(JSON.stringify({browser:browser.version(),viewport:width,systemReferencePublished:name}));

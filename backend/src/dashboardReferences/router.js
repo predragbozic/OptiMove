@@ -5,7 +5,7 @@ import {DEFAULT_REFERENCE_NAMES,hiddenReferenceNameKey,referenceNameInUse} from 
 import { listSessionTypes } from '../sessionTypeService.js';
 import { markDashboardManageWrite } from "../dashboardManageAccess.js";
 import { recordVariableManageUse } from "../variableManageFirstUse.js";
-import { getVariable } from "../canonicalVariableAdminService.js";
+import { getVariable, readableActiveVariableLabels } from "../canonicalVariableAdminService.js";
 import { Router } from "express";
 import { adminWriteKit } from "../sourceMetricMappingService.js";
 import { resolveReferenceContext, referenceCanWrite, referenceWriterStillHolds } from "./access.js";
@@ -96,12 +96,21 @@ export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_RE
         : "select * from training_load.dashboard_reference_versions where table_id=$1 and ($2::boolean or published) order by version desc limit 1",
       versionId?[table.id,versionId]:[table.id,canReadDraft])).rows[0];
       if (!version) return null;
-      const [columns,rows,valueKinds,cells]=await Promise.all([
-        client.query("select c.definition_id,c.unit,c.aggregation,c.data_level,c.sort_order,d.label name from training_load.dashboard_reference_columns c join training_load.metric_definitions d on d.id=c.definition_id where c.version_id=$1 order by c.sort_order",[version.id]),
-        client.query("select r.position_id,r.sort_order,coalesce(o.name,p.name) name from training_load.dashboard_reference_rows r join public.sport_positions p on p.id=r.position_id left join public.club_position_overrides o on o.position_id=p.id and o.club_id=$2 where r.version_id=$1 order by r.sort_order",[version.id,table.club_id]),
-        client.query("select key,name,sort_order from training_load.dashboard_reference_value_kinds where version_id=$1 order by sort_order",[version.id]),
-        client.query("select position_id,definition_id,value_key,value::text value from training_load.dashboard_reference_cells where version_id=$1 order by position_id,definition_id,value_key",[version.id]),
-      ]);
+      const { rows: [contents] } = await client.query(`select
+        coalesce((select jsonb_agg(jsonb_build_object('definition_id',c.definition_id,'unit',c.unit,'aggregation',c.aggregation,
+            'data_level',c.data_level,'sort_order',c.sort_order) order by c.sort_order)
+          from training_load.dashboard_reference_columns c where c.version_id=$1),'[]') as columns,
+        coalesce((select jsonb_agg(jsonb_build_object('position_id',r.position_id,'sort_order',r.sort_order,
+            'name',coalesce(o.name,p.name)) order by r.sort_order)
+          from training_load.dashboard_reference_rows r join public.sport_positions p on p.id=r.position_id
+          left join public.club_position_overrides o on o.position_id=p.id and o.club_id=$2 where r.version_id=$1),'[]') as rows,
+        coalesce((select jsonb_agg(jsonb_build_object('key',k.key,'name',k.name,'sort_order',k.sort_order) order by k.sort_order)
+          from training_load.dashboard_reference_value_kinds k where k.version_id=$1),'[]') as "valueKinds",
+        coalesce((select jsonb_agg(jsonb_build_object('position_id',c.position_id,'definition_id',c.definition_id,
+            'value_key',c.value_key,'value',c.value::text) order by c.position_id,c.definition_id,c.value_key)
+          from training_load.dashboard_reference_cells c where c.version_id=$1),'[]') as cells`,[version.id,table.club_id]);
+      const labels=await readableActiveVariableLabels(client.query.bind(client),req.referenceContext,
+        contents.columns.map(column=>column.definition_id));
       let distribution = null;
       if (!teamId && req.referenceTableCanWrite && table.published_version_id &&
           await referenceDistributionInstalled(client.query.bind(client))) {
@@ -111,16 +120,13 @@ export function createReferenceRouter({ enabled = () => process.env.DASHBOARD_RE
         const { rows: [published] } = await client.query("select version from training_load.dashboard_reference_versions where id=$1", [table.published_version_id]);
         distribution = { canPublishSystemTemplate:!table.archived && req.referenceContext.basis === "platform_admin", publishedVersionId: table.published_version_id, publishedVersionNumber: published.version, assignments };
       }
-      return {distribution,table:{id:table.id,name:table.name,revision:table.revision,archived:table.archived,ownerTeamId:table.owner_team_id??null},version:{id:version.id,number:version.version,published:version.published},columns:columns.rows,rows:rows.rows,valueKinds:valueKinds.rows,cells:cells.rows,fixedThresholds:version.fixed_thresholds??{},canEdit};
+      return {distribution,table:{id:table.id,name:table.name,revision:table.revision,archived:table.archived,ownerTeamId:table.owner_team_id??null},version:{id:version.id,number:version.version,published:version.published},rows:contents.rows,valueKinds:contents.valueKinds,
+        columns:contents.columns.flatMap(column=>labels.has(column.definition_id)?[{...column,name:labels.get(column.definition_id)}]:[]),
+        cells:contents.cells.filter(cell=>labels.has(cell.definition_id)),
+        fixedThresholds:Object.fromEntries(Object.entries(version.fixed_thresholds??{}).filter(([id])=>labels.has(id))),
+        unavailableColumns:contents.columns.some(column=>!labels.has(column.definition_id)),
+        canEdit:canEdit&&labels.size===contents.columns.length};
     });
-    if(result){
-      const visible=new Set();
-      for(const column of result.columns){const current=await getVariable({ctx:req.referenceContext,variableId:column.definition_id,query:{}});if(current?.variable?.state==='active'){visible.add(column.definition_id);column.name=current.variable.label;}}
-      result.unavailableColumns=result.columns.some(column=>!visible.has(column.definition_id));
-      if(result.unavailableColumns)result.canEdit=false;
-      result.columns=result.columns.filter(column=>visible.has(column.definition_id));result.cells=result.cells.filter(cell=>visible.has(cell.definition_id));
-      result.fixedThresholds=Object.fromEntries(Object.entries(result.fixedThresholds).filter(([id])=>visible.has(id)));
-    }
     return result?res.json(result):missing(res);
   };
   router.get("/system-templates",handle(async (req,res) => {
