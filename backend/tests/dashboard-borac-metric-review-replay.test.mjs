@@ -466,7 +466,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         [saved.dashboard.id,page,title,index,index*10,groupBy,{schemaVersion:1,tableCriteria:bind(systemReference.id),tablePresentation:{[style]:true}}]);
         await client.query(`insert into training_load.dashboard_widget_series
           (widget_id,series_order,metric_definition_id,resolution_status,analytical_aggregation,data_scope_level)
-          values($1,1,$2,'resolved','sum','session')`,[widget.id,metric.id]);
+          values($1,1,$2,'resolved',$3,'session')`,[widget.id,metric.id,style==='gameRadarOnly'?'avg':'sum']);
       }
       const publish=body=>server.api(platformCookie,dashboardApi+'/'+saved.dashboard.id+'/clone',{method:'POST',body:{publishSystemTemplate:true,...body}});
       const verify=async (response,expectedId)=>{
@@ -492,6 +492,19 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         assert.equal(rows.length,14);
         assert.ok(rows.every(row=>row.fixedReference?.gameBaseline?.tableId===systemReference.id));
       }
+      const removeRadarCriteria = id => client.query(
+        "update training_load.dashboard_widgets set display_config=display_config-'tableCriteria' where dashboard_id=$1 and widget_order in (2,3)",[id]);
+      await removeRadarCriteria(saved.dashboard.id);
+      await verify(await publish({}),systemReference.id);
+      await client.query(
+        "update training_load.dashboard_widgets set display_config=display_config-'systemReferenceOffer' where dashboard_id=$1 and widget_order in (2,3)",
+        [ordinary.body.dashboard.id],
+      );
+      const inheritedPreview=await preview(filter);
+      assert.equal(inheritedPreview.status,200,inheritedPreview.text);
+      assert.equal(inheritedPreview.body.widgets[1].series[0].data.current.length,14);
+      assert.ok(inheritedPreview.body.widgets[1].series[0].data.current.every(row=>row.fixedReference?.gameBaseline?.tableId===systemReference.id));
+      assert.equal((await one(client,"select count(*)::integer as n from training_load.dashboard_widgets where dashboard_id=$1 and display_config ? 'systemReferenceOffer'",[ordinary.body.dashboard.id])).n,1);
       await verify(await publish({systemReferenceTemplateId:publishedAlternate.body.publishedVersionId}),publishedAlternate.body.publishedVersionId);
       await client.query("update training_load.dashboard_widgets set display_config=jsonb_set(display_config,'{tableCriteria}',$2) where dashboard_id=$1",[saved.dashboard.id,bind(publishedAlternate.body.publishedVersionId)]);
       const invalid=await publish({});
@@ -600,11 +613,13 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       }
       assert.equal(new Set(playerRows.flatMap(series => series.data.current.map(row => row.athleteId))).size,14);
       assert.deepEqual(playerRows.flatMap(series=>series.data?.current?.[0]?.fixedReference?.gameBaseline?.value??[]).sort((a,b)=>a-b),[100,101,102]);
+      assert.ok(playerRows.flatMap(series=>series.data?.current?.[0]?.fixedReference?.gameBaseline??[])
+        .every(baseline=>baseline.tableId===systemReference.id));
       assert.deepEqual(await counts(),beforePreview);
       await setVariablesView(false);
       const withoutReferences = await must(200,path,'POST',{...filter,shellFilter});
       assert.equal(withoutReferences.systemPreview.missingReferences,true);
-      assert.ok(withoutReferences.systemPreview.widgets.every(widget=>!widget.display_config?.tableCriteria));
+      assert.ok(withoutReferences.systemPreview.widgets.every(widget=>!widget.display_config?.tableCriteria && !widget.display_config?.systemReferenceOffer));
       assert.ok(withoutReferences.widgets.every(widget=>widget.series.every(series=>(series.data?.current??[]).every(row=>!row.fixedReference))));
       await setVariablesView(true);
       if (process.env.BORAC_SYSTEM_PREVIEW_ARTIFACTS) {
@@ -618,14 +633,14 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         const artifacts = process.env.BORAC_SYSTEM_PREVIEW_ARTIFACTS;
         await (await import('node:fs/promises')).mkdir(artifacts,{ recursive:true });
         await verifyLinkedBoracReportInBrowser({server,cookie,dashboard:{id:source.split('/').at(-1)},
-          matchDate,activityId:match.activity.id,artifacts,systemPreview:true,compactTable});
+          matchDate,activityId:match.activity.id,artifacts,systemPreview:true,compactTable,expectedReference:/Football match reference/});
         if (compactTable) {
           const saved=await one(client,"select id,display_config from training_load.dashboard_widgets where dashboard_id=$1 order by widget_order limit 1",[systemPublished.body.dashboard.id]);
           const options={...saved.display_config.tablePresentation,freezeHeader:true,freezeColumns:2};
           await client.query("update training_load.dashboard_widgets set display_config=$2 where id=$1",[saved.id,{...saved.display_config,tablePresentation:options}]);
           try {
             await verifyLinkedBoracReportInBrowser({server,cookie,dashboard:systemPublished.body.dashboard,
-              matchDate,activityId:match.activity.id,artifacts,systemPreview:true,compactTable,freezeCheck:true});
+              matchDate,activityId:match.activity.id,artifacts,systemPreview:true,compactTable,freezeCheck:true,expectedReference:/Football match reference/});
           } finally {
             await client.query("update training_load.dashboard_widgets set display_config=$2 where id=$1",[saved.id,saved.display_config]);
           }
@@ -840,7 +855,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         for (const [i,metric] of partMetrics.entries()) {
           await client.query("insert into training_load.dashboard_reference_columns values($1,$2,$3,$4,$5,$6)",
             [version.id,metric.id,metric.unit,metric.key==='maximal_running_speed'?'max':'ratio',
-              metric.key==='maximal_running_speed'?'component':'session',i]);
+              'session',i]);
         }
         await client.query("update training_load.dashboard_reference_versions set published=true,published_at=now() where id=$1",[version.id]);
         await client.query("update training_load.dashboard_reference_tables set published_version_id=$2 where id=$1",[table.id,version.id]);
@@ -883,11 +898,13 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.equal(platformComponent.body.systemPreview.status,'ready');
       assert.equal(platformComponent.body.widgets[0].series.length,7);
       assert.ok(platformComponent.body.widgets[0].series.every(series=>series.data?.current?.length===28
-        && series.data.current.every(row=>row.fixedReference?.gameBaseline?.value===40)),
+        && series.data.current.every(row=>row.fixedReference?.gameBaseline?.value===40
+          && row.fixedReference.gameBaseline.tableId===publishedReference.body.publishedVersionId)),
       JSON.stringify(platformComponent.body.widgets[0].series.map(series=>[series.data?.current?.length,series.data?.current?.[0]?.fixedReference])));
       const scoped=await must(200,systemEndpoint,'POST',filter);
       assert.equal(scoped.systemPreview.missingMetrics,false);
       assert.equal(scoped.systemPreview.missingReferences,false);
+      assert.ok(scoped.widgets[0].series.every(series=>series.data?.current?.every(row=>row.fixedReference?.gameBaseline?.tableId===publishedReference.body.publishedVersionId)));
       const orderedFacts=answer=>answer.widgets[0].series.map(entry=>entry.data?.current?.map(({athleteId,bucketKey,value,unit,fixedReference})=>
         [athleteId,bucketKey,value,unit,fixedReference?.gameBaseline?.value]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))));
       for (const half of [null,...halves]) {

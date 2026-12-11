@@ -1,4 +1,5 @@
 import { resolvePlatformTemplateActivity, resolveSystemTemplatePreview, previewTemplateWidgets } from "./systemTemplatePreview.js";
+import { inheritedSystemRadarOffers } from "../dashboardReferences/templateOffer.js";
 import { portableTemplateDisplay } from "../trainingLoadDashboardCatalog.js";
 import { hasLinkedTemplate, linkedDashboardContent, readDashboardTemplateRows } from "../dashboardTemplateLinks.js";
 import { dailyReportAthletePositions } from "../dashboardAthletePositions.js";
@@ -266,9 +267,15 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
     const ctx=await resolveReferenceContext(referenceRequest);
     selected=referencePreviewWidgets(selected,body.referencePreview,ctx?.owner.clubId);await assertReferenceSource(q,body.referencePreview.referenceConfig,ctx.owner.clubId,ctx.workspace,widgets.find(w=>w.id===body.referencePreview.widgetId)?.presentation_config?.referenceConfig);
    }
+   if(systemPreview){
+    const inherited = await inheritedSystemRadarOffers(q,widgets,series);
+    selected = selected.map(widget => ({
+     ...widget, local_filter_override:null,
+     display_config:inherited.has(widget.id) ? {...widget.display_config,systemReferenceOffer:inherited.get(widget.id)} : widget.display_config,
+    }));
+   }
    if(preview)selected=await previewTemplateWidgets(q,target,preview,selected);
    if(!preview)selected=await revalidateClubMetricWidgets(q,selected);
-   if(platformPreview)selected=selected.map(widget=>({...widget,local_filter_override:null}));
    const options={defaultFilter,requestFilter:filter,shellFilter,queryRunner:q,
     includeClubDistance:body.referencePreview===undefined,
     includeSelectedClubActivity:body.referencePreview===undefined&&dashboardSelectedClubActivityAllowed(target.req,target.workspace),
@@ -296,7 +303,7 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    const colored=referenceEnabled&&body.referencePreview===undefined?await Promise.all(formatted.map(answer=>{
     const widget=selected.find(w=>w.id===answer.widgetId);
     return attachSystemTableCriteria(q,{req:target.req,workspace:target.workspace,widget,result:answer,
-      activityId:systemCriteriaActivityId(defaultFilter,filter,widget),shellFilter,useSystemOffer:platformPreview});
+      activityId:systemCriteriaActivityId(defaultFilter,filter,widget),shellFilter,useSystemOffer:platformPreview || Boolean(preview),allowResolvedClubOffer:Boolean(preview)});
    })):formatted;
    const withRadar=referenceEnabled&&!platformPreview&&body.referencePreview===undefined?await Promise.all(colored.map(answer=>
     attachPlatformGameRadar(q,{req:target.req,workspace:target.workspace,widget:selected.find(w=>w.id===answer.widgetId),
