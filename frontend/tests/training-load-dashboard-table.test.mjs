@@ -204,11 +204,31 @@ test("historical target details are scoped to table Info", () => {
   } };
   const data = model("session", [series("distance", [row("a", "one", "m", 42, { raw })])]);
   const html = renderConfiguredDashboardTable(data, athletes, [], describe);
-  assert.match(html, /class="tl-table-history"><summary>History<\/summary>/);
-  assert.match(html, /A &amp; Z · 2026-11-07 · Training · Total distance · 0 sessions/);
+  assert.match(html, /class="tl-table-history"><summary>History details<\/summary>/);
+  assert.match(html, /A &amp; Z · 2026-11-07 · Training · 1 metric<\/summary>/);
+  assert.match(html, /Total distance · No comparison<\/summary>/);
   assert.match(html, /<td class="tl-fixed-criteria-cell tl-configured-metric-cell" data-sort-value="42" data-tone="neutral">42<\/td>/);
   const quiet = renderConfiguredDashboardTable(data, athletes, [], describe, { presentation: { info: false } });
   assert.doesNotMatch(quiet, /History|Not enough valid sessions/);
+});
+
+test("table Info lists the comparison sources actually used and shares their color legend", () => {
+  const bands = [{ label: "High", tone: "high", lower: 90, upper: 120 }];
+  const compared = (athlete, source) => row(athlete, "one", "m", 100, { raw: {
+    fixedReference: {
+      status: "matched", table: "Athlete History", version: 1, baseline: 100, unit: "m",
+      zone: bands[0], bands, history: { source, status: "insufficientHistory", required: 3, included: [] },
+    },
+  } });
+  const render = (...rows) => renderConfiguredDashboardTable(model("session", [series("distance", rows)]), athletes, [], describe);
+  const fallback = compared("a", "fixedFallback");
+  const fixedOnly = render(fallback);
+  assert.match(fixedOnly, /Compared with<\/strong> · Fixed game reference: 1 value/);
+  assert.doesNotMatch(fixedOnly, /Athlete history: \d/);
+  const mixed = render(fallback, compared("b", "athleteHistory"));
+  assert.match(mixed, /Athlete history: 1 value · Fixed game reference: 1 value/);
+  assert.equal((mixed.match(/aria-label="Load zones"/g) || []).length, 1);
+  assert.ok(mixed.indexOf('Compared with') < mixed.indexOf('Metrics and units'));
 });
 
 test("removing a metric preserves the order of surviving table columns", () => {
