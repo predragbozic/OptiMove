@@ -5,7 +5,7 @@ import { canAccessAllAthletes, canAccessAthlete, canViewProgramsAt } from "../ac
 import { isPlatformAdministrator } from "../authz.js";
 import { assertProgramAssignmentHeld, assertProgramEditOwnership, lockProgramEditActor, recordProgramAssignmentUse, recordProgramEditUse, refuseProgramEdit } from "../programEditAccess.js";
 import { createNotification } from "../notifications.js";
-import { privateOrganizationTemplateScopeSql } from "../programTemplateWorkspace.js";
+import { currentProgramWorkspace, privateOrganizationTemplateScopeSql } from "../programTemplateWorkspace.js";
 import { NO_VIEWER_ID, coachModuleGate, handOnReadsRefuseWrites, viewEntryGate } from "../moduleView.js";
 import {
   accessExpiresAt,
@@ -59,7 +59,10 @@ router.get("/", async (req, res, next) => {
     const category = text(req.query.category);
     const tag = text(req.query.tag);
     const pricing = normalizeChoice(req.query.pricing, ["all", "free", "paid"], "all");
-    const athleteAccess = viewer ? null : await loadAthleteLibraryAccess(query, req);
+    const active = !viewer && req.authz?.isAthlete ? await currentProgramWorkspace(req, query) : null;
+    const athleteAccess = viewer || (active && active.type !== "athlete")
+      ? null
+      : await loadAthleteLibraryAccess(query, req);
     const visibleScopes = templateScopesForUser(athleteAccess);
     const params = [
       viewer ? NO_VIEWER_ID : req.user.id,
