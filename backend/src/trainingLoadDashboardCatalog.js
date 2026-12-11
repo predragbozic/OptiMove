@@ -1,4 +1,4 @@
-import { confirmLinkedTemplateMetrics, linkedDashboardContent, readDashboardTemplateRows, templateLinksInstalled, writeTemplateLink } from "./dashboardTemplateLinks.js";
+import { confirmLinkedTemplateMetrics, freezeTemplateLinks, linkedDashboardContent, readDashboardTemplateRows, templateLinksInstalled, writeTemplateLink } from "./dashboardTemplateLinks.js";
 import { validRadarStyles } from '../../frontend/dashboard-radar-style.js';
 import { nativeSystemReferenceInstalled, configuredReferenceProvider, providerLabel } from './dashboardReferences/systemCatalog.js';
 import { recordVariableManageUse } from './variableManageFirstUse.js';
@@ -170,11 +170,12 @@ export async function getDashboardDetail(req, dataWorkspace, dashboardId, { incl
     }
   }
   return {
-    dashboard: linked ? { ...dashboard, linked_template: true } : dashboard,
+    dashboard: linked ? { ...dashboard, linked_template: true, template_source_frozen: linked.sourceFrozen } : dashboard,
     inActiveWorkspace: dashboard.is_template || dataWorkspaceMatches(dataWorkspace, dashboard),
     canPublishSystemTemplate: canPublishSystemTemplate(req, dataWorkspace, dashboard),
     systemReferenceChoices: canPublishSystemTemplate(req, dataWorkspace, dashboard) ? await systemReferenceChoices(query) : [],
     templateDestinations: await dashboardTemplateDestinations(req, dataWorkspace, dashboard),
+    canDelete: canManageDashboardRow(req, dashboard) && (dashboard.owner_scope !== "system" || dataWorkspace.type === "platform"),
     canManage: !linked && canManageDashboardRow(req, dashboard) && dashboardManageOffered(req, dataWorkspace, dashboard),
     canReviewClubMetrics: canReviewExistingClubMetrics(req, dataWorkspace, dashboard) && dashboardManageOffered(req, dataWorkspace, dashboard),
     widgets: widgets.rows.map((w) => ({ ...w, series: seriesByWidget.get(w.id) || [] })),
@@ -327,10 +328,12 @@ export async function archiveDashboard(req, dataWorkspace, dashboardId, { expect
 // exception, not an authorization gap.
 export async function deleteDashboard(req, dataWorkspace, dashboardId, { expectedRevision }) {
   const row = await fetchVisibleDashboard(req, dataWorkspace, dashboardId);
-  // Checked BEFORE the manage check (code-reviewer): a system template is
-  // visible to every account, so answering it with the same 409 for
-  // everyone leaks nothing - and every caller gets one consistent reason.
-  if (row.owner_scope === "system") throw httpError(409, "System templates cannot be permanently deleted.", "systemTemplateProtected");
+  const templateControl = row.is_template && ["club", "system"].includes(row.owner_scope)
+    && (await query("select to_regprocedure('training_load.detach_dashboard_clone_provenance(uuid)') is not null as enabled")).rows[0]?.enabled;
+  if (row.owner_scope === "system" && !templateControl) throw httpError(409, "System templates cannot be permanently deleted.", "systemTemplateProtected");
+  if (row.owner_scope === "system" && (dataWorkspace.type !== "platform" || !isPlatformAdministrator(req.authz))) {
+    throw httpError(403, "Only a platform administrator can delete a system dashboard.");
+  }
   if (!canManageDashboardRow(req, row)) throw httpError(403, "Forbidden.");
   const authorizedVia = dashboardManageBasis(req, row);
   // Defensive: the two helpers must agree; never log a delete without a basis.
@@ -339,11 +342,16 @@ export async function deleteDashboard(req, dataWorkspace, dashboardId, { expecte
     throw httpError(400, "expectedRevision must be a positive integer.");
   }
   try {
-    await withLegacyDashboardWrite(req, dataWorkspace, row, (runQuery, current, actor) => {
+    await withLegacyDashboardWrite(req, dataWorkspace, row, async (runQuery, current, actor) => {
       const basis = dashboardManageBasis(actor, current);
       if (!basis) throw httpError(403, "Forbidden.");
+      if (current.revision !== expectedRevision) throw httpError(409, "Stale revision — reload and retry.", "staleRevision");
+      if (templateControl && current.is_template && ["club", "system"].includes(current.owner_scope)) {
+        await freezeTemplateLinks(runQuery, current);
+        await runQuery("select training_load.detach_dashboard_clone_provenance($1)", [dashboardId]);
+      }
       return runQuery(`select * from training_load.delete_dashboard($1, $2, $3, $4)`, [dashboardId, expectedRevision, actor.user.id, basis]);
-    });
+    }, { lockDashboard: true });
     return { deleted: true, dashboardId };
   } catch (error) {
     if (error?.code === "40001") throw httpError(409, "Stale revision — reload and retry.", "staleRevision");
@@ -1087,7 +1095,8 @@ export async function setActiveDashboard(req, dataWorkspace, dashboardId) {
   // a dashboard whose data workspace does not match their own CURRENT
   // one; setting it active is a further, stricter gate that must never
   // reveal whether the mismatch was "wrong workspace" vs "doesn't exist".
-  if (!dataWorkspaceMatches(dataWorkspace, row)) throw httpError(404, "Dashboard not found.");
+  const systemDefault = row.owner_scope === "system" && row.is_template && !dataWorkspace.view && ["club", "platform"].includes(dataWorkspace.type);
+  if (!systemDefault && !dataWorkspaceMatches(dataWorkspace, row)) throw httpError(404, "Dashboard not found.");
   try {
     const r = await query(
       `select * from training_load.set_active_dashboard($1, $2, $3, $4)`,

@@ -1907,7 +1907,9 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const confirmed = window.confirm(
       `Permanently delete "${target.name}"?\n\n`
       + `${whatElse} It cannot be undone.\n\n`
-      + "To keep it as a read-only record instead, choose Archive.",
+      + (target.is_template && ["club", "system"].includes(target.owner_scope)
+        ? "Existing copies are kept. Linked dashboards keep the current layout and stop receiving updates from this template."
+        : "To keep it as a read-only record instead, choose Archive."),
     );
     // Same order as Archive: discard an unsaved layout only once the delete
     // itself is confirmed.

@@ -120,7 +120,7 @@ function canEdit() {
 // Archived dashboards may still be deleted by an authorized owner.
 function canDeleteDashboard() {
   const d = state.trainingLoad.analysis.dashboard;
-  return Boolean(d) && d.owner_scope !== "system" && !readOnlyView() && state.trainingLoad.analysis.dashboardCanManage === true;
+  return Boolean(d) && !readOnlyView() && (d.owner_scope !== "system" || state.currentUser?.activeWorkspace?.type === "platform") && (state.trainingLoad.analysis.dashboardCanDelete ?? state.trainingLoad.analysis.dashboardCanManage) === true;
 }
 
 // 3B3 UX slice: the "Choose activity" chip replaces the old raw Activity/
@@ -267,7 +267,7 @@ function renderDashboardMenuHtml() {
             action: "training-load-analysis-publish-system-template",
             label: `Publish with ${escapeHtml(reference.name)}${reference.sourceLabel ? ' · ' + escapeHtml(reference.sourceLabel) : ''}`, dataset: { "system-reference-template-id": reference.id },
           })).join("") : ""}
-          ${!readOnlyView() && a.dashboard.status !== "archived" && !a.dashboard.is_template ? `
+          ${!readOnlyView() && a.dashboard.status !== "archived" && (!a.dashboard.is_template || a.dashboard.owner_scope === "system" && ["club", "platform"].includes(state.currentUser?.activeWorkspace?.type)) ? `
             ${isActive
               ? menuItemHtml({ action: "training-load-analysis-set-active", label: "Active dashboard", disabled: true })
               : menuItemHtml({ action: "training-load-analysis-set-active", label: "Set as active" })}
@@ -647,7 +647,7 @@ function renderGridHtml() {
   return `
     <section class="tl-analysis-dashboard-head">
       <div>
-        <p class="eyebrow">${a.dashboard.linked_template ? "Linked to source" : a.dashboard.is_template ? "Template" : a.dashboard.status === "archived" ? "Archived" : "Dashboard"}</p>
+        <p class="eyebrow">${a.dashboard.template_source_frozen ? "Saved template layout" : a.dashboard.linked_template ? "Linked to source" : a.dashboard.is_template ? "Template" : a.dashboard.status === "archived" ? "Archived" : "Dashboard"}</p>
         <h3>${escapeHtml(a.dashboard.name)}</h3>
         ${a.dashboard.description ? `<p class="muted">${escapeHtml(a.dashboard.description)}</p>` : ""}
       </div>

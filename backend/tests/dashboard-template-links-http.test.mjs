@@ -13,7 +13,7 @@ const workspace = (sql, userId, type, id = null) => sql.query(
 );
 
 test("linked dashboard layout reaches club and team in the real page APIs, while the independent copy stays frozen", async () => {
-  const database = await createPagesDatabase({ through: "202701151240", label: "template_link" });
+  const database = await createPagesDatabase({ through: "202701151241", label: "template_link" });
   const sql = database.client;
   const priorFlag = process.env.DASHBOARD_PAGES_ENABLED;
   const priorDatabase = process.env.DATABASE_URL;
@@ -53,6 +53,9 @@ test("linked dashboard layout reaches club and team in the real page APIs, while
     };
     const source = (await request(platformCookie, path,
       { method: "POST", body: { ownerScope: "system", name: "System match report" } }, 201)).dashboard;
+    await request(clubCookie, path + "/active", { method: "POST", body: { dashboardId: source.id } });
+    assert.equal((await request(clubCookie, path + "/active")).activeDashboard.dashboard_id, source.id);
+    await request(clubCookie, path + "/" + source.id, { method: "DELETE", body: { expectedRevision: source.revision } }, 403);
     const { rows: [sourceWidget] } = await sql.query(
       `insert into training_load.dashboard_widgets(dashboard_id,widget_type,title,widget_order,x,y,width,height,mobile_order,group_by)
        values($1,'table','Match report',0,0,0,6,4,0,'athlete') returning id,revision`,
@@ -195,10 +198,24 @@ test("linked dashboard layout reaches club and team in the real page APIs, while
       method: "POST", body: { dateFrom: "2026-12-06", dateTo: "2026-12-06" },
     });
     assert.equal(answer.widgets[0].widgetId, detail.widgets[0].id);
-    const afterResize = await request(platformCookie, `${path}/${source.id}`);
-    await request(platformCookie, `${path}/${source.id}/archive`, {
-      method: "POST", body: { expectedRevision: afterResize.dashboard.revision },
+    const clubTemplate = (await read(linked)).dashboard;
+    await request(clubCookie, path + "/" + linked.id, {
+      method: "DELETE", body: { expectedRevision: clubTemplate.revision },
     });
+    await request(clubCookie, path + "/" + linked.id, undefined, 404);
+    assert.deepEqual((await read(assigned)).widgets, styledTeam.widgets);
+    const linkedAgain = await adopt(true);
+    const beforeSystemDelete = await read(linkedAgain);
+    assert.equal(beforeSystemDelete.widgets[0].width, 8);
+    const afterResize = await request(platformCookie, `${path}/${source.id}`);
+    await request(platformCookie, `${path}/${source.id}`, {
+      method: "DELETE", body: { expectedRevision: afterResize.dashboard.revision },
+    });
+    assert.equal((await request(clubCookie, path + "/active")).activeDashboard, null);
+    assert.equal((await read(frozen)).widgets.length, 1);
+    const afterSystemDelete = await read(linkedAgain);
+    assert.equal(afterSystemDelete.dashboard.template_source_frozen, true);
+    assert.deepEqual(afterSystemDelete.widgets, beforeSystemDelete.widgets);
     assert.equal((await read(assigned)).widgets[0].width, 8);
     assert.deepEqual((await read(assigned)).widgets[0].series.map(series => series.metric_definition_id), [distance, hmld]);
 

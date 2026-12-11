@@ -1857,3 +1857,24 @@ test("Dashboard controls require a current server grant even when dashboard data
   assert.match(view, /training-load-analysis-print/);
   assert.match(view, /training-load-analysis-set-active/);
 });
+
+test("a saved system dashboard opens ahead of the last viewed dashboard in a club", async () => {
+  resetState();
+  state.currentUser.activeWorkspace = { type: "club", scopeId: otherId };
+  const previousStorage = globalThis.localStorage;
+  globalThis.localStorage = { getItem: () => dashboardId, setItem() {} };
+  try {
+    const system = dashboard({ id: templateId, is_template: true, owner_scope: "system" });
+    installFetchMock(responder({ extra: ({ url }) => {
+      if (url.endsWith("/dashboards/active")) return { status: 200, body: { activeDashboard: { dashboard_id: templateId } } };
+      if (url.endsWith("/dashboards/" + templateId)) return { status: 200, body: { dashboard: system, widgets: [] } };
+      return null;
+    } }));
+    await loadTrainingLoadAnalysis(renderTrainingLoad);
+    assert.equal(state.trainingLoad.analysis.selectedDashboardId, templateId);
+    assert.equal(state.trainingLoad.analysis.dashboard?.id, templateId);
+  } finally {
+    if (previousStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = previousStorage;
+  }
+});

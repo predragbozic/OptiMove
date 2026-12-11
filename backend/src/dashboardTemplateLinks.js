@@ -213,20 +213,40 @@ export function projectTemplateLayout(dashboardId, parent, local, mappings, { in
 // An archived source still has its last publication; no draft is consulted.
 export async function linkedDashboardContent(query, destination, readLocal, depth = 0) {
   if (depth > 1 || !["club", "team"].includes(destination.owner_scope) || !await templateLinksInstalled(query)) return null;
-  const { rows: [parent] } = await query(
-    `select d.*, team.club_id as link_team_club_id from training_load.dashboard_template_links l
-     join training_load.dashboards d on d.id = l.source_dashboard_id
+  const { rows: [link] } = await query(
+    `select to_jsonb(l)->'frozen_source' as frozen_source, to_jsonb(d) as parent, team.club_id as link_team_club_id
+     from training_load.dashboard_template_links l
+     left join training_load.dashboards d on d.id = l.source_dashboard_id
      left join public.teams team on team.id = $2 where l.dashboard_id = $1`,
     [destination.id, destination.owner_team_id ?? null],
   );
-  if (!parent || !compatibleParent(parent, { ...destination, link_team_club_id: parent.link_team_club_id })) return null;
+  if (!link) return null;
+  const parent = link.parent ?? link.frozen_source?.owner;
+  if (!parent || !compatibleParent(parent, { ...destination, link_team_club_id: link.link_team_club_id })) return null;
   const local = await readLocal(query, destination.id);
   const mappings = await query("select * from training_load.dashboard_template_link_objects where dashboard_id=$1", [destination.id]);
-  const source = await linkedDashboardContent(query, parent, readLocal, depth + 1);
-  const projected = projectTemplateLayout(destination.id, source ?? await readLocal(query, parent.id), local, mappings.rows, {
+  const source = link.parent ? await linkedDashboardContent(query, link.parent, readLocal, depth + 1) : null;
+  const layout = link.frozen_source ?? source ?? await readLocal(query, parent.id);
+  const projected = projectTemplateLayout(destination.id, layout, local, mappings.rows, {
     inheritClubBindings: destination.owner_scope === "team",
   });
-  return { ...projected, sourceRetired: parent.status === "archived" || source?.sourceRetired === true };
+  return { ...projected, sourceFrozen: Boolean(link.frozen_source), sourceRetired: parent?.status === "archived" || source?.sourceRetired === true };
+}
+
+export async function freezeTemplateLinks(query, source) {
+  if (!await templateLinksInstalled(query)) return;
+  const { rowCount } = await query("select 1 from training_load.dashboard_template_links where source_dashboard_id=$1 limit 1", [source.id]);
+  if (!rowCount) return;
+  const content = await linkedDashboardContent(query, source, readDashboardTemplateRows)
+    ?? await readDashboardTemplateRows(query, source.id);
+  const { pages, widgets, series } = content;
+  const { id, owner_scope, owner_club_id, is_template } = source;
+  const owner = { id, owner_scope, owner_club_id, is_template };
+  await query(
+    `update training_load.dashboard_template_links
+     set source_dashboard_id = null, frozen_source = $2::jsonb where source_dashboard_id = $1`,
+    [source.id, JSON.stringify({ owner, pages, widgets, series })],
+  );
 }
 
 export async function readDashboardTemplateRows(query, dashboardId) {
