@@ -211,6 +211,24 @@ test("historical target details are scoped to table Info", () => {
   assert.doesNotMatch(quiet, /History|Not enough valid sessions/);
 });
 
+test("table Info lists the comparison sources actually used and shares their color legend", () => {
+  const bands = [{ label: "High", tone: "high", lower: 90, upper: 120 }];
+  const compared = (athlete, source) => row(athlete, "one", "m", 100, { raw: {
+    fixedReference: {
+      status: "matched", table: "Athlete History", version: 1, baseline: 100, unit: "m",
+      zone: bands[0], bands, history: { source, status: "insufficientHistory", required: 3, included: [] },
+    },
+  } });
+  const render = (...rows) => renderConfiguredDashboardTable(model("session", [series("distance", rows)]), athletes, [], describe);
+  const fallback = compared("a", "fixedFallback");
+  const fixedOnly = render(fallback);
+  assert.match(fixedOnly, /Compared with<\/strong> · Fixed game reference: 1 value/);
+  assert.doesNotMatch(fixedOnly, /Athlete history: \d/);
+  const mixed = render(fallback, compared("b", "athleteHistory"));
+  assert.match(mixed, /Athlete history: 1 value · Fixed game reference: 1 value/);
+  assert.equal((mixed.match(/aria-label="Load zones"/g) || []).length, 1);
+});
+
 test("removing a metric preserves the order of surviving table columns", () => {
   const draft = { series: [{ key: "first" }, { key: "second" }], tableColumns: [{ key: "date", position: 1 }], removedIds: [] };
   removeEditorSeries(draft, "first");

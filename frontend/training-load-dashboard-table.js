@@ -231,6 +231,12 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
     athleteRows.get(key).push(row);
   }
   const historyDetails = [];
+  const historySources = { athleteHistory: 0, fixedFallback: 0, unavailable: 0 };
+  const historySourceLabels = {
+    athleteHistory: 'Athlete history',
+    fixedFallback: 'Fixed game reference',
+    unavailable: 'No comparison',
+  };
   const body = [...athleteRows].map(([id, items]) =>
     items.map(row => '<tr>' + columns.map(column => {
       const rawValue = text(row, column);
@@ -247,6 +253,8 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
       if (!options.info && reference?.history) return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${escapeHtml(reference.zone?.tone??'neutral')}">${value}</td>`;
       if (reference?.history) {
         const {history}=reference;
+        const source = Object.hasOwn(historySources, history.source) ? history.source : 'unavailable';
+        historySources[source] += 1;
         const measurement=(number,unit)=>`${escapeHtml(formatDashboardValue(number,format))} ${unit}`;
         const sessions=history.included.map(session=>`<li>${escapeHtml(session.date)} · ${escapeHtml(session.name??session.activityType)}${session.matchCycle?` · ${escapeHtml(session.matchCycle.day.replace('-','−'))} · ${session.matchCycle.length===null?'unknown cycle length':escapeHtml(session.matchCycle.length)+' days'}`:''} · ${measurement(session.minutes,'min')} · ${measurement(session.value??session.distance,session.unit??'m')}</li>`).join('');
         const sample=`${history.included.length} of ${history.required} required sessions`;
@@ -256,7 +264,7 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
         const tone=FIXED_ZONE_TONES.includes(reference.zone?.tone)?reference.zone.tone:'neutral';
         const context = [text(row, { key: 'athlete' }), row.activity?.date ?? row.bucketKey, row.activity?.name, column.label]
           .filter(part => part && part !== '—' && !uuid.test(part)).join(' · ');
-        historyDetails.push(`<details><summary>${escapeHtml(context)} · ${history.included.length} ${history.included.length === 1 ? 'session' : 'sessions'}</summary>
+        historyDetails.push(`<details><summary>${escapeHtml(context)} · ${history.included.length} ${history.included.length === 1 ? 'session' : 'sessions'} · ${historySourceLabels[source]}</summary>
           <p>${escapeHtml(reference.zone?.label ?? '')} ${fallback??""}</p><p>${sample}</p>${sessions ? `<ul>${sessions}</ul>` : ''}</details>`);
         return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${tone}">${value}</td>`;
       }
@@ -267,23 +275,29 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
     + (id ? summaryRows(items, summaries?.athlete, text(items[0], { key: "athlete" })) : "")).join("");
   const totals = summaryRows(sorted, summaries?.table, "Whole table");
   const legendGroups = new Map();
-  if (options.info) for (const row of sorted) for (const cell of row.cells) {
-    const ref = cell?.raw?.fixedReference;
-    if (!ref?.bands?.length || ref.history) continue;
+  if (options.info) for (const row of sorted) for (const column of columns) {
+    const ref = !column.key && !column.mixed && row.cells[column.index]?.raw?.fixedReference;
+    if (!ref?.bands?.length || ref.history?.source === 'unavailable') continue;
     const bands = ref.bands
       .map(({ label, tone, lower, upper, lowerInclusive, upperInclusive }) => ({ label, tone, lower, upper, lowerInclusive, upperInclusive }))
       .sort((a,b)=>(a.lower ?? -Infinity)-(b.lower ?? -Infinity));
     const key = JSON.stringify([ref.table, ref.version, bands]);
-    if (!legendGroups.has(key)) legendGroups.set(key, { table: ref.table, bands });
+    if (!legendGroups.has(key)) legendGroups.set(key, { table: ref.table, bands, sources: new Set() });
+    legendGroups.get(key).sources.add(ref.history?.source ?? 'fixed');
   }
-  const loadLegend = [...legendGroups.values()].map(({ table, bands }) => `
+  const loadLegend = [...legendGroups.values()].map(({ table, bands, sources }) => `
     <section class="tl-game-load-legend" aria-label="Load zones">
       <strong>Load zones · ${escapeHtml(table)}</strong>
-      <p>Each value is compared with the reference for the player’s position when available.</p>
+      <p>${sources.has('athleteHistory') ? 'Athlete history.' : ''}${
+        sources.has('fixedFallback') ? ' Fixed game reference is used when comparable athlete history is unavailable.' : ''
+      }${sources.has('fixed') ? ' Each value is compared with the reference for the player’s position when available.' : ''}</p>
       <ul>${bands.map(band => `
         <li><span class="tl-fixed-criteria-cell tl-game-load-swatch" data-tone="${FIXED_ZONE_TONES.includes(band.tone) ? band.tone : 'neutral'}" aria-hidden="true"></span><span>${escapeHtml(band.label)}</span><span>${escapeHtml(fixedZonePercentRange(band))}</span></li>`).join('')}</ul>
     </section>`).join('');
+  const historySummary = Object.entries(historySources).filter(([, count]) => count > 0)
+    .map(([source, count]) => `${historySourceLabels[source]}: ${count} ${count === 1 ? 'value' : 'values'}`).join(' · ');
   const legend = options.info ? `
+    ${historySummary ? `<p class="tl-table-history-summary"><strong>Compared with</strong> · ${historySummary}</p>` : ''}
     ${loadLegend}
     ${historyRule??''}${historyDetails.length?`<details class="tl-table-history"><summary>History</summary>${historyDetails.join('')}</details>`:''}` : '';
   const headings = (options.domains ? tableHeadingGroups(columns, 'domain') : '')
