@@ -1,4 +1,5 @@
 import { canAccessAllAthletes } from "./access.js";
+import { privateOrganizationTemplateScopeSql } from "./programTemplateWorkspace.js";
 
 export const PUBLIC_LIBRARY_TEMPLATE_SQL = `p.visibility = 'public'
   and coalesce(p.status, 'active') not in ('draft', 'archived')
@@ -137,6 +138,8 @@ export async function canUseTemplate(query, req, planId) {
   // of both, not one or the other. If this branch doesn't grant access, the
   // athlete-scope checks below still run normally.
   if (req?.authz?.capabilities?.coachWorkspace) {
+    const params = [planId, user.id, canAccessAllAthletes(req)];
+    const workspaceFilter = await privateOrganizationTemplateScopeSql(req, params, query);
     const staffResult = await query(
       `select 1
        from plans.plans p
@@ -144,9 +147,10 @@ export async function canUseTemplate(query, req, planId) {
          and p.plan_type = 'program'
          and p.is_template = true
          and coalesce(p.is_active, true)
+         and ${workspaceFilter}
          and ($3::boolean or p.created_by_user_id = $2 or p.visibility = 'public')
        limit 1`,
-      [planId, user.id, canAccessAllAthletes(req)],
+      params,
     );
     if (staffResult.rows[0]) return true;
   }
@@ -237,6 +241,8 @@ export async function canUseTemplate(query, req, planId) {
 }
 
 export async function canEditTemplate(query, req, planId) {
+  const params = [planId, req.user.id, canAccessAllAthletes(req)];
+  const workspaceFilter = await privateOrganizationTemplateScopeSql(req, params, query);
   const result = await query(
     `select 1
      from plans.plans p
@@ -244,9 +250,10 @@ export async function canEditTemplate(query, req, planId) {
        and p.plan_type = 'program'
        and p.is_template = true
        and coalesce(p.is_active, true)
+       and ${workspaceFilter}
        and ($3::boolean or p.created_by_user_id = $2)
      limit 1`,
-    [planId, req.user.id, canAccessAllAthletes(req)],
+    params,
   );
   return Boolean(result.rows[0]);
 }

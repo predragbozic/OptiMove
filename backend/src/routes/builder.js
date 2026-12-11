@@ -10,6 +10,7 @@ import { confirmBuilderRpeRecovery, refuseBuilderRpeRecovery } from "../builderR
 import { assertBuilderRpeActivationProvenance, assertBuilderRpeBatchReplacementProvenance, assertBuilderRpeCopyProvenance, assertBuilderRpeReplacementProvenance, beginBuilderRpeProvenance, hasBuilderRpeSiblingLineage, inspectBuilderRpeSubmitEffects, listBuilderRpeBatchEffects, listBuilderRpeExplicitSessions, listBuilderRpeSiblingLineage, recordBuilderRpeCopyIfTracked, recordBuilderRpeNewLogicalCopies, recordBuilderRpeOpening, recordBuilderRpePlanEffect, recordBuilderRpeSessionEffect, recordBuilderRpeSessionOpening, recordBuilderRpeSyncedCopy, recordBuilderRpeUse } from "../builderRpeProvenance.js";
 import { insertRows, loadBuilderDaySessions, loadBuilderSessionContents, copyBuilderSessionContents, deleteBuilderPlanContent, copyBuilderDaySessions, updateBuilderWeeklyDays } from "../builderTreeBatch.js";
 import { athleteAccessPredicate, canAccessAllAthletes, canAccessPlan, programViewScopes } from "../access.js";
+import { privateOrganizationTemplateScopeSql } from "../programTemplateWorkspace.js";
 import { emitRealtimeEvent } from "../realtime.js";
 import { lockExerciseReuse, assertExerciseReuseAllowed } from "../exerciseAccess.js";
 import { clubExerciseWorkspace, exerciseProgramActor, lockExerciseWriter, recordExerciseWriterUse, resolveExerciseWriteWorkspace } from "../exerciseWriteAccess.js";
@@ -297,6 +298,8 @@ async function notifyPublishedPlanAddition(client, planId, type, actorUserId, op
 
 router.get("/drafts", async (req, res, next) => {
   try {
+    const params = [req.user.id];
+    const workspaceFilter = await privateOrganizationTemplateScopeSql(req, params, query);
     const result = await query(
       `select
          case when coalesce(p.is_edit_draft, false) then p.id::text
@@ -311,12 +314,13 @@ router.get("/drafts", async (req, res, next) => {
        from plans.plans p
        left join public.athletes a on a.id = p.athlete_id
        where p.created_by_user_id = $1
+         and ${workspaceFilter}
          and p.source_type in ('builder', 'builder_edit_draft')
          and p.status = 'draft'
          and (coalesce(p.is_active, true) or coalesce(p.is_edit_draft, false))
        group by group_key, p.plan_type, p.week_start
        order by max(p.updated_at) desc`,
-      [req.user.id],
+      params,
     );
     const drafts = result.rows.map((row) => ({
       groupKey: row.group_key,
@@ -5437,6 +5441,8 @@ async function deleteNodeTree(nodeId, runQuery = query) {
 }
 
 async function getEditablePlan(req, planId, runQuery = query) {
+  const params = [planId, req.user.id, canAccessAllAthletes(req), ...athleteViewScopeParams(req)];
+  const workspaceFilter = await privateOrganizationTemplateScopeSql(req, params, runQuery);
   const result = await runQuery(
     `select p.id, p.plan_type, p.week_start, p.name, p.note, p.icon_url, p.color, p.cover_image_url, p.visibility, p.is_template, p.status,
             p.source_type, p.created_by_user_id, p.start_date, p.duration_days, p.athlete_id as athlete_uuid, p.is_edit_draft, p.edit_source_plan_id,
@@ -5445,7 +5451,8 @@ async function getEditablePlan(req, planId, runQuery = query) {
             coalesce(a.display_name, a.full_name, concat_ws(' ', a.first_name, a.last_name)) as athlete_name
      from plans.plans p left join public.athletes a on a.id = p.athlete_id
      where p.id = $1
-       and ${editablePlanAccessSql("p", "$2", "$3", "$4", "$5")}`, [planId, req.user.id, canAccessAllAthletes(req), ...athleteViewScopeParams(req)],
+       and ${workspaceFilter}
+       and ${editablePlanAccessSql("p", "$2", "$3", "$4", "$5")}`, params,
   );
   return result.rows[0] || null;
 }
