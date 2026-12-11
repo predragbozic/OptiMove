@@ -26,7 +26,7 @@ export function athleteHistoryMetric(key, unit, aggregation) {
 
 const readDaysBefore=(day,n)=>new Date(Date.parse(day)-n*86_400_000).toISOString().slice(0,10);
 
-async function loadFacts(query,scope,selected,athletes,fieldIds,from,types) {
+async function loadFacts(query,scope,selected,athletes,fieldIds,from,types,activityIds=null) {
   const team=scope.dataWorkspaceType==='team';
   const owner=team?'owner_team_id':'owner_club_id';
   const {rows}=await query(`
@@ -35,6 +35,7 @@ async function loadFacts(query,scope,selected,athletes,fieldIds,from,types) {
       from training.activities a
       where a.owner_scope=$1 and a.${owner}=$2 and a.lifecycle_state='confirmed'
         and a.occurred_local_date between $3 and $4
+        and ($9::uuid[] is null or a.id=any($9))
         and exists(select 1 from training.activity_participants p where p.activity_id=a.id
           and p.merge_status='canonical' and p.athlete_id=any($5::uuid[])
           and (a.id=$6 or training.effective_activity_type(p.id)=any($7::text[])))
@@ -57,7 +58,7 @@ async function loadFacts(query,scope,selected,athletes,fieldIds,from,types) {
       and o.entry_method in ('manual','api_import','csv_import')
       and (v.aggregation_role='standalone' and v.coverage='not_applicable'
         or v.aggregation_role in ('source_rollup','derived_rollup') and v.coverage='complete')`,
-  [scope.dataWorkspaceType,scope.dataWorkspaceScopeId,from,selected.date,athletes,selected.id,types,fieldIds]);
+  [scope.dataWorkspaceType,scope.dataWorkspaceScopeId,from,selected.date,athletes,selected.id,types,fieldIds,activityIds]);
   return rows;
 }
 
@@ -92,7 +93,7 @@ function indexFacts(facts,durationId,sums,selectedId) {
   return athletes;
 }
 
-export async function prepareAthleteMetricHistory(query,workspace,request,entries) {
+export async function prepareAthleteMetricHistory(query,workspace,request,entries,teamMatches) {
   if(!entries.length)return null;
   const current=await resolveDistanceHistoryContext(query,workspace,request??undefined);
   if(!current?.scope||current.selected.componentId)return current;
@@ -115,7 +116,7 @@ export async function prepareAthleteMetricHistory(query,workspace,request,entrie
       || input.unit!==spec.unit.split('/')[0]))continue;
     specs.set(entry.metricId,{...spec,inputId:input.id,inputUnit:input.unit});
   }
-  const athletes=[...new Set(entries.flatMap(entry=>entry.rows.map(row=>row.athleteId).filter(Boolean)))];
+  const athletes=teamMatches?.athleteIds ?? [...new Set(entries.flatMap(entry=>entry.rows.map(row=>row.athleteId).filter(Boolean)))];
   if(!specs.size||!athletes.length)return current;
   const rules=entries.map(entry=>entry.history);
   const start=readDaysBefore(current.selected.date,Math.max(...rules.map(rule=>rule.window.kind==='days'?rule.window.value:365)));
@@ -131,7 +132,7 @@ export async function prepareAthleteMetricHistory(query,workspace,request,entrie
     sums.set(definition.id, { unit: definition.unit, inputs });
     for (const input of inputs) fieldIds.add(input);
   }
-  const facts = await loadFacts(query, current.scope, current.selected, athletes, [...fieldIds], start, types);
+  const facts = await loadFacts(query, current.scope, current.selected, athletes, [...fieldIds], start, types,teamMatches?.activityIds);
   const days=new Map();
   if(facts.length)for(const before of new Set(rules.flatMap(rule=>rule.matchCycle?[rule.matchCycle.daysBefore??3]:[]))){
     days.set(before,await readHistoryMatchDays(query,current.scope,start,current.selected.date,current.calendarAllowed,before));

@@ -139,7 +139,7 @@ function validDisplayConfig(value) {
       && Object.entries(appearance).every(([key,enabled]) => key === 'componentTableColumns' ? validComponentTableColumns(enabled)
         : key === 'radarStyles' ? validRadarStyles(enabled)
         : key === 'freezeColumns' ? [0,1,2].includes(enabled)
-        : ['names','icons','units','domains','categories','info','boracGameRadar','gameRadarOnly','gameRadarTotal','widgetHidden','componentRadar','freezeHeader','componentTableCustom'].includes(key) && typeof enabled === 'boolean'))
+        : ['names','icons','units','domains','categories','info','boracGameRadar','gameRadarOnly','gameRadarTotal','gameRadarTeamHistory','widgetHidden','componentRadar','freezeHeader','componentTableCustom'].includes(key) && typeof enabled === 'boolean'))
     && (criteria == null || typeof criteria === 'object' && !Array.isArray(criteria) && Object.keys(criteria).length <= 12
       && Object.entries(criteria).every(([metric,binding])=>validUuid(metric)&&binding&&typeof binding==='object'
         && Object.keys(binding).every(key=>['tableId','versionId','targetName'].includes(key))&&validUuid(binding.tableId)&&validUuid(binding.versionId)

@@ -265,6 +265,15 @@ test("Borac radar is opt-in and renders after the table using its filtered avera
   const standalone = render(makeData(1), {presentation: {gameRadarOnly: true}});
   assert.match(standalone, /optimove-dashboard-chart/);
   assert.doesNotMatch(standalone, /tl-configured-dashboard-table/);
+  const historyMode = {presentation: {gameRadarOnly: true,gameRadarTeamHistory: true}};
+  const history = makeData(1);
+  assert.match(render(history,historyMode), /Using the fixed game reference/);
+  for (const row of history.series[0].current) {
+    row.raw.fixedReference.teamMatchHistory = {current:9000,baseline:10000,unit:'m',matches:3};
+  }
+  const mixedHistory = render(history,historyMode);
+  assert.match(mixedHistory, /9000\.0 m<\/td>\s*<td>10000 m<\/td><td>90\.0%<\/td>\s*<td>History · 3 matches/);
+  assert.match(mixedHistory, /69\.0 m\/min<\/td>\s*<td>115 m\/min<\/td><td>60\.0%<\/td>\s*<td>Fixed game reference/);
   assert.match(render(makeData(2, 2), enabled), /7875\.0 m<\/td>\s*<td>21000 m<\/td><td>37\.5%/);
   const repeated = makeData(1);
   const original = repeated.series[0].current[0];

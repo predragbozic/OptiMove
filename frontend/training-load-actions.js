@@ -5,6 +5,7 @@ import { calendarRpeMissing, calendarRpeOccurrence, scheduleRpeFollowUpOccurrenc
 import {GALLERY_CHOICES} from './training-load-gallery-editor.js';
 import { defaultTableDescriptions, platformDailyReportPositions, tableDescriptionChoices, tablePresentationDefaults, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
 import { canSumComponentMetric, componentMetricKey, isComponentTableMetric, isComponentVolumeUnit } from "./daily-report-component-radar.js";
+import { supportsTeamMatchHistory } from "./daily-report-team-radar.js";
 import { canManageExternalSchedules } from "./permission-nav.js";
 import { loadReferenceSection, referenceState, referencesMayBeLeft, referenceAction } from "./dashboard-references.js";
 import {formatDate as formatDashboardReportDate} from './utils.js';
@@ -1992,6 +1993,15 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     return true;
   }
   if(type==='training-load-reference-open'){await referenceAction('openBinding',action.dataset.widgetId);return true;}
+  if(type==='training-load-analysis-team-radar-reference'){
+    const a=state.trainingLoad.analysis;
+    const widget=a.widgets.find(item=>item.id===action.dataset.widgetId);
+    if(!widget||!a.pagesAvailable||!a.selectedPageId||!a.runtimeFilter.activityId||!supportsTeamMatchHistory(widget)
+      || !['fixed','history'].includes(action.value))return true;
+    (a.teamRadarReferences ??= {})[widget.id]=action.value==='history';
+    await queryAnalysisDashboard(renderTrainingLoad);
+    return true;
+  }
   if(type==='training-load-analysis-print'){
     const a=state.trainingLoad.analysis;if(a.queryLoading||a.saving)return true;
     try{await printDashboardPage(document.querySelector('.tl-analysis-grid'),{title:a.dashboard?.name??'Dashboard',subtitle:[a.page?.name,formatDashboardReportDate(a.period.dateFrom),formatDashboardReportDate(a.period.dateTo)].filter(Boolean).join(' · ')});}catch(error){a.notice=error.message;renderTrainingLoad();}return true;
@@ -2045,7 +2055,8 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const key=action.dataset.option;
     if(editor?.draft?.widgetType!=="table"||editor.saving||!Object.hasOwn(tablePresentationDefaults,key))return true;
     const next={...editor.draft.tablePresentation};
-    const enabled=key==="freezeColumns" ? Number(action.value) : key==="gameRadarTotal" ? action.value==="total" : action.checked;
+    const enabled=key==="freezeColumns" ? Number(action.value) : key==="gameRadarTotal" ? action.value==="total"
+      : key==="gameRadarTeamHistory" ? action.value==="history" : action.checked;
     if(key==="freezeColumns" && ![0,1,2].includes(enabled))return true;
     next[key]=enabled;
     if(enabled===tablePresentationDefaults[key])delete next[key];

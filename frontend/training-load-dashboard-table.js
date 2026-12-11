@@ -82,7 +82,7 @@ export const tableSummaryLabels = { sum: "Total", avg: "Average", min: "Minimum"
 
 export const tablePresentationDefaults = Object.freeze({
   names: true, icons: true, units: true, domains: true, categories: true, info: true, boracGameRadar: false,
-  gameRadarOnly: false, gameRadarTotal: false, widgetHidden: false, componentRadar: false,
+  gameRadarOnly: false, gameRadarTotal: false, gameRadarTeamHistory: false, widgetHidden: false, componentRadar: false,
   freezeColumns: 1, freezeHeader: false,
 });
 export const tablePresentationLabels = Object.freeze({
@@ -115,18 +115,21 @@ export function renderDashboardTableInfo(content) {
 }
 
 function renderBoracRadar(columns, rows, options) {
-  const total = options.gameRadarTotal;
-  const plot = tableTeamGameRadar(columns, rows, total ? 'total' : 'average', options.radarStyles);
+  const history = options.gameRadarTeamHistory;
+  const total = options.gameRadarTotal && !history;
+  const plot = tableTeamGameRadar(columns, rows, total ? 'total' : 'average', options.radarStyles, history);
   if (plot) {
     const { indicator, rich } = radarAxisPresentation(plot.axes.map(axis => axis.column), plot.option.radar.indicator[0].max, options);
     Object.assign(plot.option.radar, { indicator, axisName: { rich } });
   }
-  const actual = total ? 'Team total' : 'Team average';
+  const actual = total ? 'Team total' : history && plot?.historicalAxes ? 'Team load' : 'Team average';
   const values = plot?.axes.map(axis => `<tr><th scope="row">${escapeHtml(axis.name)}</th>
     <td>${axis.teamAverage.toFixed(1)} ${escapeHtml(axis.unit)}</td>
-    <td>${axis.gameReference} ${escapeHtml(axis.unit)}</td><td>${axis.percentage.toFixed(1)}%</td></tr>`).join('');
+    <td>${Number(axis.gameReference.toFixed(2))} ${escapeHtml(axis.unit)}</td><td>${axis.percentage.toFixed(1)}%</td>
+    ${history ? `<td>${axis.historyMatches ? `History · ${axis.historyMatches} matches` : 'Fixed game reference'}</td>` : ''}</tr>`).join('');
   return `<figure class="tl-analysis-plot tl-analysis-sizing-radar">
-    <figcaption>${actual} vs. fixed game reference (100%)${plot ? ` · ${escapeHtml(dashboardReferenceLabel(plot.reference.table))} · v${escapeHtml(plot.reference.version)}` : ''}</figcaption>
+    <figcaption>${actual} vs. ${plot?.historicalAxes ? 'team match reference' : 'fixed game reference'} (100%)${plot ? ` · ${escapeHtml(dashboardReferenceLabel(plot.reference.table))} · v${escapeHtml(plot.reference.version)}` : ''}</figcaption>
+    ${plot && history ? `<p class="muted">${plot.historicalAxes ? 'Historical volume axes use a 97-minute outfield-player equivalent. Other axes use the fixed reference.' : 'Team match history is unavailable for these metrics. Using the fixed game reference.'}</p>` : ''}
     ${plot && total ? '<p class="muted">The reference total scales with the number of players measured for each metric.</p>' : ''}
     ${plot ? `<optimove-dashboard-chart data-chart="${escapeAttr(JSON.stringify(plot))}">
       <div class="tl-analysis-echarts" aria-hidden="true"></div>
@@ -134,7 +137,7 @@ function renderBoracRadar(columns, rows, options) {
     </optimove-dashboard-chart>
     ${options.info ? renderRadarInfo(plot.axes.map(axis => axis.column)) : ""}
     <details><summary>Comparison values</summary><div class="tl-analysis-table-wrap"><table>
-      <thead><tr><th>Metric</th><th>${actual}</th><th>Fixed game reference</th><th>%</th></tr></thead>
+      <thead><tr><th>Metric</th><th>${actual}</th><th>Reference</th><th>%</th>${history ? '<th>Source</th>' : ''}</tr></thead>
       <tbody>${values}</tbody></table></div></details>`
     : '<p role="status">Choose one activity or one row per athlete and link at least three metrics to an overall game reference.</p>'}
   </figure>`;

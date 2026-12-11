@@ -426,7 +426,7 @@ export async function approveLinkedBoracTemplateInBrowser({ server, cookie, dash
       if (await dashboards.isVisible()) await dashboards.click();
       await page.locator('[data-action="training-load-analysis-open-picker"]').first().click();
       await page.locator('[data-dashboard-id="' + dashboard.id + '"]').first().click();
-      await page.getByRole("button", { name: "Link to club · Receives updates", exact: true }).tap();
+      await page.getByRole("button", { name: "Link to club", exact: true }).tap();
       const approval = page.getByRole("form", { name: "Approve dashboard settings" });
       await approval.waitFor();
       assert.match(await approval.textContent(), /Reference: .*match reference/i);
@@ -485,11 +485,11 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
         if (templateStatus) {
           const banner=page.locator("[data-live-template-preview]");
           const status=banner.locator(".tl-club-template-status");
-          const copy=banner.getByRole("button",{name:"Copy to my dashboards",exact:true});
+          const copy=banner.getByRole("button",{name:"Make a personal copy",exact:true});
           await status.waitFor();
           assert.ok(await copy.isEnabled());
-          assert.equal(await banner.getByRole("button",{name:"Create club copy · Edit independently",exact:true}).count(),0);
-          const link=banner.getByRole("button",{name:"Link to club · Receives updates",exact:true});
+          assert.equal(await banner.getByRole("button",{name:"Make a club copy",exact:true}).count(),0);
+          const link=banner.getByRole("button",{name:"Link to club",exact:true});
           if (templateStatus==="both") {
             assert.equal(await link.count(),0);
             assert.equal(await status.getAttribute("aria-label"),"Club templates: linked and independent copy added");

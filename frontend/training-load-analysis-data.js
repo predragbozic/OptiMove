@@ -245,6 +245,12 @@ export function analysisRuntimeFilterPayload(filter = state.trainingLoad.analysi
 }
 
 let chartInteractionContext='', chartInteractionGeneration=0;
+function teamRadarReferenceOverrides(a) {
+  return a.pagesAvailable && a.selectedPageId
+    ? Object.fromEntries((a.widgets ?? []).filter(widget => Object.hasOwn(a.teamRadarReferences ?? {},widget.id))
+      .map(widget => [widget.id,a.teamRadarReferences[widget.id]]))
+    : {};
+}
 // A local counter binds actions to workspace/page/filter without putting IDs in chart DOM.
 export function analysisChartInteractionGeneration(){
  const current=queryContextKey();if(current!==chartInteractionContext){chartInteractionContext=current;chartInteractionGeneration++;}
@@ -264,6 +270,7 @@ function baseQueryContextKey(runtimePayload = analysisRuntimeFilterPayload()) {
     a.period.dateFrom,
     a.period.dateTo,
     JSON.stringify(runtimePayload),
+    JSON.stringify(teamRadarReferenceOverrides(a)),
   ]);
 }
 
@@ -542,7 +549,9 @@ export async function queryAnalysisDashboard(onPainted, { force = false } = {}) 
   const generation = ++queryGeneration;
   const runtimePayload = analysisRuntimeFilterPayload();
   const { dateFrom, dateTo } = effectiveAnalysisPeriod();
-  const requestBody = JSON.stringify({ dateFrom, dateTo, ...runtimePayload });
+  const teamRadarReferences = teamRadarReferenceOverrides(a);
+  const requestBody = JSON.stringify({ dateFrom, dateTo, ...runtimePayload,
+    ...(Object.keys(teamRadarReferences).length ? {teamRadarReferences} : {}) });
   const contextKey = queryContextKey(runtimePayload);
   if (a.queryContextKey !== contextKey) { a.queryResult = null; a.queryError = ""; a.queryContextKey = contextKey; }
   await loadCachedView({
