@@ -1,17 +1,18 @@
+import { radarReferenceComparable, isReferenceRadar } from './radarReferenceComparison.js';
 import { nativeSystemReferenceInstalled, providerLabel } from './systemCatalog.js';
 import { validFixedReferencePolicy } from './fixedThresholds.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { namedReferencePolicy, namedReferenceRules } from '../../../frontend/fixed-reference-zones.js';
 
-export async function currentReferenceMetricUnits(query, metricIds) {
+export async function currentReferenceMetricUnits(query, metricIds, { includeKey = false, lock = true } = {}) {
   if (!metricIds.length) return new Map();
   const { rows } = await query(
-    `select d.id,v.unit from training_load.metric_definitions d
+    `select d.id,d.key,v.unit from training_load.metric_definitions d
      join training_load.metric_definition_versions v on v.id=d.current_version_id
      where d.id=any($1::uuid[]) and d.state='active' and v.value_type='numeric'
-     order by d.id for share of d,v`, [[...new Set(metricIds)]],
+     order by d.id ${lock ? "for share of d,v" : ""}`, [[...new Set(metricIds)]],
   );
-  return new Map(rows.map(row => [row.id,row.unit]));
+  return new Map(rows.map(row => [row.id,includeKey ? row : row.unit]));
 }
 
 function compatibleUnits(structure, metricId, currentUnits) {
@@ -39,10 +40,11 @@ export async function publishedReferenceOffer(query, widgets, series = []) {
          and s.source_version_id is null and s.withdrawn_at is null for share of c,s`,
       [versionId, bindings[0][1].tableId],
     );
+    const metrics = await currentReferenceMetricUnits(query,bindings.map(([id])=>id),{includeKey:true});
     if (!nativeOffer || !widgets.every(widget => Object.keys(widget.display_config?.tableCriteria ?? {}).every(id =>
       series.some(item => item.widget_id === widget.id && item.metric_definition_id === id &&
         nativeOffer.structure.columns.some(column => column.definitionId === id &&
-          column.aggregation === item.analytical_aggregation && column.dataLevel === item.data_scope_level))))) return null;
+          radarReferenceComparable(widget,item,column,metrics.get(id)?.key,widget.display_config.tableCriteria[id].targetName)))))) return null;
     offer = nativeOffer;
   }
   if (!offer || !bindings.every(([id,binding]) => validFixedReferencePolicy(offer.structure.fixedThresholds?.[id]) && namedReferenceRules(
@@ -50,6 +52,42 @@ export async function publishedReferenceOffer(query, widgets, series = []) {
   ).length)) return null;
   const currentUnits = await currentReferenceMetricUnits(query, bindings.map(([id]) => id));
   return bindings.every(([id]) => compatibleUnits(offer.structure,id,currentUnits)) ? offer : null;
+}
+
+export async function inheritedSystemRadarOffers(query, widgets, series, offer = null) {
+  const radars = widgets.filter(widget => isReferenceRadar(widget) &&
+    !widget.display_config?.systemReferenceOffer && !Object.keys(widget.display_config?.tableCriteria ?? {}).length);
+  if (!radars.length) return new Map();
+  if (!offer) {
+    const versionIds = new Set(widgets.filter(widget => widget.widget_type === 'table' && !isReferenceRadar(widget))
+      .map(widget => widget.display_config?.systemReferenceOffer?.id).filter(Boolean));
+    if (versionIds.size !== 1) return new Map();
+    const versionId = [...versionIds][0];
+    if (widgets.some(widget => widget.display_config?.systemReferenceOffer &&
+      widget.display_config.systemReferenceOffer.id !== versionId)) return new Map();
+    const { rows: [saved] } = await query(
+      "select id,structure from training_load.dashboard_reference_system_templates s where id=$1 and to_jsonb(s)->>'withdrawn_at' is null",
+      [versionId],
+    );
+    offer = saved;
+  }
+  if (!offer) return new Map();
+  const ids = new Set(radars.map(widget=>widget.id));
+  const radarSeries = series.filter(item => ids.has(item.widget_id));
+  const metrics = await currentReferenceMetricUnits(query,radarSeries.map(item => item.metric_definition_id).filter(Boolean),{includeKey:true,lock:false});
+  return new Map(radars.flatMap(widget => {
+    const targets = {};
+    for (const item of radarSeries.filter(item => item.widget_id === widget.id)) {
+      const id = item.metric_definition_id;
+      const metric = metrics.get(id);
+      const policy = offer.structure.fixedThresholds?.[id];
+      const column = offer.structure.columns.find(column => column.definitionId === id && column.unit === metric?.unit);
+      if (!column || !validFixedReferencePolicy(policy) || !radarReferenceComparable(widget,item,column,metric?.key,'game_reference')) continue;
+      const overall = namedReferenceRules(policy,'game_reference').filter(rule => !rule.history && !Object.keys(rule.when).length);
+      if (overall.length === 1 && overall[0].baseline > 0) targets[id] = 'game_reference';
+    }
+    return Object.keys(targets).length ? [[widget.id,{id:offer.id,targets}]] : [];
+  }));
 }
 
 export async function clubReferenceChoices(query, clubId) {

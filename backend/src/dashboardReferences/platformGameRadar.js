@@ -1,3 +1,4 @@
+import { isReferenceRadar } from './radarReferenceComparison.js';
 import { isPlatformAdministrator } from '../authz.js';
 import { dashboardNamedAthletesAllowed } from '../trainingLoadDashboardAccess.js';
 import { namedReferenceRules } from '../../../frontend/fixed-reference-zones.js';
@@ -7,6 +8,7 @@ export async function attachPlatformGameRadar(query, { req, workspace, widget, r
   if (workspace.dataWorkspaceType !== 'platform' || !isPlatformAdministrator(req.authz)
     || !dashboardNamedAthletesAllowed(req, workspace) || widget?.widget_type !== 'table'
     || !(widget.display_config?.tablePresentation?.boracGameRadar || widget.display_config?.tablePresentation?.gameRadarOnly || widget.display_config?.tablePresentation?.componentRadar)
+    || (isReferenceRadar(widget) && Object.keys(widget.display_config?.tableCriteria ?? {}).length)
     || Object.hasOwn(widget.local_filter_override ?? {}, 'activityId') || widget.local_filter_override?.componentId
     || !activityId || !result?.series.some(series => series.data?.current?.some(row => row.athleteId))) return result;
 

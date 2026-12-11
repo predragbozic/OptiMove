@@ -3,7 +3,7 @@ import { validRadarStyles } from '../../frontend/dashboard-radar-style.js';
 import { nativeSystemReferenceInstalled, configuredReferenceProvider, providerLabel } from './dashboardReferences/systemCatalog.js';
 import { recordVariableManageUse } from './variableManageFirstUse.js';
 import { referenceCanWrite } from './dashboardReferences/access.js';
-import { alternativeSystemReferences, publishedReferenceOffer, clubReferenceChoices, resolveClubReference, systemReferenceChoices, selectSystemReference, currentReferenceMetricUnits } from './dashboardReferences/templateOffer.js';
+import { alternativeSystemReferences, inheritedSystemRadarOffers, publishedReferenceOffer, clubReferenceChoices, resolveClubReference, systemReferenceChoices, selectSystemReference, currentReferenceMetricUnits } from './dashboardReferences/templateOffer.js';
 import { namedReferenceRules } from '../../frontend/fixed-reference-zones.js';
 import {remapGalleryPresentation} from './dashboardGallery/remap.js';
 import { validateContract } from "./dashboardSimple/schema.js";
@@ -649,6 +649,11 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     const widgets = linkedSource ? { rows: linkedSource.widgets } : await c.query('select * from training_load.dashboard_widgets where dashboard_id=$1 order by id for share', [templateId]);
     const series = linkedSource ? { rows: linkedSource.series } : await c.query("select *, to_regclass('training_load.dashboard_club_metric_proofs') is not null as metric_proof_storage from training_load.dashboard_widget_series where widget_id=any($1::uuid[]) order by id for share", [widgets.rows.map(w => w.id)]);
     if (linkedSource || publishClub || adopt && templateRow.owner_scope === "club") await readDashboardMetricProofs(runQuery, series.rows);
+    if (reviewRequired) {
+      const inherited = await inheritedSystemRadarOffers(runQuery,widgets.rows,series.rows);
+      widgets.rows = widgets.rows.map(widget => inherited.has(widget.id)
+        ? {...widget,display_config:{...widget.display_config,systemReferenceOffer:inherited.get(widget.id)}} : widget);
+    }
 
     const selectedReferenceId = body.systemReferenceTemplateId;
     if (selectedReferenceId !== undefined && (!publish || typeof selectedReferenceId !== "string" ||
@@ -659,6 +664,7 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
       ? await selectSystemReference(runQuery,selectedReferenceId,widgets.rows,series.rows) : null;
     if (selectedReferenceId && !selectedReference) throw httpError(409, "No dashboard metric matches this system reference.", "templateNotPortable");
     const referenceOffer = publish && !selectedReference ? await publishedReferenceOffer(runQuery, widgets.rows, series.rows) : null;
+    const inheritedOffers = referenceOffer ? await inheritedSystemRadarOffers(runQuery,widgets.rows,series.rows,referenceOffer) : new Map();
     if (publish) {
       if (sourcePages.some(page => page.period_config && !validateContract("periodConfig", page.period_config).valid)
         || widgets.rows.some(widget => !portableTemplateDisplay((referenceOffer || selectedReference) && widget.display_config?.tableCriteria
@@ -869,6 +875,8 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
           Object.entries(tableCriteria).map(([id,binding]) => [id,binding.targetName ?? (namedReferenceRules(referenceOffer.structure.fixedThresholds[id],"normal").length ? "normal"
             : referenceOffer.structure.fixedThresholds[id]?.targets?.[0]?.name ?? "normal")]),
         ) } };
+      } else if (publish && inheritedOffers.has(w.id)) {
+        display = { ...(display ?? {schemaVersion:2}), systemReferenceOffer:inheritedOffers.get(w.id) };
       } else if (publish && selectedReference && display?.tableCriteria) {
         const { tableCriteria: _criteria, ...portable } = display;
         display = portable;

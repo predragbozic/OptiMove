@@ -1,3 +1,4 @@
+import { isReferenceRadar, radarReferenceComparable } from './radarReferenceComparison.js';
 import { isPlatformAdministrator } from '../authz.js';
 import { dashboardNamedAthletesAllowed } from '../trainingLoadDashboardAccess.js';
 import { namedReferenceRules } from '../../../frontend/fixed-reference-zones.js';
@@ -9,19 +10,21 @@ export function systemCriteriaActivityId(defaultFilter, requestFilter, widget) {
   return mergeFilters(defaultFilter, requestFilter, widget?.local_filter_override).activityId;
 }
 
-export async function attachSystemTableCriteria(query, { req, workspace, widget, result, activityId, shellFilter, useSystemOffer = false }) {
+export async function attachSystemTableCriteria(query, { req, workspace, widget, result, activityId, shellFilter, useSystemOffer = false, allowResolvedClubOffer = false }) {
   const offer = useSystemOffer && widget?.display_config?.systemReferenceOffer;
   const bindings = widget?.widget_type === 'table' && (offer
     ? Object.fromEntries(Object.entries(offer.targets).map(([id,targetName]) =>
       [id,{tableId:null,versionId:offer.id,targetName}]))
     : widget.display_config?.tableCriteria);
-  if (!bindings || !Object.keys(bindings).length || workspace.dataWorkspaceType !== 'platform'
-    || !isPlatformAdministrator(req.authz) || !dashboardNamedAthletesAllowed(req, workspace)) return result;
+  const platform = workspace.dataWorkspaceType === 'platform' && isPlatformAdministrator(req.authz);
+  const clubPreview = allowResolvedClubOffer && Boolean(offer) && workspace.dataWorkspaceType === 'club';
+  if (!bindings || !Object.keys(bindings).length || !(platform || clubPreview)
+    || !dashboardNamedAthletesAllowed(req, workspace)) return result;
   const athletes = [...new Set((result?.series ?? []).flatMap(series =>
     (series.data?.current ?? []).map(row => row.athleteId).filter(Boolean)))];
   if (!athletes.length || !await nativeSystemReferenceInstalled(query)) return result;
   const { rows: references } = await query(`select binding.metric_id, coalesce(catalog.name,snapshot.name) as name, snapshot.catalog_version as version,
-      snapshot.id as version_id, coalesce(catalog.id,snapshot.id) as table_id,
+      snapshot.id as version_id, coalesce(catalog.id,snapshot.id) as table_id, metric.key as metric_key,
       column_info->>'unit' as unit, column_info->>'aggregation' as aggregation, column_info->>'dataLevel' as data_level,
       snapshot.structure->'fixedThresholds'->binding.metric_id::text as policy
     from jsonb_to_recordset($1::jsonb) as binding(metric_id uuid, table_id uuid, version_id uuid)
@@ -64,7 +67,9 @@ export async function attachSystemTableCriteria(query, { req, workspace, widget,
     const metricId = definition?.metric_definition_id;
     const reference = byMetric.get(metricId);
     if (!reference || !answer.data?.current?.length || !validFixedReferencePolicy(reference.policy)
-      || reference.aggregation !== definition.analytical_aggregation || reference.data_level !== definition.data_scope_level) return answer;
+      || !(activityId && (offer || isReferenceRadar(widget)) ? radarReferenceComparable(widget,definition,
+        {aggregation:reference.aggregation,dataLevel:reference.data_level},reference.metric_key,bindings[metricId].targetName)
+        : reference.aggregation === definition.analytical_aggregation && reference.data_level === definition.data_scope_level)) return answer;
     const rules = namedReferenceRules(reference.policy, bindings[metricId].targetName);
     if (!rules.length || rules.some(rule => rule.history)) return answer;
     const current = answer.data.current.map(row => {
@@ -73,7 +78,9 @@ export async function attachSystemTableCriteria(query, { req, workspace, widget,
       const date = row.activity?.date ?? row.tableLabels?.date ?? (widget.group_by === 'day' ? row.bucketKey : undefined);
       const evaluated = evaluateFixedReference({ rules, profile:{...person,age:ageOnActivityDate(person?.birthDate,date)},
         value:row.value, unit:row.unit, referenceUnit:reference.unit });
-      const overallRules = offer ? rules.filter(rule => !Object.keys(rule.when).length) : [];
+      const singleSessionTotal = reference.aggregation === 'sum' && definition.analytical_aggregation === 'avg';
+      if (singleSessionTotal && row.rawCount !== 1) return row;
+      const overallRules = offer || isReferenceRadar(widget) ? rules.filter(rule => !Object.keys(rule.when).length) : [];
       const overall = overallRules.length === 1 ? overallRules[0] : null;
       const gameBaseline = overall?.baseline > 0 && row.unit === reference.unit ?
         {value:overall.baseline,unit:reference.unit,tableId:reference.table_id,table:reference.name,

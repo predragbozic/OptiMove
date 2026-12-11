@@ -1,3 +1,4 @@
+import { nativeSystemReferenceInstalled } from "../dashboardReferences/systemCatalog.js";
 import { resolveReferenceContext } from "../dashboardReferences/access.js";
 import { dashboardReferenceView } from "../trainingLoadDashboardCatalog.js";
 import { canViewDashboardRow } from "../trainingLoadDashboardAccess.js";
@@ -108,6 +109,11 @@ export async function previewTemplateWidgets(query, target, preview, widgets) {
     await dashboardReferenceView(query,target.req,preview.clubId);
   const teamReferencesAllowed = canReadReferences &&
     await dashboardReferenceView(query,target.req,preview.clubId,preview.teamId);
+  const offerIds = [...new Set(widgets.map(widget=>widget.display_config?.systemReferenceOffer?.id).filter(Boolean))];
+  const nativeIds = canReadReferences && offerIds.length && await nativeSystemReferenceInstalled(query) ? new Set((await query(
+    "select id from training_load.dashboard_reference_system_templates where id=any($1::uuid[]) and source_version_id is null and withdrawn_at is null",
+    [offerIds],
+  )).rows.map(row=>row.id)) : new Set();
   const columns = new Map(review.columns.map(column => [column.seriesId, column]));
   const output = widgets.map(widget => {
     const { tableCriteria, systemReferenceOffer, ...display } = widget.display_config ?? {};
@@ -157,6 +163,16 @@ export async function previewTemplateWidgets(query, target, preview, widgets) {
       const name = linkedCriteria?.[series.metric_definition_id]?.targetName ?? offer?.targets?.[sourceMetric];
       return option && name ? [[option.id, name, option.unit]] : [];
     });
+    if (nativeIds.has(offer?.id) && !Object.keys(linkedCriteria ?? {}).length) {
+      const exactTargets = Object.fromEntries(targets.filter(([id])=>Object.hasOwn(offer.targets,id))
+        .map(([id,targetName])=>[id,targetName]));
+      if (Object.keys(exactTargets).length !== Object.keys(offer.targets).length) preview.missingReferences = true;
+      if (Object.keys(exactTargets).length) {
+        widget.display_config ??= { schemaVersion: 2 };
+        widget.display_config.systemReferenceOffer = {id:offer.id,targets:exactTargets};
+      }
+      continue;
+    }
     const pinned = Object.values(linkedCriteria ?? {})[0];
     const reference = await compatibleReference(query, preview, targets, pinned, teamReferencesAllowed);
     if (!reference || !targets.length) {
