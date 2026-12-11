@@ -1,4 +1,5 @@
 import { validReferenceDraft } from './contract.js';
+import { namedReferencePolicy, namedReferenceRules, SYSTEM_HISTORY_ACTIVITY_TYPES } from '../../../frontend/fixed-reference-zones.js';
 import { validFixedReferencePolicy } from './fixedThresholds.js';
 
 const notPortable = () => Object.assign(new Error('referenceTemplateNotPortable'), {code:'23514'});
@@ -52,12 +53,11 @@ export async function validateSystemDraft(query,draft,{publishing=false}={}) {
   const columns = new Map(draft.columns.map(col=>[idKey(col.definitionId),col]));
   if (policies.some(([id,policy])=>!columns.has(id)||!validFixedReferencePolicy(policy))) throw notPortable();
   const rules = policies.flatMap(([,policy])=>Array.isArray(policy)?policy:policy.targets);
-  if (rules.some(rule=>rule.history)) throw notPortable();
   if (publishing && !draft.cells.length && !rules.some(rule=>Number.isFinite(rule.baseline))) {
     throw Object.assign(new Error('referenceEmpty'),{code:'23514'});
   }
   const {rows:metrics} = await query(
-    `select d.id,v.unit,v.calculation->>'kind' calculation_kind,
+    `select d.id,d.key,v.unit,v.calculation->>'kind' calculation_kind,
        coalesce((select array_agg(s.scope_level) from training_load.metric_definition_scope_capabilities s where s.metric_definition_id=d.id),'{}') scopes
      from training_load.metric_definitions d join training_load.metric_definition_versions v on v.id=d.current_version_id
      where d.id=any($1::uuid[]) and d.owner_scope='system' and d.state='active' and v.value_type='numeric'
@@ -67,6 +67,10 @@ export async function validateSystemDraft(query,draft,{publishing=false}={}) {
   for (const [id,column] of columns) {
     const metric=allowed.get(id);
     const aggregations=metric?.calculation_kind==='ratio'?['ratio','max','last','none']:['sum','avg','min','max','last','none'];
+    const targets=policies.find(([metricId])=>metricId===id)?.[1]?.targets??[];
+    if (targets.some(rule=>rule.history && (metric?.key!=='total_distance' || column.unit!=='m' || column.aggregation!=='sum'||column.dataLevel!=='session'
+      || rule.name!=='athlete_history'||rule.history.fallbackTargetName!=='game_reference'
+      || !SYSTEM_HISTORY_ACTIVITY_TYPES.some(type=>type.key===rule.history.activityTypes[0])))) throw notPortable();
     if (!metric || column.unit!==metric.unit || !metric.scopes.includes(column.dataLevel) || !aggregations.includes(column.aggregation)) throw notPortable();
   }
   const positionIds = [...new Set([...draft.rows.map(row=>idKey(row.positionId)),...rules.flatMap(rule=>rule.when.positionId?[idKey(rule.when.positionId)]:[])])];
@@ -82,20 +86,23 @@ export async function validateSystemDraft(query,draft,{publishing=false}={}) {
   return draft;
 }
 
-export async function nativeSystemReferenceDetail(query,id) {
+export async function nativeSystemReferenceDetail(query,id,versionId=null) {
   const {rows:[catalog]} = await query(
-    `select c.id,c.name,c.source_system,c.revision,c.published_revision,c.published_version,c.published_template_id,c.archived,c.draft,
+    `select c.id,c.name,c.source_system,c.revision,c.published_revision,c.published_version,c.published_template_id,c.archived,chosen.draft,
       coalesce((select jsonb_object_agg(m.id,m.label) from training_load.metric_definitions m
         where m.owner_scope='system' and m.id=any(array(select (item->>'definitionId')::uuid
-          from jsonb_array_elements(c.draft->'columns') item))),'{}') labels
-      from training_load.system_reference_catalog c where c.id=$1`,[id],
+          from jsonb_array_elements(chosen.draft->'columns') item))),'{}') labels
+      from training_load.system_reference_catalog c
+      left join training_load.dashboard_reference_system_templates snapshot on snapshot.id=c.published_template_id
+      cross join lateral (select case when $2::uuid is null then c.draft else snapshot.structure end as draft) chosen
+      where c.id=$1 and ($2::uuid is null or snapshot.id=$2 and snapshot.withdrawn_at is null and not c.archived)`,[id,versionId],
   );
   if (!catalog) return null;
   const draft=catalog.draft;
-  const published=catalog.published_revision===catalog.revision;
+  const published=Boolean(versionId)||catalog.published_revision===catalog.revision;
   return {
-    distribution:null, canEdit:!catalog.archived,
-    table:{id:catalog.id,name:catalog.name,revision:catalog.revision,archived:catalog.archived,sourceSystem:catalog.source_system},
+    distribution:null, canEdit:!versionId&&!catalog.archived,
+    table:{id:catalog.id,name:catalog.name,revision:catalog.revision,archived:catalog.archived,sourceSystem:catalog.source_system,publishedVersionId:catalog.published_template_id},
     version:{id:published?catalog.published_template_id:catalog.id,number:catalog.published_version+(published?0:1),published},
     columns:draft.columns.map(item=>({definition_id:item.definitionId,unit:item.unit,aggregation:item.aggregation,data_level:item.dataLevel,sort_order:item.order,name:catalog.labels[item.definitionId]})),
     rows:draft.rows.map(item=>({position_id:item.positionId,sort_order:item.order})),
@@ -103,6 +110,35 @@ export async function nativeSystemReferenceDetail(query,id) {
     cells:draft.cells.map(item=>({position_id:item.positionId,definition_id:item.definitionId,value_key:item.valueKey,value:item.value})),
     fixedThresholds:draft.fixedThresholds??{},
   };
+}
+
+export async function cloneSystemDistanceHistoryDraft(query,versionId,sourceSystem) {
+  const {rows:[source]}=await query(
+    "select s.structure from training_load.system_reference_catalog c join training_load.dashboard_reference_system_templates s on s.id=c.published_template_id and s.withdrawn_at is null where s.id=$1 and c.source_system=$2 and not c.archived for share of c,s",
+    [versionId,sourceSystem],
+  );
+  if(!source)return null;
+  const draft=structuredClone(source.structure);
+  const {rows:[metric]}=await query(
+    "select id from training_load.metric_definitions where owner_scope='system' and state='active' and key='total_distance' and id=any($1::uuid[])",
+    [draft.columns.map(column=>column.definitionId)],
+  );
+  if(!metric)throw notPortable();
+  const policy=namedReferencePolicy(draft.fixedThresholds?.[metric.id]);
+  const fixed=namedReferenceRules(policy,'game_reference');
+  if(!fixed.length||fixed.some(rule=>rule.history||!(rule.baseline>0)))throw notPortable();
+  const shared=policy.sharedZones.length?policy.sharedZones:fixed.find(rule=>!Object.keys(rule.when).length)?.zones;
+  if(!shared?.length)throw notPortable();
+  draft.fixedThresholds[metric.id]={...policy,targets:[
+    ...policy.targets.filter(rule=>rule.name!=='athlete_history'),
+    {name:'athlete_history',when:{},baseline:null,zones:policy.sharedZones.length?null:shared,
+      history:{activityTypes:['match'],window:{kind:'count',value:5},minimum:{kind:'percent',value:70},minimumSessions:3,
+        fallbackTargetName:'game_reference'}},
+  ]};
+  if(!draft.valueKinds.some(kind=>kind.key==='ref__athlete_history'))draft.valueKinds.push({
+    key:'ref__athlete_history',name:'Reference name: Athlete history',order:draft.valueKinds.length,
+  });
+  return validateSystemDraft(query,draft,{publishing:true});
 }
 
 export async function copyPublishedReferenceDraft(query,versionId) {

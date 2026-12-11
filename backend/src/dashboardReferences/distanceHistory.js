@@ -100,7 +100,8 @@ export function calculateDistanceHistory(rule, current, sessions, matchDays = []
 
 export function validDistanceHistory(rule) {
   const integer = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
-  return rule && Object.keys(rule).every(key => ['activityTypes','window','minimum','minimumSessions','matchCycle'].includes(key)) &&
+  return rule && Object.keys(rule).every(key => ['activityTypes','window','minimum','minimumSessions','matchCycle','fallbackTargetName'].includes(key)) &&
+    (rule.fallbackTargetName===undefined || rule.fallbackTargetName==='game_reference') &&
     Array.isArray(rule.activityTypes) && rule.activityTypes.length === 1 &&
     /^[a-z][a-z0-9_]{1,60}$/.test(rule.activityTypes[0]) &&
     (rule.matchCycle===undefined || rule.matchCycle &&

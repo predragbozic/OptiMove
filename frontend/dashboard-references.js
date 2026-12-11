@@ -134,12 +134,19 @@ export async function referenceAction(action,value){const s=referenceState();if(
   if(s.pending||s.tableRequest&&!['open','new','pickSystem'].includes(action))return;
   if(action==='retryOpen'){if(s.failedTableId)await openTable(s.failedTableId,{fresh:true});return;}
   if(s.binding&&['bindingField','bindingTable','bindingSeries','bindingAxis','bindingValue'].includes(action)){s.binding.preview=null;s.binding.previewFingerprint=null;bindingPreviewGeneration++;}
-  if(action==='new'){if(!s.dirty||referencesMayBeLeft()){cancelTableRead(s);s.failedTableId=null;s.error='';s.creating=true;s.templateChoice=null;s.newName='';s.seedVersionId='';s.newSourceSystem=s.options.providers?.length===1?s.options.providers[0].id:'';s.detail=null;s.draft=null;paint();}return;}
+  if(action==='new'){if(!s.dirty||referencesMayBeLeft()){cancelTableRead(s);s.failedTableId=null;s.error='';s.creating=true;s.templateChoice=null;s.newName='';s.seedVersionId='';s.historyVariant=false;s.newSourceSystem=s.options.providers?.length===1?s.options.providers[0].id:'';s.detail=null;s.draft=null;paint();}return;}
+  if(action==='copyHistoryVariant'){
+   if(s.options.workspaceType!=='platform'||!s.canEdit||!s.detail?.table.publishedVersionId||!referencesMayBeLeft())return;
+   const table=s.detail.table;
+   s.creating=true;s.historyVariant=true;s.newName=table.name.slice(0,61)+' · Athlete history';
+   s.historySourceName=table.name;s.seedVersionId=table.publishedVersionId;s.newSourceSystem=table.sourceSystem;
+   s.detail=null;s.draft=null;s.notice='';s.error='';paint();return;
+  }
   if(action==='name'){s.newName=value;paint();return;}
   if(action==='provider'){s.newSourceSystem=value;paint();return;}
   if(action==='seedVersion'){s.seedVersionId=value;paint();return;}
   if(action==='cancelNew'){s.creating=false;paint();return;}
-  if(action==='create'){await perform({kind:'create',path:R,method:'POST',body:{requestId:crypto.randomUUID(),name:s.newName.trim(),...(s.options.workspaceType==='platform'?{sourceSystem:s.newSourceSystem,...(s.seedVersionId?{seedVersionId:s.seedVersionId}:{})}:{})}});return;}
+  if(action==='create'){await perform({kind:'create',path:R,method:'POST',body:{requestId:crypto.randomUUID(),name:s.newName.trim(),...(s.options.workspaceType==='platform'?{sourceSystem:s.newSourceSystem,...(s.seedVersionId?{seedVersionId:s.seedVersionId}:{}),...(s.historyVariant?{historyVariant:true}:{})}:{})}});return;}
   if(action==='withdrawSystem'){
    if(!s.withdrawableTemplates.some(item=>item.id===value)||!globalThis.confirm('Withdraw this empty system template?'))return;
    await perform({kind:'withdrawSystem',method:'POST',path:`${R}/system-templates/${encodeURIComponent(value)}/withdraw-empty`,body:{requestId:crypto.randomUUID()}});

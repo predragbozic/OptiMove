@@ -180,7 +180,9 @@ export async function selectSystemReference(query,id,widgets,series) {
       if (!validFixedReferencePolicy(policy)) continue;
       if (!compatibleUnits(offer.structure,metric,currentUnits)) return null;
       const names = [...new Set(namedReferencePolicy(policy).targets.map(target => target.name))];
-      const selected = names.includes('game_reference') ? 'game_reference' : names.includes('normal') ? 'normal'
+      const selected = !isReferenceRadar(widget) && !widget.display_config?.tablePresentation?.boracGameRadar
+        && ['session','athlete'].includes(widget.group_by)
+        && names.includes('athlete_history') ? 'athlete_history' : names.includes('game_reference') ? 'game_reference' : names.includes('normal') ? 'normal'
         : names.length===1 ? names[0] : null;
       if (selected) matching[metric] = selected;
     }

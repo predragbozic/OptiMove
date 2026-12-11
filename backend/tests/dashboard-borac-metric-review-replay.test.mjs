@@ -399,6 +399,93 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     assert.equal(publishedReference.status,200,publishedReference.text);
     assert.deepEqual((await platformReference('/'+native.body.id+'/publish','POST',publishBody)).body,publishedReference.body);
     const systemReference={id:publishedReference.body.publishedVersionId};
+    if(process.env.BORAC_NATIVE_DISTANCE_HISTORY){
+      const metric=definition('total_distance');
+      const original=await platformReference('/'+native.body.id+'/versions/'+systemReference.id);
+      assert.equal(original.status,200,original.text);
+      const copied=await platformReference('','POST',{requestId:randomUUID(),name:'GPEXE – Athlete history',
+        sourceSystem:'gpexe',seedVersionId:systemReference.id,historyVariant:true});
+      assert.equal(copied.status,201,copied.text);
+      const copiedDraft=await platformReference('/'+copied.body.id);
+      const originalPolicy=original.body.fixedThresholds[metric.id];
+      const copiedPolicy=copiedDraft.body.fixedThresholds[metric.id];
+      assert.deepEqual(copiedPolicy.targets.filter(rule=>rule.name!=='athlete_history'),originalPolicy.targets);
+      assert.deepEqual(copiedPolicy.sharedZones,originalPolicy.sharedZones);
+      const history=copiedPolicy.targets.find(rule=>rule.name==='athlete_history').history;
+      assert.deepEqual(history,{activityTypes:['match'],window:{kind:'count',value:5},minimum:{kind:'percent',value:70},
+        minimumSessions:3,fallbackTargetName:'game_reference'});
+      for(const id of Object.keys(original.body.fixedThresholds).filter(id=>id!==metric.id))
+        assert.deepEqual(copiedDraft.body.fixedThresholds[id],original.body.fixedThresholds[id]);
+      assert.deepEqual(copiedDraft.body.cells,original.body.cells);
+      assert.deepEqual((await platformReference('/'+native.body.id+'/versions/'+systemReference.id)).body,original.body);
+      const publishHistory=await platformReference('/'+copied.body.id+'/publish','POST',{
+        requestId:randomUUID(),expectedRevision:copied.body.revision,
+      });
+      assert.equal(publishHistory.status,200,publishHistory.text);
+      assert.notEqual(publishHistory.body.publishedVersionId,systemReference.id);
+      const report=await seedReport(client,{
+        widget:{...snapshot.widget,title:'Athlete distance history',group_by:'athlete',display_config:{schemaVersion:1},
+          presentation_config:null},
+        series:[{...snapshot.series[0],id:metric.id,built_in_series_key:null,pinned:false}],
+      },{actor:platformActor,club,platform:true});
+      const publishedReport=await server.api(platformCookie,dashboardApi+'/'+report.dashboard.id+'/clone',{
+        method:'POST',body:{publishSystemTemplate:true,systemReferenceTemplateId:publishHistory.body.publishedVersionId},
+      });
+      assert.equal(publishedReport.status,201,publishedReport.text);
+      const enrolled=await one(client,'select display_config,page_id from training_load.dashboard_widgets where dashboard_id=$1',
+        [publishedReport.body.dashboard.id]);
+      assert.equal(enrolled.display_config.systemReferenceOffer.targets[metric.id],'athlete_history');
+      const endpoint=dashboardApi+'/'+publishedReport.body.dashboard.id+'/pages/'+enrolled.page_id+'/query';
+      const nativePreview=await server.api(platformCookie,endpoint,{method:'POST',body:filter});
+      assert.equal(nativePreview.status,200,nativePreview.text);
+      assert.equal(nativePreview.body.widgets[0].series[0].data.current.length,14);
+      assert.ok(nativePreview.body.widgets[0].series[0].data.current.every(row=>
+        row.fixedReference?.history?.source==='fixedFallback'&&row.fixedReference.history.fallbackReason==='insufficientHistory'),
+        JSON.stringify(nativePreview.body.widgets[0].series[0].data.current[0]?.fixedReference));
+      const clubPreview=await call(endpoint,'POST',filter);
+      assert.equal(clubPreview.status,200,clubPreview.text);
+      assert.equal(clubPreview.body.widgets[0].series[0].data.current.length,14);
+      assert.ok(clubPreview.body.widgets[0].series[0].data.current.every(row=>row.fixedReference?.history?.source==='fixedFallback'));
+      const [{athleteId,occasionId}]=[...match.people.values()];
+      const connection=await one(client,`select event.source_connection_id from training_load.metric_events event
+        join training_load.metric_event_participants participant on participant.event_id=event.id
+        join training_load.metric_measurement_occasions occasion on occasion.event_participant_id=participant.id
+        where occasion.id=$1`,[occasionId]);
+      const duration=definition('duration');
+      for(const [day,value] of [['2026-11-23',8800],['2026-11-27',9200],['2026-12-01',9400]]){
+        const started=day+'T11:00:00Z';
+        const activity=await one(client,`insert into training.activities
+          (activity_type_key,name,occurred_local_date,started_at,ended_at,timezone_snapshot,owner_scope,owner_team_id,origin,lifecycle_state,created_by_user_id)
+          values('match','Earlier match',$1,$2,$2::timestamptz+interval '100 minutes','Europe/Sarajevo','team',$3,'manual','confirmed',$4) returning id`,
+        [day,started,team,actor]);
+        const historyEvent=await one(client,`insert into training_load.metric_events
+          (event_name,occurred_date,occurred_instant,scope_level,owner_scope,owner_team_id,source_connection_id,created_by_user_id)
+          values('Earlier match',$1,$2,'session','team',$3,$4,$5) returning id`,
+        [day,started,team,connection.source_connection_id,actor]);
+        await client.query("insert into training.activity_metric_event_links(activity_id,metric_event_id,link_method,link_status) values($1,$2,'manual','confirmed')",[activity.id,historyEvent.id]);
+        const entry=await one(client,`insert into training.activity_participants
+          (activity_id,athlete_id,local_date,timezone_snapshot,participation_status)
+          values($1,$2,$3,'Europe/Sarajevo','participated') returning id`,[activity.id,athleteId,day]);
+        const participant=await one(client,`insert into training_load.metric_event_participants
+          (event_id,athlete_id,athlete_timezone_snapshot) values($1,$2,'Europe/Sarajevo') returning id`,[historyEvent.id,athleteId]);
+        await client.query("insert into training.activity_participant_metric_participant_links(activity_participant_id,metric_event_participant_id,link_method,link_status) values($1,$2,'manual','confirmed')",[entry.id,participant.id]);
+        const occasion=await one(client,`insert into training_load.metric_measurement_occasions(event_participant_id,entry_method)
+          values($1,'api_import') returning id`,[participant.id]);
+        await client.query(`insert into training_load.metric_values
+          (occasion_id,metric_definition_id,metric_definition_version_id,value_numeric,unit_at_capture,aggregation_role,coverage)
+          values($1,$2,$3,$4,'m','source_rollup','complete'),($1,$5,$6,$8,$7,'source_rollup','complete')`,
+        [occasion.id,metric.id,versions.get(metric.id),value,duration.id,versions.get(duration.id),duration.unit,duration.unit==='s'?4800:80]);
+      }
+      for(const response of [await server.api(platformCookie,endpoint,{method:'POST',body:filter}),await call(endpoint,'POST',filter)]){
+        assert.equal(response.status??200,200,response.text);
+        const rows=(response.body??response).widgets[0].series[0].data.current;
+        const actual=rows.find(row=>row.athleteId===athleteId).fixedReference;
+        assert.equal(actual.history.source,'athleteHistory',JSON.stringify(actual));
+        assert.equal(actual.history.included.length,3);
+        assert.equal(actual.history.metersPerMinute,(8800+9200+9400)/240);
+        assert.equal(rows.filter(row=>row.fixedReference?.history?.source==='fixedFallback').length,13);
+      }
+    }
     const systemPublished = await server.api(platformCookie,dashboardApi+'/'+platformReport.dashboard.id+'/clone',{
       method:'POST',body:{publishSystemTemplate:true,systemReferenceTemplateId:systemReference.id},
     });

@@ -2,7 +2,7 @@ import { dashboardDisclosureOpen } from '../training-load-dashboard-disclosures.
 import { safeReferenceText,formatReferenceValue,referenceReason,referenceChartModel,referenceDisplayAxes,referenceNextStep } from '../dashboard-reference-model.js';
 import { ReferenceTables, ReferenceValues } from './reference-tables.jsx';
 import { useEffect, useId, useRef, useState } from 'react';
-import { FIXED_ZONE_TONES, availableReferenceNames, referenceNameInUse, fixedZoneBands, fixedZoneForValue, fixedZoneIssues, namedReferencePolicy, referenceKindsForMetric, referenceMetricChoices } from '../fixed-reference-zones.js';
+import { FIXED_ZONE_TONES, SYSTEM_HISTORY_ACTIVITY_TYPES, availableReferenceNames, referenceNameInUse, fixedZoneBands, fixedZoneForValue, fixedZoneIssues, namedReferencePolicy, referenceKindsForMetric, referenceMetricChoices } from '../fixed-reference-zones.js';
 const Button=({children,...props})=><button type="button" className="plain-button" {...props}>{children}</button>;
 function FixedZonePreview({rule,unit,issues}) {
  const [sample,setSample]=useState('');
@@ -25,7 +25,7 @@ function FixedZonePreview({rule,unit,issues}) {
  </section>;
 }
 const targetLabel=name=>name==='rtp'?'RTP':name.charAt(0).toUpperCase()+name.slice(1).replaceAll('_',' ');
-function FixedThresholds({columns, policies, positions, sports, editable, onChange, requestedTarget, referenceNames, sessionTypes}) {
+function FixedThresholds({columns, policies, positions, sports, editable, onChange, requestedTarget, referenceNames, sessionTypes, platform=false}) {
  const [selected,setSelected]=useState({});
  const [removed,setRemoved]=useState(null);
  const targetInputs=useRef(new Map());
@@ -95,12 +95,13 @@ function FixedThresholds({columns, policies, positions, sports, editable, onChan
      };
      return <fieldset key={index} className="tl-reference-card-detail"><legend>{targetLabel(rule.name)} target</legend>
       <label>Reference name<select aria-label="Reference name" value={rule.name} onChange={event=>update(index,{...rule,name:event.target.value})} disabled={!editable}>{names.map(item=><option key={item.key} value={item.key}>{item.name}</option>)}</select></label>
-      {(history||column.unit==='m'&&/^total distance$/i.test(column.name)&&sessionTypes.length>0)&&
-       <label>Target source<select ref={input=>{if(input)sourceInputs.current.set(column.key,input);else sourceInputs.current.delete(column.key);}} value={history?'history':'fixed'} onChange={switchSource} disabled={!editable}>
+      {(history||!platform&&column.unit==='m'&&/^total distance$/i.test(column.name)&&sessionTypes.length>0)&&
+       <label>Target source<select ref={input=>{if(input)sourceInputs.current.set(column.key,input);else sourceInputs.current.delete(column.key);}} value={history?'history':'fixed'} onChange={switchSource} disabled={!editable||Boolean(history?.fallbackTargetName)}>
         <option value="fixed">Fixed target</option><option value="history">Athlete history</option>
        </select></label>}
       {history?<div className="tl-reference-history">
        <p>One rule for all athletes. Each target uses that athlete’s earlier confirmed sessions.</p>
+       {history.fallbackTargetName&&<p>When comparable history is unavailable, use the fixed Game reference for the athlete’s position.</p>}
        <label>Session type<select value={history.activityTypes[0]} onChange={event=>updateHistory({activityTypes:[event.target.value]})} disabled={!editable}>
         <option value="">Choose session type</option>
         {!sessionTypes.some(type=>type.key===history.activityTypes[0])&&history.activityTypes[0]&&<option value={history.activityTypes[0]}>Saved session type</option>}
@@ -279,9 +280,10 @@ export function ReferenceWorkspace({model,onAction,embedded=false}){
    <label>Table name<input maxLength={80} value={model.templateName} onChange={event=>onAction('systemName',event.target.value)} disabled={model.busy||Boolean(model.pending)}/></label>
    <Button disabled={model.busy||Boolean(model.pending)} onClick={()=>onAction('pickSystem',null)}>Cancel</Button>
    <button type="submit" className="plain-button" disabled={model.busy||Boolean(model.pending)||!model.templateName.trim()}>Create club draft</button>
-  </form>:model.creating?<form onSubmit={event=>{event.preventDefault();onAction('create');}}><h3>{platform?'New system reference table':'New reference table'}</h3><label>Table name<input autoFocus maxLength={80} value={model.newName??''} onChange={event=>onAction('name',event.target.value)} disabled={!editable}/></label>{platform&&<label>GPS system<select aria-label="GPS system" required value={model.newSourceSystem??''} onChange={event=>onAction('provider',event.target.value)} disabled={!editable}><option value="">Choose a GPS system</option>{(model.options.providers??[]).map(source=><option key={source.id} value={source.id}>{source.name}</option>)}</select></label>}{platform&&model.options.sourceReferences?.length>0&&<label className="tl-reference-catalog-source">Starting values<select aria-label="Starting values" value={model.seedVersionId??''} onChange={event=>onAction('seedVersion',event.target.value)} disabled={!editable}><option value="">Start with an empty table</option>{model.options.sourceReferences.map(source=><option key={source.id} value={source.id}>{source.club} · {source.name}</option>)}</select></label>}<Button onClick={()=>onAction('cancelNew')}>Cancel</Button><button type="submit" className="plain-button" disabled={!editable||!model.newName?.trim()||platform&&!model.newSourceSystem}>Create table</button></form>:!detail?<p>{model.canEdit?'Choose a reference table or add a new one.':'Choose a reference table.'}</p>:<>
+  </form>:model.creating?<form onSubmit={event=>{event.preventDefault();onAction('create');}}><h3>{model.historyVariant?'Create athlete history copy':platform?'New system reference table':'New reference table'}</h3>{model.historyVariant&&<p>Starting values: {model.historySourceName} · Latest published version</p>}<label>Table name<input autoFocus maxLength={80} value={model.newName??''} onChange={event=>onAction('name',event.target.value)} disabled={!editable}/></label>{platform&&<label>GPS system<select aria-label="GPS system" required value={model.newSourceSystem??''} onChange={event=>onAction('provider',event.target.value)} disabled={!editable||model.historyVariant}><option value="">Choose a GPS system</option>{(model.options.providers??[]).map(source=><option key={source.id} value={source.id}>{source.name}</option>)}</select></label>}{platform&&!model.historyVariant&&model.options.sourceReferences?.length>0&&<label className="tl-reference-catalog-source">Starting values<select aria-label="Starting values" value={model.seedVersionId??''} onChange={event=>onAction('seedVersion',event.target.value)} disabled={!editable}><option value="">Start with an empty table</option>{model.options.sourceReferences.map(source=><option key={source.id} value={source.id}>{source.club} · {source.name}</option>)}</select></label>}<Button onClick={()=>onAction('cancelNew')}>Cancel</Button><button type="submit" className="plain-button" disabled={!editable||!model.newName?.trim()||platform&&!model.newSourceSystem}>Create table</button></form>:!detail?<p>{model.canEdit?'Choose a reference table or add a new one.':'Choose a reference table.'}</p>:<>
    <div className="tl-reference-heading"><h3>{safeReferenceText(detail.table.name,'Reference table')}</h3><span>{detail.version.published?'✓ Published':'◷ Draft'} · Version {detail.version.number}</span></div>
    {platform&&<p>{(model.options.providers??[]).find(source=>source.id===detail.table.sourceSystem)?.name??detail.table.sourceSystem}</p>}
+   {platform&&detail.table.sourceSystem==='gpexe'&&detail.table.publishedVersionId&&!detail.table.archived&&<Button disabled={!editable} onClick={()=>onAction('copyHistoryVariant')}>Create athlete history copy</Button>}
    {detail.table.archived&&<p>This table is archived. Existing charts keep their published version.</p>}
    {detail.canEdit&&!detail.table.archived&&<div className="tl-reference-setup">
     {editable && Object.values(draft?.fixedThresholds??{}).some(policy=>policy?.targets?.some(rule=>rule.name==="game_reference"&&!rule.history)) && <Button onClick={()=>onAction("gameLoadZones")}>Use six game-load zones</Button>}
@@ -303,7 +305,7 @@ export function ReferenceWorkspace({model,onAction,embedded=false}){
    </details>}
    {detail.unavailableColumns&&<p role="status">Some variables are no longer available. Choose another table before editing.</p>}
    {platform&&draft&&<SystemNumericValues model={model} editable={editable&&!detail.table.archived} onAction={onAction} columns={columns}/>}
-   <FixedThresholds key={`${detail.table.id}:${detail.table.revision}`} columns={columns} policies={draft.fixedThresholds??{}} positions={model.options.positions??[]} sports={model.options.sports??[]} editable={editable&&!detail.table.archived} referenceNames={referenceNames} sessionTypes={platform?[]:model.options.sessionTypes??[]} requestedTarget={model.requestedTarget?.tableId===detail.table.id?model.requestedTarget:null} onChange={(id,rules)=>onAction('fixedThresholds',{id,rules})}/>
+   <FixedThresholds key={`${detail.table.id}:${detail.table.revision}`} columns={columns} policies={draft.fixedThresholds??{}} positions={model.options.positions??[]} sports={model.options.sports??[]} editable={editable&&!detail.table.archived} referenceNames={referenceNames} platform={platform} sessionTypes={platform?SYSTEM_HISTORY_ACTIVITY_TYPES:model.options.sessionTypes??[]} requestedTarget={model.requestedTarget?.tableId===detail.table.id?model.requestedTarget:null} onChange={(id,rules)=>onAction('fixedThresholds',{id,rules})}/>
    {detail.canEdit&&!detail.table.archived&&<footer className="tl-reference-footer"><Button disabled={!editable||!model.dirty||zoneError} onClick={()=>onAction('save')}>Save draft</Button><Button disabled={!editable||model.dirty||detail.version.published||zoneError} onClick={()=>onAction('publish')}>Publish version</Button><Button disabled={!editable||model.dirty} onClick={()=>onAction('archive')}>Archive table</Button>{zoneError?<span>Fix the zone ranges before saving or publishing.</span>:model.dirty&&<span>Save the draft before publishing.</span>}</footer>}
   </>}</main></div>
  </section>;

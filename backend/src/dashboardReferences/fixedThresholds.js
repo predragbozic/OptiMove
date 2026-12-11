@@ -1,5 +1,6 @@
 import { referenceTableVisible } from './distribution.js';
 import {calculateDistanceHistory,readDistanceHistory,readHistoryMatchDays,validDistanceHistory} from './distanceHistory.js';
+import { resolveDistanceHistoryContext } from './historyAccess.js';
 import { referenceUuid } from './contract.js';
 import { FIXED_ZONE_TONES, fixedZoneBands, fixedZoneForValue, fixedZoneIssues, namedReferenceRules } from '../../../frontend/fixed-reference-zones.js';
 
@@ -67,6 +68,9 @@ export function validFixedReferencePolicy(policy) {
     const [rule]=rules;
     return rules.length===1 && object(rule.when) && !Object.keys(rule.when).length &&
       rule.baseline===null && validDistanceHistory(rule.history) &&
+      (!rule.history.fallbackTargetName || (name!==rule.history.fallbackTargetName &&
+        namedReferenceRules(policy,rule.history.fallbackTargetName).length>0 &&
+        validFixedReferenceRules(namedReferenceRules(policy,rule.history.fallbackTargetName)))) &&
       validFixedReferenceRules([{when:{},baseline:100,zones:rule.zones}]);
   });
 }
@@ -90,7 +94,38 @@ export function evaluateFixedReference({ rules, profile, value, unit, referenceU
   return { status: zone ? 'matched' : 'outsideZones', baseline: rule.baseline, percent: value / rule.baseline * 100, unit, zone, bands };
 }
 
-export async function attachFixedReferenceResults(query, widget, result, clubId, workspace, calendarAllowed, selectedTeamId = null) {
+export async function distanceHistoryWithFallback(query,{rows,historyRule,policy,metricId,scope,selected,profile,referenceUnit,calendarAllowed,includeDescriptions}) {
+  const eligible = rows.filter(row=>row.athleteId && !row.conflict && !row.unitConflict && !row.typeConflict
+    && !row.semanticConflict && !row.error && row.unit===referenceUnit);
+  const history = historyRule.history;
+  const readable = scope && selected?.id && selected?.date && !selected.componentId && eligible.length;
+  const observations = readable ? await readDistanceHistory(query,scope,metricId,{
+    athletes:[...new Set(eligible.map(row=>row.athleteId))],activities:[selected.id],type:history.activityTypes[0],
+  },new Date(Date.parse(selected.date)-(history.window.kind==='days'?history.window.value:365)*86_400_000).toISOString().slice(0,10),selected.date) : [];
+  const matchDays = readable && history.matchCycle && observations.length ? await readHistoryMatchDays(query,scope,
+    new Date(Date.parse(selected.date)-(history.window.kind==='days'?history.window.value:365)*86_400_000).toISOString().slice(0,10),
+    selected.date,calendarAllowed,history.matchCycle.daysBefore??3) : [];
+  const usable = new Set(eligible);
+  return rows.map(row=>{
+    if(!usable.has(row))return row;
+    const recorded = observations.filter(item=>item.activityId===selected?.id&&item.athleteId===row.athleteId);
+    const verified=recorded.length===1&&row.rawCount===1&&recorded[0].distance===row.value?recorded[0]:null;
+    const sample=readable ? calculateDistanceHistory(history,{
+      activityId:selected.id,athleteId:row.athleteId,date:selected.date,startedAt:verified?.startedAt,minutes:verified?.minutes,
+    },observations,matchDays) : {status:'historyScopeUnavailable',included:[],required:history.minimumSessions};
+    const details = includeDescriptions ? sample : {...sample,included:sample.included.map(({name,...item})=>item)};
+    const fromHistory=sample.status==='available';
+    const rules=fromHistory ? [{when:{},baseline:sample.target,zones:historyRule.zones}]
+      : namedReferenceRules(policy,history.fallbackTargetName);
+    const evaluation=evaluateFixedReference({rules,profile:profile(row),value:row.value,unit:row.unit,referenceUnit});
+    return {...row,fixedReference:{...evaluation,history:{...details,
+      source:fromHistory?'athleteHistory':Number.isFinite(evaluation.baseline)?'fixedFallback':'unavailable',
+      ...(fromHistory?{}:{fallbackReason:sample.status}),
+    }}};
+  });
+}
+
+export async function attachFixedReferenceResults(query, widget, result, clubId, workspace, calendarAllowed, selectedTeamId = null, historyContext = null) {
   const bindings = widget.widget_type === 'table' && widget.display_config?.tableCriteria;
   if (!clubId || !bindings || !result) return result;
   const profiles = new Map();
@@ -126,6 +161,19 @@ export async function attachFixedReferenceResults(query, widget, result, clubId,
       ? rules.filter(rule => !rule.history && Object.keys(rule.when).length === 0)
       : [];
     const overallBaseline = overallRules.length === 1 ? overallRules[0].baseline : null;
+    if (rules[0].history?.fallbackTargetName) {
+      const eligible=definition.data_scope_level==='session' && ['athlete','session'].includes(widget.group_by) && reference.unit==='m';
+      const context=await resolveDistanceHistoryContext(query,workspace,historyContext);
+      const current=await distanceHistoryWithFallback(query,{
+        rows:answer.data.current, historyRule:rules[0],policy:reference.rules,metricId,
+        scope:eligible?context?.scope:null,selected:context?.selected,
+        profile:row=>{const person=profiles.get(row.athleteId);return {...person,
+          age:ageOnActivityDate(person?.birthDate,context?.selected?.date??row.activity?.date??row.tableLabels?.date)};},
+        referenceUnit:reference.unit,calendarAllowed:context?.calendarAllowed,includeDescriptions:context?.includeDescriptions,
+      });
+      return {...answer,data:{...answer.data,current:current.map(row=>row.fixedReference?
+        {...row,fixedReference:{...row.fixedReference,table:reference.name,version:reference.version}}:row)}};
+    }
     if (rules[0].history) {
       const history=rules[0].history;
       const current=answer.data.current.filter(row=>row.athleteId&&row.activity?.date&&
