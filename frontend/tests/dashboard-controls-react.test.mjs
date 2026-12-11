@@ -301,6 +301,26 @@ test("linking to the published system layout remains distinct from an independen
   ]);
 });
 
+test("Copy dashboard groups both destinations and keeps the club link separate", async () => {
+  const calls = [];
+  const club = { id: "club", scope: "club", name: "Borac", linkingAvailable: true };
+  const host = mount("DashboardTemplateDestination", {
+    destinations: [club], busy: false, copyTemplateId: "system-dashboard",
+    onAdopt: async (destination, options) => { calls.push({destination,options}); },
+  });
+  const buttons = [...host.querySelectorAll("button")];
+  assert.deepEqual(buttons.map(button => button.textContent), ["Copy dashboard","Link to club"]);
+  assert.ok(buttons.every(button => button.querySelector("svg[aria-hidden=true]")));
+  buttons[0].click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const options = [...host.querySelectorAll("[aria-label='Copy dashboard to'] button")];
+  assert.deepEqual(options.map(button => button.textContent), ["My dashboards","Club templates"]);
+  assert.equal(options[0].dataset.action, "training-load-analysis-clone-template");
+  assert.equal(options[0].dataset.templateId, "system-dashboard");
+  options[1].click();
+  assert.deepEqual(calls, [{destination:club,options:{preview:true}}]);
+});
+
 test("completed club template actions become one status while a missing copy stays actionable", () => {
   const club = { id: "club", scope: "club", name: "Borac", linkingAvailable: true, linkedAdded: true };
   const onAdopt = () => {};

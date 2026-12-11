@@ -646,6 +646,8 @@ function renderGridHtml() {
   const preview = canPreviewSystemDashboard(a);
   const previewResult = preview ? a.queryResult?.systemPreview : null;
   const clubPreview = preview && ["club", "club_view"].includes(state.currentUser?.activeWorkspace?.type);
+  const copyChooser = !a.editMode && a.templateDestinations?.some(destination => destination.scope === "club" && !destination.publishClub);
+  const previewIcon = '<svg class="tl-template-action-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/></svg>';
   const previewWidgets = new Map((previewResult?.widgets ?? []).map(widget => [widget.id, widget]));
   const allWidgets = (a.widgets ?? []).map(widget => {
     const previewWidget = previewWidgets.get(widget.id);
@@ -680,17 +682,17 @@ function renderGridHtml() {
     ${!a.dashboard.is_template && a.templateDestinations?.length && !a.editMode ? `<div class="tl-analysis-template-banner" data-dashboard-controls="template"></div>` : ""}
     ${a.dashboard.is_template ? `
       <div class="tl-analysis-template-banner${clubPreview ? " tl-club-template-actions" : ""}"${preview ? " data-live-template-preview" : ""}>
-        ${clubPreview ? `<p class="tl-analysis-status" role="status">
-          ${a.runtimeFilter.activityId ? "Preview with club data" : "Select an activity to see its metrics."}
+        ${clubPreview ? `<p class="tl-analysis-status tl-template-action-label" role="status">
+          ${a.runtimeFilter.activityId ? previewIcon + "Preview with club data" : "Select an activity to see its metrics."}
         </p>
-        ${!a.runtimeFilter.activityId ? '<button type="button" class="plain-button compact-button" data-action="training-load-analysis-choose-activity">Preview with club data</button>' : ""}
+        ${!a.runtimeFilter.activityId ? `<button type="button" class="plain-button compact-button tl-template-action-label" data-action="training-load-analysis-choose-activity">${previewIcon}Preview with club data</button>` : ""}
         ${previewResult?.zoneMismatchLabels?.length ? `<p class="tl-analysis-status is-unresolved" role="status">GPS zones or thresholds differ for ${escapeHtml(previewResult.zoneMismatchLabels.join(", "))}. Review GPEXE settings or use a compatible club metric.</p>` : ""}
         ` : preview ? `<p class="tl-analysis-status" role="status">${!a.runtimeFilter.activityId ? "Choose a team activity in Calendar to preview this report. Nothing is saved." : previewResult?.missingMetrics || previewResult?.missingReferences ? "Live preview · Some metrics or reference values aren’t available for this activity. A club admin can review the bindings when adding the report." : "Live preview · Changes are not saved."}</p>` : ""}
         ${!canCreateDashboard()
           ? preview ? "" : `<p class="tl-analysis-status is-unresolved">This is a template. It shows data only once someone with editing rights uses it.</p>`
           : ` ${preview ? "" : `<p class="tl-analysis-status is-unresolved">${a.dashboard.owner_scope === "club" ? "Assign this template to a team to view its data." : "Use this template to create a dashboard."}</p>`}
-        <button type="button" class="plain-button compact-button tl-analysis-primary" data-action="training-load-analysis-clone-template" data-template-id="${escapeAttr(a.dashboard.id)}">${a.templateDestinations?.length ? "Make a personal copy" : "Use template"}</button>
-        ${a.templateDestinations?.length && !a.editMode ? `<div data-dashboard-controls="template"></div>` : ""}`}
+        ${copyChooser ? "" : `<button type="button" class="plain-button compact-button tl-analysis-primary" data-action="training-load-analysis-clone-template" data-template-id="${escapeAttr(a.dashboard.id)}">${a.templateDestinations?.length ? "Make a personal copy" : "Use template"}</button>`}
+        ${a.templateDestinations?.length && !a.editMode ? `<div data-dashboard-controls="template"${copyChooser ? ` data-copy-template-id="${escapeAttr(a.dashboard.id)}"` : ""}></div>` : ""}`}
       </div>
     ` : ""}
     ${a.dashboard.status === "archived" ? `<p class="tl-analysis-status is-unresolved">Archived dashboards are read-only.</p>` : ""}

@@ -340,7 +340,41 @@ function ClubTemplateMetricReview({ review, existing = false, saving = false, li
   }
 }
 
-export function DashboardTemplateDestination({ destinations, busy, onAdopt, approvalFlow, onApprovalUpdate }) {
+function TemplateActionIcon({ kind }) {
+  return <svg className="tl-template-action-icon" width="16" height="16" viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {kind === "link" ? <path d="m10 13 4-4m-6 6-1 1a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0m2 8a3.5 3.5 0 0 0 5 0l4-4a3.5 3.5 0 0 0-5-5l-1 1"/>
+      : <><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10"/></>}
+  </svg>;
+}
+
+function DashboardCopyChooser({ templateId, clubCopyAdded, disabled, onClubCopy }) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef(null);
+  return <div className="tl-dashboard-copy" onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+  }} onKeyDown={event => {
+    if (event.key === "Escape" && open) {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      trigger.current?.focus();
+    }
+  }}>
+    <button ref={trigger} type="button" className="plain-button compact-button tl-template-action-label"
+      aria-expanded={open} disabled={disabled} onClick={() => setOpen(value => !value)}>
+      <TemplateActionIcon kind="copy"/>Copy dashboard
+    </button>
+    {open && <div className="tl-dashboard-copy-options" role="group" aria-label="Copy dashboard to">
+      <button type="button" className="plain-button" data-action="training-load-analysis-clone-template"
+        data-template-id={templateId} disabled={disabled} onClick={() => setOpen(false)}>My dashboards</button>
+      <button type="button" className="plain-button" disabled={disabled || clubCopyAdded}
+        onClick={() => { setOpen(false); onClubCopy(); }}>Club templates{clubCopyAdded && <small>Copy already added</small>}</button>
+    </div>}
+  </div>;
+}
+
+export function DashboardTemplateDestination({ destinations, busy, onAdopt, approvalFlow, onApprovalUpdate, copyTemplateId }) {
   const [teamId, setTeamId] = useState("");
   const [referenceTableId, setReferenceTableId] = useState("");
   const [localApproval] = useState(() => ({}));
@@ -384,9 +418,11 @@ export function DashboardTemplateDestination({ destinations, busy, onAdopt, appr
       {club.added ? "Open club template" : "Save as club template"}</button> : <>
       {clubStatus && <p role="status" className="tl-club-template-status"
         aria-label={club.linkedAdded && club.added ? "Club templates: linked and independent copy added" : undefined}>{clubStatus}</p>}
-      {club.linkingAvailable && !club.linkedAdded && <button type="button" className="plain-button" style={{ minHeight: 44 }}
-        disabled={busy || loading} onClick={() => reviewClub(true)}>Link to club</button>}
-      {!club.added && <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={busy || loading}
+      {copyTemplateId && <DashboardCopyChooser templateId={copyTemplateId} clubCopyAdded={club.added}
+        disabled={busy || loading} onClubCopy={() => reviewClub(false)}/>}
+      {club.linkingAvailable && !club.linkedAdded && <button type="button" className="plain-button tl-template-action-label" style={{ minHeight: 44 }}
+        disabled={busy || loading} onClick={() => reviewClub(true)}><TemplateActionIcon kind="link"/>Link to club</button>}
+      {!copyTemplateId && !club.added && <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={busy || loading}
         onClick={() => reviewClub(false)}>Make a club copy</button>}
     </>}
     {loading && <p role="status">Loading metrics…</p>}
