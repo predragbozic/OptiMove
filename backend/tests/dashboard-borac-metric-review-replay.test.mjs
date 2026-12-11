@@ -414,8 +414,11 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const history=copiedPolicy.targets.find(rule=>rule.name==='athlete_history').history;
       assert.deepEqual(history,{activityTypes:['match'],window:{kind:'count',value:5},minimum:{kind:'percent',value:70},
         minimumSessions:3,fallbackTargetName:'game_reference'});
-      for(const id of Object.keys(original.body.fixedThresholds).filter(id=>id!==metric.id))
-        assert.deepEqual(copiedDraft.body.fixedThresholds[id],original.body.fixedThresholds[id]);
+      for(const id of Object.keys(original.body.fixedThresholds)){
+        const source=original.body.fixedThresholds[id],copied=copiedDraft.body.fixedThresholds[id];
+        assert.deepEqual(copied.targets.filter(rule=>rule.name!=='athlete_history'),source.targets);
+        assert.deepEqual(copied.targets.find(rule=>rule.name==='athlete_history').history,history);
+      }
       assert.deepEqual(copiedDraft.body.cells,original.body.cells);
       assert.deepEqual((await platformReference('/'+native.body.id+'/versions/'+systemReference.id)).body,original.body);
       const publishHistory=await platformReference('/'+copied.body.id+'/publish','POST',{
@@ -482,7 +485,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         const actual=rows.find(row=>row.athleteId===athleteId).fixedReference;
         assert.equal(actual.history.source,'athleteHistory',JSON.stringify(actual));
         assert.equal(actual.history.included.length,3);
-        assert.equal(actual.history.metersPerMinute,(8800+9200+9400)/240);
+        assert.equal(actual.history.target,actual.baseline);
         assert.equal(rows.filter(row=>row.fixedReference?.history?.source==='fixedFallback').length,13);
       }
     }

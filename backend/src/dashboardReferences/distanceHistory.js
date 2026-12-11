@@ -44,7 +44,7 @@ export async function readHistoryMatchDays(query, workspace, from, through, cale
  * observations. Each observation must pair distance and minutes covering the
  * same portion of the whole session. Dates and timestamps are ISO values.
  */
-export function calculateDistanceHistory(rule, current, sessions, matchDays = []) {
+export function qualifyingHistorySessions(rule, current, sessions, matchDays = []) {
   const isEarlier = session => session.date < current.date ||
     (session.date === current.date && session.startedAt != null && current.startedAt != null &&
       Date.parse(session.startedAt) < Date.parse(current.startedAt));
@@ -82,6 +82,11 @@ export function calculateDistanceHistory(rule, current, sessions, matchDays = []
     ((b.startedAt ? Date.parse(b.startedAt) : 0) - (a.startedAt ? Date.parse(a.startedAt) : 0)) ||
     a.activityId.localeCompare(b.activityId));
   const used = rule.window.kind === 'count' ? eligible.slice(0, rule.window.value) : eligible;
+  return {used,cycles};
+}
+
+export function calculateDistanceHistory(rule, current, sessions, matchDays = []) {
+  const {used,cycles}=qualifyingHistorySessions(rule,current,sessions,matchDays);
   const included = used.map(({activityId, date, name, activityType, minutes, distance}) =>
     ({activityId, date, name, activityType, minutes, distance, ...(rule.matchCycle?{matchCycle:cycles.get(date)}:{})}));
   const sample = { included, required: rule.minimumSessions };

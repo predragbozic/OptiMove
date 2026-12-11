@@ -1,3 +1,4 @@
+import { athleteHistoryMetric } from './metricHistory.js';
 import { validReferenceDraft } from './contract.js';
 import { namedReferencePolicy, namedReferenceRules, SYSTEM_HISTORY_ACTIVITY_TYPES } from '../../../frontend/fixed-reference-zones.js';
 import { validFixedReferencePolicy } from './fixedThresholds.js';
@@ -68,7 +69,7 @@ export async function validateSystemDraft(query,draft,{publishing=false}={}) {
     const metric=allowed.get(id);
     const aggregations=metric?.calculation_kind==='ratio'?['ratio','max','last','none']:['sum','avg','min','max','last','none'];
     const targets=policies.find(([metricId])=>metricId===id)?.[1]?.targets??[];
-    if (targets.some(rule=>rule.history && (metric?.key!=='total_distance' || column.unit!=='m' || column.aggregation!=='sum'||column.dataLevel!=='session'
+    if (targets.some(rule=>rule.history && (!athleteHistoryMetric(metric?.key,column.unit,column.aggregation)||column.dataLevel!=='session'
       || rule.name!=='athlete_history'||rule.history.fallbackTargetName!=='game_reference'
       || !SYSTEM_HISTORY_ACTIVITY_TYPES.some(type=>type.key===rule.history.activityTypes[0])))) throw notPortable();
     if (!metric || column.unit!==metric.unit || !metric.scopes.includes(column.dataLevel) || !aggregations.includes(column.aggregation)) throw notPortable();
@@ -112,29 +113,36 @@ export async function nativeSystemReferenceDetail(query,id,versionId=null) {
   };
 }
 
-export async function cloneSystemDistanceHistoryDraft(query,versionId,sourceSystem) {
+export async function cloneSystemAthleteHistoryDraft(query,versionId,sourceSystem) {
   const {rows:[source]}=await query(
     "select s.structure from training_load.system_reference_catalog c join training_load.dashboard_reference_system_templates s on s.id=c.published_template_id and s.withdrawn_at is null where s.id=$1 and c.source_system=$2 and not c.archived for share of c,s",
     [versionId,sourceSystem],
   );
   if(!source)return null;
   const draft=structuredClone(source.structure);
-  const {rows:[metric]}=await query(
-    "select id from training_load.metric_definitions where owner_scope='system' and state='active' and key='total_distance' and id=any($1::uuid[])",
+  const {rows:metrics}=await query(
+    "select id,key from training_load.metric_definitions where owner_scope='system' and state='active' and id=any($1::uuid[])",
     [draft.columns.map(column=>column.definitionId)],
   );
-  if(!metric)throw notPortable();
-  const policy=namedReferencePolicy(draft.fixedThresholds?.[metric.id]);
-  const fixed=namedReferenceRules(policy,'game_reference');
-  if(!fixed.length||fixed.some(rule=>rule.history||!(rule.baseline>0)))throw notPortable();
-  const shared=policy.sharedZones.length?policy.sharedZones:fixed.find(rule=>!Object.keys(rule.when).length)?.zones;
-  if(!shared?.length)throw notPortable();
-  draft.fixedThresholds[metric.id]={...policy,targets:[
-    ...policy.targets.filter(rule=>rule.name!=='athlete_history'),
-    {name:'athlete_history',when:{},baseline:null,zones:policy.sharedZones.length?null:shared,
-      history:{activityTypes:['match'],window:{kind:'count',value:5},minimum:{kind:'percent',value:70},minimumSessions:3,
-        fallbackTargetName:'game_reference'}},
-  ]};
+  const keys=new Map(metrics.map(metric=>[metric.id,metric.key]));
+  let count=0;
+  for(const column of draft.columns){
+    if(column.dataLevel!=='session'||!athleteHistoryMetric(keys.get(column.definitionId),column.unit,column.aggregation))continue;
+    const policy=namedReferencePolicy(draft.fixedThresholds?.[column.definitionId]);
+    const fixed=namedReferenceRules(policy,'game_reference');
+    if(!fixed.length||fixed.some(rule=>rule.history||!(rule.baseline>0)))throw notPortable();
+    const shared=policy.sharedZones.length?policy.sharedZones:fixed.find(rule=>!Object.keys(rule.when).length)?.zones;
+    if(!shared?.length)throw notPortable();
+    const existing=policy.targets.find(rule=>rule.name==='athlete_history');
+    draft.fixedThresholds[column.definitionId]={...policy,targets:[
+      ...policy.targets.filter(rule=>rule.name!=='athlete_history'),
+      existing??{name:'athlete_history',when:{},baseline:null,zones:policy.sharedZones.length?null:shared,
+        history:{activityTypes:['match'],window:{kind:'count',value:5},minimum:{kind:'percent',value:70},minimumSessions:3,
+          fallbackTargetName:'game_reference'}},
+    ]};
+    count++;
+  }
+  if(!count)throw notPortable();
   if(!draft.valueKinds.some(kind=>kind.key==='ref__athlete_history'))draft.valueKinds.push({
     key:'ref__athlete_history',name:'Reference name: Athlete history',order:draft.valueKinds.length,
   });

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { referenceWriterStillHolds } from './access.js';
 import { referenceUuid, validReferenceWrite, REFERENCE_LIMITS } from './contract.js';
-import { nativeSystemReferenceInstalled, nativeSystemReferenceDetail, systemReferenceOptions, providerKey, validateSystemDraft, cloneSystemDistanceHistoryDraft, copyPublishedReferenceDraft } from './systemCatalog.js';
+import { nativeSystemReferenceInstalled, nativeSystemReferenceDetail, systemReferenceOptions, providerKey, validateSystemDraft, cloneSystemAthleteHistoryDraft, copyPublishedReferenceDraft } from './systemCatalog.js';
 
 const legacyEmptyTemplateId = 'e2b0b01f-0b09-4c8c-bb8f-7db0d28c2a3c';
 
@@ -57,7 +57,7 @@ export function platformReferenceRouter({boundedRead,hashOf,handle,missing,inval
       }
       let payload=create ? {name:body.name.trim(),sourceSystem:body.sourceSystem} : {};
       if(create&&body.seedVersionId){
-        payload.draft=body.historyVariant ? await cloneSystemDistanceHistoryDraft(run,body.seedVersionId,body.sourceSystem)
+        payload.draft=body.historyVariant ? await cloneSystemAthleteHistoryDraft(run,body.seedVersionId,body.sourceSystem)
           : await copyPublishedReferenceDraft(run,body.seedVersionId);
         if(!payload.draft)return null;
       }
