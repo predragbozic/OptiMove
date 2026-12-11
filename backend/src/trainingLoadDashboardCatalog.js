@@ -658,7 +658,7 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     const selectedReference = selectedReferenceId
       ? await selectSystemReference(runQuery,selectedReferenceId,widgets.rows,series.rows) : null;
     if (selectedReferenceId && !selectedReference) throw httpError(409, "No dashboard metric matches this system reference.", "templateNotPortable");
-    const referenceOffer = publish && !selectedReference ? await publishedReferenceOffer(runQuery, widgets.rows) : null;
+    const referenceOffer = publish && !selectedReference ? await publishedReferenceOffer(runQuery, widgets.rows, series.rows) : null;
     if (publish) {
       if (sourcePages.some(page => page.period_config && !validateContract("periodConfig", page.period_config).valid)
         || widgets.rows.some(widget => !portableTemplateDisplay((referenceOffer || selectedReference) && widget.display_config?.tableCriteria

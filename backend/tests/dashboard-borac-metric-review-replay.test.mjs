@@ -450,6 +450,38 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     assert.notEqual(newColor?.zone?.tone,originalColor?.zone?.tone);
     const invalidColor = await readPlatformColor(native.body.id,publishedAlternate.body.publishedVersionId);
     assert.equal(invalidColor?.zone,undefined);
+    if (process.env.BORAC_NATIVE_REFERENCE_PUBLICATION) {
+      const metric=radarMetrics[0];
+      const bind=versionId=>({[metric.id]:{tableId:native.body.id,versionId,targetName:'game_reference'}});
+      const saved=await seedReport(client,{
+        widget:{...snapshot.widget,title:'GPS athlete table',display_config:{schemaVersion:1,tableCriteria:bind(systemReference.id)},presentation_config:null},
+        series:[{...snapshot.series[0],id:metric.id,built_in_series_key:null,pinned:false}],
+      },{actor:platformActor,club,platform:true});
+      await client.query("update training_load.dashboards set name='Daily Report – GPEXE' where id=$1",[saved.dashboard.id]);
+      const page=(await one(client,"select page_id from training_load.dashboard_widgets where id=$1",[saved.widget.id])).page_id;
+      for(const [index,title,groupBy,style] of [[2,'Team Load Radar','athlete','gameRadarOnly'],[3,'Exercise Intensity','component','componentRadar']]){
+        const widget=await one(client,`insert into training_load.dashboard_widgets
+          (dashboard_id,page_id,widget_type,title,widget_order,mobile_order,x,y,width,height,group_by,display_config)
+          values($1,$2,'table',$3,$4,$4,0,$5,6,5,$6,$7) returning id`,
+        [saved.dashboard.id,page,title,index,index*10,groupBy,{schemaVersion:1,tableCriteria:bind(systemReference.id),tablePresentation:{[style]:true}}]);
+        await client.query(`insert into training_load.dashboard_widget_series
+          (widget_id,series_order,metric_definition_id,resolution_status,analytical_aggregation,data_scope_level)
+          values($1,1,$2,'resolved','sum','session')`,[widget.id,metric.id]);
+      }
+      const publish=body=>server.api(platformCookie,dashboardApi+'/'+saved.dashboard.id+'/clone',{method:'POST',body:{publishSystemTemplate:true,...body}});
+      const verify=async (response,expectedId)=>{
+        assert.equal(response.status,201,response.text);
+        const {rows}=await client.query("select title,display_config from training_load.dashboard_widgets where dashboard_id=$1 order by widget_order",[response.body.dashboard.id]);
+        assert.deepEqual(rows.map(row=>row.title),['GPS athlete table','Team Load Radar','Exercise Intensity']);
+        for(const row of rows)assert.deepEqual(row.display_config.systemReferenceOffer,{id:expectedId,targets:{[metric.id]:'game_reference'}});
+      };
+      await verify(await publish({}),systemReference.id);
+      await verify(await publish({systemReferenceTemplateId:publishedAlternate.body.publishedVersionId}),publishedAlternate.body.publishedVersionId);
+      await client.query("update training_load.dashboard_widgets set display_config=jsonb_set(display_config,'{tableCriteria}',$2) where dashboard_id=$1",[saved.dashboard.id,bind(publishedAlternate.body.publishedVersionId)]);
+      const invalid=await publish({});
+      assert.equal(invalid.status,409,invalid.text);
+      assert.equal(invalid.body.error,'templateNotPortable');
+    }
     const widgetBeforeRestore=await one(client,'select revision from training_load.dashboard_widgets where id=$1',[platformReport.widget.id]);
     const restoredColorFixture=await server.api(platformCookie,platformWidgetPath,{method:'PATCH',body:{
       expectedWidgetRevision:widgetBeforeRestore.revision,

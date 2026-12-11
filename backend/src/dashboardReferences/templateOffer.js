@@ -19,17 +19,32 @@ function compatibleUnits(structure, metricId, currentUnits) {
   return Boolean(unit) && structure.columns.some(column => column.definitionId === metricId && column.unit === unit);
 }
 
-export async function publishedReferenceOffer(query, widgets) {
+export async function publishedReferenceOffer(query, widgets, series = []) {
   const bindings = widgets.flatMap(widget => Object.entries(widget.display_config?.tableCriteria ?? {}));
   if (!bindings.length) return null;
   const versionId = bindings[0][1].versionId;
   if (!bindings.every(([, binding]) => binding.versionId === versionId && binding.tableId === bindings[0][1].tableId)) return null;
-  const { rows: [offer] } = await query(
+  const { rows: [legacyOffer] } = await query(
     `select s.id,s.name,s.structure from training_load.dashboard_reference_system_templates s
      join training_load.dashboard_reference_versions v on v.id=s.source_version_id
      where v.id=$1 and v.table_id=$2 and to_jsonb(s)->>'withdrawn_at' is null for share of s`,
     [versionId, bindings[0][1].tableId],
   );
+  let offer = legacyOffer;
+  if (!offer && await nativeSystemReferenceInstalled(query)) {
+    const { rows: [nativeOffer] } = await query(
+      `select s.id,s.name,s.structure from training_load.system_reference_catalog c
+       join training_load.dashboard_reference_system_templates s on s.id=c.published_template_id
+       where c.id=$2 and s.id=$1 and not c.archived
+         and s.source_version_id is null and s.withdrawn_at is null for share of c,s`,
+      [versionId, bindings[0][1].tableId],
+    );
+    if (!nativeOffer || !widgets.every(widget => Object.keys(widget.display_config?.tableCriteria ?? {}).every(id =>
+      series.some(item => item.widget_id === widget.id && item.metric_definition_id === id &&
+        nativeOffer.structure.columns.some(column => column.definitionId === id &&
+          column.aggregation === item.analytical_aggregation && column.dataLevel === item.data_scope_level))))) return null;
+    offer = nativeOffer;
+  }
   if (!offer || !bindings.every(([id,binding]) => validFixedReferencePolicy(offer.structure.fixedThresholds?.[id]) && namedReferenceRules(
     offer.structure.fixedThresholds?.[id], binding.targetName,
   ).length)) return null;
