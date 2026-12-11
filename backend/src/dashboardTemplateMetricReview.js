@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { conditionMatches } from "./sourceConditionRules.js";
+import { exactConditionSql } from "./sourceConditionMatch.js";
 
 import { SELECTED_CLUB_GPS_KEYS } from "./dashboardSelectedClubGps.js";
 const legacyActivityMetric = new Map([
@@ -15,7 +17,21 @@ function mappingSignatures(definition, scope) {
   }).map(mapping => JSON.stringify(mapping)))].sort();
 }
 
-export async function reviewClubTemplateMetrics(query, template, clubId, widgets, series, { lock = true, selectedIds = null, existing = false } = {}) {
+export function confirmedDashboardZoneMismatch(source, candidates, scope, teamId = null) {
+  const condition = source?.exact_condition;
+  if (!["between", ">=", "<="].includes(condition?.operator) || !conditionMatches(condition,condition)) return false;
+  const mappings = mappingSignatures(source, scope).map(JSON.parse);
+  const confirmed = candidates.flatMap(candidate => candidate.verified_conditions ?? []).filter(evidence =>
+    (!teamId || evidence.teamId === teamId) &&
+    (scope === "component" ? evidence.component : scope === "session" ? evidence.session : evidence.session || evidence.component) &&
+    evidence.range?.unit === condition.unit && conditionMatches(evidence.range,evidence.range) &&
+    mappings.some(mapping => mapping[0] === evidence.fieldId && mapping[2] === evidence.family
+      && mapping[3] === evidence.sourceVersionId && mapping[6]?.kind === evidence.ruleKind),
+  );
+  return confirmed.length > 0 && confirmed.every(evidence => !conditionMatches(condition,evidence.range));
+}
+
+export async function reviewClubTemplateMetrics(query, template, clubId, widgets, series, { lock = true, selectedIds = null, existing = false, teamId = null, showZoneWarnings = false } = {}) {
   const expectedSource = row => row.linkedSourceMetricId ?? (existing && row.club_metric_confirmation?.selectedId === row.metric_definition_id
     ? row.club_metric_confirmation.sourceId : row.metric_definition_id);
   const sourceIds = [...new Set(series.map(expectedSource).filter(Boolean))];
@@ -23,7 +39,22 @@ export async function reviewClubTemplateMetrics(query, template, clubId, widgets
     (row.template_metric_key_hints ?? []).map(hint => typeof hint?.key === "string" ? hint.key : null).filter(Boolean));
   const { rows } = await query(`
     select d.id, d.key, d.label, d.owner_scope, v.id as version_id, v.unit, v.value_type,
-           v.condition_description, v.daily_aggregation_method, to_jsonb(v)->'calculation' as calculation,
+           v.condition_description, ${exactConditionSql("v.condition_description")} as exact_condition,
+           v.daily_aggregation_method, to_jsonb(v)->'calculation' as calculation,
+           coalesce((select jsonb_agg(jsonb_build_object(
+               'teamId', a.team_id, 'fieldId', m.source_metric_definition_id, 'family', m.api_family,
+               'sourceVersionId', mv.source_metric_version_id, 'ruleKind', to_jsonb(mv)->'condition_rule'->>'kind',
+               'range', ${exactConditionSql("to_jsonb(a)->'matched_source_range'")},
+               'session', mv.applies_to_session, 'component', mv.applies_to_drill) order by a.id)
+             from training_load.source_metric_mappings m
+             join training_load.source_metric_mapping_versions mv on mv.mapping_id=m.id and mv.status='active'
+             join training_load.source_metric_mapping_activations a on a.mapping_version_id=mv.id and a.ended_at is null
+             join public.teams t on t.id=a.team_id and t.club_id=$2 and coalesce(t.is_active,true)
+             where ${showZoneWarnings ? 'true' : 'false'} and d.owner_scope='club' and m.source_system='gpexe' and m.owner_club_id=$2 and m.metric_definition_id=d.id
+               and mv.metric_definition_version_id=v.id and m.owner_club_id=d.owner_club_id
+               and to_jsonb(a)->>'matched_at' is not null
+               and to_jsonb(a)->'matched_condition'=v.condition_description
+               and to_jsonb(mv)->'condition_rule'->>'kind' in ('zone','event')), '[]') as verified_conditions,
            coalesce((select array_agg(c.scope_level order by c.scope_level)
              from training_load.metric_definition_scope_capabilities c where c.metric_definition_id=d.id), '{}') as scopes,
            coalesce((select jsonb_agg(proof.signature order by proof.id) from (
@@ -88,6 +119,10 @@ export async function reviewClubTemplateMetrics(query, template, clubId, widgets
         && JSON.stringify(mappingSignatures(candidate, row.data_scope_level)) === JSON.stringify(sourceMappings);
     });
     const local = options.filter(option => option.owner_scope === "club");
+    const zoneMismatch = showZoneWarnings && !local.length && confirmedDashboardZoneMismatch(source, rows.filter(candidate =>
+      candidate.owner_scope === "club" && !candidate.hidden && candidate.unit === source?.unit
+      && candidate.value_type === source?.value_type && (!candidate.scopes.length || candidate.scopes.includes(row.data_scope_level)),
+    ), row.data_scope_level, teamId);
     const suggested = existing
       ? options.find(option => option.id === row.metric_definition_id)
       : local.length === 1 ? local[0] : local.length === 0 && options.length === 1 ? options[0] : null;
@@ -96,6 +131,7 @@ export async function reviewClubTemplateMetrics(query, template, clubId, widgets
       label: row.display_label || source?.label || row.template_metric_key_hints?.[0]?.key || "Metric",
       ...(existing ? { currentId: row.metric_definition_id } : {}),
       sourceKey: source?.key ?? null, scopeLevel: row.data_scope_level, suggestedId: suggested?.id ?? null,
+      ...(zoneMismatch ? {zoneMismatch:true} : {}),
       options: options.map(option => ({
         id: option.id, label: option.label, key: option.key, unit: option.unit,
         ownerScope: option.owner_scope, sourceId: source?.id ?? option.id,

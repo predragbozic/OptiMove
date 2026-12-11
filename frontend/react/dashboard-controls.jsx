@@ -239,6 +239,7 @@ function ClubTemplateMetricReview({ review, existing = false, saving = false, li
   const needsChoice = column => !column.suggestedId && !(recommendedReference && sourceMetric(column));
   const conflicts = review.columns.filter(column => needsChoice(column) && column.options.length > 0);
   const unavailable = review.columns.filter(column => !column.options.length);
+  const zoneMismatchLabels = [...new Set(review.columns.filter(column => column.zoneMismatch).map(column => column.label))];
   const recommended = review.columns.filter(column => !needsChoice(column));
   const referenceName = clubReference === "system" ? review.referenceOffer?.name
     : clubReference.startsWith("system:") ? review.alternatives?.find(entry => "system:" + entry.id === clubReference)?.name
@@ -262,6 +263,9 @@ function ClubTemplateMetricReview({ review, existing = false, saving = false, li
         <p>{linked ? "The club will follow published layout updates." : "The club can edit this copy independently."}</p>
         <p className="muted">{recommended.length} {recommended.length === 1 ? "metric ready" : "metrics ready"}{referenceName ? " · Reference: " + referenceName : ""}</p>
       </>}
+      {!existing && zoneMismatchLabels.length > 0 && <p className="tl-analysis-status is-unresolved" role="status">
+        GPS zones or thresholds differ for {zoneMismatchLabels.join(", ")}. Review GPEXE settings or use a compatible club metric.
+      </p>}
       {!existing && missingReference && <p className="muted">
         Reference comparison is off. {referenceChoicesAvailable
           ? <button type="button" className="plain-button compact-button" onClick={chooseReference}>Choose reference</button>
@@ -381,9 +385,9 @@ export function DashboardTemplateDestination({ destinations, busy, onAdopt, appr
       {clubStatus && <p role="status" className="tl-club-template-status"
         aria-label={club.linkedAdded && club.added ? "Club templates: linked and independent copy added" : undefined}>{clubStatus}</p>}
       {club.linkingAvailable && !club.linkedAdded && <button type="button" className="plain-button" style={{ minHeight: 44 }}
-        disabled={busy || loading} onClick={() => reviewClub(true)}>Link to club</button>}
+        disabled={busy || loading} onClick={() => reviewClub(true)}>Link to club · Receives updates</button>}
       {!club.added && <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={busy || loading}
-        onClick={() => reviewClub(false)}>Add independent club copy</button>}
+        onClick={() => reviewClub(false)}>Create club copy · Edit independently</button>}
     </>}
     {loading && <p role="status">Loading metrics…</p>}
     {error && <p role="alert">{error}</p>}
