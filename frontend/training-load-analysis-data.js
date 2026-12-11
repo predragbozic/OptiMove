@@ -312,7 +312,7 @@ export function reconcileAnalysisQueryContext() {
 
 export function dashboardSelectable(row, analysis = state.trainingLoad.analysis) {
   return !row.is_template || Boolean(analysis.clubTemplateScopeId)
-    || row.owner_scope === "system" && state.currentUser?.activeWorkspace?.type === "platform";
+    || row.owner_scope === "system" && ["club", "platform"].includes(state.currentUser?.activeWorkspace?.type);
 }
 
 function rememberDashboardSelection(dashboard, analysis) {
@@ -358,6 +358,7 @@ function applyDashboardDetail(detail, { fromCache }) {
   analysis.canPublishSystemTemplate = !fromCache && detail.canPublishSystemTemplate === true;
   analysis.systemReferenceChoices = detail.systemReferenceChoices ?? [];
   analysis.templateDestinations = !fromCache ? (detail.templateDestinations ?? []) : [];
+  analysis.dashboardCanDelete = !fromCache && (detail.canDelete ?? detail.canManage) === true;
   analysis.dashboardCanManage = !fromCache && detail.canManage === true;
   analysis.canReviewClubMetrics = !fromCache && detail.canReviewClubMetrics === true;
   analysis.simplePreview = detail.simplePreview === true;
@@ -374,6 +375,7 @@ function applyDashboardDetail(detail, { fromCache }) {
 
 export async function loadTrainingLoadAnalysis(onPainted) {
   const analysis = state.trainingLoad.analysis;
+  analysis.dashboardCanDelete = false;
   analysis.dashboardCanManage = false;
   analysis.canReviewClubMetrics = false;
   analysis.pageCanManage = false;
@@ -414,8 +416,7 @@ export async function loadTrainingLoadAnalysis(onPainted) {
   await selectFallbackDashboard(onPainted);
 }
 
-// Restore the last available dashboard in this browser for the signed-in
-// workspace, falling back to the account’s active dashboard.
+// Prefer the active dashboard, then the last available one viewed in this browser.
 // Shared by the initial load and by a permanent delete - never "some other
 // dashboard picked from the list".
 async function selectFallbackDashboard(onPainted, { force = false, excludedId = null } = {}) {
@@ -425,7 +426,7 @@ async function selectFallbackDashboard(onPainted, { force = false, excludedId = 
     try { last = globalThis.localStorage?.getItem("dashboard:last:" + listContextKey()) || ""; } catch {}
     const remembered = analysis.dashboards.find(row => row.id === last && row.id !== excludedId
       && row.status === "active" && dashboardSelectable(row, analysis));
-    analysis.selectedDashboardId = remembered?.id || (analysis.activeDashboardId !== excludedId ? analysis.activeDashboardId : "") || "";
+    analysis.selectedDashboardId = (analysis.activeDashboardId !== excludedId ? analysis.activeDashboardId : "") || remembered?.id || "";
   }
   if (analysis.selectedDashboardId) {
     await loadDashboardDetail(analysis.selectedDashboardId, onPainted, { force });
@@ -483,6 +484,7 @@ export async function loadActiveDashboard(onPainted) {
 export async function loadDashboardDetail(dashboardId, onPainted) {
   const analysis = state.trainingLoad.analysis;
   const generation = ++detailGeneration;
+  analysis.dashboardCanDelete = false;
   analysis.dashboardCanManage = false;
   analysis.canReviewClubMetrics = false;
   analysis.pageCanManage = false;
