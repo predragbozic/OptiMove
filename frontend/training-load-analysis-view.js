@@ -634,6 +634,7 @@ function renderGridHtml() {
   if (!a.dashboard) return renderEmptyHtml();
   const preview = canPreviewSystemDashboard(a);
   const previewResult = preview ? a.queryResult?.systemPreview : null;
+  const clubPreview = preview && ["club", "club_view"].includes(state.currentUser?.activeWorkspace?.type);
   const previewWidgets = new Map((previewResult?.widgets ?? []).map(widget => [widget.id, widget]));
   const allWidgets = (a.widgets ?? []).map(widget => {
     const previewWidget = previewWidgets.get(widget.id);
@@ -668,7 +669,12 @@ function renderGridHtml() {
     ${!a.dashboard.is_template && a.templateDestinations?.length && !a.editMode ? `<div class="tl-analysis-template-banner" data-dashboard-controls="template"></div>` : ""}
     ${a.dashboard.is_template ? `
       <div class="tl-analysis-template-banner"${preview ? " data-live-template-preview" : ""}>
-        ${preview ? `<p class="tl-analysis-status" role="status">${!a.runtimeFilter.activityId ? "Choose a team activity in Calendar to preview this report. Nothing is saved." : previewResult?.missingMetrics || previewResult?.missingReferences ? "Live preview · Some metrics or reference values aren’t available for this activity. A club admin can review the bindings when adding the report." : "Live preview · Changes are not saved."}</p>` : ""}
+        ${clubPreview ? `<p class="tl-analysis-status" role="status">
+          ${a.runtimeFilter.activityId ? "Preview with club data" : "Select an activity to see its metrics."}
+        </p>
+        ${!a.runtimeFilter.activityId ? '<button type="button" class="plain-button compact-button" data-action="training-load-analysis-choose-activity">Preview with club data</button>' : ""}
+        ${previewResult?.zoneMismatchLabels?.length ? `<p class="tl-analysis-status is-unresolved" role="status">GPS zones or thresholds differ for ${escapeHtml(previewResult.zoneMismatchLabels.join(", "))}. Review GPEXE settings or use a compatible club metric.</p>` : ""}
+        ` : preview ? `<p class="tl-analysis-status" role="status">${!a.runtimeFilter.activityId ? "Choose a team activity in Calendar to preview this report. Nothing is saved." : previewResult?.missingMetrics || previewResult?.missingReferences ? "Live preview · Some metrics or reference values aren’t available for this activity. A club admin can review the bindings when adding the report." : "Live preview · Changes are not saved."}</p>` : ""}
         ${!canCreateDashboard()
           ? preview ? "" : `<p class="tl-analysis-status is-unresolved">This is a template. It shows data only once someone with editing rights uses it.</p>`
           : ` ${preview ? "" : `<p class="tl-analysis-status is-unresolved">${a.dashboard.owner_scope === "club" ? "Assign this template to a team to view its data." : "Use this template to create a dashboard."}</p>`}

@@ -714,7 +714,8 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     let confirmedBindings;
     let confirmationColumns;
     if (reviewRequired) {
-      const review = await reviewClubTemplateMetrics(runQuery, templateRow, ctx.ownerClubId, widgets.rows, series.rows);
+      const showZoneWarnings = Boolean(mayViewReference) || (!offerId && await dashboardReferenceView(runQuery,actor,ctx.ownerClubId));
+      const review = await reviewClubTemplateMetrics(runQuery,templateRow,ctx.ownerClubId,widgets.rows,series.rows,{showZoneWarnings});
       if (body.previewMetrics === true) {
         const { rows: [offer] } = mayViewReference ? await runQuery(
           `select s.id,s.name,to_jsonb(s)->>'source_system' as source_system

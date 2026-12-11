@@ -101,7 +101,6 @@ async function compatibleReference(query, preview, targets, pinned, teamReferenc
 export async function previewTemplateWidgets(query, target, preview, widgets) {
   const sourceSeries = widgets.flatMap(widget => widget.series);
   const linked = await linkedBindings(query, target, preview.clubId);
-  const review = await reviewClubTemplateMetrics(query, target.dashboard, preview.clubId, widgets, sourceSeries, { lock: false });
   const referenceContext = await resolveReferenceContext({
     ...target.req, _resolvedDataWorkspacePromise: Promise.resolve(target.workspace),
   });
@@ -110,10 +109,14 @@ export async function previewTemplateWidgets(query, target, preview, widgets) {
   const teamReferencesAllowed = canReadReferences &&
     await dashboardReferenceView(query,target.req,preview.clubId,preview.teamId);
   const offerIds = [...new Set(widgets.map(widget=>widget.display_config?.systemReferenceOffer?.id).filter(Boolean))];
+  const review = await reviewClubTemplateMetrics(query,target.dashboard,preview.clubId,widgets,sourceSeries,{
+    lock:false, teamId:preview.teamId, showZoneWarnings:canReadReferences,
+  });
   const nativeIds = canReadReferences && offerIds.length && await nativeSystemReferenceInstalled(query) ? new Set((await query(
     "select id from training_load.dashboard_reference_system_templates where id=any($1::uuid[]) and source_version_id is null and withdrawn_at is null",
     [offerIds],
   )).rows.map(row=>row.id)) : new Set();
+  preview.zoneMismatchLabels = [...new Set(review.columns.filter(column=>column.zoneMismatch).map(column=>column.label))];
   const columns = new Map(review.columns.map(column => [column.seriesId, column]));
   const output = widgets.map(widget => {
     const { tableCriteria, systemReferenceOffer, ...display } = widget.display_config ?? {};
