@@ -7,16 +7,77 @@ import {currentUserWorkspaceContextParts} from './access.js';
 import {reportHandlerError} from './app-errors-capture.js';
 import {loadDashboardDetail,queryAnalysisDashboard,analysisRuntimeFilterPayload} from './training-load-analysis-data.js';
 const R='/api/training-load/reference-tables';
-let islandsPromise,islands,root,renderApp,generation=0,hosts=[],observer,tableGeneration=0,bindingGeneration=0,bindingPreviewGeneration=0;
-export function referenceState(){return state.trainingLoad.references??=( {context:null,initialized:false,available:false,loading:false,busy:false,pending:null,error:'',notice:'',tables:[],options:{positions:[],teams:[]},definitions:[],detail:null,draft:null,dirty:false,binding:null} );}
+let islandsPromise,islands,root,renderApp,generation=0,hosts=[],observer,bindingGeneration=0,bindingPreviewGeneration=0;
 const context=()=>JSON.stringify(currentUserWorkspaceContextParts());
+export function referenceState(){
+ const key=context();
+ const previous=state.trainingLoad.references;
+ if(previous?.context===key)return previous;
+ if(previous)cancelTableRead(previous);
+ state.trainingLoad.analysis.referencesAvailable=false;
+ return state.trainingLoad.references={
+  context:key,initialized:false,available:false,loading:false,busy:false,pending:null,tableRequest:null,failedTableId:null,
+  error:'',notice:'',tables:[],options:{positions:[],teams:[]},definitions:[],detail:null,draft:null,dirty:false,binding:null,
+ };
+}
+const tableDetails=new WeakMap();
+const tableDetailMaxAge=20_000;
+const tableDetailLimit=12;
 function payloadFromDetail(detail){return {columns:detail.columns.map(c=>({definitionId:c.definition_id,unit:c.unit,aggregation:c.aggregation,dataLevel:c.data_level,order:c.sort_order})),rows:detail.rows.map(r=>({positionId:r.position_id,order:r.sort_order})),valueKinds:detail.valueKinds.map(k=>({key:k.key,name:k.name,order:k.sort_order})),cells:detail.cells.map(c=>({positionId:c.position_id,definitionId:c.definition_id,valueKey:c.value_key,value:Number(c.value)})),fixedThresholds:structuredClone(detail.fixedThresholds??{})};}
 function message(error){return ({staleRevision:'This changed while you were editing. Reopen it before saving.',referenceEmpty:'Add a value before publishing.',referenceNotAvailable:'These references do not match the widget. Choose matching values.',referenceTemplateNotPortable:'Use active system variables and positions with compatible units.',referenceSourceUnavailable:'Choose a supported GPS system.',invalidRequest:'Check the names, calculations and numeric values before saving.'})[error?.data?.error]??'This update could not be completed. Try again.';}
-export function referencesMayBeLeft(){const s=referenceState();if(s.busy||s.pending){s.error='This update is not confirmed. Check it before leaving.';paint();return false;}if((s.dirty||s.binding?.dirty)&&globalThis.confirm&&!globalThis.confirm('Leave without saving the reference changes?'))return false;s.dirty=false;if(s.detail)s.draft=payloadFromDetail(s.detail);s.binding=null;state.trainingLoad.analysis.referenceEditorOpen=false;return true;}
+export function referencesMayBeLeft(){const s=referenceState();if(s.busy||s.pending){s.error='This update is not confirmed. Check it before leaving.';paint();return false;}if((s.dirty||s.binding?.dirty)&&globalThis.confirm&&!globalThis.confirm('Leave without saving the reference changes?'))return false;cancelTableRead(s);s.dirty=false;if(s.detail)s.draft=payloadFromDetail(s.detail);s.binding=null;state.trainingLoad.analysis.referenceEditorOpen=false;return true;}
 export function disposeReferenceIslands(){generation++;for(const host of hosts)islands?.unmountIsland(host);hosts=[];observer?.disconnect();observer=null;}
 function release(){for(const host of hosts.filter(h=>!h.isConnected))islands?.unmountIsland(host);hosts=hosts.filter(h=>h.isConnected);if(!hosts.length){observer?.disconnect();observer=null;}}
-async function readList(){const response=await api(R);const s=referenceState();s.tables=response.tables;s.canEdit=response.canCreate;s.available=true;}
-async function openTable(id){const s=referenceState();if(s.dirty&&!referencesMayBeLeft())return;const token=context(),ticket=++tableGeneration;const detail=await api(`${R}/${encodeURIComponent(id)}`);if(context()!==token||ticket!==tableGeneration)return;s.detail=detail;s.draft=payloadFromDetail(detail);s.dirty=false;s.creating=false;s.templateChoice=null;}
+async function readList(s,key){
+ const response=await api(R);
+ if(context()!==key||referenceState()!==s)return;
+ s.tables=response.tables;s.canEdit=response.canCreate;s.available=true;
+}
+
+function cancelTableRead(s){
+ s.tableRequest?.controller.abort();
+ s.tableRequest=null;
+}
+
+async function openTable(id,{fresh=false}={}){
+ const s=referenceState(),key=context();
+ if(s.context!==key||s.tableRequest?.id===id||s.dirty&&!referencesMayBeLeft())return;
+ cancelTableRead(s);
+ s.failedTableId=null;s.error='';s.notice='';
+ const row=s.tables.find(table=>table.id===id);
+ let cache=tableDetails.get(s);
+ if(!cache)tableDetails.set(s,cache=new Map());
+ const cached=cache.get(id);
+ const apply=detail=>{
+  s.detail=detail;s.draft=payloadFromDetail(detail);s.dirty=false;s.creating=false;s.templateChoice=null;
+ };
+ if(!fresh&&row&&cached?.revision===row.revision&&cached.version===row.published_version_id
+   &&cached.archived===row.archived&&Date.now()-cached.loadedAt<tableDetailMaxAge){
+  apply(cached.detail);paint();return;
+ }
+ cache.delete(id);
+ const request={id,controller:new AbortController()};
+ s.tableRequest=request;paint();
+ const current=()=>context()===key&&referenceState()===s&&s.tableRequest===request;
+ try{
+  const detail=await api(R+'/'+encodeURIComponent(id),{signal:request.controller.signal});
+  if(!current())return;
+  if(row&&detail.table.revision===row.revision&&detail.table.archived===row.archived){
+   if(cache.size>=tableDetailLimit)cache.delete(cache.keys().next().value);
+   cache.set(id,{detail,revision:row.revision,version:row.published_version_id,archived:row.archived,loadedAt:Date.now()});
+  }
+  apply(detail);
+ }catch(error){
+  if(!current()||error.name==='AbortError')return;
+  if(error.status===401||error.status===403||error.status===404){
+   tableDetails.delete(s);
+   if(s.detail?.table.id===id||error.status!==404){s.detail=null;s.draft=null;}
+  }
+  s.failedTableId=id;s.error='Could not load this reference table.';
+ }finally{
+  if(current()){s.tableRequest=null;paint();}
+ }
+}
 async function referenceDefinitions(){
  const rows=[];let cursor=null;
  for(let page=0;page<200;page++){
@@ -27,7 +88,7 @@ async function referenceDefinitions(){
 }
 export async function loadReferenceSection(render){
  const s=referenceState(),key=context();if(s.loading&&s.context===key)return;
- s.context=key;s.loading=true;s.error='';paint();
+ tableDetails.delete(s);s.context=key;s.loading=true;s.error='';paint();
  try{
   const [list,options,metrics,sessionTypes]=await Promise.all([api(R),api(`${R}/options`),referenceDefinitions(),api("/api/training-activity/session-types").catch(()=>({types:[]}))]);
   if(context()!==key||referenceState()!==s)return;
@@ -41,7 +102,7 @@ export async function loadReferenceSection(render){
  finally{if(context()===key){s.initialized=true;s.loading=false;if(state.trainingLoad.section==='references')render?.();else if(state.trainingLoad.section==='analysis')render?.();else paint();}}
 }
 async function perform(request){
- const s=referenceState(),key=context();s.busy=true;s.error='';s.pending=request;paint();
+ const s=referenceState(),key=context();if(request.kind!=='binding')tableDetails.delete(s);s.busy=true;s.error='';s.pending=request;paint();
  try{const result=await api(request.path,{method:request.method,body:JSON.stringify(request.body)});if(context()!==key)return;s.pending=null;s.dirty=false;
   if(request.kind==='binding'){s.binding=null;state.trainingLoad.analysis.referenceEditorOpen=false;s.notice='References saved.';await loadDashboardDetail(state.trainingLoad.analysis.selectedDashboardId,renderApp,{force:true});await queryAnalysisDashboard(renderApp,{force:true});}
   else if(request.kind==='withdrawSystem'){
@@ -50,7 +111,7 @@ async function perform(request){
   }else if(request.kind==='publishSystem'){
    s.systemTemplates=(await api(`${R}/system-templates`)).templates;
    s.notice='System reference template published.';
-  }else{await readList();await openTable(result.id);s.templateChoice=null;s.notice=request.kind==='assignment'?(request.body.versionId?'Reference assigned.':'Reference assignment removed.'):request.kind==='publish'?'Version published. Existing charts keep their pinned version.':'Draft saved.';}
+  }else{tableDetails.delete(s);await Promise.all([readList(s,key),openTable(result.id,{fresh:true})]);s.templateChoice=null;s.notice=request.kind==='assignment'?(request.body.versionId?'Reference assigned.':'Reference assignment removed.'):request.kind==='publish'?'Version published. Existing charts keep their pinned version.':'Draft saved.';}
  }catch(error){if(context()!==key)return;if(error.status){s.pending=null;s.error=message(error);}else s.error='The update is not confirmed. Check it before making another change.';}
  finally{if(context()===key){s.busy=false;paint();renderApp?.();}}
 }
@@ -70,9 +131,10 @@ function referencePreviewBody(b,s){const a=state.trainingLoad.analysis;return {d
 export async function referenceAction(action,value){const s=referenceState();if(s.busy)return;
  try{
   if(action==='retry'){if(s.pending)await perform(s.pending);return;}
-  if(s.pending)return;
+  if(s.pending||s.tableRequest&&!['open','new','pickSystem'].includes(action))return;
+  if(action==='retryOpen'){if(s.failedTableId)await openTable(s.failedTableId,{fresh:true});return;}
   if(s.binding&&['bindingField','bindingTable','bindingSeries','bindingAxis','bindingValue'].includes(action)){s.binding.preview=null;s.binding.previewFingerprint=null;bindingPreviewGeneration++;}
-  if(action==='new'){if(!s.dirty||referencesMayBeLeft()){s.creating=true;s.templateChoice=null;s.newName='';s.seedVersionId='';s.newSourceSystem=s.options.providers?.length===1?s.options.providers[0].id:'';s.detail=null;s.draft=null;paint();}return;}
+  if(action==='new'){if(!s.dirty||referencesMayBeLeft()){cancelTableRead(s);s.failedTableId=null;s.error='';s.creating=true;s.templateChoice=null;s.newName='';s.seedVersionId='';s.newSourceSystem=s.options.providers?.length===1?s.options.providers[0].id:'';s.detail=null;s.draft=null;paint();}return;}
   if(action==='name'){s.newName=value;paint();return;}
   if(action==='provider'){s.newSourceSystem=value;paint();return;}
   if(action==='seedVersion'){s.seedVersionId=value;paint();return;}
@@ -108,10 +170,10 @@ export async function referenceAction(action,value){const s=referenceState();if(
     fieldDirty();return;
    }
   }
-  if(action==='open'){await openTable(value);paint();return;}
+  if(action==='open'){await openTable(value);return;}
   if(action==='pickSystem'){
    if(s.dirty&&!referencesMayBeLeft())return;
-   s.templateChoice=value;s.templateName=value?.name??'';paint();return;
+   cancelTableRead(s);s.failedTableId=null;s.error='';s.templateChoice=value;s.templateName=value?.name??'';paint();return;
   }
   if(action==='systemName'){s.templateName=value;paint();return;}
   if(action==='adoptSystem'){
@@ -244,8 +306,7 @@ function paint(){if(!islands||!root?.isConnected)return;const s=referenceState()
   if(Component){islands.mountIsland(host,Component,props,{name:'dashboard_references'});if(!hosts.includes(host))hosts.push(host);}
  }
 }
-export async function mountReferenceIslands(container,render){const token=++generation;root=container;renderApp=render;const s=referenceState();
- if(s.context!==context()){state.trainingLoad.references=undefined;state.trainingLoad.analysis.referencesAvailable=false;referenceState().context=context();}
+export async function mountReferenceIslands(container,render){const token=++generation;root=container;renderApp=render;referenceState();
  if(!container.querySelector('[data-reference-island]'))return;
  try{islandsPromise??=import('./react-build/islands.js');islands=await islandsPromise;if(token!==generation||!container.isConnected)return;await import('./training-load-analysis-echarts.js');release();paint();observer??=new MutationObserver(release);observer.observe(document.body,{childList:true,subtree:true});
   if(!referenceState().initialized&&!referenceState().loading)void loadReferenceSection(render);

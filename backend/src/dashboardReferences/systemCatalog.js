@@ -84,18 +84,20 @@ export async function validateSystemDraft(query,draft,{publishing=false}={}) {
 
 export async function nativeSystemReferenceDetail(query,id) {
   const {rows:[catalog]} = await query(
-    'select id,name,source_system,revision,published_revision,published_version,published_template_id,archived,draft from training_load.system_reference_catalog where id=$1',[id],
+    `select c.id,c.name,c.source_system,c.revision,c.published_revision,c.published_version,c.published_template_id,c.archived,c.draft,
+      coalesce((select jsonb_object_agg(m.id,m.label) from training_load.metric_definitions m
+        where m.owner_scope='system' and m.id=any(array(select (item->>'definitionId')::uuid
+          from jsonb_array_elements(c.draft->'columns') item))),'{}') labels
+      from training_load.system_reference_catalog c where c.id=$1`,[id],
   );
   if (!catalog) return null;
   const draft=catalog.draft;
-  const {rows:metrics}=await query("select id,label from training_load.metric_definitions where owner_scope='system' and id=any($1::uuid[])",[draft.columns.map(item=>item.definitionId)]);
-  const labels=new Map(metrics.map(metric=>[metric.id,metric.label]));
   const published=catalog.published_revision===catalog.revision;
   return {
     distribution:null, canEdit:!catalog.archived,
     table:{id:catalog.id,name:catalog.name,revision:catalog.revision,archived:catalog.archived,sourceSystem:catalog.source_system},
     version:{id:published?catalog.published_template_id:catalog.id,number:catalog.published_version+(published?0:1),published},
-    columns:draft.columns.map(item=>({definition_id:item.definitionId,unit:item.unit,aggregation:item.aggregation,data_level:item.dataLevel,sort_order:item.order,name:labels.get(item.definitionId)})),
+    columns:draft.columns.map(item=>({definition_id:item.definitionId,unit:item.unit,aggregation:item.aggregation,data_level:item.dataLevel,sort_order:item.order,name:catalog.labels[item.definitionId]})),
     rows:draft.rows.map(item=>({position_id:item.positionId,sort_order:item.order})),
     valueKinds:draft.valueKinds.map(item=>({key:item.key,name:item.name,sort_order:item.order})),
     cells:draft.cells.map(item=>({position_id:item.positionId,definition_id:item.definitionId,value_key:item.valueKey,value:item.value})),

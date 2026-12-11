@@ -768,6 +768,17 @@ export async function suggestKey({ ctx, query }) {
   });
 }
 
+// Reference details need the same visibility and bounded labels as the variable
+// endpoint, with no version history, classifications or edit affordances.
+export async function readableActiveVariableLabels(query,ctx,ids) {
+  if (!ids.length) return new Map();
+  const params=[ids];
+  const readable=readableSql(ctx,params);
+  const {rows}=await query(`select d.id,d.label from ${VARIABLE_FROM}
+    where d.id=any($1::uuid[]) and d.state='active' and ${readable}`,params);
+  return new Map(rows.map(row=>[row.id,boundedOut(row.label,TEXT_LIMITS.label).text]));
+}
+
 // GET /variables/:id: the variable (own, or the system reference in a club
 // workspace) with one page of its versions, by number descending. A team
 // workspace reads the reduced view, without versions (and takes no cursor).

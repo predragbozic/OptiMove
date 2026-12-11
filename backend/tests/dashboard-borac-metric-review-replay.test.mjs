@@ -977,7 +977,10 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     assert.deepEqual(unaffected.body.widgets[0].series.flatMap(series=>
       series.data?.current?.[0]?.fixedReference?.gameBaseline?.value??[]).sort((a,b)=>a-b),[100,101,102]);
     if(process.env.SYSTEM_REFERENCE_BROWSER_ARTIFACTS){
-      const {verifyPlatformSystemReferenceInBrowser}=await import('./support/dashboard-borac-browser.mjs');
+      const {verifyClubReferenceSwitchingInBrowser,verifyPlatformSystemReferenceInBrowser}=await import('./support/dashboard-borac-browser.mjs');
+      const draft=await call(referenceApi,'POST',{requestId:randomUUID(),name:'Reference switch test draft'});
+      assert.equal(draft.status,201,draft.text);
+      await verifyClubReferenceSwitchingInBrowser({server,cookie,artifacts:process.env.SYSTEM_REFERENCE_BROWSER_ARTIFACTS});
       await verifyPlatformSystemReferenceInBrowser({server,platformCookie,sourceVersionId:sourceVersion.id,artifacts:process.env.SYSTEM_REFERENCE_BROWSER_ARTIFACTS});
     }
     await client.query('begin');
