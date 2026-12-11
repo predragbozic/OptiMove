@@ -18,9 +18,21 @@ function useRead(url) {
   return result.url===url?result:{};
 }
 
+function ReportIcon({kind,className='athlete-report-icon'}) {
+  return <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {kind==='match'?<><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14M3 9h3v6H3m18-6h-3v6h3"/><circle cx="12" cy="12" r="2.5"/></>
+      :kind==='radar'?<><path d="m12 3 9 7-3.5 10h-11L3 10Z"/><path d="m12 8 4.5 3.5-1.8 5h-5.4l-1.8-5Z"/></>
+      :<><path d="M3.5 18.5h17M5 14.5l4.5-4 4 2 5.5-6"/><path d="M15 6.5h4v4"/></>}
+  </svg>;
+}
+
 export function AthleteReportEntry({ onOpen }) {
   const {data}=useRead(path+'/self');
-  return data?.reports.length>0?<button type="button" className="plain-button" onClick={onOpen}>My Training Load</button>:null;
+  return data?.reports.length>0?<button type="button" className="athlete-report-entry" onClick={onOpen}>
+    <span className="athlete-report-entry-icon"><ReportIcon kind="load"/></span>
+    <span>Training Load</span><span className="athlete-report-entry-arrow" aria-hidden="true">›</span>
+  </button>:null;
 }
 
 function ReportTable({rows,onSelect,showSession=false}) {
@@ -100,15 +112,15 @@ export function AthleteTrainingReport({ onBack }) {
       {list?.reports.length>1&&<label>Report <select value={id} onChange={event=>{setReportId(event.target.value);setSelection({day:today});}}>
         {list.reports.map(item=><option key={item.id} value={item.id}>{item.teamName} · {item.direct?'Individual':'Team'}</option>)}
       </select></label>}
-      {id&&<><button type="button" className="plain-button" aria-pressed={page==='overview'} onClick={()=>setPage('overview')}>Overview</button>
-        <button type="button" className="plain-button" aria-pressed={page==='matches'} onClick={()=>setPage('matches')}>Matches</button></>}
+      {id&&<><button type="button" className="plain-button athlete-report-icon-label" aria-pressed={page==='overview'} onClick={()=>setPage('overview')}><ReportIcon kind="load"/>Overview</button>
+        <button type="button" className="plain-button athlete-report-icon-label" aria-pressed={page==='matches'} onClick={()=>setPage('matches')}><ReportIcon kind="match"/>Matches</button></>}
     </div>
     {list&&list.reports.length===0?<p role="status">No training load report has been assigned to you.</p>
       :error?<p role="alert">{error}</p>:!data?<p role="status">Loading report…</p>:<>
         {data.reference&&<p className="muted">Reference · {data.reference}</p>}
         {page==='overview'?<>
           <section className="panel athlete-report-panel"><h2>Last 7 days</h2><ReportTable rows={data.daily} onSelect={show}/></section>
-          <section className="panel athlete-report-panel"><h2>Session intensity</h2>
+          <section className="panel athlete-report-panel"><h2 className="athlete-report-icon-label"><ReportIcon kind="radar"/>Session intensity</h2>
             <div className="athlete-report-actions">
               <label>Date <input type="date" max={today} value={selection.day} onChange={event=>{if(event.target.value)setSelection({day:event.target.value});}}/></label>
               {data.sessions.length>1&&<label>Session <select value={data.selectedActivityId}
