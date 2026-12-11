@@ -14,6 +14,10 @@ const axisIcons = {
 };
 export const radarMetricIcon = column => axisIcons[column.metric?.key] ?? column.metric?.iconUrl;
 
+export function dashboardReferenceLabel(name) {
+  return String(name ?? '').replace(/\s*[· ]?\s*\(linked [\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\)$/i, '');
+}
+
 export function radarSeriesData(reference, measurements, styles) {
   const usedNames = new Set();
   return [reference, ...measurements].map((item, index) => {

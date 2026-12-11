@@ -1,4 +1,4 @@
-import { renderRadarInfo } from './dashboard-radar-presentation.js';
+import { dashboardReferenceLabel, renderRadarInfo } from './dashboard-radar-presentation.js';
 import { tableTeamGameRadar } from './daily-report-team-radar.js';
 import { renderComponentRadar, radarAxisPresentation, componentMetricKey } from './daily-report-component-radar.js';
 import { FIXED_ZONE_TONES, fixedZonePercentRange } from "./fixed-reference-zones.js";
@@ -126,7 +126,7 @@ function renderBoracRadar(columns, rows, options) {
     <td>${axis.teamAverage.toFixed(1)} ${escapeHtml(axis.unit)}</td>
     <td>${axis.gameReference} ${escapeHtml(axis.unit)}</td><td>${axis.percentage.toFixed(1)}%</td></tr>`).join('');
   return `<figure class="tl-analysis-plot tl-analysis-sizing-radar">
-    <figcaption>${actual} vs. game reference (100%)${plot ? ` · ${escapeHtml(plot.reference.table)} · v${escapeHtml(plot.reference.version)}` : ''}</figcaption>
+    <figcaption>${actual} vs. fixed game reference (100%)${plot ? ` · ${escapeHtml(dashboardReferenceLabel(plot.reference.table))} · v${escapeHtml(plot.reference.version)}` : ''}</figcaption>
     ${plot && total ? '<p class="muted">The reference total scales with the number of players measured for each metric.</p>' : ''}
     ${plot ? `<optimove-dashboard-chart data-chart="${escapeAttr(JSON.stringify(plot))}">
       <div class="tl-analysis-echarts" aria-hidden="true"></div>
@@ -134,7 +134,7 @@ function renderBoracRadar(columns, rows, options) {
     </optimove-dashboard-chart>
     ${options.info ? renderRadarInfo(plot.axes.map(axis => axis.column)) : ""}
     <details><summary>Comparison values</summary><div class="tl-analysis-table-wrap"><table>
-      <thead><tr><th>Metric</th><th>${actual}</th><th>Game reference</th><th>%</th></tr></thead>
+      <thead><tr><th>Metric</th><th>${actual}</th><th>Fixed game reference</th><th>%</th></tr></thead>
       <tbody>${values}</tbody></table></div></details>`
     : '<p role="status">Choose one activity or one row per athlete and link at least three metrics to an overall game reference.</p>'}
   </figure>`;
@@ -255,19 +255,19 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
         const {history}=reference;
         const source = Object.hasOwn(historySources, history.source) ? history.source : 'unavailable';
         historySources[source] += 1;
+        const tone=FIXED_ZONE_TONES.includes(reference.zone?.tone)?reference.zone.tone:'neutral';
+        const cell = `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${tone}">${value}</td>`;
+        if (source !== 'athleteHistory') return cell;
         const measurement=(number,unit)=>`${escapeHtml(formatDashboardValue(number,format))} ${unit}`;
         const sessions=history.included.map(session=>`<li>${escapeHtml(session.date)} · ${escapeHtml(session.name??session.activityType)}${session.matchCycle?` · ${escapeHtml(session.matchCycle.day.replace('-','−'))} · ${session.matchCycle.length===null?'unknown cycle length':escapeHtml(session.matchCycle.length)+' days'}`:''} · ${measurement(session.minutes,'min')} · ${measurement(session.value??session.distance,session.unit??'m')}</li>`).join('');
         const sample=`${history.included.length} of ${history.required} required sessions`;
-        const outcome=history.status==='available'?`Target ${measurement(history.target,history.unit??'m')}${Number.isFinite(history.metersPerMinute)?' · '+measurement(history.metersPerMinute,'m/min'):''}`:
-          ({insufficientHistory:'Not enough valid sessions',missingCurrentMinutes:'No comparable playing time for this session',noPositiveReference:'No positive reference in athlete history',noComparableMetric:'No comparable metric definition for these historical sessions',historyScopeUnavailable:'No eligible activity selected or history is unavailable in this workspace'})[history.status];
-        const fallback=history.source==='fixedFallback'?`Fixed game reference: ${measurement(reference.baseline,reference.unit??column.unit??'m')} · ${outcome??'History unavailable'}`:outcome;
-        const tone=FIXED_ZONE_TONES.includes(reference.zone?.tone)?reference.zone.tone:'neutral';
+        const target=`Target ${measurement(history.target,history.unit??'m')}${Number.isFinite(history.metersPerMinute)?' · '+measurement(history.metersPerMinute,'m/min'):''}`;
         const context = [text(row, { key: 'athlete' }), row.activity?.date ?? row.bucketKey, row.activity?.name]
           .filter(part => part && part !== '—' && !uuid.test(part)).join(' · ');
         if (!historyDetails.has(row)) historyDetails.set(row, { context, metrics: [] });
-        historyDetails.get(row).metrics.push(`<details><summary>${escapeHtml(column.shortLabel ?? column.label)} · ${historySourceLabels[source]}</summary>
-          <p>${escapeHtml(reference.zone?.label ?? '')} ${fallback??""}</p><p>${sample}</p>${sessions ? `<ul>${sessions}</ul>` : ''}</details>`);
-        return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${tone}">${value}</td>`;
+        historyDetails.get(row).metrics.push(`<details><summary>${escapeHtml(column.shortLabel ?? column.label)}</summary>
+          <p>${escapeHtml(reference.zone?.label ?? '')} ${target}</p><p>${sample}</p>${sessions ? `<ul>${sessions}</ul>` : ''}</details>`);
+        return cell;
       }
       if (reference?.status !== 'matched') return '<td class="tl-configured-metric-cell">' + value + '</td>';
       const tone = FIXED_ZONE_TONES.includes(reference.zone.tone) ? reference.zone.tone : 'neutral';
@@ -288,7 +288,7 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
   }
   const loadLegend = [...legendGroups.values()].map(({ table, bands, sources }) => `
     <section class="tl-game-load-legend" aria-label="Load zones">
-      <strong>Load zones · ${escapeHtml(table)}</strong>
+      <strong>Load zones · ${escapeHtml(dashboardReferenceLabel(table))}</strong>
       ${sources.has('fixed') ? '<p>Uses the player’s position when available.</p>' : ''}
       <ul>${bands.map(band => `
         <li><span class="tl-fixed-criteria-cell tl-game-load-swatch" data-tone="${FIXED_ZONE_TONES.includes(band.tone) ? band.tone : 'neutral'}" aria-hidden="true"></span><span>${escapeHtml(band.label)}</span><span>${escapeHtml(fixedZonePercentRange(band))}</span></li>`).join('')}</ul>
@@ -300,10 +300,10 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
   const legend = options.info ? `
     ${historySummary ? `<p class="tl-table-history-summary"><strong>Compared with</strong> · ${historySummary}</p>` : ''}
     ${loadLegend}
-    ${historyGroups || historyRule ? `<details class="tl-table-history"><summary>History details</summary>${historyRule ?? ''}${historyGroups}</details>` : ''}` : '';
+    ${historyGroups ? `<details class="tl-table-history"><summary>Athlete history details</summary>${historyRule ?? ''}${historyGroups}</details>` : ''}` : '';
   const headings = (options.domains ? tableHeadingGroups(columns, 'domain') : '')
     + (options.categories ? tableHeadingGroups(columns, 'category') : '');
-  const info = historyDetails.size && metricDetails
+  const info = historySummary && metricDetails
     ? legend + `<details class="tl-table-history"><summary>Metrics and units</summary>${metricDetails}</details>`
     : metricDetails + legend;
   return renderDashboardTableInfo(info) + wrapDashboardMetricTable('<table class="tl-analysis-table tl-analysis-pivot-table tl-configured-dashboard-table"><caption>Current period values</caption><thead>' + headings + '<tr>'
