@@ -1,5 +1,5 @@
 import { renderStoredIconHtml, renderMetricIconHtml } from './icon-render.js';
-import { radarAxisFullName, radarMetricIcon, radarSeriesData, renderRadarInfo } from './dashboard-radar-presentation.js';
+import { dashboardReferenceLabel, radarAxisFullName, radarMetricIcon, radarSeriesData, renderRadarInfo } from './dashboard-radar-presentation.js';
 import { escapeAttr, escapeHtml } from './utils.js';
 
 const rates = new Set(['m/min', 'count/min', 'km/h']);
@@ -80,7 +80,7 @@ export function renderComponentRadar(columns, rows, components, options, wrapTab
     option:{ animation:false, tooltip:{renderMode:'richText'}, legend:{show:false},
       radar:{radius:'65%',center:['50%','50%'],indicator,axisName:{rich}},
       series:[{type:'radar',data:radarSeriesData(
-        {name:'Game reference (100%)',styleKey:'reference',value:axes.map(()=>100),symbol:'none'},
+        {name:'Fixed match intensity (100%)',styleKey:'reference',value:axes.map(()=>100),symbol:'none'},
         groups.map((group,index)=>({name:group.name,styleKey:'component-'+(index+1),value:axes.map(axis=>axis.percentages[index])})), options.radarStyles,
       )}],
     },
@@ -89,7 +89,7 @@ export function renderComponentRadar(columns, rows, components, options, wrapTab
     ? columns.filter(column => settings[column.binding]?.aggregation)
     : axes.map(axis => axis.column);
   const chart = `<figure class="tl-analysis-plot tl-analysis-sizing-radar">
-    <figcaption>Component intensity vs. game reference (100%)${plot ? ' · '+escapeHtml(axes[0].reference.table) : ''}</figcaption>
+    <figcaption>Component intensity vs. fixed match intensity (100%)${plot ? ' · '+escapeHtml(dashboardReferenceLabel(axes[0].reference.table)) : ''}</figcaption>
     ${plot ? `<optimove-dashboard-chart data-chart="${escapeAttr(JSON.stringify(plot))}">
       <div class="tl-analysis-echarts" aria-hidden="true"></div>
       <p class="muted tl-analysis-chart-failure" role="status" hidden>Chart unavailable. See component averages.</p>

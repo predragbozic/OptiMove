@@ -13,7 +13,7 @@ export function teamGameRadarModel(metrics, mode = 'average', styles) {
 
   const max = Math.ceil(Math.max(100, ...axes.map(axis => axis.percentage)) / 25) * 25;
   const series = radarSeriesData(
-    { name: 'Game reference (100%)', styleKey:'reference', value: axes.map(() => 100), symbol: 'none' },
+    { name: 'Fixed game reference (100%)', styleKey:'reference', value: axes.map(() => 100), symbol: 'none' },
     [{ name: actualLabel, styleKey:'team', value: axes.map(axis => axis.percentage), areaStyle: { opacity: 0.12 } }],styles,
   );
   return {
@@ -21,7 +21,7 @@ export function teamGameRadarModel(metrics, mode = 'average', styles) {
     precision: 1,
     radarLegend: true,
     radarTooltipLabels: axes.map(axis => axis.column ? radarAxisFullName(axis.column) : axis.name),
-    caption: actualLabel + ' as a percentage of the game reference',
+    caption: actualLabel + ' as a percentage of the fixed game reference',
     interactions: { legend: { toggle: true } },
     option: {
       animation: false,
