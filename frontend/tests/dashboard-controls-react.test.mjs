@@ -291,8 +291,8 @@ test("linking to the published system layout remains distinct from an independen
   });
   const buttons = Array.from(host.querySelectorAll("button"));
   assert.equal(host.querySelector(".tl-club-template-status").textContent, "Club copy added");
-  assert.deepEqual(buttons.map(button => button.textContent), ["Link to club · Receives updates"]);
-  buttons.find(button => button.textContent === "Link to club · Receives updates").click();
+  assert.deepEqual(buttons.map(button => button.textContent), ["Link to club"]);
+  buttons.find(button => button.textContent === "Link to club").click();
   await new Promise(resolve => setTimeout(resolve, 20));
   host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
   assert.deepEqual(calls.map(call => call.options), [
@@ -307,7 +307,7 @@ test("completed club template actions become one status while a missing copy sta
   const linked = mount("DashboardTemplateDestination", { destinations: [club], busy: false, onAdopt });
   assert.equal(linked.querySelector("[role=status]").textContent, "Linked to club");
   assert.deepEqual(Array.from(linked.querySelectorAll("button"), button => button.textContent),
-    ["Create club copy · Edit independently"]);
+    ["Make a club copy"]);
   const both = mount("DashboardTemplateDestination", {
     destinations: [{ ...club, added: true }], busy: false, onAdopt,
   });
@@ -336,7 +336,7 @@ test("approval keeps a compatible manual choice after stale settings and leaves 
       return submitted.length === 1 ? { ok: false, stale: true } : { ok: true };
     },
   });
-  Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Link to club · Receives updates").click();
+  Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Link to club").click();
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.match(host.textContent, /Metrics that need attention/);
   assert.match(host.textContent, /Reference comparison is off/);
@@ -371,7 +371,7 @@ test("club adoption warns only about named metrics with a confirmed zone differe
       column("sprint","Sprint Distance",undefined),
     ]}}),
   });
-  Array.from(host.querySelectorAll("button")).find(button=>button.textContent==="Link to club · Receives updates").click();
+  Array.from(host.querySelectorAll("button")).find(button=>button.textContent==="Link to club").click();
   await new Promise(resolve=>setTimeout(resolve,20));
   const warning=host.querySelector("form [role=status]");
   assert.match(warning.textContent,/differ for Explosive Distance./);

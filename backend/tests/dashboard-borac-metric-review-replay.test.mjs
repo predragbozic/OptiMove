@@ -568,7 +568,8 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         const widget=await one(client,`insert into training_load.dashboard_widgets
           (dashboard_id,page_id,widget_type,title,widget_order,mobile_order,x,y,width,height,group_by,display_config)
           values($1,$2,'table',$3,$4,$4,0,$5,6,5,$6,$7) returning id`,
-        [saved.dashboard.id,page,title,index,index*10,groupBy,{schemaVersion:1,tableCriteria:bind(systemReference.id),tablePresentation:{[style]:true}}]);
+        [saved.dashboard.id,page,title,index,index*10,groupBy,{schemaVersion:1,tableCriteria:bind(systemReference.id),
+          tablePresentation:{[style]:true,...(style==='gameRadarOnly'?{gameRadarTeamHistory:true}:{})}}]);
         await client.query(`insert into training_load.dashboard_widget_series
           (widget_id,series_order,metric_definition_id,resolution_status,analytical_aggregation,data_scope_level)
           values($1,1,$2,'resolved',$3,'session')`,[widget.id,metric.id,style==='gameRadarOnly'?'avg':'sum']);
@@ -596,7 +597,14 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         const rows=widget.series[0].data.current;
         assert.equal(rows.length,14);
         assert.ok(rows.every(row=>row.fixedReference?.gameBaseline?.tableId===systemReference.id));
+        assert.ok(rows.every(row=>!row.fixedReference?.teamMatchHistory));
       }
+      const radarId=measured.body.widgets[1].widgetId;
+      assert.equal((await preview({...filter,teamRadarReferences:{[radarId]:'history'}})).status,400);
+      const historyPreview=await preview({...filter,teamRadarReferences:{[radarId]:true}});
+      assert.equal(historyPreview.status,200,historyPreview.text);
+      assert.ok(historyPreview.body.widgets[1].series[0].data.current.every(row =>
+        row.fixedReference?.gameBaseline?.tableId===systemReference.id && !row.fixedReference.teamMatchHistory));
       const removeRadarCriteria = id => client.query(
         "update training_load.dashboard_widgets set display_config=display_config-'tableCriteria' where dashboard_id=$1 and widget_order in (2,3)",[id]);
       await removeRadarCriteria(saved.dashboard.id);

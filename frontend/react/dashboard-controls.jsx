@@ -385,9 +385,9 @@ export function DashboardTemplateDestination({ destinations, busy, onAdopt, appr
       {clubStatus && <p role="status" className="tl-club-template-status"
         aria-label={club.linkedAdded && club.added ? "Club templates: linked and independent copy added" : undefined}>{clubStatus}</p>}
       {club.linkingAvailable && !club.linkedAdded && <button type="button" className="plain-button" style={{ minHeight: 44 }}
-        disabled={busy || loading} onClick={() => reviewClub(true)}>Link to club · Receives updates</button>}
+        disabled={busy || loading} onClick={() => reviewClub(true)}>Link to club</button>}
       {!club.added && <button type="button" className="plain-button" style={{ minHeight: 44 }} disabled={busy || loading}
-        onClick={() => reviewClub(false)}>Create club copy · Edit independently</button>}
+        onClick={() => reviewClub(false)}>Make a club copy</button>}
     </>}
     {loading && <p role="status">Loading metrics…</p>}
     {error && <p role="alert">{error}</p>}

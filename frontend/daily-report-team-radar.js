@@ -1,19 +1,25 @@
 import { radarAxisFullName, radarSeriesData } from './dashboard-radar-presentation.js';
 
+export function supportsTeamMatchHistory(widget) {
+  const presentation = widget.display_config?.tablePresentation;
+  return widget.widget_type === 'table' && presentation?.gameRadarOnly && !presentation.componentRadar;
+}
+
 export function teamGameRadarModel(metrics, mode = 'average', styles) {
-  const actualLabel = mode === 'total' ? 'Team total' : 'Team average';
-  const axes = metrics.flatMap(({ label, unit, referenceUnit, teamAverage, gameReference, column }) => {
+  const actualLabel = mode === 'history' ? 'Team load' : mode === 'total' ? 'Team total' : 'Team average';
+  const referenceLabel = mode === 'history' ? 'Team match reference (100%)' : 'Fixed game reference (100%)';
+  const axes = metrics.flatMap(({ label, unit, referenceUnit, teamAverage, gameReference, column, historyMatches }) => {
     const name = label;
     if (!name || !unit || unit !== referenceUnit || !Number.isFinite(teamAverage) || teamAverage < 0
       || !Number.isFinite(gameReference) || gameReference <= 0) return [];
     const percentage = teamAverage / gameReference * 100;
-    return Number.isFinite(percentage) ? [{ name, percentage, teamAverage, gameReference, unit, ...(column ? { column } : {}) }] : [];
+    return Number.isFinite(percentage) ? [{ name, percentage, teamAverage, gameReference, unit, ...(column ? { column } : {}), ...(historyMatches ? { historyMatches } : {}) }] : [];
   });
   if (axes.length < 3) return null;
 
   const max = Math.ceil(Math.max(100, ...axes.map(axis => axis.percentage)) / 25) * 25;
   const series = radarSeriesData(
-    { name: 'Fixed game reference (100%)', styleKey:'reference', value: axes.map(() => 100), symbol: 'none' },
+    { name: referenceLabel, styleKey:'reference', value: axes.map(() => 100), symbol: 'none' },
     [{ name: actualLabel, styleKey:'team', value: axes.map(axis => axis.percentage), areaStyle: { opacity: 0.12 } }],styles,
   );
   return {
@@ -21,7 +27,7 @@ export function teamGameRadarModel(metrics, mode = 'average', styles) {
     precision: 1,
     radarLegend: true,
     radarTooltipLabels: axes.map(axis => axis.column ? radarAxisFullName(axis.column) : axis.name),
-    caption: actualLabel + ' as a percentage of the fixed game reference',
+    caption: actualLabel + ' as a percentage of the ' + referenceLabel,
     interactions: { legend: { toggle: true } },
     option: {
       animation: false,
@@ -35,7 +41,7 @@ export function teamGameRadarModel(metrics, mode = 'average', styles) {
 }
 
 
-export function tableTeamGameRadar(columns, rows, mode = 'average', styles) {
+export function tableTeamGameRadar(columns, rows, mode = 'average', styles, history = false) {
   if (rows.some(row => !row.athleteId) || new Set(rows.map(row => row.athleteId)).size !== rows.length) return null;
   const metrics = columns.flatMap(column => {
     if (column.key || column.mixed || column.status !== 'ready') return [];
@@ -51,11 +57,15 @@ export function tableTeamGameRadar(columns, rows, mode = 'average', styles) {
     })) return [];
     const sum = cells.reduce((total, cell) => total + cell.value, 0);
     const teamAverage = mode === 'total' ? sum : sum / cells.length;
+    const historic = history && cells[0].raw?.fixedReference?.teamMatchHistory;
+    const usesHistory = historic?.unit === column.unit && Number.isFinite(historic.current) && historic.baseline > 0;
     return [{ label: column.shortLabel || column.label, unit: column.unit, column,
-      referenceUnit: reference.unit, teamAverage,
-      gameReference: reference.value * (mode === 'total' ? cells.length : 1), reference }];
+      referenceUnit: reference.unit, teamAverage: usesHistory ? historic.current : teamAverage,
+      gameReference: usesHistory ? historic.baseline : reference.value * (mode === 'total' ? cells.length : 1),
+      reference, historyMatches: usesHistory ? historic.matches : undefined }];
   });
   if (new Set(metrics.map(({reference}) => JSON.stringify([reference.tableId, reference.version]))).size !== 1) return null;
-  const plot = teamGameRadarModel(metrics, mode, styles);
-  return plot && { ...plot, reference: metrics[0].reference };
+  const historicalAxes = metrics.filter(metric => metric.historyMatches).length;
+  const plot = teamGameRadarModel(metrics, historicalAxes ? 'history' : mode, styles);
+  return plot && { ...plot, reference: metrics[0].reference, historicalAxes };
 }

@@ -31,6 +31,7 @@ import {buildAdvancedPreviewWidget} from './advancedPreview.js';
 import {attachFixedReferenceResults} from '../dashboardReferences/fixedThresholds.js';
 import {attachSystemTableCriteria, systemCriteriaActivityId} from '../dashboardReferences/systemTableCriteria.js';
 import {attachPlatformGameRadar} from '../dashboardReferences/platformGameRadar.js';
+import {attachTeamMatchHistory} from '../dashboardReferences/teamMatchHistory.js';
 import {adminWriteKit} from '../sourceMetricMappingService.js';
 import {dashboardManageOffered,dashboardWorkspaceWriteScope,dashboardOwnerWriteScope,lockDashboardManageCeilings,dashboardManageRightsStillHold,lockDashboardActor,markDashboardManageWrite} from '../dashboardManageAccess.js';
 
@@ -203,6 +204,10 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    if(!period||!validateContract('context',{kind:'legacyDashboard',period}).valid)throw pageError('invalidRequest',400);
    const filter=Object.fromEntries(['athleteIds','activityId','componentId'].filter(k=>Object.hasOwn(body,k)).map(k=>[k,body[k]]));
    if(!validateContract('runtimeFilter',filter).valid)throw pageError('invalidRequest',400);
+   const teamRadarReferences=body.teamRadarReferences;
+   if(teamRadarReferences!==undefined && (!teamRadarReferences || typeof teamRadarReferences!=='object'
+     || Array.isArray(teamRadarReferences) || Object.keys(teamRadarReferences).length>32
+     || Object.entries(teamRadarReferences).some(([id,enabled])=>!isUuid(id)||typeof enabled!=='boolean')))throw pageError('invalidRequest',400);
    let shellFilter;try{shellFilter=normalizeShellFilter(body.shellFilter)}catch{throw pageError('invalidRequest',400)}
    if(systemPreview && ['galleryDraft','advancedPreview','metricPreview','referencePreview'].some(key=>Object.hasOwn(body,key)))throw pageError();
    if(platformPreview){
@@ -315,7 +320,13 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    const withRadar=referenceEnabled&&!platformPreview&&body.referencePreview===undefined?await Promise.all(colored.map(answer=>
     attachPlatformGameRadar(q,{req:target.req,workspace:target.workspace,widget:selected.find(w=>w.id===answer.widgetId),
       result:answer,activityId:filter.activityId,shellFilter}))):colored;
-   const referenced=await attachReferenceResults({query:q,widgets:selected,results:withRadar,workspace:target.workspace,period,defaultFilter,requestFilter:filter,shellFilter,referenceClubId:referenceContext?.owner.clubId,enabled:referenceEnabled});
+   const withHistory=referenceEnabled&&body.referencePreview===undefined?await Promise.all(withRadar.map(answer=>{
+    const widget=selected.find(w=>w.id===answer.widgetId);
+    const enabled=teamRadarReferences?.[answer.widgetId]??widget?.display_config?.tablePresentation?.gameRadarTeamHistory;
+    return attachTeamMatchHistory(q,{req:target.req,workspace:target.workspace,widget,result:answer,enabled,
+      effective:mergeFilters(defaultFilter,filter,widget?.local_filter_override),shellFilter});
+   })):withRadar;
+   const referenced=await attachReferenceResults({query:q,widgets:selected,results:withHistory,workspace:target.workspace,period,defaultFilter,requestFilter:filter,shellFilter,referenceClubId:referenceContext?.owner.clubId,enabled:referenceEnabled});
    const athletePositions = body.referencePreview === undefined ? await dailyReportAthletePositions(q, {
     req: target.req, workspace: target.workspace, dashboard: target.dashboard, shellFilter, activityId: filter.activityId,
     widgets: selected, results: referenced,

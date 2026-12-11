@@ -59,7 +59,7 @@ function compatibleParent(parent, destination) {
 const portableDisplayKeys = ["tableColumns", "tableDimensions", "tableSummaries"];
 const portableTableAppearance = [
   "names", "icons", "units", "domains", "categories", "info", "widgetHidden", "freezeHeader", "freezeColumns",
-  "boracGameRadar", "gameRadarOnly", "gameRadarTotal", "componentRadar", "componentTableCustom",
+  "boracGameRadar", "gameRadarOnly", "gameRadarTotal", "gameRadarTeamHistory", "componentRadar", "componentTableCustom",
 ];
 
 function linkedDisplayConfig(source, local, metricIds) {

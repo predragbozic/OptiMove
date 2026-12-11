@@ -14,6 +14,7 @@ import { state } from "./state.js";
 import { viewModuleOpen } from "./view-modules.js";
 import { formatDashboardValue as formatValue, renderDashboardMetricTable, renderDashboardPivotTable, renderConfiguredDashboardTable, renderDashboardTableInfo, wrapDashboardMetricTable, defaultTableDescriptions, platformDailyReportPositions, tableDescriptionChoices, tableDescriptionLabel, tableSummaryLabels, tablePresentationDefaults, tablePresentationLabels, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
 import { buildDashboardWidgetDisplayModel } from "./training-load-analysis-display-model.js";
+import { supportsTeamMatchHistory } from "./daily-report-team-radar.js";
 import { dashboardGroupLabels } from "./training-load-analysis-group-labels.js";
 import { renderDashboardChartPlots } from "./training-load-analysis-echarts-options.js";
 import { escapeAttr, escapeHtml, formatDate } from "./utils.js";
@@ -575,7 +576,10 @@ function renderWidgetBodyHtml(widget, results, previewPeriod = null, historyRule
     };
     const athletes = state.trainingLoad.orgPickerData?.athletes ?? [];
     if (descriptions) {
-      const configured = renderConfiguredDashboardTable(model, athletes, descriptions, describe, { dimensions, summaries, presentation: tablePresentation, historyRule, athletePositions: analysis.queryResult?.athletePositions, components: analysis.componentOptions ?? [] });
+      const override = previewPeriod ? undefined : analysis.teamRadarReferences?.[widget.id];
+      const presentation = typeof override === "boolean" && supportsTeamMatchHistory(widget)
+        ? {...tablePresentation,gameRadarTeamHistory:override} : tablePresentation;
+      const configured = renderConfiguredDashboardTable(model, athletes, descriptions, describe, { dimensions, summaries, presentation, historyRule, athletePositions: analysis.queryResult?.athletePositions, components: analysis.componentOptions ?? [] });
       if (configured !== null) return configured;
     }
     const metricDetails = renderTableMetricDetails(model.series, definition => {
@@ -610,6 +614,8 @@ function renderWidgetHtml(widget, position) {
   const layout = layoutFor(widget);
   const results = resultByWidgetId(widget.id);
   const layoutMode = state.trainingLoad.analysis.editMode && canEdit();
+  const analysis = state.trainingLoad.analysis;
+  const radarReference = analysis.teamRadarReferences?.[widget.id] ?? widget.display_config?.tablePresentation?.gameRadarTeamHistory;
   return `
     <article class="panel tl-analysis-widget tl-analysis-widget-${escapeAttr(widget.widget_type)}" data-analysis-widget-id="${escapeAttr(widget.id)}"${layoutMode && !state.trainingLoad.analysis.layoutDraft ? " data-radar-editable" : ""} style="--tl-x:${Number(layout.x || 0)};--tl-y:${Number(layout.y || 0)};--tl-w:${Number(layout.width || 4)};--tl-h:${Number(layout.height || 4)};--tl-mobile:${Number(layout.mobileOrder || 0)}">
       ${layoutMode ? `<button type="button" class="tl-analysis-widget-move" data-analysis-drag-handle="true" aria-label="Move widget" title="Move widget"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M8 7l4-4 4 4M16 17l-4 4-4-4M7 8l-4 4 4 4M17 16l4-4-4-4"/></svg></button>` : ""}
@@ -619,6 +625,11 @@ function renderWidgetHtml(widget, position) {
           <p class="eyebrow">${escapeHtml(widget.display_config?.tablePresentation?.componentRadar || widget.display_config?.tablePresentation?.gameRadarOnly || widget.presentation_config?.referenceConfig?.mode === "radar" ? "Radar" : widget.widget_type.replace("_", " "))}</p>
           <h3>${escapeHtml(widget.title)}</h3>
         </div>
+        ${!layoutMode && analysis.pagesAvailable && analysis.selectedPageId && analysis.runtimeFilter.activityId
+          && supportsTeamMatchHistory(widget) ? `<select class="tl-radar-reference-select" aria-label="Team radar reference" data-action="training-load-analysis-team-radar-reference" data-widget-id="${escapeAttr(widget.id)}" ${analysis.queryLoading ? "disabled" : ""}>
+          ${optionHtml("fixed","Fixed game reference",radarReference ? "history" : "fixed")}
+          ${optionHtml("history","Team match history",radarReference ? "history" : "fixed")}
+        </select>` : ""}
       </header>
       <div class="tl-analysis-widget-body" role="region" aria-label="${escapeAttr(widget.title || "Metric")} content" tabindex="0">${widget.display_config?.tablePresentation?.widgetHidden ? '<p class="muted">Hidden from the report</p>' : renderWidgetBodyHtml(widget, results)}</div>
       ${renderWidgetToolbarHtml(widget, layout, position)}
@@ -668,7 +679,7 @@ function renderGridHtml() {
     </details>` : ""}
     ${!a.dashboard.is_template && a.templateDestinations?.length && !a.editMode ? `<div class="tl-analysis-template-banner" data-dashboard-controls="template"></div>` : ""}
     ${a.dashboard.is_template ? `
-      <div class="tl-analysis-template-banner"${preview ? " data-live-template-preview" : ""}>
+      <div class="tl-analysis-template-banner${clubPreview ? " tl-club-template-actions" : ""}"${preview ? " data-live-template-preview" : ""}>
         ${clubPreview ? `<p class="tl-analysis-status" role="status">
           ${a.runtimeFilter.activityId ? "Preview with club data" : "Select an activity to see its metrics."}
         </p>
@@ -678,7 +689,7 @@ function renderGridHtml() {
         ${!canCreateDashboard()
           ? preview ? "" : `<p class="tl-analysis-status is-unresolved">This is a template. It shows data only once someone with editing rights uses it.</p>`
           : ` ${preview ? "" : `<p class="tl-analysis-status is-unresolved">${a.dashboard.owner_scope === "club" ? "Assign this template to a team to view its data." : "Use this template to create a dashboard."}</p>`}
-        <button type="button" class="plain-button compact-button tl-analysis-primary" data-action="training-load-analysis-clone-template" data-template-id="${escapeAttr(a.dashboard.id)}">${a.templateDestinations?.length ? "Copy to my dashboards" : "Use template"}</button>
+        <button type="button" class="plain-button compact-button tl-analysis-primary" data-action="training-load-analysis-clone-template" data-template-id="${escapeAttr(a.dashboard.id)}">${a.templateDestinations?.length ? "Make a personal copy" : "Use template"}</button>
         ${a.templateDestinations?.length && !a.editMode ? `<div data-dashboard-controls="template"></div>` : ""}`}
       </div>
     ` : ""}
@@ -1209,9 +1220,14 @@ function renderEditorHtml() {
               }).join("")}` : ""}
           </fieldset>` : ""}
           ${draft.tablePresentation?.gameRadarOnly || draft.tablePresentation?.boracGameRadar ? `<label>Radar aggregation
-            <select data-action="training-load-analysis-table-appearance" data-option="gameRadarTotal" ${off}>
+            <select data-action="training-load-analysis-table-appearance" data-option="gameRadarTotal" ${off || draft.tablePresentation?.gameRadarTeamHistory ? "disabled" : ""}>
               ${optionHtml("average", "Average", draft.tablePresentation?.gameRadarTotal ? "total" : "average")}
               ${optionHtml("total", "Total", draft.tablePresentation?.gameRadarTotal ? "total" : "average")}
+            </select></label>` : ""}
+          ${draft.tablePresentation?.gameRadarOnly && !draft.tablePresentation?.componentRadar ? `<label>Radar reference
+            <select data-action="training-load-analysis-table-appearance" data-option="gameRadarTeamHistory" ${off}>
+              ${optionHtml("fixed", "Fixed game reference", draft.tablePresentation?.gameRadarTeamHistory ? "history" : "fixed")}
+              ${optionHtml("history", "Team match history", draft.tablePresentation?.gameRadarTeamHistory ? "history" : "fixed")}
             </select></label>` : ""}
           </div>
         </details>` : ""}
