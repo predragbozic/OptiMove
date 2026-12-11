@@ -5,6 +5,7 @@ import { canAccessAllAthletes, canAccessAthlete, canViewProgramsAt } from "../ac
 import { isPlatformAdministrator } from "../authz.js";
 import { assertProgramAssignmentHeld, assertProgramEditOwnership, lockProgramEditActor, recordProgramAssignmentUse, recordProgramEditUse, refuseProgramEdit } from "../programEditAccess.js";
 import { createNotification } from "../notifications.js";
+import { privateOrganizationTemplateScopeSql } from "../programTemplateWorkspace.js";
 import { NO_VIEWER_ID, coachModuleGate, handOnReadsRefuseWrites, viewEntryGate } from "../moduleView.js";
 import {
   accessExpiresAt,
@@ -78,6 +79,7 @@ router.get("/", async (req, res, next) => {
       athleteAccess?.free_only !== false,
       viewer,
     ];
+    const workspaceFilter = viewer || athleteAccess ? "true" : await privateOrganizationTemplateScopeSql(req, params, query);
     const result = await query(
       `
       select ps.*,
@@ -170,6 +172,7 @@ router.get("/", async (req, res, next) => {
       left join library.program_tag_definitions t on t.id = pt.tag_id and t.is_active = true
       where ps.plan_type = 'program'
         and ps.is_template = true
+        and ${workspaceFilter}
         and (
           (not $8::boolean and ($2::boolean or p.created_by_user_id = $1 or p.visibility = 'public'))
           or (
@@ -274,7 +277,9 @@ router.get("/options", async (req, res, next) => {
     const viewer = isProgramsView(req);
     // A view workspace: the public templates' options only (NO_VIEWER_ID), with no creator e-mail.
     const libraryParams = viewer ? [NO_VIEWER_ID, false] : [req.user.id, canAccessAllAthletes(req)];
-    const visibilitySql = viewer ? `(${PUBLIC_LIBRARY_TEMPLATE_SQL})` : "true";
+    const visibilitySql = viewer
+      ? `(${PUBLIC_LIBRARY_TEMPLATE_SQL})`
+      : await privateOrganizationTemplateScopeSql(req, libraryParams, query);
     const [categories, tags, creators, clubs] = await Promise.all([
       query(
         `
@@ -897,6 +902,8 @@ function slugify(value) {
 }
 
 async function loadAssignableTemplate(req, planId, runQuery = query) {
+  const params = [planId, req.user.id, canAccessAllAthletes(req)];
+  const workspaceFilter = await privateOrganizationTemplateScopeSql(req, params, runQuery);
   const result = await runQuery(
     `select id,
             access_model,
@@ -914,9 +921,10 @@ async function loadAssignableTemplate(req, planId, runQuery = query) {
        and p.plan_type = 'program'
        and p.is_template = true
        and coalesce(p.is_active, true)
+       and ${workspaceFilter}
        and ($3::boolean or p.created_by_user_id = $2 or p.visibility = 'public')
      limit 1`,
-    [planId, req.user.id, canAccessAllAthletes(req)],
+    params,
   );
   return result.rows[0] || null;
 }

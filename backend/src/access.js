@@ -1,4 +1,5 @@
 import { can, clubScope, teamScope } from "./permissions.js";
+import { privateOrganizationTemplateScopeSql } from "./programTemplateWorkspace.js";
 
 const PLATFORM_ROLES = new Set(["admin", "platform_admin", "general_admin"]);
 const CLUB_ROLES = new Set(["club_admin", "club_manager"]);
@@ -174,9 +175,10 @@ export async function canAccessAthlete(query, req, athleteId) {
 
 export async function canAccessPlan(query, req, planId, { editable = false } = {}) {
   if (!req?.user) return false;
-  if (canAccessAllAthletes(req)) return true;
   // Roles V-7: a plan reached through its athlete needs athletes.view AND programs.view there.
   const { clubIds, teamIds } = programViewScopes(req);
+  const params = [planId, req.user.id, Boolean(req.authz?.isAthlete), clubIds, teamIds, canAccessAllAthletes(req)];
+  const workspaceFilter = await privateOrganizationTemplateScopeSql(req, params, query);
   const ownPlanStatus = editable
     ? "or p.created_by_user_id = $2"
     : "or (p.created_by_user_id = $2 and (p.visibility = 'private' or p.is_template = true))";
@@ -186,8 +188,10 @@ export async function canAccessPlan(query, req, planId, { editable = false } = {
     from plans.plans p
     left join public.athletes a on a.id = p.athlete_id
     where p.id = $1
+      and ${workspaceFilter}
       and (
-        (p.visibility = 'public' and (not $3::boolean or not (p.plan_type = 'program' and p.is_template = true)))
+        $6::boolean
+        or (p.visibility = 'public' and (not $3::boolean or not (p.plan_type = 'program' and p.is_template = true)))
         ${ownPlanStatus}
         or (a.id is not null and ${athleteAccessPredicate("a", "$2", "$4", "$5")})
         or (
@@ -270,7 +274,7 @@ export async function canAccessPlan(query, req, planId, { editable = false } = {
       )
     limit 1
     `,
-    [planId, req.user.id, Boolean(req.authz?.isAthlete), clubIds, teamIds],
+    params,
   );
   return result.rowCount > 0;
 }

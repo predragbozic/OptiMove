@@ -4,13 +4,16 @@ import { emitRealtimeEventForUsers } from "../realtime.js";
 import { canAccessAllAthletes } from "../access.js";
 import { isPlatformAdministrator } from "../authz.js";
 import { createNotification } from "../notifications.js";
+import { privateOrganizationTemplateScopeSql } from "../programTemplateWorkspace.js";
 import { ensureConversationForContactRequest } from "../messages.js";
 
 const router = Router();
 
 router.get("/", async (req, res, next) => {
   try {
-    const result = await query(coachListSql(), [req.user.id, canBypassCoachVisibility(req), canUseClubProfiles(req)]);
+    const params = [req.user.id, canBypassCoachVisibility(req), canUseClubProfiles(req)];
+    const templateScope = await privateOrganizationTemplateScopeSql(req, params, query);
+    const result = await query(coachListSql({ templateScope }), params);
     res.json({ coaches: result.rows });
   } catch (error) {
     next(error);
@@ -68,6 +71,8 @@ router.get("/:profileId", async (req, res, next) => {
   try {
     const profile = await loadVisibleCoachProfile(req.params.profileId, req);
     if (!profile) return res.status(404).json({ error: "Coach profile not found." });
+    const params = [profile.user_id, canBypassCoachVisibility(req), req.user.id];
+    const templateScope = await privateOrganizationTemplateScopeSql(req, params, query);
     const programs = await query(
       `select ps.plan_id, ps.plan_name, ps.library_category, ps.cover_image_url, ps.is_free, ps.price_cents, ps.item_count,
               coalesce(ps.library_scope, 'my') as library_scope,
@@ -86,9 +91,10 @@ router.get("/:profileId", async (req, res, next) => {
          and ps.plan_type = 'program'
          and ps.is_template = true
          and coalesce(p.is_active, true)
+         and ${templateScope}
          and (p.visibility = 'public' or p.library_scope in ('marketplace', 'optimove') or $2::boolean or p.created_by_user_id = $3)
        order by coalesce(ps.library_category, 'General'), ps.plan_name`,
-      [profile.user_id, canBypassCoachVisibility(req), req.user.id],
+      params,
     );
     res.json({ profile, programs: programs.rows });
   } catch (error) {
@@ -222,7 +228,7 @@ router.post("/:profileId/reviews", async (req, res, next) => {
   }
 });
 
-function coachListSql({ includeOrder = true } = {}) {
+function coachListSql({ includeOrder = true, templateScope }) {
   return `
     select cp.id, cp.user_id,
       coalesce(nullif(u.display_name, ''), nullif(u.full_name, ''), u.email) as name,
@@ -286,6 +292,7 @@ function coachListSql({ includeOrder = true } = {}) {
         and p.plan_type = 'program'
         and p.is_template = true
         and coalesce(p.is_active, true)
+        and ${templateScope}
     ) programs on true
     left join lateral (
       select round(avg(cpr.rating)::numeric, 1) as average_rating,
@@ -394,17 +401,21 @@ async function ensureCoachProfile(req) {
 }
 
 async function loadCoachProfileByUser(userId, req) {
+  const params = [req.user.id, canBypassCoachVisibility(req), canUseClubProfiles(req), userId];
+  const templateScope = await privateOrganizationTemplateScopeSql(req, params, query);
   const result = await query(
-    `${coachListSql({ includeOrder: false })} and cp.user_id = $4`,
-    [req.user.id, canBypassCoachVisibility(req), canUseClubProfiles(req), userId],
+    `${coachListSql({ includeOrder: false, templateScope })} and cp.user_id = $4`,
+    params,
   );
   return result.rows[0] || null;
 }
 
 async function loadVisibleCoachProfile(profileId, req) {
+  const params = [req.user.id, canBypassCoachVisibility(req), canUseClubProfiles(req), profileId];
+  const templateScope = await privateOrganizationTemplateScopeSql(req, params, query);
   const result = await query(
-    `${coachListSql({ includeOrder: false })} and cp.id = $4`,
-    [req.user.id, canBypassCoachVisibility(req), canUseClubProfiles(req), profileId],
+    `${coachListSql({ includeOrder: false, templateScope })} and cp.id = $4`,
+    params,
   );
   return result.rows[0] || null;
 }
