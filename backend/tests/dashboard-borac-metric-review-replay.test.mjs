@@ -431,13 +431,28 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
           presentation_config:null},
         series:[{...snapshot.series[0],id:metric.id,built_in_series_key:null,pinned:false}],
       },{actor:platformActor,club,platform:true});
-      const publishedReport=await server.api(platformCookie,dashboardApi+'/'+report.dashboard.id+'/clone',{
+      const fixedReport=await server.api(platformCookie,dashboardApi+'/'+report.dashboard.id+'/clone',{
+        method:'POST',body:{publishSystemTemplate:true,systemReferenceTemplateId:systemReference.id},
+      });
+      assert.equal(fixedReport.status,201,fixedReport.text);
+      const draft=await server.api(platformCookie,dashboardApi+'/'+fixedReport.body.dashboard.id+'/clone',{
+        method:'POST',body:{name:'Daily Report – GPEXE · Athlete History'},
+      });
+      assert.equal(draft.status,201,draft.text);
+      const inherited=await one(client,'select display_config from training_load.dashboard_widgets where dashboard_id=$1',
+        [draft.body.dashboard.id]);
+      assert.equal(inherited.display_config.systemReferenceOffer.id,systemReference.id);
+      const publishedReport=await server.api(platformCookie,dashboardApi+'/'+draft.body.dashboard.id+'/clone',{
         method:'POST',body:{publishSystemTemplate:true,systemReferenceTemplateId:publishHistory.body.publishedVersionId},
       });
       assert.equal(publishedReport.status,201,publishedReport.text);
       const enrolled=await one(client,'select display_config,page_id from training_load.dashboard_widgets where dashboard_id=$1',
         [publishedReport.body.dashboard.id]);
       assert.equal(enrolled.display_config.systemReferenceOffer.targets[metric.id],'athlete_history');
+      assert.equal(enrolled.display_config.systemReferenceOffer.id,publishHistory.body.publishedVersionId);
+      const fixedAfter=await one(client,'select display_config from training_load.dashboard_widgets where dashboard_id=$1',
+        [fixedReport.body.dashboard.id]);
+      assert.equal(fixedAfter.display_config.systemReferenceOffer.id,systemReference.id);
       const endpoint=dashboardApi+'/'+publishedReport.body.dashboard.id+'/pages/'+enrolled.page_id+'/query';
       const nativePreview=await server.api(platformCookie,endpoint,{method:'POST',body:filter});
       assert.equal(nativePreview.status,200,nativePreview.text);

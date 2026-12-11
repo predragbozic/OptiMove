@@ -663,11 +663,18 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
     const selectedReference = selectedReferenceId
       ? await selectSystemReference(runQuery,selectedReferenceId,widgets.rows,series.rows) : null;
     if (selectedReferenceId && !selectedReference) throw httpError(409, "No dashboard metric matches this system reference.", "templateNotPortable");
+    if (selectedReference) {
+      widgets.rows = widgets.rows.map(widget => {
+        if (!widget.display_config) return widget;
+        const { systemReferenceOffer, tableCriteria, ...display } = widget.display_config;
+        return { ...widget, display_config: display };
+      });
+    }
     const referenceOffer = publish && !selectedReference ? await publishedReferenceOffer(runQuery, widgets.rows, series.rows) : null;
     const inheritedOffers = referenceOffer ? await inheritedSystemRadarOffers(runQuery,widgets.rows,series.rows,referenceOffer) : new Map();
     if (publish) {
       if (sourcePages.some(page => page.period_config && !validateContract("periodConfig", page.period_config).valid)
-        || widgets.rows.some(widget => !portableTemplateDisplay((referenceOffer || selectedReference) && widget.display_config?.tableCriteria
+        || widgets.rows.some(widget => !portableTemplateDisplay(referenceOffer && widget.display_config?.tableCriteria
           ? Object.fromEntries(Object.entries(widget.display_config).filter(([key]) => key !== "tableCriteria"))
           : widget.display_config)
           || widget.presentation_config && (!validateContract("presentationV1", widget.presentation_config).valid
@@ -869,8 +876,7 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
           Object.entries(w.display_config.tableCriteria).map(([metricId,binding]) => [metricId, {...binding,...teamReference}]),
         )} : w.display_config;
       if (publish && selectedReference?.targets.has(w.id)) {
-        const { tableCriteria: _criteria, ...portable } = display ?? { schemaVersion:2 };
-        display = { ...portable, systemReferenceOffer:{id:selectedReference.id, targets:selectedReference.targets.get(w.id)} };
+        display = { ...(display ?? { schemaVersion:2 }), systemReferenceOffer:{id:selectedReference.id, targets:selectedReference.targets.get(w.id)} };
       } else if (publish && referenceOffer && w.display_config?.tableCriteria) {
         const { tableCriteria, ...portable } = display;
         display = { ...portable, systemReferenceOffer: { id:referenceOffer.id, targets:Object.fromEntries(
@@ -879,9 +885,6 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
         ) } };
       } else if (publish && inheritedOffers.has(w.id)) {
         display = { ...(display ?? {schemaVersion:2}), systemReferenceOffer:inheritedOffers.get(w.id) };
-      } else if (publish && selectedReference && display?.tableCriteria) {
-        const { tableCriteria: _criteria, ...portable } = display;
-        display = portable;
       } else if (adopt && w.display_config?.systemReferenceOffer) {
         const { systemReferenceOffer, ...portable } = display;
         display = acceptedReference ? { ...portable, tableCriteria:Object.fromEntries(
