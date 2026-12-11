@@ -3,10 +3,11 @@ import { can, clubScope, teamScope } from "./permissions.js";
 
 const workspaceReads = new WeakMap();
 
-async function currentWorkspace(req, runQuery) {
+export async function currentProgramWorkspace(req, runQuery) {
   if (req.workspace) return req.workspace;
   const authz = req.authz;
-  if (!authz?.clubRoles?.length && !authz?.teamRoles?.length) return null;
+  if (!authz?.clubRoles?.length && !authz?.teamRoles?.length
+      && !(authz?.isAthlete && (authz?.isIndependentCoach || authz?.platformRoles?.length))) return null;
   if (!workspaceReads.has(req)) {
     workspaceReads.set(req, resolveActiveWorkspaceReadOnly(req.user.id, authz, runQuery)
       .then(({ workspace, availableWorkspaces }) => workspace ?? pickFallbackWorkspace(availableWorkspaces)));
@@ -18,7 +19,7 @@ async function currentWorkspace(req, runQuery) {
 // Keep the existing policy for legacy templates without such ownership and
 // for templates deliberately published under a broader visibility.
 export async function privateOrganizationTemplateScopeSql(req, params, runQuery, alias = "p") {
-  const active = await currentWorkspace(req, runQuery);
+  const active = await currentProgramWorkspace(req, runQuery);
   const team = active?.type === "team";
   const club = active?.type === "club";
   const canRead = active?.scopeId && ((team && can(req.authz, "programs.view", teamScope(active.scopeId)))

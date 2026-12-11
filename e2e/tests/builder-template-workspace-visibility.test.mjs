@@ -22,6 +22,7 @@ test("a private club template follows its recorded club across catalogue, previe
       [author.id, world.ids.clubB],
     );
     await db.query(`insert into public.user_global_roles(user_id,role,is_active) values ($1,'independent_coach',true)`, [author.id]);
+    await db.query("update public.athletes set user_id=$1 where id=$2", [author.id, world.ids.athleteIds[1]]);
     const creation = await api.post("/api/builder/plans", { data: { planType: "program", name: "Club-only template" } });
     assert.equal(creation.status(), 201, await creation.text());
     const { plan: { id } } = await creation.json();
@@ -66,6 +67,13 @@ test("a private club template follows its recorded club across catalogue, previe
       assert.equal(use.status(), 404);
     }
     await check(platformApi, false, "platform normal catalogue");
+    const athlete = await api.put("/api/auth/workspace", { data: { type: "athlete" } });
+    assert.equal(athlete.status(), 200, await athlete.text());
+    const athleteList = await api.get("/api/templates?scope=my_programs");
+    assert.equal(athleteList.status(), 200);
+    const athletePrograms = await athleteList.json();
+    assert.ok(!athletePrograms.templates.some(row => row.plan_id === id), "the same account in athlete mode uses athlete access");
+    assert.ok(!athletePrograms.allowedScopes.includes("optimove"));
   } finally {
     await Promise.all([api.dispose(), platformApi.dispose(), db.end()]);
     await world.stop();
