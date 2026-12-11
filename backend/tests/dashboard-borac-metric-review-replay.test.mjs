@@ -146,7 +146,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
   snapshot.definitions.push(...await load('borac-input-definitions.json'), ...await load('borac-nested-definitions.json'));
   snapshot.facts.push(...await load('borac-input-facts.json'), ...await load('borac-nested-facts.json'));
   snapshot.series = await load('borac-all-series.json');
-  const database = await createPagesDatabase({ through: process.env.BORAC_ATHLETE_REPORT ? '202701151242'
+  const database = await createPagesDatabase({ through: process.env.BORAC_ATHLETE_REPORT ? '202701151243'
     : process.env.BORAC_LINKED_APPROVAL_ARTIFACTS || process.env.BORAC_SYSTEM_PREVIEW ? '202701151240' : '202701151238', label: 'borac_metric_review' });
   const client = database.client;
   let server;
@@ -420,7 +420,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const inherited=(await self()).body.reports[0];
       assert.equal(inherited.direct,false);
       const otherAthlete=[...match.people.values()][1];
-      const withPart=async (person,name,order)=>{
+      const withPart=async (people,name,order)=>{
         const component=await one(client,`insert into training.activity_components
           (activity_id,component_type_key,name_snapshot,sort_order,origin)
           select $1,key,$2,$3,'manual' from training.component_types order by key limit 1 returning id`,[match.activity.id,name,order]);
@@ -433,15 +433,18 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         await client.query("insert into training_load.metric_definition_scope_capabilities select id,'component' from unnest($1::uuid[]) id on conflict do nothing",[metricIds]);
         await client.query(`with target as (
           insert into training_load.metric_measurement_occasions(event_participant_id,segment_id,entry_method)
-          select event_participant_id,$2,entry_method from training_load.metric_measurement_occasions where id=$1 returning id
+          select event_participant_id,$2,entry_method from training_load.metric_measurement_occasions where id=any($1::uuid[]) returning id,event_participant_id
         )
         insert into training_load.metric_values(occasion_id,metric_definition_id,metric_definition_version_id,value_numeric,unit_at_capture,aggregation_role,coverage)
         select target.id,v.metric_definition_id,v.metric_definition_version_id,v.value_numeric/2,v.unit_at_capture,v.aggregation_role,v.coverage
-        from target cross join training_load.metric_values v where v.occasion_id=$1 and v.metric_definition_id=any($3::uuid[])`,
-        [person.occasionId,segment.id,metricIds]);
+        from target join training_load.metric_measurement_occasions original on original.event_participant_id=target.event_participant_id
+          and original.id=any($1::uuid[])
+        join training_load.metric_values v on v.occasion_id=original.id and v.metric_definition_id=any($3::uuid[])`,
+        [people.map(person=>person.occasionId),segment.id,metricIds]);
       };
-      await withPart([...match.people.values()][0],'I pol',10);
-      await withPart(otherAthlete,'Teammate only',11);
+      await withPart([...match.people.values()].slice(0,5),'I pol',10);
+      await withPart([otherAthlete],'Teammate only',11);
+      await withPart([...match.people.values()].slice(0,2),'Small group',12);
       const today=new Date().toISOString().slice(0,10);
       const reportPath=base+'/self/'+inherited.id+'?'+new URLSearchParams({day:matchDate,today,activityId:match.activity.id});
       const report=await server.api(athleteCookie,reportPath);
@@ -451,8 +454,18 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.equal(report.body.matches[0].id,match.activity.id);
       assert.ok(report.body.matches[0].metrics.total_distance?.value>0);
       assert.equal(report.body.matches[0].metrics.total_distance.comparison?.source,'fixed');
-      assert.deepEqual(report.body.parts.map(part=>part.name),['I pol']);
+      assert.deepEqual(report.body.parts.map(part=>part.name),['I pol','Small group']);
       assert.equal(report.body.parts[0].metrics.total_distance.unit,'m/min');
+      assert.equal(report.body.parts[0].metrics.total_distance.teamAverage,undefined);
+      const shareAverage=await write({action:'assign',includeTeamAverage:true,reference:{id:systemReference.id,kind:'system'}});
+      assert.equal(shareAverage.status,200,shareAverage.text);
+      const shared=await server.api(athleteCookie,reportPath);
+      assert.equal(shared.status,200,shared.text);
+      assert.equal(shared.body.teamAverageEnabled,true);
+      assert.deepEqual(shared.body.parts.map(part=>part.name),['I pol','Small group']);
+      assert.ok(shared.body.parts[0].metrics.total_distance.teamAverage?.baseline>0,shared.text);
+      assert.deepEqual(Object.keys(shared.body.parts[0].metrics.total_distance.teamAverage).sort(),['baseline','percent']);
+      assert.equal(shared.body.parts[1].metrics.total_distance.teamAverage,undefined);
       assert.equal(Object.hasOwn(report.body.matches[0],'athleteId'),false);
       const wrong=await server.api(athleteCookie,reportPath.replace(match.activity.id,randomUUID()));
       assert.equal(wrong.status,404,wrong.text);

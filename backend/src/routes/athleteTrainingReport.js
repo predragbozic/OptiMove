@@ -105,7 +105,7 @@ router.get('/assignments',wrap(async(req,res)=>{
     roster(query,teamId),
     athleteReferenceChoices(query,teamId,showClubReferences),
     query(`select athlete_id as "athleteId",system_reference_id as "systemReferenceId",
-      club_reference_version_id as "clubReferenceVersionId",excluded
+      club_reference_version_id as "clubReferenceVersionId",include_team_average as "includeTeamAverage",excluded
       from training_load.athlete_report_assignments where team_id=$1`,[teamId]),
   ]);
   const ids=new Set(athletes.map(athlete=>athlete.id));
@@ -115,11 +115,12 @@ router.get('/assignments',wrap(async(req,res)=>{
 }));
 
 router.put('/assignments',wrap(async(req,res)=>{
-  const {teamId,athleteIds,action,reference}=req.body??{};
+  const {teamId,athleteIds,action,reference,includeTeamAverage=false}=req.body??{};
   if(!isUuid(teamId)||!['assign','remove','exclude','restore'].includes(action)
     || (athleteIds!==undefined&&(!Array.isArray(athleteIds)||!athleteIds.length||athleteIds.length>200
       || !athleteIds.every(isUuid)||new Set(athleteIds).size!==athleteIds.length))
     || (['exclude','restore'].includes(action)&&!athleteIds)
+    || typeof includeTeamAverage!=='boolean' || (includeTeamAverage&&action!=='assign')
     || (action==='assign'&&(!isUuid(reference?.id)||!['club','system'].includes(reference.kind))))throw badRequest();
   const {workspace}=await resolveActiveWorkspaceReadOnly(req.user.id,req.authz);
   if(!(await staffTeams(query,req,workspace)).some(team=>team.id===teamId))throw notFound();
@@ -132,6 +133,7 @@ router.put('/assignments',wrap(async(req,res)=>{
       || !(await dashboardManageRightsStillHold(run,actor,scopes)))throw notFound();
     const team=(await staffTeams(run,actor,current.workspace)).find(item=>item.id===teamId);
     if(!team)throw notFound();
+    if(includeTeamAverage&&!['load.view.team','load.view.athlete'].every(word=>can(actor.authz,word,{type:'team',id:teamId})))throw notFound();
     if(athleteIds) {
       const valid=new Set((await roster(run,teamId)).map(athlete=>athlete.id));
       if(athleteIds.some(id=>!valid.has(id)))throw notFound();
@@ -144,13 +146,13 @@ router.put('/assignments',wrap(async(req,res)=>{
       return;
     }
     await run(`insert into training_load.athlete_report_assignments
-      (team_id,athlete_id,system_reference_id,club_reference_version_id,excluded,updated_by)
-      select $1,athlete_id,$3,$4,$5,$6 from unnest($2::uuid[]) athlete_id
+      (team_id,athlete_id,system_reference_id,club_reference_version_id,excluded,updated_by,include_team_average)
+      select $1,athlete_id,$3,$4,$5,$6,$7 from unnest($2::uuid[]) athlete_id
       on conflict (team_id,athlete_id,report_key) do update set
       system_reference_id=excluded.system_reference_id,club_reference_version_id=excluded.club_reference_version_id,
-      excluded=excluded.excluded,updated_by=excluded.updated_by,updated_at=clock_timestamp()`,
+      excluded=excluded.excluded,include_team_average=excluded.include_team_average,updated_by=excluded.updated_by,updated_at=clock_timestamp()`,
     [teamId,ids,action==='assign'&&reference.kind==='system'?reference.id:null,
-      action==='assign'&&reference.kind==='club'?reference.id:null,action==='exclude',actor.user.id]);
+      action==='assign'&&reference.kind==='club'?reference.id:null,action==='exclude',actor.user.id,includeTeamAverage]);
   });
   res.json({ok:true});
 }));

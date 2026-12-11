@@ -40,31 +40,46 @@ function ReportTable({rows,onSelect,showSession=false}) {
   </table></div>;
 }
 
-function SessionRadar({parts,reference}) {
+function SessionRadar({parts,reference,teamAverageEnabled}) {
   const [partIndex,setPartIndex]=useState(0);
+  const [mode,setMode]=useState('reference');
   const index=Math.min(partIndex,Math.max(0,parts.length-1));
   const part=parts[index];
   if(!part)return <p className="muted">No measured components for this session.</p>;
-  const measurements=Object.values(part.metrics);
+  const values=Object.values(part.metrics);
+  const hasHistory=values.some(metric=>metric.comparison?.source==='history');
+  const teamRequested=teamAverageEnabled&&mode==='team';
+  const hasTeamRadar=values.filter(metric=>metric.teamAverage&&metric.unit!=='min').length>=3;
+  const useTeam=teamRequested&&hasTeamRadar;
+  const measurements=values.map(metric=>({...metric,comparison:useTeam?metric.teamAverage
+    :mode==='game'||teamRequested?metric.gameComparison:metric.comparison}));
+  const referenceLabel=useTeam?'Team average (100%)':'Reference (100%)';
   const axes=measurements.filter(metric=>metric.comparison&&metric.comparison.percent>=0&&metric.unit!=='min');
   const chart=axes.length>=3?{
     precision:1,radarLegend:true,radarTooltipLabels:axes.map(metric=>metric.label),
     option:{animation:false,legend:{show:false},tooltip:{renderMode:'richText'},
       radar:{indicator:axes.map(metric=>({name:metric.label,max:Math.max(125,...axes.map(item=>Math.ceil(item.comparison.percent/25)*25))}))},
       series:[{type:'radar',data:[
-        {name:'Reference (100%)',value:axes.map(()=>100),lineStyle:{type:'dashed'}},
+        {name:referenceLabel,value:axes.map(()=>100),lineStyle:{type:'dashed'}},
         {name:part.name,value:axes.map(metric=>metric.comparison.percent)},
       ]}]},
   }:null;
   return <><label>Component <select value={index} onChange={event=>setPartIndex(Number(event.target.value))}>
     {parts.map((item,i)=><option key={i} value={i}>{item.name}</option>)}
   </select></label>
+    {teamAverageEnabled&&<label>Compare with <select value={!hasHistory&&mode==='reference'?'game':mode} onChange={event=>setMode(event.target.value)}>
+      {hasHistory&&<option value="reference">Report reference</option>}
+      <option value="game">Game reference</option>
+      <option value="team">Team average</option>
+    </select></label>}
     {chart&&<figure className="tl-analysis-plot tl-analysis-sizing-radar">
-      <figcaption>{reference} · 100% {axes.every(metric=>metric.comparison.source==='history')?'personal history':axes.every(metric=>metric.comparison.source==='fixed')?'fixed reference':'reference by metric'}</figcaption>
+      <figcaption>{useTeam?referenceLabel:`${reference} · 100% ${axes.every(metric=>metric.comparison.source==='history')?'personal history':axes.every(metric=>metric.comparison.source==='fixed')?'fixed reference':'reference by metric'}`}</figcaption>
       <optimove-dashboard-chart data-chart={JSON.stringify(chart)}><div className="tl-analysis-echarts" aria-hidden="true"/></optimove-dashboard-chart>
     </figure>}
+    {teamRequested&&<p className="muted">{useTeam?'100% is the average of the players measured for this component in the selected session.'
+      :'Too few comparable player measurements for a team radar. Showing the game reference where available.'}</p>}
     <ul>{measurements.map(metric=><li key={metric.label}>{metric.label} · {number.format(metric.value)} {metric.unit}
-      {metric.comparison&&` · ${number.format(metric.comparison.percent)}% · ${metric.comparison.source==='history'?'History':'Fixed'}`}</li>)}</ul>
+      {metric.comparison&&` · ${number.format(metric.comparison.percent)}% · ${useTeam?`Team ${number.format(metric.comparison.baseline)} ${metric.unit}`:metric.comparison.source==='history'?'History':'Fixed'}`}</li>)}</ul>
   </>;
 }
 
@@ -101,7 +116,7 @@ export function AthleteTrainingReport({ onBack }) {
                 {data.sessions.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
               </select></label>}
             </div>
-            <SessionRadar key={data.selectedActivityId??data.day} parts={data.parts} reference={data.reference}/>
+            <SessionRadar key={data.selectedActivityId??data.day} parts={data.parts} reference={data.reference} teamAverageEnabled={data.teamAverageEnabled}/>
           </section>
         </>:<section className="panel athlete-report-panel"><h2>My matches</h2><ReportTable rows={data.matches} onSelect={show} showSession/></section>}
       </>}
@@ -116,6 +131,7 @@ export function AthleteReportManager({ onBack }) {
   const [revision,setRevision]=useState(0);
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
+  const [teamAverage,setTeamAverage]=useState(null);
   const url=`${path}/assignments?${new URLSearchParams({...(team?{teamId:team}:{}),refresh:revision})}`;
   const {data,error}=useRead(url);
   const assigned=data?.assignments?.find(item=>item.athleteId===null);
@@ -124,11 +140,12 @@ export function AthleteReportManager({ onBack }) {
     || (item.kind==='club'&&item.id===assigned?.clubReferenceVersionId));
   const reference=picked??fallback??data?.references?.find(item=>item.kind==='system'&&/GPEXE.*Football Game Reference$/i.test(item.name));
   const athleteIds=target==='athletes'?selected:undefined;
+  const includeTeamAverage=teamAverage??(target==='team'&&assigned?.includeTeamAverage===true);
   async function save(action){
     setBusy(true);setNotice('');
     try {
       await api(path+'/assignments',{method:'PUT',body:JSON.stringify({action,teamId:data.teamId,
-        athleteIds,...(action==='assign'?{reference:{id:reference.id,kind:reference.kind}}:{})})});
+        athleteIds,...(action==='assign'?{reference:{id:reference.id,kind:reference.kind},includeTeamAverage}:{})})});
       setNotice(action==='assign'?'Dashboard assigned.':action==='exclude'?'Access revoked.':action==='restore'?'Team access restored.':'Assignment removed.');
       setRevision(value=>value+1);
     } catch {setNotice('Could not update this assignment.');}
@@ -139,10 +156,10 @@ export function AthleteReportManager({ onBack }) {
     {error?<p role="alert">{error}</p>:!data?<p role="status">Loading teams…</p>:!data.teams.length?<p>No teams available for assignment.</p>:<>
       <p><strong>{data.template.name}</strong></p>
       <div className="athlete-report-actions">
-        <label>Team <select value={data.teamId} disabled={busy} onChange={event=>{setTeam(event.target.value);setSelected([]);setReference('');}}>
+        <label>Team <select value={data.teamId} disabled={busy} onChange={event=>{setTeam(event.target.value);setSelected([]);setReference('');setTeamAverage(null);}}>
           {data.teams.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
         </select></label>
-        <label>Assign to <select value={target} disabled={busy} onChange={event=>setTarget(event.target.value)}>
+        <label>Assign to <select value={target} disabled={busy} onChange={event=>{setTarget(event.target.value);setTeamAverage(null);}}>
           <option value="team">Whole team</option><option value="athletes">Selected athletes</option>
         </select></label>
         <label>Reference <select value={reference?`${reference.kind}:${reference.id}`:''} disabled={busy} onChange={event=>setReference(event.target.value)}>
@@ -150,6 +167,8 @@ export function AthleteReportManager({ onBack }) {
           {data.references.map(item=><option key={item.id} value={`${item.kind}:${item.id}`}>{item.name} · {item.kind==='system'?'System':'Club'}</option>)}
         </select></label>
       </div>
+      <label><input type="checkbox" checked={includeTeamAverage} disabled={busy}
+        onChange={event=>setTeamAverage(event.target.checked)}/> Include team average for measured components</label>
       {target==='team'?<p className="muted">{assigned?'Assigned to the team.':'No team assignment.'} Active and future team members inherit team access.</p>
         :<fieldset><legend>Athletes</legend><div className="athlete-report-roster">
           {data.athletes.map(athlete=>{
