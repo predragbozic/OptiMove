@@ -73,6 +73,7 @@ export function renderAthleteHomeHtml({ data, error }) {
       ${renderWeekStrip(week)}
       ${renderAthleteHomeEventsHtml(state.athleteHomeEvents)}
       ${renderMyTrainingHomeEntryHtml()}
+      <div data-athlete-report-entry></div>
       ${renderQuickActions()}
     </section>
     ${renderTrainingLoadAthleteOverlaysHtml()}

@@ -146,7 +146,8 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
   snapshot.definitions.push(...await load('borac-input-definitions.json'), ...await load('borac-nested-definitions.json'));
   snapshot.facts.push(...await load('borac-input-facts.json'), ...await load('borac-nested-facts.json'));
   snapshot.series = await load('borac-all-series.json');
-  const database = await createPagesDatabase({ through: process.env.BORAC_LINKED_APPROVAL_ARTIFACTS || process.env.BORAC_SYSTEM_PREVIEW ? '202701151240' : '202701151238', label: 'borac_metric_review' });
+  const database = await createPagesDatabase({ through: process.env.BORAC_ATHLETE_REPORT ? '202701151242'
+    : process.env.BORAC_LINKED_APPROVAL_ARTIFACTS || process.env.BORAC_SYSTEM_PREVIEW ? '202701151240' : '202701151238', label: 'borac_metric_review' });
   const client = database.client;
   let server;
   try {
@@ -399,6 +400,99 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
     assert.equal(publishedReference.status,200,publishedReference.text);
     assert.deepEqual((await platformReference('/'+native.body.id+'/publish','POST',publishBody)).body,publishedReference.body);
     const systemReference={id:publishedReference.body.publishedVersionId};
+    if(process.env.BORAC_ATHLETE_REPORT) {
+      const base='/api/training-load/athlete-reports';
+      const athleteId=[...match.people.values()][0].athleteId;
+      const account=await f.user('Report athlete');
+      await client.query('update public.athletes set user_id=$1 where id=$2',[account,athleteId]);
+      await client.query("delete from public.athlete_memberships where athlete_id=$1 and team_id=$2",[athleteId,team]);
+      const athleteCookie=await server.cookieFor(account);
+      const self=async()=>await server.api(athleteCookie,base+'/self');
+      const assignment=await call(base+'/assignments?teamId='+team);
+      assert.equal(assignment.status,200,assignment.text);
+      assert.ok(assignment.body.references.some(item=>item.id===systemReference.id));
+      const write=async(body)=>await call(base+'/assignments','PUT',{teamId:team,...body});
+      const set=await write({action:'assign',reference:{id:systemReference.id,kind:'system'}});
+      assert.equal(set.status,200,set.text);
+      assert.deepEqual((await self()).body.reports,[]);
+      await client.query(`insert into public.athlete_memberships(athlete_id,club_id,team_id,membership_type,status,starts_at)
+        values($1,$2,$3,'team','active','2026-01-01')`,[athleteId,club,team]);
+      const inherited=(await self()).body.reports[0];
+      assert.equal(inherited.direct,false);
+      const otherAthlete=[...match.people.values()][1];
+      const withPart=async (person,name,order)=>{
+        const component=await one(client,`insert into training.activity_components
+          (activity_id,component_type_key,name_snapshot,sort_order,origin)
+          select $1,key,$2,$3,'manual' from training.component_types order by key limit 1 returning id`,[match.activity.id,name,order]);
+        const segment=await one(client,`insert into training_load.metric_event_segments(event_id,label,segment_order)
+          select metric_event_id,$2,$3 from training.activity_metric_event_links where activity_id=$1 returning id`,
+        [match.activity.id,name,order]);
+        await client.query(`insert into training.activity_component_metric_segment_links
+          (activity_component_id,metric_event_segment_id,link_method,link_status) values($1,$2,'manual','confirmed')`,[component.id,segment.id]);
+        const metricIds=['duration','total_distance','sprint_distance','maximal_running_speed'].map(key=>definition(key).id);
+        await client.query("insert into training_load.metric_definition_scope_capabilities select id,'component' from unnest($1::uuid[]) id on conflict do nothing",[metricIds]);
+        await client.query(`with target as (
+          insert into training_load.metric_measurement_occasions(event_participant_id,segment_id,entry_method)
+          select event_participant_id,$2,entry_method from training_load.metric_measurement_occasions where id=$1 returning id
+        )
+        insert into training_load.metric_values(occasion_id,metric_definition_id,metric_definition_version_id,value_numeric,unit_at_capture,aggregation_role,coverage)
+        select target.id,v.metric_definition_id,v.metric_definition_version_id,v.value_numeric/2,v.unit_at_capture,v.aggregation_role,v.coverage
+        from target cross join training_load.metric_values v where v.occasion_id=$1 and v.metric_definition_id=any($3::uuid[])`,
+        [person.occasionId,segment.id,metricIds]);
+      };
+      await withPart([...match.people.values()][0],'I pol',10);
+      await withPart(otherAthlete,'Teammate only',11);
+      const today=new Date().toISOString().slice(0,10);
+      const reportPath=base+'/self/'+inherited.id+'?'+new URLSearchParams({day:matchDate,today,activityId:match.activity.id});
+      const report=await server.api(athleteCookie,reportPath);
+      assert.equal(report.status,200,report.text);
+      assert.equal(report.body.matches.length,1);
+      assert.equal(report.body.daily.length,7);
+      assert.equal(report.body.matches[0].id,match.activity.id);
+      assert.ok(report.body.matches[0].metrics.total_distance?.value>0);
+      assert.equal(report.body.matches[0].metrics.total_distance.comparison?.source,'fixed');
+      assert.deepEqual(report.body.parts.map(part=>part.name),['I pol']);
+      assert.equal(report.body.parts[0].metrics.total_distance.unit,'m/min');
+      assert.equal(Object.hasOwn(report.body.matches[0],'athleteId'),false);
+      const wrong=await server.api(athleteCookie,reportPath.replace(match.activity.id,randomUUID()));
+      assert.equal(wrong.status,404,wrong.text);
+      const revoked=await write({action:'exclude',athleteIds:[athleteId]});
+      assert.equal(revoked.status,200,revoked.text);
+      assert.deepEqual((await self()).body.reports,[]);
+      assert.equal((await server.api(athleteCookie,reportPath)).status,404);
+      assert.equal((await write({action:'restore',athleteIds:[athleteId]})).status,200);
+      assert.equal((await self()).body.reports[0].id,inherited.id);
+      const explicit=await write({action:'assign',athleteIds:[athleteId],reference:{id:systemReference.id,kind:'system'}});
+      assert.equal(explicit.status,200,explicit.text);
+      assert.equal((await self()).body.reports[0].direct,true);
+      assert.equal((await write({action:'remove'})).status,200);
+      assert.equal((await self()).body.reports[0].direct,true);
+      assert.equal((await write({action:'remove',athleteIds:[athleteId]})).status,200);
+      assert.deepEqual((await self()).body.reports,[]);
+      const coach=await f.user('Report team coach');
+      await f.grantTeam(coach,team);
+      await client.query("insert into public.user_workspace_preferences(user_id,workspace_type,scope_id) values($1,'team',$2)",[coach,team]);
+      const coachCookie=await server.cookieFor(coach);
+      const coachRead=await server.api(coachCookie,base+'/assignments');
+      assert.equal(coachRead.status,200,coachRead.text);
+      assert.deepEqual(coachRead.body.teams.map(item=>item.id),[team]);
+      const assignedClubReference=await write({action:'assign',reference:{id:sourceVersion.id,kind:'club'}});
+      assert.equal(assignedClubReference.status,200,assignedClubReference.text);
+      const hiddenReference=await server.api(coachCookie,base+'/assignments');
+      assert.equal(hiddenReference.status,200,hiddenReference.text);
+      assert.ok(!hiddenReference.body.references.some(item=>item.id===sourceVersion.id));
+      assert.equal(hiddenReference.body.assignments[0].clubReferenceVersionId,null);
+      const coachAssign=await server.api(coachCookie,base+'/assignments',{method:'PUT',
+        body:{teamId:team,action:'assign',reference:{id:systemReference.id,kind:'system'}}});
+      assert.equal(coachAssign.status,200,coachAssign.text);
+      const otherTeam=await f.team(club,'Other team');
+      const cross=await server.api(coachCookie,base+'/assignments',{method:'PUT',
+        body:{teamId:otherTeam,action:'assign',reference:{id:systemReference.id,kind:'system'}}});
+      assert.equal(cross.status,404,cross.text);
+      await client.query("update public.athlete_memberships set status='paused' where athlete_id=$1 and team_id=$2",[athleteId,team]);
+      assert.deepEqual((await self()).body.reports,[]);
+      await client.query("update public.athlete_memberships set status='active' where athlete_id=$1 and team_id=$2",[athleteId,team]);
+    }
     if(process.env.BORAC_NATIVE_DISTANCE_HISTORY){
       const metric=definition('total_distance');
       const original=await platformReference('/'+native.body.id+'/versions/'+systemReference.id);

@@ -1,0 +1,172 @@
+import { useEffect, useState } from 'react';
+import { api } from '../api.js';
+import { formatDate, localDateIsoInTimeZone } from '../utils.js';
+
+const path='/api/training-load/athlete-reports';
+const tableMetrics=[['duration','Minutes'],['total_distance','Distance'],['sprint_distance','Sprint'],['maximal_running_speed','Top speed']];
+const number=new Intl.NumberFormat(undefined,{maximumFractionDigits:1});
+
+function useRead(url) {
+  const [result,setResult]=useState({});
+  useEffect(()=>{
+    if(!url)return;
+    let active=true;
+    api(url).then(data=>{if(active)setResult({url,data});})
+      .catch(()=>{if(active)setResult({url,error:'Could not load this report.'});});
+    return ()=>{active=false;};
+  },[url]);
+  return result.url===url?result:{};
+}
+
+export function AthleteReportEntry({ onOpen }) {
+  const {data}=useRead(path+'/self');
+  return data?.reports.length>0?<button type="button" className="plain-button" onClick={onOpen}>My Training Load</button>:null;
+}
+
+function ReportTable({rows,onSelect,showSession=false}) {
+  if(!rows.length)return <p className="muted">No recorded activities in this period.</p>;
+  return <div className="tl-analysis-table-wrap"><table className="tl-analysis-table">
+    <thead><tr><th scope="col">Date</th>{showSession&&<th scope="col">Activity</th>}
+      {tableMetrics.map(([key,label])=><th scope="col" key={key}>{label}</th>)}</tr></thead>
+    <tbody>{rows.map(row=><tr key={row.id??row.date}><th scope="row">
+      <button type="button" className="plain-button compact-button" onClick={()=>onSelect(row)}>{formatDate(row.date)}</button></th>
+      {showSession&&<td>{row.name}</td>}{tableMetrics.map(([key])=>{
+        const metric=row.metrics[key];
+        return <td key={key}>{metric?<>
+          {number.format(metric.value)} {metric.unit}
+          {metric.comparison&&<small className="athlete-report-comparison">{number.format(metric.comparison.percent)}% · {metric.comparison.source==='history'?'History':'Fixed'}</small>}
+        </>:'—'}</td>;
+      })}</tr>)}</tbody>
+  </table></div>;
+}
+
+function SessionRadar({parts,reference}) {
+  const [partIndex,setPartIndex]=useState(0);
+  const index=Math.min(partIndex,Math.max(0,parts.length-1));
+  const part=parts[index];
+  if(!part)return <p className="muted">No measured components for this session.</p>;
+  const measurements=Object.values(part.metrics);
+  const axes=measurements.filter(metric=>metric.comparison&&metric.comparison.percent>=0&&metric.unit!=='min');
+  const chart=axes.length>=3?{
+    precision:1,radarLegend:true,radarTooltipLabels:axes.map(metric=>metric.label),
+    option:{animation:false,legend:{show:false},tooltip:{renderMode:'richText'},
+      radar:{indicator:axes.map(metric=>({name:metric.label,max:Math.max(125,...axes.map(item=>Math.ceil(item.comparison.percent/25)*25))}))},
+      series:[{type:'radar',data:[
+        {name:'Reference (100%)',value:axes.map(()=>100),lineStyle:{type:'dashed'}},
+        {name:part.name,value:axes.map(metric=>metric.comparison.percent)},
+      ]}]},
+  }:null;
+  return <><label>Component <select value={index} onChange={event=>setPartIndex(Number(event.target.value))}>
+    {parts.map((item,i)=><option key={i} value={i}>{item.name}</option>)}
+  </select></label>
+    {chart&&<figure className="tl-analysis-plot tl-analysis-sizing-radar">
+      <figcaption>{reference} · 100% {axes.every(metric=>metric.comparison.source==='history')?'personal history':axes.every(metric=>metric.comparison.source==='fixed')?'fixed reference':'reference by metric'}</figcaption>
+      <optimove-dashboard-chart data-chart={JSON.stringify(chart)}><div className="tl-analysis-echarts" aria-hidden="true"/></optimove-dashboard-chart>
+    </figure>}
+    <ul>{measurements.map(metric=><li key={metric.label}>{metric.label} · {number.format(metric.value)} {metric.unit}
+      {metric.comparison&&` · ${number.format(metric.comparison.percent)}% · ${metric.comparison.source==='history'?'History':'Fixed'}`}</li>)}</ul>
+  </>;
+}
+
+export function AthleteTrainingReport({ onBack }) {
+  const today=localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
+  const [reportId,setReportId]=useState('');
+  const [page,setPage]=useState('overview');
+  const [selection,setSelection]=useState({day:today});
+  const {data:list,error:listError}=useRead(path+'/self');
+  const id=list?.reports.find(item=>item.id===reportId)?.id??list?.reports[0]?.id;
+  const url=id?`${path}/self/${id}?${new URLSearchParams({...selection,today})}`:null;
+  const {data,error}=useRead(url);
+  const show=row=>{setSelection({day:row.date,...(row.id?{activityId:row.id}:{})});setPage('overview');};
+  if(listError)return <p role="alert">{listError}</p>;
+  return <div className="athlete-report-grid">
+    <div className="athlete-report-actions">
+      <button type="button" className="plain-button" onClick={onBack}>Back to Home</button>
+      {list?.reports.length>1&&<label>Report <select value={id} onChange={event=>{setReportId(event.target.value);setSelection({day:today});}}>
+        {list.reports.map(item=><option key={item.id} value={item.id}>{item.teamName} · {item.direct?'Individual':'Team'}</option>)}
+      </select></label>}
+      {id&&<><button type="button" className="plain-button" aria-pressed={page==='overview'} onClick={()=>setPage('overview')}>Overview</button>
+        <button type="button" className="plain-button" aria-pressed={page==='matches'} onClick={()=>setPage('matches')}>Matches</button></>}
+    </div>
+    {list&&list.reports.length===0?<p role="status">No training load report has been assigned to you.</p>
+      :error?<p role="alert">{error}</p>:!data?<p role="status">Loading report…</p>:<>
+        {data.reference&&<p className="muted">Reference · {data.reference}</p>}
+        {page==='overview'?<>
+          <section className="panel athlete-report-panel"><h2>Last 7 days</h2><ReportTable rows={data.daily} onSelect={show}/></section>
+          <section className="panel athlete-report-panel"><h2>Session intensity</h2>
+            <div className="athlete-report-actions">
+              <label>Date <input type="date" max={today} value={selection.day} onChange={event=>{if(event.target.value)setSelection({day:event.target.value});}}/></label>
+              {data.sessions.length>1&&<label>Session <select value={data.selectedActivityId}
+                onChange={event=>setSelection({day:selection.day,activityId:event.target.value})}>
+                {data.sessions.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+              </select></label>}
+            </div>
+            <SessionRadar key={data.selectedActivityId??data.day} parts={data.parts} reference={data.reference}/>
+          </section>
+        </>:<section className="panel athlete-report-panel"><h2>My matches</h2><ReportTable rows={data.matches} onSelect={show} showSession/></section>}
+      </>}
+  </div>;
+}
+
+export function AthleteReportManager({ onBack }) {
+  const [team,setTeam]=useState('');
+  const [target,setTarget]=useState('team');
+  const [selected,setSelected]=useState([]);
+  const [referenceKey,setReference]=useState('');
+  const [revision,setRevision]=useState(0);
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState('');
+  const url=`${path}/assignments?${new URLSearchParams({...(team?{teamId:team}:{}),refresh:revision})}`;
+  const {data,error}=useRead(url);
+  const assigned=data?.assignments?.find(item=>item.athleteId===null);
+  const picked=data?.references?.find(item=>`${item.kind}:${item.id}`===referenceKey);
+  const fallback=data?.references?.find(item=>(item.kind==='system'&&item.id===assigned?.systemReferenceId)
+    || (item.kind==='club'&&item.id===assigned?.clubReferenceVersionId));
+  const reference=picked??fallback??data?.references?.find(item=>item.kind==='system'&&/GPEXE.*Football Game Reference$/i.test(item.name));
+  const athleteIds=target==='athletes'?selected:undefined;
+  async function save(action){
+    setBusy(true);setNotice('');
+    try {
+      await api(path+'/assignments',{method:'PUT',body:JSON.stringify({action,teamId:data.teamId,
+        athleteIds,...(action==='assign'?{reference:{id:reference.id,kind:reference.kind}}:{})})});
+      setNotice(action==='assign'?'Dashboard assigned.':action==='exclude'?'Access revoked.':action==='restore'?'Team access restored.':'Assignment removed.');
+      setRevision(value=>value+1);
+    } catch {setNotice('Could not update this assignment.');}
+    finally{setBusy(false);}
+  }
+  return <section className="panel athlete-report-panel">
+    <div className="athlete-report-actions"><button type="button" className="plain-button" onClick={onBack}>Back to dashboards</button><h2>Assign to athletes</h2></div>
+    {error?<p role="alert">{error}</p>:!data?<p role="status">Loading teams…</p>:!data.teams.length?<p>No teams available for assignment.</p>:<>
+      <p><strong>{data.template.name}</strong></p>
+      <div className="athlete-report-actions">
+        <label>Team <select value={data.teamId} disabled={busy} onChange={event=>{setTeam(event.target.value);setSelected([]);setReference('');}}>
+          {data.teams.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+        </select></label>
+        <label>Assign to <select value={target} disabled={busy} onChange={event=>setTarget(event.target.value)}>
+          <option value="team">Whole team</option><option value="athletes">Selected athletes</option>
+        </select></label>
+        <label>Reference <select value={reference?`${reference.kind}:${reference.id}`:''} disabled={busy} onChange={event=>setReference(event.target.value)}>
+          <option value="" disabled>Choose a reference</option>
+          {data.references.map(item=><option key={item.id} value={`${item.kind}:${item.id}`}>{item.name} · {item.kind==='system'?'System':'Club'}</option>)}
+        </select></label>
+      </div>
+      {target==='team'?<p className="muted">{assigned?'Assigned to the team.':'No team assignment.'} Active and future team members inherit team access.</p>
+        :<fieldset><legend>Athletes</legend><div className="athlete-report-roster">
+          {data.athletes.map(athlete=>{
+            const direct=data.assignments.find(item=>item.athleteId===athlete.id);
+            return <label key={athlete.id}><input type="checkbox" checked={selected.includes(athlete.id)} disabled={busy}
+              onChange={event=>setSelected(ids=>event.target.checked?[...ids,athlete.id]:ids.filter(id=>id!==athlete.id))}/>
+              {athlete.name} · {direct?.excluded?'Revoked':direct?'Individual assignment':assigned?'Team access':'No assignment'}
+            </label>;
+          })}
+        </div></fieldset>}
+      <div className="athlete-report-actions">
+        <button type="button" className="plain-button tl-analysis-primary" disabled={busy||!reference||athleteIds?.length===0} onClick={()=>save('assign')}>Assign dashboard</button>
+        {target==='team'?<button type="button" className="plain-button" disabled={busy||!assigned} onClick={()=>save('remove')}>Remove team assignment</button>
+          :<><button type="button" className="plain-button" disabled={busy||!selected.length} onClick={()=>save('exclude')}>Revoke access</button>
+            <button type="button" className="plain-button" disabled={busy||!selected.length} onClick={()=>save('remove')}>Use team access</button></>}
+      </div>
+    </>}
+    {notice&&<p role="status">{notice}</p>}
+  </section>;
+}

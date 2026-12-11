@@ -1294,6 +1294,8 @@ export function renderTrainingLoadAnalysisHtml() {
     <div class="tl-analysis">
       <div${a.simpleEditor?.open || a.referenceEditorOpen ? ' inert' : ''}>
       ${renderTopBarHtml()}
+      ${!a.editMode && canCreateDashboard() && ["club","team"].includes(state.currentUser?.activeWorkspace?.type)
+        ? '<button type="button" class="plain-button compact-button" data-action="open-athlete-report-manager">Assign to athletes</button>' : ""}
       ${renderDashboardPages()}
       ${a.simpleWorkspaceRequired ? '<p role="status">This club dashboard is outside your active workspace, so open a platform dashboard to use Simple.</p>' : ""}
       ${a.notice ? `<p class="tl-analysis-status" aria-live="polite">${escapeHtml(a.notice)}</p>` : ""}
