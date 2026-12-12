@@ -292,7 +292,8 @@ async function catalogDigest(client) {
 // Setup
 // ---------------------------------------------------------------------------
 before(async () => {
-  db = await createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "selfreport", roleRead: true });
+  db = await createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "selfreport", roleRead: true,
+    migrations: [...GPEXE_TEST_MIGRATIONS, "202701151238_training_load_activity_injury_annotations.sql", "202701151239_activity_attendance_optional_reason.sql"] });
   admin = new pg.Client({ connectionString: db.url });
   await admin.connect();
   assert.equal((await admin.query("select current_database() as db")).rows[0].db, db.name, "SAFETY: unexpected database");
@@ -422,6 +423,9 @@ test("4. the roster is unchanged for a coach-created and for an imported team ac
   const t = await teamWithSessions("Keep", 3);
   const [ana] = t.athletes;
   const manual = await makeActivity({ teamId: t.teamId, origin: "manual", name: "Coach session" });
+  const cal = await api(`/api/training-load/calendar?dateFrom=${DAY}&dateTo=${DAY}`, { cookie: t.coach.cookie });
+  assert.equal(cal.status, 200, cal.text);
+  assert.deepEqual(cal.body.days[0].items.find(i => i.activityId === manual)?.attendance, { needsState: 3 });
   const imported = await makeActivity({ teamId: t.teamId, origin: "source_import", name: "GPEXE session" });
   await addParticipant(imported, ana.athleteId);
   const apiImported = await makeActivity({ teamId: t.teamId, origin: "api_import", name: "API session" });

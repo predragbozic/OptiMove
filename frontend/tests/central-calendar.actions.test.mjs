@@ -300,6 +300,41 @@ test("3b. Show only follows the server's kinds: GPS imports and Other activities
 
 // --- 4. Order and the time grid ----------------------------------------------
 
+test("Builder groups only confirmed untimed plans by day and team; a member opens its own unchanged details", async () => {
+  const make = (key, amPm, bta, extra) => baseItem({ key, title: key, builderUntimed: true, athleteIds: ["a", "b"], athleteCount: 2, slot: { amPm, bta }, ...extra });
+  const items = [make("prep", "AM", "B"), make("main", "AM", "T"), make("rest", "AM", "A"),
+    make("evening", "PM", "T"), make("free", "", "T"), make("second team", "AM", "B", { teamIds: [U17] }),
+    make("timed", "AM", "T", { startTime: "10:00" }), make("mixed", "AM", "T", { builderUntimed: false })];
+  const combined = [items[0], make("shared", "AM", "A", { teamIds: [U19, U17] })];
+  const filtered = view.centralCalendarDisplayItems(combined, { teamIds: [U19] });
+  assert.equal(filtered.length, 1);
+  assert.deepEqual(filtered[0].members[1].teamIds, [U19, U17]);
+  assert.equal(view.centralCalendarDisplayItems(combined, {}).length, 2);
+  const calls = installFetchMock(okResponder({ items }));
+  await loadCentralCalendar({ render });
+  const cards = [...dom().querySelectorAll(".cc-card")];
+  assert.deepEqual(cards.map(btn => btn.querySelector(".cc-card-title").textContent),
+    ["AM Training", "PM Training", "Unscheduled", "AM Training", "timed", "mixed"]);
+  assert.match(cards[0].textContent, /2 athletes/);
+  const key = cards[0].dataset.key;
+  await act({ action: "central-calendar-open-item", key, date: DAY(0) });
+  assert.equal(calls.length, 1);
+  const aside = dom().querySelector(".cc-panel");
+  assert.deepEqual([...aside.querySelectorAll("h4")].map(h => h.textContent), ["Before", "Training", "After"]);
+  assert.deepEqual([...aside.querySelectorAll(".cc-card")].map(btn => btn.dataset.key), ["prep", "main", "rest"]);
+  assert.equal(aside.querySelector('[data-action*="link"]'), null);
+  await act({ action: "central-calendar-open-item", key: "main", date: DAY(0) });
+  assert.equal(state.centralCalendar.panel.key, "main");
+  assert.equal(calls.length, 2);
+  assert.equal(dom().querySelector("#ccPanelTitle").textContent, "main");
+  assert.equal(state.centralCalendar.panel.athletes.length, 3);
+  const back = dom().querySelector('.cc-panel [data-action="central-calendar-open-item"]');
+  assert.equal(back.dataset.key, key);
+  await act({ ...back.dataset });
+  assert.equal(dom().querySelector("#ccPanelTitle").textContent, "AM Training");
+  assert.equal(calls.length, 2);
+});
+
 test("4a. a day's cards keep exactly the server's order, never re-sorted", async () => {
   const shuffled = [
     baseItem({ key: "p:c", date: DAY(0), title: "C last", slot: { amPm: "AM", bta: "A", order: 3 } }),

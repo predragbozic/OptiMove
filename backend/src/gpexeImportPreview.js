@@ -800,5 +800,12 @@ export async function previewLocked(client, { bundle, mapping, ownerTeamId, perf
   // refuses if anything differs.
   const state = [...before.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([id, s]) => [id, s.currentOccasionId, s.contentHash]);
   for (const id of excluded) if (!gpexeRowsByAthlete.has(id)) invalidExclusions.push(id);
-  return { preview, previewHash: hashOf(preview, state, activationSet), summary, invalidExclusions: [...new Set(invalidExclusions)].sort((a, b) => Number(a) - Number(b)), sessionType };
+  // Keep the approval hash identical for existing single-zone sessions. Mixed sessions
+  // already include their zone and provenance in the hashed preview. The display-only
+  // single zone comes exclusively from the event resolved by this same mapping.
+  const previewHash = hashOf(preview, state, activationSet);
+  const forDisplay = plan.event.timezone && !preview.session.timezone
+    ? { ...preview, session: { ...preview.session, timezone: plan.event.timezone } }
+    : preview;
+  return { preview: forDisplay, previewHash, summary, invalidExclusions: [...new Set(invalidExclusions)].sort((a, b) => Number(a) - Number(b)), sessionType };
 }

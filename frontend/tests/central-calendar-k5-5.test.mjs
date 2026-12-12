@@ -79,7 +79,7 @@ test("K5-5. the Training Load calendar: its bar opens the selected day's week, i
   cal.data = { dateFrom: WEEK[0], dateTo: WEEK[6], days: WEEK.map((date) => ({ date, items: [] })) };
   let found = openers(renderTrainingLoadCalendarHtml());
   assert.deepEqual(found, [{ date: WEEK[4], view: "week", text: "Open in calendar", quiet: false }]);
-  assert.ok(dom(renderTrainingLoadCalendarHtml()).querySelector('.tl-calendar-nav [data-action="open-in-central-calendar"]'), "in the calendar's own bar");
+  assert.ok(dom(renderTrainingLoadCalendarHtml()).querySelector('.tl-calendar-navigation-area [data-action="open-in-central-calendar"]'), "in the calendar's own bar");
   cal.monthMode = true;
   cal.monthCursor = "2026-11-01";
   found = openers(renderTrainingLoadCalendarHtml());

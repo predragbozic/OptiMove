@@ -109,7 +109,7 @@ test("K1. the week and day labels: 12 – 18 Oct, across months and years; Monda
 test("K2. an event card without sessions: its time, type word, title and place; no buttons; byte-for-byte nothing of sessions", () => {
   const card = data.athleteCalendarCard(eventCard({}), { today: TODAY });
   assert.equal(card.kind, "event");
-  assert.equal(card.when, "10:00–11:30");
+  assert.equal(card.when, "10:00–11:30 Europe/Sarajevo");
   assert.equal(card.word, "Training");
   assert.equal(card.title, "Team training");
   assert.deepEqual(card.place, { source: "library", name: "North field", address: "1 Field Road", note: null });
@@ -325,7 +325,8 @@ test("K16. nothing of the answer beyond the card model reaches the page: no id, 
   server();
   await enterAthleteCalendar({ render, loadQuestions });
   const text = dom().body.textContent;
-  for (const word of ["hidden-thing-42", "ls-ps-1", "plan-1", "Ana Example", "Europe/Sarajevo", "team-1"]) assert.ok(!text.includes(word), word);
+  assert.ok(text.includes("Europe/Sarajevo"), "the event zone is visible");
+  for (const word of ["hidden-thing-42", "ls-ps-1", "plan-1", "Ana Example", "team-1"]) assert.ok(!text.includes(word), word);
 });
 
 test("K12b. the arrow to a week whose read fails: The calendar could not be read. with Try again - never the last week as that week, never an endless Loading", async () => {

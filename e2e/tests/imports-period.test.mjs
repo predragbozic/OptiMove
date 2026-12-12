@@ -75,15 +75,21 @@ for (const [label, width] of [["1280 px", WIDTHS.desktop], ["390 px", WIDTHS.pho
         // One name for the action; the days are said beside it.
         assert.equal(look.missing, "Find new sessions");
         const days = (await page.textContent(".imports-period #period-missing-days")).trim();
-        assert.match(days, /^From \d{2}\.\d{2}\.(\d{4})? to today\.$/);
+        if (earliest > "2026-11-08") assert.match(days, /^The latest 31 days/);
+        else assert.match(days, /^From \d{2}\.\d{2}\.(\d{4})? to today\.$/);
         if (expectedFrom === "2026-11-08") assert.equal(days, "From 08.11. to today.");
         assert.equal(look.overflow, 0, "no horizontal page scroll");
         // Two taps, the later day first: the period runs from the earlier one.
+        await page.click('.imports-period .period-modes [data-mode="period"]');
         await page.click(DAY("2026-11-05"));
         assert.match((await page.textContent(".imports-period .period-wait")).trim(), /^Find new sessions for 05\.11\., or tap another day to make the period longer \(at most 31 days\)\.$/);
         await page.click(DAY("2026-11-03"));
         assert.equal((await page.textContent(".imports-period .period-range-text")).trim(), "03.11. – 05.11. · 3 days");
         assert.equal(checks.length, 0, "picking sends nothing");
+        assert.match(await page.textContent(".imports-period .period-range [data-action='training-load-gpexe-check']"), /Search selected dates/);
+        if (process.env.CALENDAR_TEST_PROOF) await page.locator(".imports-period").screenshot({
+          path: process.env.CALENDAR_TEST_PROOF + "/imports-"+width+".png",
+        });
         await page.click('.imports-period .period-range [data-action="training-load-gpexe-check"]');
         await page.waitForSelector('[data-action="training-load-gpexe-period-toggle"]:not([disabled])', { state: "attached", timeout: 60_000 });
         assert.deepEqual(checks, [{ from: "2026-11-03", to: "2026-11-05" }], "exactly the chosen days");

@@ -529,6 +529,7 @@ function renderTrainingLoadWeeklyShellHtml({ section, days, weekStart, weekEnd, 
       <div class="training-load-weekly-agenda">
         ${stale ? `<p class="muted training-load-stale-banner" role="status">Refreshing&hellip;</p>` : ""}
         ${agendaHeaderExtra}
+        ${section === "schedule" && selectedDay?.sessions.length ? `<p class="tl-day-breakdown">${scheduleRpeCounts(selectedDay.sessions)}</p>` : ""}
         ${selectedDay && selectedDay.sessions.length
           ? selectedDay.sessions.map((session) => renderSessionRow(session, selectedDay.date, stale)).join("")
           : `<p class="muted training-load-empty">${escapeHtml(emptyAgendaText)}</p>`}
@@ -542,7 +543,7 @@ function renderTrainingLoadStripDayHtml(section, day, isSelected, todayIso) {
   const dayNumber = Number(day.date.slice(8, 10));
   const count = day.sessions.length;
   return `
-    <button type="button" class="training-load-weekly-day ${isSelected ? "is-selected" : ""} ${isToday ? "is-today" : ""}" role="tab" aria-selected="${isSelected ? "true" : "false"}" data-action="training-load-weekly-select-day" data-section="${section}" data-date="${escapeAttr(day.date)}" aria-label="${escapeAttr(formatWeekday(day.date))} ${dayNumber}${count ? `, ${count} session${count === 1 ? "" : "s"}` : ""}">
+    <button type="button" class="training-load-weekly-day ${isSelected ? "is-selected" : ""} ${isToday ? "is-today" : ""}" role="tab" aria-selected="${isSelected ? "true" : "false"}" data-action="training-load-weekly-select-day" data-section="${section}" data-date="${escapeAttr(day.date)}" aria-label="${escapeAttr(formatWeekday(day.date))} ${dayNumber}${count ? `, ${count} session${count === 1 ? "" : "s"}` : ""}${section === "schedule" && count ? ", " + scheduleRpeCounts(day.sessions) : ""}">
       <span class="training-load-weekly-day-name">${escapeHtml(formatWeekday(day.date))}</span>
       <span class="training-load-weekly-day-number">${dayNumber}</span>
       ${count ? `<span class="training-load-weekly-day-count" aria-hidden="true">${count}</span>` : ""}
@@ -676,6 +677,13 @@ function renderScheduleSessionRowHtml(session, date, stale = false) {
   `;
 }
 
+export function scheduleRpeCounts(sessions) {
+  const requested = sessions.filter(row => row.rated || row.actionable ||
+    (row.source === "scheduled_external" && row.scheduleStatus === "active" && row.assignmentStatus === "missed")).length;
+  const rated = sessions.filter(row => row.rated).length;
+  return requested ? "RPE " + rated + "/" + requested + " answered" : "No RPE requests";
+}
+
 function renderScheduleMonthHtml(nav) {
   const month = nav.month;
   const grid = buildWeeklyCalendarMonth(month.cursor, new Map());
@@ -700,7 +708,7 @@ function renderScheduleMonthHtml(nav) {
         <div class="tl-calendar-month-days" aria-label="Select a day">
           ${grid.days.map((day) => {
             const count = days.get(day.date)?.length || 0;
-            return `<button type="button" class="tl-calendar-month-day${day.isOutside ? " is-outside" : ""}${day.date === date ? " is-selected" : ""}${day.date === today ? " is-today" : ""}" data-action="training-load-weekly-select-day" data-section="schedule" data-date="${day.date}" aria-pressed="${day.date === date}" aria-label="${escapeAttr(formatDate(day.date))}${count ? `, ${count} ${count === 1 ? "entry" : "entries"}` : ""}">
+            return `<button type="button" class="tl-calendar-month-day${day.isOutside ? " is-outside" : ""}${day.date === date ? " is-selected" : ""}${day.date === today ? " is-today" : ""}" data-action="training-load-weekly-select-day" data-section="schedule" data-date="${day.date}" aria-pressed="${day.date === date}" aria-label="${escapeAttr(formatDate(day.date))}${count ? `, ${count} ${count === 1 ? "entry" : "entries"}, ${scheduleRpeCounts(days.get(day.date))}` : ""}">
               <span class="tl-calendar-month-day-number">${day.dayNumber}</span>
               ${count ? `<span class="tl-calendar-month-badge">${count} ${count === 1 ? "entry" : "entries"}</span>` : ""}
             </button>`;
@@ -710,6 +718,7 @@ function renderScheduleMonthHtml(nav) {
       <div class="training-load-weekly-agenda">
         ${month.loading ? '<p class="muted" role="status">Loading RPE schedule&hellip;</p>' : ""}
         ${month.incomplete ? '<p role="status">Some dates could not be loaded. <button type="button" class="plain-button compact-button" data-action="training-load-schedule-retry-month">Try again</button></p>' : ""}
+        ${sessions.length ? `<p class="tl-day-breakdown">${scheduleRpeCounts(sessions)}</p>` : ""}
         ${sessions.length ? sessions.map((session) => renderScheduleSessionRowHtml(session, date, month.loading)).join("")
           : selectedWeekReady ? '<p class="muted training-load-empty">No RPE entries for this day.</p>' : ""}
       </div>

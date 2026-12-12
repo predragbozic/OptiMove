@@ -1,3 +1,4 @@
+import { localSlot } from "./calendar-clock.js";
 import { canManageExternalSchedules } from "./permission-nav.js";
 import { calendarColorIndex, calendarTeamColorIndexes } from "./calendar-colors.js";
 import { CENTRAL_CALENDAR_EVENT_KINDS, CENTRAL_CALENDAR_SHOW_ONLY, centralCalendarShownData, centralCalendarTeamLabel } from "./central-calendar-data.js";
@@ -199,6 +200,58 @@ export function centralCalendarVisibleItems(items, filters) {
   });
 }
 
+// Only the visible cards are grouped. Never post a group id to a link
+// endpoint, or replace an individual item in the source read.
+export function centralCalendarDisplayItems(items, filters) {
+  const cards = [];
+  const groups = new Map();
+  for (const item of centralCalendarVisibleItems(items, filters)) {
+    if (item.kind !== "planned" || item.startTime || item.startsAt || !item.builderUntimed || item.cancelled) {
+      cards.push(item);
+      continue;
+    }
+    const slot = String(item.slot?.amPm || "").trim().toUpperCase();
+    const period = ["AM", "PM"].includes(slot) ? slot : "";
+    const teamIds = filters?.teamIds?.length === 1 ? [...filters.teamIds] : [...(item.teamIds || [])].sort();
+    const key = "builder-group:" + [item.date, period, ...teamIds].join(":");
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, kind: "planned", date: item.date, teamIds, members: [],
+        title: period ? period + " Training" : "Unscheduled", slot: period ? { amPm: period } : null };
+      groups.set(key, group);
+      cards.push(group);
+    }
+    group.members.push(item);
+    if (item.holdsImport) group.holdsImport = true;
+    if (item.rpe?.asked) {
+      group.rpe ??= { asked: 0, submitted: 0 };
+      group.rpe.asked += item.rpe.asked;
+      group.rpe.submitted += item.rpe.submitted || 0;
+    }
+  }
+  for (const group of groups.values()) {
+    // Count unique players only when every member disclosed its ids. A
+    // counts-only role cannot infer the overlap between two sessions.
+    if (group.members.every(item => item.athleteIds?.length === item.athleteCount)) {
+      group.athleteCount = new Set(group.members.flatMap(item => item.athleteIds)).size;
+    }
+  }
+  return cards;
+}
+
+function builderPanel(group, teams, layout, today) {
+  const sections = [["B", "Before"], ["T", "Training"], ["A", "After"]].map(([code, title]) => {
+    const cards = group.members.filter((item) => (["B", "A"].includes(item.slot?.bta) ? item.slot.bta : "T") === code);
+    if (!cards.length) return "";
+    return `<section class="cc-builder-section"><h4>${title}</h4>
+      ${cards.map((item) => renderCentralCalendarCardHtml(item, { teams, today })).join("")}</section>`;
+  }).join("");
+  return panelHost(`<header class="cc-panel-head"><h3 class="cc-panel-title" id="ccPanelTitle">${escapeHtml(group.title)}</h3>
+    <button type="button" class="plain-button icon-button cc-panel-close" data-action="central-calendar-close-panel" aria-label="Close">&times;</button></header>
+    <p class="cc-panel-when">${escapeHtml([centralCalendarLongDate(group.date), ...group.teamIds.map(id => teamName(id, teams))].join(" · "))}</p>
+    <p class="muted">Choose a session to see its details.</p>${sections}`, layout);
+}
+
 // H4 (contract 2.3): the marks of what a card holds, in this order. An event: RPE (its folded RPE request, or RPE
 // expected while no request stands beside it), GPS (an import), test (likewise). A planned or RPE card: only GPS.
 // Nothing on a cancelled card or any other kind (the athlete's reduced card has none of these fields).
@@ -255,7 +308,7 @@ export function centralCalendarChipCounts(byDate, days, showCancelled = false) {
   const eventKinds = new Map();
   let total = 0;
   for (const date of days) {
-    for (const item of byDate.get(date) || []) {
+    for (const item of centralCalendarDisplayItems(byDate.get(date), { showCancelled })) {
       if (item.kind === "event" && item.cancelled && !showCancelled) continue;
       total += 1;
       for (const kind of CENTRAL_CALENDAR_SHOW_ONLY) if (centralCalendarShowOnlyMatches(item, kind)) kinds[kind] += 1;
@@ -351,6 +404,7 @@ export function centralCalendarKindLabel(item) {
     const word = eventKindWord(item);
     return `Event${item.title && item.title !== word ? ` · ${word}` : ""}${count ? ` · ${athleteCountLabel(count)}` : ""}`;
   }
+  if (item.members && !count) return "Planned training";
   if (item.kind === "planned") return `Planned training · ${athleteCountLabel(count)}`;
   if (item.kind === "activity") {
     const word = centralCalendarItemImported(item) ? "Imported activity" : "Activity";
@@ -391,15 +445,16 @@ export function centralCalendarSpanLabel(item) {
 export function centralCalendarSpanWhenLabel(item) {
   const span = item?.span;
   if (!span?.from || !span?.to || span.to <= span.from) return centralCalendarWhenLabel(item);
-  if (item.date === span.from && item.startTime) return `from ${String(item.startTime).slice(0, 5)}`;
-  if (item.date === span.to && item.endTime) return `until ${String(item.endTime).slice(0, 5)}`;
+  if (item.date === span.from && item.startTime) return `from ${String(item.startTime).slice(0, 5)}${item.timezone ? " " + item.timezone : ""}`;
+  if (item.date === span.to && item.endTime) return `until ${String(item.endTime).slice(0, 5)}${item.timezone ? " " + item.timezone : ""}`;
   return "";
 }
 
 // A start time (with an event's end time) when the item has one, else the
 // slot words (AM/PM, then Before/Training/After); `slot.order` is never shown.
 export function centralCalendarWhenLabel(item) {
-  if (item.startTime) return `${String(item.startTime).slice(0, 5)}${item.endTime ? `–${String(item.endTime).slice(0, 5)}` : ""}`;
+  if (item.members) return "";
+  if (item.startTime) return localSlot(item);
   const slot = item.slot;
   if (!slot) return "";
   const parts = [];
@@ -456,6 +511,8 @@ function detailsCountLabel(item) {
 // The one count a card shows (D14): RPE x/y, x/y present, Results x/y; an
 // event with chosen details also "Details x/y" (K2b-1d).
 export function centralCalendarCountLabel(item) {
+  if (item.members) return [item.members.length + (item.members.length === 1 ? " session" : " sessions"),
+    item.rpe && `RPE ${item.rpe.submitted}/${item.rpe.asked}`].filter(Boolean).join(" · ");
   if (item.kind === "activity") {
     if (item.attendance) return `${item.attendance.present}/${item.attendance.roster} present`;
     if (item.rpe) return `RPE ${item.rpe.submitted}/${item.rpe.asked}`;
@@ -847,7 +904,7 @@ function dayHeadHtml(date, today, count, { button = true } = {}) {
 // short type line (centralCalendarShortKindLabel).
 function renderWeekColumnsHtml(days, byDate, cal, teams, today, layout = "") {
   const columns = days.map((date) => {
-    const items = centralCalendarVisibleItems(byDate.get(date), cal.filters);
+    const items = centralCalendarDisplayItems(byDate.get(date), cal.filters);
     return `<section class="cc-day-column${date === today ? " is-today" : ""}" aria-label="${escapeAttr(centralCalendarLongDate(date))}">
         ${dayHeadHtml(date, today, items.length)}
         ${items.length || !gpsMarkFor(cal, date) ? `<div class="cc-day-cards">${renderDayCardsHtml(items, teams, cal.panel.key, today, { shortKind: layout === "wide" })}</div>` : ""}
@@ -905,7 +962,7 @@ function boxStyle({ top, height, column, columns, span = 1 }) {
 // reading order (section 5).
 function renderTimeGridHtml(days, byDate, cal, teams, today, { dayView = false, phone = false } = {}) {
   const openKey = cal.panel.key;
-  const visible = new Map(days.map((date) => [date, centralCalendarVisibleItems(byDate.get(date), cal.filters)]));
+  const visible = new Map(days.map((date) => [date, centralCalendarDisplayItems(byDate.get(date), cal.filters)]));
   const entriesByDay = new Map(days.map((date) => [date, visible.get(date).map(timedEntryOf).filter(Boolean)]));
   const { startHour, endHour } = centralCalendarGridHours([...entriesByDay.values()].flat(), { startHour: DAY_GRID_START_HOUR, endHour: DAY_GRID_END_HOUR + 1 });
   const hours = endHour - startHour;
@@ -975,7 +1032,7 @@ function renderStripHtml(days, byDate, cal, today, teams) {
   const selected = days.includes(cal.selectedDate) ? cal.selectedDate : days[0];
   return `<div class="cc-strip" role="group" aria-label="Select a day">
       ${days.map((date) => {
-        const items = centralCalendarVisibleItems(byDate.get(date), cal.filters);
+        const items = centralCalendarDisplayItems(byDate.get(date), cal.filters);
         const count = items.length;
         const isSelected = date === selected;
         const allIds = centralCalendarDayTeamIds(items, teams);
@@ -1024,7 +1081,7 @@ function renderDayListCardsHtml(items, teams, openKey, today, emptyText, emptyAc
 }
 
 function renderSelectedDayListHtml(date, byDate, cal, teams, today, { heading = true } = {}) {
-  const items = centralCalendarVisibleItems(byDate.get(date), cal.filters);
+  const items = centralCalendarDisplayItems(byDate.get(date), cal.filters);
   const filtered = centralCalendarFiltersActive(cal.filters);
   const emptyText = filtered ? "Nothing matches these filters on this day." : "Nothing on this day.";
   // A filtered empty day offers the one way back: the same Clear filters as the filter bar.
@@ -1047,7 +1104,7 @@ function renderMonthHtml(days, byDate, cal, teams, today, layout, { dayList = tr
   const selected = days.includes(cal.selectedDate) ? cal.selectedDate : cal.anchor;
   const phone = layout === "phone";
   const cell = (date) => {
-    const items = centralCalendarVisibleItems(byDate.get(date), cal.filters);
+    const items = centralCalendarDisplayItems(byDate.get(date), cal.filters);
     const classes = ["cc-month-cell"];
     if (date.slice(0, 7) !== monthIso) classes.push("is-outside");
     if (date === today) classes.push("is-today");
@@ -1099,7 +1156,7 @@ function renderBodyHtml(cal, layout, today) {
   const byDate = centralCalendarItemsByDate(shownData);
   const days = centralCalendarDisplayedDays(cal.view, cal.anchor);
   // A GPS mark (K5-4) is something to show too: a week or month with one never reads as empty.
-  const anyVisible = days.some((date) => centralCalendarVisibleItems(byDate.get(date), cal.filters).length > 0 || Boolean(gpsMarkFor(cal, date)));
+  const anyVisible = days.some((date) => centralCalendarDisplayItems(byDate.get(date), cal.filters).length > 0 || Boolean(gpsMarkFor(cal, date)));
   const scope = cal.view === "month" ? "this month" : cal.view === "day" ? "on this day" : "this week";
   // A month with nothing to show says so once: a phone then skips the
   // selected day's own "Nothing on this day." under the grid.
@@ -1222,7 +1279,9 @@ function renderRpeFollowUpHtml(item, panel, athletes, entries) {
 
 function panelItemOf(cal) {
   if (!cal.panel.open || !cal.data) return null;
-  return centralCalendarItemsByDate(centralCalendarShownData(cal)).get(cal.panel.date)?.find((entry) => entry.key === cal.panel.key) || null;
+  const items = centralCalendarItemsByDate(centralCalendarShownData(cal)).get(cal.panel.date);
+  const candidates = cal.panel.key?.startsWith("builder-group:") ? centralCalendarDisplayItems(items, cal.filters) : items;
+  return candidates?.find((entry) => entry.key === cal.panel.key) || null;
 }
 
 // A declared expectation with no channel (K2a plan 3.2): a quiet note, never
@@ -1729,6 +1788,10 @@ function renderPanelHtml(cal, layout, today, roster, formCtx, uncertainWrites = 
   const item = panelItemOf(cal);
   if (!item) return "";
   const teams = cal.data.teams || [];
+  if (item.members) return builderPanel(item, teams, layout, today);
+  const parent = item.builderUntimed && centralCalendarDisplayItems(
+    centralCalendarItemsByDate(centralCalendarShownData(cal)).get(item.date), cal.filters,
+  ).find(card => card.members?.some(member => member.key === item.key));
   const when = centralCalendarWhenLabel(item);
   const ownSentence = centralCalendarStatusSentence(item);
   // K2b-2a-2b: a live question is something expected after the event.
@@ -1749,6 +1812,7 @@ function renderPanelHtml(cal, layout, today, roster, formCtx, uncertainWrites = 
         <h3 class="cc-panel-title" id="ccPanelTitle">${escapeHtml(centralCalendarTitle(item))}</h3>
         <button type="button" class="plain-button icon-button cc-panel-close" data-action="central-calendar-close-panel" aria-label="Close">&times;</button>
       </header>
+      ${parent ? `<button type="button" class="plain-button" data-action="central-calendar-open-item" data-key="${escapeAttr(parent.key)}" data-date="${escapeAttr(item.date)}">‹ Back to ${escapeHtml(parent.title)}</button>` : ""}
       <p class="cc-panel-kind${item.cancelled ? " is-cancelled" : ""}">${itemIconHtml(item, "cc-panel-icon")}<span>${escapeHtml(centralCalendarKindLabel(item))}</span></p>
       <p class="cc-panel-when">${escapeHtml(centralCalendarLongDate(item.date))}${item.date === today ? " (today)" : ""}${when ? `<span class="cc-panel-time">${escapeHtml(when)}</span>` : ""}</p>
       ${(item.teamIds || []).length ? `<p class="cc-panel-teams">${item.teamIds.map((id) => `<span class="cc-panel-team"${teamColorStyle(id, teams)}><span class="cc-team-dot" aria-hidden="true"></span>${escapeHtml(teamName(id, teams))}</span>`).join("")}</p>` : ""}

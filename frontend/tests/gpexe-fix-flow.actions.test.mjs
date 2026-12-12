@@ -531,8 +531,8 @@ test("Fix 17: an approver chooses the recording of an athlete GPEXE recorded on 
   await fixFirst("review");
   let s = sheet();
   assert.match(s, /GPEXE has 2 recordings of Blake Sample in this session\. Which one should be imported\?/);
-  assert.match(s, /<span>Recording 1 · started \d{2}:\d{2} · 40 min · 3,000 m · 1 drill<\/span>/);
-  assert.match(s, /<span>Recording 2 · started \d{2}:\d{2} · 10 min · 800 m · no drills<\/span>/);
+  assert.match(s, /<span>Recording 1 · started 05\.09\.2026 09:00 Europe\/Belgrade · 40 min · 3,000 m · 1 drill<\/span>/);
+  assert.match(s, /<span>Recording 2 · started 05\.09\.2026 09:45 Europe\/Belgrade · 10 min · 800 m · no drills<\/span>/);
   assert.match(s, /None of them: leave Blake Sample out of this import/);
   assert.ok(!/55500[12]</.test(s) && !/>[^<]*55500[12]/.test(visibleText(s)), "never a track id in what is read");
   assert.match(s, /data-action="training-load-gpexe-fix-track-save"[^>]*disabled[^>]*>Save the choice</, "nothing to save before a choice");

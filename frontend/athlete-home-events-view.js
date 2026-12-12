@@ -2,6 +2,7 @@
 // strings over state.athleteHomeEvents (athlete-home-events-data.js). A row shows the event's title, its type word, its
 // day(s) and time, and its place with *Open in maps* (the K2b-1d panel's place, reused); a cancelled event is marked and
 // shows no place. Nothing here talks to the server.
+import { localSlot } from "./calendar-clock.js";
 import {
   ATHLETE_HOME_EVENTS_DAYS, ATHLETE_HOME_EVENTS_LIMIT, athleteHomeEventsNow, athleteHomeVisibleEventRows, registerAthleteHomeEventsSectionPainter,
 } from "./athlete-home-events-data.js";
@@ -31,7 +32,7 @@ export function athleteHomeEventDayWord(iso, today) {
 // one it shows no time part at all (the manager's decision on PR #603; its kind is `day_off`).
 export function athleteHomeEventTime(row) {
   if (!row.startTime) return row.eventKind === "day_off" ? "" : "Time not set";
-  return `${String(row.startTime).slice(0, 5)}${row.endTime ? `–${String(row.endTime).slice(0, 5)}` : ""}`;
+  return localSlot(row);
 }
 
 // The day(s) and the time: "Today · 18:00", "Fri 21 Nov – Sun 23 Nov · 09:00–17:00" (a date range always with the en

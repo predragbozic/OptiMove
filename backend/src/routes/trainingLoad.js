@@ -6,12 +6,14 @@ import { MANAGED_BY_CALENDAR, scheduleManagedByCalendar } from "../calendarQuest
 import { Router } from "express";
 import { athleteTrainingLoadAllowed } from "../athleteTrainingLoadLicence.js";
 import { pool, query } from "../db.js";
+import { rosterBasisForWorkspace } from "../activityRoster.js";
 import { resolveActiveWorkspace } from "../workspace.js";
 import { coachModuleGate, viewEntryGate } from "../moduleView.js";
 import { can } from "../permissions.js";
 import { viewMembershipScope } from "../athleteRosterScope.js";
 import {
   WEEKLY_PLAN_SESSION_FILTER_SQL,
+  CALENDAR_LINKED_RPE_SQL,
   canManageExternalScheduleInScope,
   canManagePlanTrainingLoadInScope,
   canResolvePlanOwnership,
@@ -1700,14 +1702,28 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
     // no N+1), reusing the exact same "effective occasion" predicate
     // (superseded_by_occasion_id/import_conflict_status/current source
     // identity) queryResults() and canonical_activity_results() already
-    // use, and the exact same "RPE requested" rule (an external-assignment
-    // link is always a request; a planned-session link is a request only
-    // when that session's own rpe_enabled=true) trainingActivityMetricsLink.js's
-    // own linking step already encodes.
+    // use. Schedule's plan eligibility applies to current requests, while
+    // a saved answer still counts after its plan or settings have changed.
+    const showRequestDetails = !isAthlete && !sameOwner &&
+      (view ? !countsOnly : coachCanReadLoad(req, workspace, true));
+    // The shared v44 gate excludes self-reports. Older installations that
+    // lack either roster function cannot report an attendance count.
+    const rosterReady = showRequestDetails && (await query(
+      "select to_regprocedure('training.activity_has_roster(uuid)') is not null and to_regprocedure('training.activity_roster_needs_state(uuid)') is not null as ok",
+    )).rows[0]?.ok;
+    const attendanceSql = rosterReady ? `
+      case when a.owner_scope = 'team' and exists (
+        select 1 from public.teams t join public.clubs c on c.id = t.club_id
+         where t.id = a.owner_team_id and coalesce(t.is_active,true) and coalesce(c.is_active,true)
+      ) and training.activity_has_roster(a.id)
+      then (select count(*)::int from training.activity_roster_needs_state(a.id)) end
+    ` : "null::int";
     const activityResult = await query(
       `select
          a.id as activity_id, a.name, a.activity_type_key, a.occurred_local_date, a.started_at, a.timezone_snapshot,
-         a.origin, a.lifecycle_state,
+         a.origin, a.lifecycle_state, a.owner_team_id,
+         (select t.club_id from public.teams t where t.id = a.owner_team_id) as roster_club_id,
+         ${attendanceSql} as needs_state,
          coalesce(pc.participant_count, 0) as participant_count,
          coalesce(rc.requested, 0) as rpe_requested, coalesce(rc.rated, 0) as rpe_rated,
          coalesce(mc.total, 0) as metrics_total, coalesce(mc.with_data, 0) as metrics_with_data,
@@ -1722,13 +1738,7 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
        ) pc on true
        left join lateral (
          select
-           count(*) filter (where l.external_assignment_id is not null or ps.rpe_enabled = true) as requested,
-           count(*) filter (where sf.id is not null and (l.external_assignment_id is not null or ps.rpe_enabled = true)) as rated
-         from training.activity_participants ap
-         join training.activity_participant_session_links l on l.activity_participant_id = ap.id and l.link_status = 'confirmed'
-         left join plans.plan_sessions ps on ps.logical_session_id = l.logical_session_id
-         left join training_load.session_feedback sf on sf.athlete_id = ap.athlete_id
-           and ((l.logical_session_id is not null and sf.logical_session_id = l.logical_session_id) or (l.external_assignment_id is not null and sf.external_assignment_id = l.external_assignment_id))
+           ${CALENDAR_LINKED_RPE_SQL}
          where ap.activity_id = a.id and ap.merge_status = 'canonical' ${isAthlete ? "and ap.athlete_id = $3" : ""}
        ) rc on true
        left join lateral (
@@ -1775,13 +1785,18 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
     // Tracked planned sessions with NO confirmed activity link yet.
     const plannedResult = countsOnly || sameOwner ? { rows: [] } : await query(
       `select ps.id as session_id, ps.logical_session_id, ps.name as session_name, ps.session_time, ps.rpe_enabled,
-              pd.date as occurred_date, p.id as plan_id,
+              pd.date as occurred_date, p.id as plan_id, ps.training_load_enabled,
+              coalesce(o.owner_scope, 'unresolved') as plan_owner_scope,
+              training_load.planned_rpe_effective_for_plan(p.id, pd.date) as workspace_planned_rpe_enabled,
+              sf.id is not null as rated,
               ath.id as athlete_id, coalesce(ath.display_name, ath.full_name, concat_ws(' ', ath.first_name, ath.last_name), ath.athlete_id) as athlete_name
        from plans.plan_sessions ps
        join plans.plan_days pd on pd.id = ps.plan_day_id
        join plans.plans p on p.id = pd.plan_id
        join public.athletes ath on ath.id = p.athlete_id
-       where ps.training_load_enabled = true
+       left join training_load.session_feedback sf on sf.logical_session_id = ps.logical_session_id and sf.athlete_id = p.athlete_id
+       left join training_load.plan_workspace_ownership o on o.plan_id = p.id
+       where (ps.training_load_enabled = true${showRequestDetails ? " or sf.id is not null" : ""})
          and ${WEEKLY_PLAN_SESSION_FILTER_SQL}
          and pd.date between $1::date and $2::date
          ${plannedScopeSql}
@@ -1793,22 +1808,30 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
       planParams,
     );
 
-    // External assignments with NO confirmed activity link yet.
+    // Compute coverage over the same visible schedule/day as the UI,
+    // then omit linked rows so no activity appears twice.
     const externalResult = countsOnly || sameOwner ? { rows: [] } : await query(
-      `select asg.id as assignment_id, asg.local_scheduled_date, asg.opens_at, asg.closes_at, asg.status as assignment_status,
+      `select * from (
+       select asg.id as assignment_id, asg.local_scheduled_date, asg.opens_at, asg.closes_at, asg.status as assignment_status,
+              asg.timezone, sf.id is not null as rated,
+              count(sf.id) over requests as rpe_rated,
+              count(*) filter (where sf.id is not null or (s.status = 'active' and asg.status in ('pending','open','in_progress','missed'))) over requests as rpe_requested,
+              exists (
+                select 1 from training.activity_participant_session_links l
+                 where l.external_assignment_id = asg.id and l.link_status = 'confirmed'
+              ) as linked,
               s.id as schedule_id, s.event_name, s.status as schedule_status,
               ath.id as athlete_id, coalesce(ath.display_name, ath.full_name, concat_ws(' ', ath.first_name, ath.last_name), ath.athlete_id) as athlete_name
        from training_load.external_assignments asg
        join training_load.external_schedule_occurrences eo on eo.id = asg.occurrence_id
        join training_load.external_schedules s on s.id = eo.schedule_id
        join public.athletes ath on ath.id = asg.athlete_id
+       left join training_load.session_feedback sf on sf.external_assignment_id = asg.id and sf.athlete_id = asg.athlete_id
        where asg.local_scheduled_date between $1::date and $2::date
          ${externalScopeSql}
-         and not exists (
-           select 1 from training.activity_participant_session_links l
-           where l.external_assignment_id = asg.id and l.link_status = 'confirmed'
-         )
-       order by asg.local_scheduled_date, athlete_name, ath.id, asg.opens_at`,
+       window requests as (partition by s.id, asg.local_scheduled_date)
+       ) visible where not linked
+       order by local_scheduled_date, athlete_name, athlete_id, opens_at`,
       externalParams,
     );
 
@@ -1846,6 +1869,11 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
         timezoneSnapshot: row.timezone_snapshot,
         origin: row.origin,
         hasGps: row.has_gps === true,
+        ...(showRequestDetails ? {
+          attendance: row.needs_state != null && (view || rosterBasisForWorkspace(workspace, req.authz, {
+            id: row.owner_team_id, club_id: row.roster_club_id,
+          })) ? { needsState: Number(row.needs_state) } : null,
+        } : {}),
         lifecycleState: row.lifecycle_state,
         // Every count below comes back from Postgres as a bigint — the
         // pg driver returns those as STRINGS (never a plain number,
@@ -1871,6 +1899,16 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
         sessionName: row.session_name,
         sessionTime: row.session_time || "",
         rpeEnabled: row.rpe_enabled,
+        ...(showRequestDetails ? {
+          trainingLoadEnabled: row.training_load_enabled === true,
+          ownershipUnresolved: row.plan_owner_scope === "unresolved",
+          workspacePlannedRpeEnabled: row.workspace_planned_rpe_enabled === true,
+          actionable: row.training_load_enabled === true && row.rpe_enabled === true && row.workspace_planned_rpe_enabled === true,
+          rated: row.rated === true,
+          status: !row.training_load_enabled ? "not_tracked"
+            : !row.rpe_enabled ? "tracked_rpe_off"
+            : !row.workspace_planned_rpe_enabled ? "workspace_off" : "tracked_rpe_on",
+        } : {}),
         athleteId: row.athlete_id,
         athleteName: row.athlete_name,
         sortTime: row.session_time ? `${row.occurred_date}T${row.session_time}` : `${row.occurred_date}T23:59:59Z`,
@@ -1883,6 +1921,12 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
         kind: "external",
         externalAssignmentId: row.assignment_id,
         scheduleId: row.schedule_id,
+        ...(showRequestDetails ? {
+          timezoneSnapshot: row.timezone,
+          rated: row.rated === true,
+          actionable: !row.rated && row.schedule_status === "active" && ["pending", "open", "in_progress"].includes(row.assignment_status),
+          rpe: Number(row.rpe_requested) > 0 ? { requested: Number(row.rpe_requested), rated: Number(row.rpe_rated) } : null,
+        } : {}),
         eventName: row.event_name,
         scheduleStatus: row.schedule_status,
         assignmentStatus: row.assignment_status,

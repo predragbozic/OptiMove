@@ -50,7 +50,9 @@ const EXTRA_TRAINING_LOAD_MIGRATIONS = [
   "202609011200_training_load_v6_external_schedule_event_type.sql",
   "202609030900_training_load_v8_specific_dates_group.sql",
 ];
-const MIGRATIONS = [...TESTS_MIGRATIONS, ...GPEXE_TEST_MIGRATIONS, ...EXTRA_TRAINING_LOAD_MIGRATIONS].sort();
+const MIGRATIONS = [...TESTS_MIGRATIONS, ...GPEXE_TEST_MIGRATIONS, ...EXTRA_TRAINING_LOAD_MIGRATIONS,
+  "202701151238_training_load_activity_injury_annotations.sql", "202701151239_activity_attendance_optional_reason.sql",
+].sort();
 const WELLNESS_TEST_VERSION_ID = "7a386bd1-d25e-4651-9012-e76d9dc32559";
 
 function addDays(iso, days) {
@@ -413,6 +415,12 @@ before(async () => {
   // Builder batch column (create_builder_schema.sql) is added here for this
   // suite's own database.
   await admin.query(`alter table plans.plans add column if not exists builder_batch_id uuid`);
+  // The legacy scaffold lacks the Builder node/item schema. Include the
+  // session identity relation read by Calendar (202701151227).
+  await admin.query(`create table if not exists plans.builder_weekly_group_sessions (
+    plan_id uuid not null references plans.plans(id) on delete cascade,
+    session_id uuid primary key references plans.plan_sessions(id) on delete cascade,
+    group_session_id uuid not null, unique (plan_id, group_session_id))`);
   assert.ok((await q(`select to_regproc('training.activity_has_roster') as f`))[0].f, "v44 is applied");
   assert.ok((await q(`select to_regclass('tests.test_schedules') as t`))[0].t, "the Tests schema is applied");
 
@@ -943,7 +951,7 @@ test("14. the read generates nothing: an active schedule whose current occurrenc
   // imports WEEKLY_PLAN_SESSION_FILTER_SQL from trainingLoadAccess.js.
   const querySource = await fsp.readFile(path.resolve(__dirname, "../src/calendarQuery.js"), "utf8");
   assert.equal(/p\.plan_type = 'weekly'/.test(querySource), false, "calendarQuery.js carries no copy of the weekly-plan rule");
-  assert.match(querySource, /import \{ WEEKLY_PLAN_SESSION_FILTER_SQL \} from "\.\/trainingLoadAccess\.js"/);
+  assert.match(querySource, /import \{ CALENDAR_LINKED_RPE_SQL, WEEKLY_PLAN_SESSION_FILTER_SQL \} from "\.\/trainingLoadAccess\.js"/);
 });
 
 // ---------------------------------------------------------------------------
@@ -1068,7 +1076,7 @@ test("17. athlete workspace on a shared team activity: own participation only â€
   const aShared = await calendar(a.cookie, { extra: "&kinds=activity" });
   const sharedCard = itemsOn(aShared, PAST).find((it) => it.key === `activity:${shared}`);
   assert.ok(sharedCard, "A is a participant whose session left the answer, so A reads the activity on its own");
-  assert.deepEqual(sharedCard.rpe, { asked: 1, submitted: 0 }, "RPE counted for A alone, B's result not counted");
+  assert.equal(sharedCard.rpe, null, "A has only a draft, no current request. B's answer remains private");
   assert.deepEqual(sharedCard.links.logicalSessionIds, [a.logicalSessionId]);
   assert.equal(aShared.text.includes(b.logicalSessionId), false, "B's logical session id is nowhere in A's answer");
   const coachShared = await calendar(pair.coach.cookie, { extra: "&kinds=planned,activity" });
@@ -1612,4 +1620,60 @@ test("athlete: a session she is in only because a coach estimated her is not on 
   assert.equal(await onCalendar(team.members[102]), true, "her teammate's card is as it was");
   const coach = await coachOf(team.teamId, "est own coach");
   assert.equal(await onCalendar(coach), true, "the coach's calendar is unchanged");
+});
+
+test("Home Players: Platform photos are opt-in and limited to the requested day and visible players", async () => {
+  const platform = await platformAdmin("Home photos");
+  const team = await teamWithBatch("Home photos", { n: 2 });
+  const club = await clubAdminOf(team.clubId, "Home photos club");
+  const other = await teamWithBatch("Other home club", { n: 1 });
+  const [first, missing] = team.athletes;
+  const [outside] = other.athletes;
+  const next = addDays(PAST, 1);
+  await makeSession({ planId: first.planId, date: next, name: "Next day" });
+  const image = "/icons/icon-192.png", otherImage = "/icons/icon-512.png";
+  await q("update public.athletes set image_url=$2 where id=$1", [first.athleteId, image]);
+  await q("update public.athletes set image_url=$2 where id=$1", [outside.athleteId, otherImage]);
+
+  const players = "&kinds=planned&include=athletes";
+  const photo = "&homePhotoDay=" + PAST;
+  const byTeam = "&teamIds=" + team.teamId;
+  const read = async (viewer, extra) => {
+    const res = await calendar(viewer.cookie, { from: PAST, to: next, extra });
+    assert.equal(res.status, 200, res.text);
+    return res;
+  };
+  const athletes = (response, day) => itemsOn(response, day).flatMap((card) => card.athletes || []);
+  const withoutPhotos = (response) => {
+    assert.ok(allItems(response).length > 0, "exercise an actual plan, even when photos are omitted");
+    assert.equal(response.text.includes('"imageUrl"'), false);
+    assert.equal(response.text.includes(image), false);
+    assert.equal(response.text.includes(otherImage), false);
+  };
+  for (const filter of [byTeam, "&clubIds=" + team.clubId]) {
+    const res = await read(platform, players + photo + filter);
+    const roster = athletes(res, PAST);
+    assert.deepEqual(roster.map((entry) => entry.athleteId).sort(), [first.athleteId, missing.athleteId].sort());
+    assert.equal(roster.find((entry) => entry.athleteId === first.athleteId).imageUrl, image);
+    assert.equal(Object.hasOwn(roster.find((entry) => entry.athleteId === missing.athleteId), "imageUrl"), false);
+    assert.equal(res.text.includes(otherImage), false, "another club's picture is excluded");
+    const tomorrow = athletes(res, next);
+    assert.deepEqual(tomorrow.map((entry) => entry.athleteId), [first.athleteId]);
+    assert.equal(Object.hasOwn(tomorrow[0], "imageUrl"), false, "same athlete on another date");
+  }
+  const switched = await read(platform, players + "&homePhotoDay=" + next + byTeam);
+  assert.ok(athletes(switched, PAST).every((entry) => !Object.hasOwn(entry, "imageUrl")));
+  assert.equal(athletes(switched, next)[0].imageUrl, image);
+  const foreign = await read(platform, players + photo + "&teamIds=" + other.teamId);
+  assert.deepEqual(athletes(foreign, PAST).map((entry) => entry.imageUrl), [otherImage]);
+  for (const viewer of [team.coach, club, first]) {
+    withoutPhotos(await read(viewer, players + photo + byTeam));
+  }
+  for (const extra of [
+    players, "&kinds=planned" + photo, "&kinds=planned,event&include=athletes" + photo,
+    players + "&homePhotoDay=2026-02-30", players + "&homePhotoDay=" + FROM,
+    players + photo + "&homePhotoDay=" + next,
+  ]) {
+    withoutPhotos(await read(platform, extra + byTeam));
+  }
 });

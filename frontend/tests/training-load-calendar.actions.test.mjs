@@ -537,6 +537,34 @@ test("4 or fewer distinct metrics on one activity show all of them by default", 
 // 11. Multiple activities the same day
 // ------------------------------------------------------------
 
+test("Activities separates one recorded match from seven plans and filters on real requests", () => {
+  resetState();
+  const cal = state.trainingLoad.calendar;
+  cal.weekStart = "2026-09-07";
+  cal.selectedDate = "2026-09-09";
+  const plans = Array.from({ length: 7 }, (_, i) => plannedItem({ logicalSessionId: "p" + i,
+    athleteName: "Player " + i, status: i ? "workspace_off" : "tracked_rpe_off", actionable: false, rated: false }));
+  cal.data = calendarPayload(cal.weekStart, { [cal.selectedDate]: [
+    activityItem({ startedAt: "2026-09-09T19:57Z", timezoneSnapshot: "UTC", rpe: null, hasGps: true, attendance: { needsState: 10 } }), ...plans,
+  ] });
+  const html = renderTrainingLoadCalendarHtml();
+  assert.match(html, /1 activity · 7 planned/);
+  assert.match(html, /Planned training \(7\)/);
+  assert.match(html, /19:57 UTC/);
+  assert.match(html, /Check attendance · 10/);
+  assert.match(html, /Workspace automatic RPE off/);
+  assert.doesNotMatch(html, /RPE requested|8 activities/);
+  cal.rpeOnly = true;
+  assert.doesNotMatch(renderTrainingLoadCalendarHtml(), /Planned training|Player 0/);
+  Object.assign(cal.data.days.find(d => d.date === cal.selectedDate).items[1], { rated: true });
+  Object.assign(cal.data.days.find(d => d.date === cal.selectedDate).items[2], { actionable: true, status: "tracked_rpe_on" });
+  const requests = renderTrainingLoadCalendarHtml();
+  assert.match(requests, /RPE 1\/2 answered/);
+  assert.match(requests, /RPE received/);
+  assert.match(requests, /RPE requested/);
+  assert.doesNotMatch(requests, /Player 6/);
+});
+
 test("multiple activities/planned/external items on the same day each render their own card with only known facts", () => {
   resetState();
   const cal = state.trainingLoad.calendar;
@@ -1327,7 +1355,7 @@ test("Activities groups RPE recipients into one calendar item and opens the exis
   const cal = state.trainingLoad.calendar;
   cal.weekStart = "2026-09-07";
   cal.selectedDate = "2026-09-09";
-  const late = { scheduleId: "schedule-1", eventName: "Camp RPE", opensAt: "2000-01-01T00:00:00Z", closesAt: "2999-01-01T00:00:00Z" };
+  const late = { rpe: { rated: 1, requested: 2 }, scheduleId: "schedule-1", eventName: "Camp RPE", opensAt: "2000-01-01T00:00:00Z", closesAt: "2999-01-01T00:00:00Z" };
   cal.data = calendarPayload(cal.weekStart, { [cal.selectedDate]: [
     activityItem({ rpe: null, name: "Gym session" }),
     externalItem({ ...late, externalAssignmentId: "ext-1", athleteName: "Responded Athlete", assignmentStatus: "completed" }),
@@ -1490,7 +1518,7 @@ test("dashboard calendar stages a match without changing the report and rejects 
     activityItem({activityId:"training",name:"Training",activityTypeKey:"training_session"}),
     activityItem({activityId:"match",name:"Borac – Široki",activityTypeKey:"match"}),
   ] });
-  a.dashboard = {id:a.selectedDashboardId,name:"Daily Report – Borac"};
+  a.dashboard = {id:a.selectedDashboardId,name:"Daily Report – Borac",status:"active"};
   const selectedDashboard=a.dashboard;
   installFetchMock(rulesResponder([["/api/training-load/dashboards?",{dashboards:[selectedDashboard]}],
     ["/api/training-load/dashboards/borac-report",{dashboard:selectedDashboard,widgets:[]}],

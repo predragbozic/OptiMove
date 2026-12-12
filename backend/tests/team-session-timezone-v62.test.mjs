@@ -356,11 +356,14 @@ test("8. a mixed session through the real check and approval: blocked without a 
   const zones = ["Europe/Sarajevo", "Europe/Stockholm"];
   await checkNow(team, [bundleOf({ sessionId: 9801, zones })]);
   let cand = await candidateOf(team, 9801);
+  assert.equal(cand.sessionTimezone, null, "a blocked mixed session has no resolved zone");
   assert.equal((await detailOf(team, cand.id)).preview.blocked?.code, "mixed_timezones");
   assert.equal((await setZone(team, "Europe/London")).status, 200);
   const s = await importSession(team, 9801, { zones });
   const det = await detailOf(team, s.candidateId);
   assert.equal(det.preview.session.timezone, "Europe/London");
+  assert.equal(det.sessionTimezone, "Europe/London");
+  assert.equal((await candidateOf(team, 9801)).sessionTimezone, "Europe/London");
   assert.equal(det.preview.session.timezoneSource, "team");
   assert.deepEqual(det.preview.session.trackTimezones, ["Europe/Sarajevo", "Europe/Stockholm"]);
   const ev = (await admin.query(`select event_timezone_snapshot, event_name as name from training_load.metric_events where id = $1`, [s.eventId])).rows[0];
@@ -374,6 +377,7 @@ test("9. an imported single-zone away session is unchanged after the team's zone
   const team = await setupTeam();
   const zones = ["Europe/London", "Europe/London"];
   const s = await importSession(team, 9802, { zones });
+  assert.equal((await candidateOf(team, 9802)).sessionTimezone, "Europe/London");
   // The stored hash of the imported row (never rewritten); test 13 compares freshly computed previews.
   const hashBefore = (await admin.query(`select preview_hash from training_load.gpexe_import_candidates where id = $1`, [s.candidateId])).rows[0].preview_hash;
   assert.equal((await setZone(team, "Europe/Sarajevo")).status, 200);
@@ -382,7 +386,9 @@ test("9. an imported single-zone away session is unchanged after the team's zone
   assert.equal(after.length, 1, "no new version of the session");
   assert.equal(after[0].status, "imported");
   const det = await detailOf(team, after[0].id);
-  assert.equal(det.preview.session.timezoneSource, undefined, "a single-zone session's summary is unchanged");
+  assert.equal(det.preview.session.timezoneSource, undefined);
+  assert.equal(det.sessionTimezone, "Europe/London");
+  assert.equal(after[0].sessionTimezone, "Europe/London", "the team's new home zone cannot move an away session");
   assert.equal((await admin.query(`select preview_hash from training_load.gpexe_import_candidates where id = $1`, [s.candidateId])).rows[0].preview_hash, hashBefore);
   assert.equal((await admin.query(`select event_timezone_snapshot from training_load.metric_events where id = $1`, [s.eventId])).rows[0].event_timezone_snapshot, "Europe/London");
 });
@@ -434,6 +440,8 @@ test("13. a single-zone session's preview is byte for byte the same with and wit
     assert.equal(after.previewHash, before.previewHash);
     assert.deepEqual(after.preview.session, before.preview.session);
     assert.equal(after.preview.session.timezoneSource, undefined);
+    assert.equal(before.preview.session.timezone, "Europe/London");
+    assert.equal(after.preview.session.timezone, "Europe/London");
     // And a mixed bundle's preview does change with the zone (the guard above is not vacuous).
     const mixed = bundleOf({ sessionId: 9806, zones: ["Europe/London", "Europe/Stockholm"] });
     const m = await buildCandidatePreview(c, { bundle: mixed, ownerTeamId: team.teamId, performedByUserId: team.padmin.id, importPath });

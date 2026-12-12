@@ -4,7 +4,8 @@ import { escapeAttr, escapeHtml } from "./utils.js";
 import { boardContext } from "./metric-board-data.js";
 import { guideSteps } from "./gpexe-guide-steps.js";
 import { guideAdmin, refusalSentence } from "./gpexe-guide-data.js";
-import { calendarDayKey, gpexeTeamOptions, guidePairCounts } from "./gpexe-import-data.js";
+import { gpexeTeamOptions, guidePairCounts } from "./gpexe-import-data.js";
+import { calendarDay, calendarTime } from "./calendar-clock.js";
 
 // The team's name from the organization read (never an id); "" when it is not known.
 function guideTeamName(gx) {
@@ -132,10 +133,11 @@ function samplesHtml(gx) {
     return `<li><strong>${escapeHtml(item.label)}</strong><span class="muted gpexe-guide-sample-values">${parts.map((t) => `<span class="gpexe-guide-pair">${escapeHtml(t)}</span>`).join(" \u00b7 ")}</span></li>`;
   }).filter(Boolean);
   if (!rows.length) return "";
-  const key = calendarDayKey(sm.startedAt);
+  const zone = gx.candidates?.find((c) => String(c.id) === sm.candidateId)?.sessionTimezone;
+  const key = calendarDay(sm.startedAt, zone);
   const day = key ? key.split("-").reverse().join(".") : "";
   if (!day) return "";
-  return `<p class="muted">From the session of ${escapeHtml(day)}:</p><ul class="gpexe-guide-samples">${rows.join("")}</ul>`;
+  return `<p class="muted">From the session of ${escapeHtml(day)} ${escapeHtml(calendarTime(sm.startedAt, zone))}:</p><ul class="gpexe-guide-samples">${rows.join("")}</ul>`;
 }
 
 function athletesExtraHtml(step) {

@@ -63,7 +63,7 @@ import { ensurePeriodData,
   openIdentityConfirm,
   sendIdentityLoad,
 } from "./gpexe-import-data.js";
-import { clearPeriod, periodOf, pickDay, setPeriodOpen, turnMonth } from "./gpexe-period-data.js";
+import { clearPeriod, periodOf, selectImportDay, setImportPeriodMode, setPeriodOpen, turnMonth } from "./gpexe-period-data.js";
 import { takePeriodDragClick } from "./gpexe-period-drag.js";
 import { bringBack, clearLaterNotice, isLater, laterOpen, putLater, setLaterOpen } from "./gpexe-later-data.js";
 
@@ -1018,10 +1018,25 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     globalThis.document?.querySelector?.(open ? ".imports-period .period-close" : ".imports-find-phone")?.focus?.({ preventScroll: true });
     return true;
   }
+  if (type === "training-load-gpexe-period-mode") {
+    const mode = action.dataset.mode;
+    if (setImportPeriodMode(mode, gx)) {
+      const repaint = () => repaintPeriod(renderTrainingLoad, '.period-modes [data-mode="' + mode + '"]');
+      repaint();
+      void ensurePeriodData(repaint);
+    }
+    return true;
+  }
+  if (type === "training-load-gpexe-period-expand") {
+    const s = periodOf(gx);
+    s.expanded = !s.expanded;
+    repaintPeriod(renderTrainingLoad, ".imports-period .period-expand");
+    return true;
+  }
   if (type === "training-load-gpexe-period-day") {
     if (takePeriodDragClick()) return true;
     const day = action.dataset.day || "";
-    if (pickDay(day)) {
+    if (selectImportDay(day, gx)) {
       const repaint = () => repaintPeriod(renderTrainingLoad, `[data-action="training-load-gpexe-period-day"][data-day="${day}"]`);
       repaint();
       // #540: older chosen days the list does not hold are read on their own (GET only, only when the list was cut).

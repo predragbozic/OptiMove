@@ -183,13 +183,14 @@ test("P4 5: the first tap offers its day and asks for the last; two taps make th
   await openImports();
   await act("training-load-gpexe-period-toggle");
   gx().period.month = b.slice(0, 7);
+  await act("training-load-gpexe-period-mode", { mode: "period" });
   await act("training-load-gpexe-period-day", { day: b });
   assert.match(panel(), /class="period-wait" role="status">Find new sessions for [0-9.]+, or tap another day to make the period longer \(at most 31 days\)\.</);
   await act("training-load-gpexe-period-day", { day: a });
   const p = panel();
   assert.ok(!/period-wait/.test(p));
   assert.match(p, /class="period-range-text">[^<]*5 days</);
-  assert.match(p, new RegExp(`class="period-range-actions"><button type="button" class="primary-button gpexe-button" data-action="training-load-gpexe-check" data-from="${a}" data-to="${b}"[^>]*>Find new sessions for [^<]+</button><button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-period-clear">Clear<`), "Search first, then Clear");
+  assert.match(p, new RegExp(`class="period-range-actions"><button type="button" class="primary-button gpexe-button" data-action="training-load-gpexe-check" data-from="${a}" data-to="${b}"[^>]*>Search selected dates · [^<]+</button><button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-period-clear">Clear<`), "Search first, then Clear");
   assert.match(dayCell(p, a), /is-edge/);
   assert.match(dayCell(p, b), /aria-pressed="true"/);
   assert.equal((p.match(/class="primary-button gpexe-button/g) || []).length, 1, "one main action: the chosen days' Search");
@@ -259,11 +260,12 @@ test("P4 7: the chosen days list the sessions already found on them, by date, ea
   await openImports();
   gx().period.month = d2.slice(0, 7);
   assert.ok(!/period-daylist"/.test(panel()), "nothing chosen, nothing listed");
+  await act("training-load-gpexe-period-mode", { mode: "period" });
   await act("training-load-gpexe-period-day", { day: d1 });
   await act("training-load-gpexe-period-day", { day: d2 });
   const p = panel();
   assert.match(p, /Already found on these days/);
-  assert.match(p, /data-action="training-load-gpexe-open" data-candidate-id="cand-2"[^>]*><span>Full training 2 · \d\d:\d\d<\/span><span class="period-chip is-needs" aria-hidden="true">!<\/span><span class="period-daylist-state">needs you<\/span>/);
+  assert.match(p, /data-action="training-load-gpexe-open" data-candidate-id="cand-2"[^>]*><span>Full training 2 · \d\d:\d\d UTC<\/span><span class="period-chip is-needs" aria-hidden="true">!<\/span><span class="period-daylist-state">needs you<\/span>/);
   assert.match(p, /data-candidate-id="cand-3"/);
   assert.ok(p.indexOf("cand-2") < p.indexOf("cand-3"), "by date");
   await act("training-load-gpexe-period-clear");
@@ -335,12 +337,18 @@ test("P4 11: a session near midnight UTC is marked on the day the server searche
   process.env.TZ = "Europe/Belgrade";
   try {
     resetState();
-    installFetchMock(gpexeServer({ candidates: [row(1, prevDay(5), { sessionStartedAt: `${prevDay(5)}T23:30:00Z` })] }));
+    installFetchMock(gpexeServer({ candidates: [row(1, prevDay(5), { sessionStartedAt: `${prevDay(5)}T23:30:00Z`, sessionTimezone: "Asia/Tokyo" })] }));
     await openImports();
     gx().period.month = PREV;
     const p = panel();
     assert.match(dayCell(p, prevDay(5)), /period-chip/, "on its UTC day (the search's)");
     assert.doesNotMatch(dayCell(p, prevDay(6)), /period-chip/, "not on the next local day");
+    Object.assign(gx().period, { from: prevDay(5), to: prevDay(5), anchor: "" });
+    const chosen = panel();
+    const date = (n) => prevDay(n).split("-").reverse().join(".");
+    assert.ok(chosen.includes(date(5) + " UTC"));
+    assert.ok(chosen.includes(date(6) + " 08:30 Asia/Tokyo"));
+    assert.ok(chosen.includes('data-from="' + prevDay(5) + '" data-to="' + prevDay(5) + '"'));
   } finally {
     if (keep === undefined) delete process.env.TZ; else process.env.TZ = keep;
   }
@@ -353,6 +361,7 @@ test("P4 12: after a search from the chooser the chosen days are cleared, so the
   await openImports();
   const a = daysAgo(6);
   const b = daysAgo(4);
+  await act("training-load-gpexe-period-mode", { mode: "period" });
   await act("training-load-gpexe-period-day", { day: a });
   await act("training-load-gpexe-period-day", { day: b });
   await act("training-load-gpexe-check", { from: a, to: b });
@@ -547,7 +556,7 @@ test("P4 23 (K5-4): chooseDay chooses one day whole through the same dayOff and 
   assert.equal(period.pickDay("2026-10-04", g, now), true);
   assert.equal(period.dayOff("2026-11-13", g, now), true, "without the fourth argument the waiting tap still refuses a day 41 days away");
   assert.equal(period.chooseDay("2026-11-13", g, now), true, "the chosen day replaces the waiting tap");
-  assert.deepEqual(g.period, { open: false, month: "2026-11", anchor: "", from: "2026-11-13", to: "2026-11-13" }, "exactly anchor, from, to and month; open as it was");
+  assert.deepEqual(g.period, { open: false, month: "2026-11", anchor: "", from: "2026-11-13", to: "2026-11-13", mode: "day", expanded: false }, "exactly anchor, from, to and month; open as it was");
   assert.deepEqual(period.periodRange(g), { from: "2026-11-13", to: "2026-11-13", days: 1 });
   g.period.open = true;
   assert.equal(period.chooseDay("2026-11-01", g, now), true);
@@ -556,4 +565,43 @@ test("P4 23 (K5-4): chooseDay chooses one day whole through the same dayOff and 
   assert.equal(period.pickDay("2026-11-05", g, now), true);
   assert.deepEqual(period.periodRange(g), { from: "2026-11-05", to: "2026-11-05", days: 1 });
   assert.equal(g.period.anchor, "2026-11-05");
+});
+
+test("Imports: day replaces the previous date, period includes both dates, arrows start on the suggested month", () => {
+  const now = new Date("2026-12-13T12:00:00Z");
+  const g = { period: period.emptyPeriod(), periodSuggested: { to: "2026-11-08" } };
+  for (const [delta, month] of [[1, "2026-12"], [1, "2027-01"], [-1, "2026-12"], [-1, "2026-11"]]) {
+    period.turnMonth(delta, g, now);
+    assert.equal(g.period.month, month);
+  }
+  const first = "2026-12-10", second = "2026-12-08";
+  for (const d of [first, second]) period.selectImportDay(d, g, now);
+  assert.deepEqual(period.periodRange(g), { from: second, to: second, days: 1 });
+  period.setImportPeriodMode("period", g);
+  for (const d of [first, second]) period.selectImportDay(d, g, now);
+  assert.deepEqual(period.periodRange(g), { from: second, to: first, days: 3 });
+  period.setImportPeriodMode("day", g);
+  assert.equal(period.periodRange(g).days, 1);
+});
+
+test("Imports: all sessions on one day, status counts and read-only controls", async () => {
+  resetState();
+  const d = prevDay(10);
+  const candidates = [...Array.from({ length: 9 }, (_, i) => row(i + 1, d)), needs(19, d)];
+  installFetchMock(gpexeServer({ candidates }));
+  await openImports();
+  await act("training-load-gpexe-period-day", { day: d });
+  const count = () => (panel().match(/class="plain-button gpexe-button period-daylist-open"/g) || []).length;
+  assert.equal(count(), 8);
+  assert.match(panel(), /Show all \(10\)/);
+  assert.match(dayCell(panel(), d), /period-needs-total">! 1/);
+  assert.match(panel(), /Search selected dates/);
+  gx().status.viewer.canCheck = false;
+  await act("training-load-gpexe-period-expand");
+  assert.equal(count(), 10);
+  assert.doesNotMatch(panel(), /data-action="training-load-gpexe-check"/);
+  assert.match(panel(), /Show fewer/);
+  await act("training-load-gpexe-period-expand");
+  assert.equal(count(), 8);
+  assert.equal(posts().length, 0);
 });

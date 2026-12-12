@@ -522,7 +522,7 @@ test("E13. the row's icon: the type's icon tinted with its colour; null keys (D4
     assert.equal(li.querySelector(".cc-type-tint"), null);
   }
   assert.equal(iconOf(gone).innerHTML, pathsOf("flag"), "a cancelled event keeps its type's icon (muted by the stylesheet)");
-  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   assert.match(css, /\.athlete-home-events \{\n  --cc-team-0/, "the palette's tokens reach Home's section");
   assert.match(css, /\.athlete-home-event-icon\.has-type-color \{\n  color: var\(--cc-type-color\);/);
 });

@@ -287,7 +287,7 @@ test("10. Variables (S4): two athletes' values for a variable already on, a coun
   await open();
   await tick();
   const step = openStep(guideHtml());
-  assert.match(step, /From the session of 10\.11\.2026:/);
+  assert.match(step, /From the session of 10\.11\.2026 16:00 UTC:/);
   assert.match(step, /Variable 1 from Source 1<\/strong><span class="muted gpexe-guide-sample-values"><span class="gpexe-guide-pair">Zqone 6\u2009500 m<\/span> \u00b7 <span class="gpexe-guide-pair">Zqtwo 6\u2009501 m<\/span><\/span>/, "two athletes, never a third; each pair kept together");
   assert.doesNotMatch(step, /Zqthree/);
   assert.match(step, /Variable 2 from Source 2<\/strong><span class="muted gpexe-guide-sample-values"><span class="gpexe-guide-pair">13 athletes \u00b7 45\u201396\.5 min</);

@@ -467,6 +467,7 @@ test("1. a tracked planned session with no submission yet appears as a 'planned'
   assert.equal(items.length, 1);
   assert.equal(items[0].kind, "planned");
   assert.equal(items[0].logicalSessionId, logicalSessionId);
+  assert.deepEqual([items[0].status, items[0].actionable, items[0].rated], ["tracked_rpe_off", false, false]);
   assert.equal(items[0].athleteId, athleteId);
 });
 
@@ -481,7 +482,9 @@ test("2. the SAME session, once materialized via a real RPE submit, appears EXAC
 
   const before = await calendar(coachCookie);
   assert.equal(itemsFor(before, "2026-09-08").length, 1);
-  assert.equal(itemsFor(before, "2026-09-08")[0].kind, "planned");
+  const plan = itemsFor(before, "2026-09-08")[0];
+  assert.equal(plan.kind, "planned");
+  assert.deepEqual([plan.status, plan.rpeEnabled, plan.actionable, plan.rated], ["workspace_off", true, false, false]);
 
   await submitRpe(athleteId, logicalSessionId);
   const mat = await materializeRpeActivity(athleteId, logicalSessionId, { owner: { ownerScope: "club", ownerClubId: clubId } });
@@ -520,6 +523,7 @@ test("4. an external assignment appears as 'external' before rating, and as ONE 
   assert.equal(beforeItems.length, 1);
   assert.equal(beforeItems[0].kind, "external");
   assert.equal(beforeItems[0].externalAssignmentId, assignmentId);
+  assert.deepEqual(beforeItems[0].rpe, { requested: 1, rated: 0 });
 
   const materializeService = await import("../src/trainingActivityMaterialize.js");
   const client = await pool.connect();
@@ -541,6 +545,21 @@ test("4. an external assignment appears as 'external' before rating, and as ONE 
   assert.equal(afterItems.length, 1, "must be exactly one item after materialization");
   assert.equal(afterItems[0].kind, "activity");
   assert.equal(afterItems[0].activityId, matActivityId);
+
+  // An answered, already linked assignment still counts in the visible group's ratio.
+  const { athleteId: other } = await makeAthleteInClub(clubId);
+  await query(`insert into training_load.session_feedback
+    (athlete_id, session_date, external_assignment_id, source, rpe, duration_minutes, event_name)
+    values ($1,'2026-09-08',$2,'scheduled_external',6,60,'Fixture event')`, [athleteId, assignmentId]);
+  await query(`insert into training_load.external_assignments
+    (occurrence_id, athlete_id, timezone, local_scheduled_date, opens_at, closes_at)
+    select occurrence_id, $1, timezone, local_scheduled_date, opens_at, closes_at
+    from training_load.external_assignments where id=$2`, [other, assignmentId]);
+  const remaining = itemsFor(await calendar(coachCookie), "2026-09-08").filter(i => i.kind === "external");
+  assert.equal(remaining.length, 1);
+  assert.deepEqual(remaining[0].rpe, { requested: 2, rated: 1 });
+  const narrowed = itemsFor(await calendar(coachCookie, { extra: "&athleteIds=" + other }), "2026-09-08");
+  assert.deepEqual(narrowed.find(i => i.kind === "external")?.rpe, { requested: 1, rated: 0 });
 });
 
 test("5. canonical alias: after two individually-materialized activities merge (reparent) into one, the calendar shows exactly ONE item for the whole group", async () => {
@@ -675,6 +694,42 @@ test("11. the athlete's own calendar shows only their own items, self-scoped, fi
   assert.equal(items[0].athleteId, athleteId);
 });
 
+
+test("calendar distinguishes unassigned plans, disabled tracking and existing unlinked answers", async () => {
+  const { clubId, coachCookie } = await makeClubCoach("calendar-ownership");
+  const { athleteId } = await makeAthleteInClub(clubId);
+  const { sessionId, logicalSessionId } = await makePlanSessionForAthlete(athleteId);
+  const items = async () => itemsFor(await calendar(coachCookie), "2026-09-08");
+  assert.equal((await items())[0].ownershipUnresolved, true);
+  await query("update plans.plan_sessions set training_load_enabled=false,rpe_enabled=false where id=$1", [sessionId]);
+  assert.equal((await items()).length, 0);
+  await submitRpe(athleteId,logicalSessionId);
+  const [answered] = await items();
+  assert.equal(answered.rated, true);
+  assert.equal(answered.status, "not_tracked");
+});
+
+test("calendar follows plan ownership and counts a saved answer even after automatic RPE is off", async () => {
+  const { clubId, coachCookie } = await makeClubCoach("calendar-states");
+  const { athleteId } = await makeAthleteInClub(clubId);
+  const owner = { ownerScope: "club", ownerClubId: clubId };
+  const { sessionId, logicalSessionId } = await makePlanSessionForAthlete(athleteId, { owner });
+  const read = async () => {
+    const res = await calendar(coachCookie);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return itemsFor(res, "2026-09-08")[0];
+  };
+  await query("update plans.plan_sessions set rpe_enabled=true where id=$1", [sessionId]);
+  await query("insert into training_load.planned_rpe_workspace_settings(owner_scope,owner_club_id,enabled,enabled_at) values ('club',$1,true,'1999-01-01Z')", [clubId]);
+  const item = await read();
+  assert.deepEqual([item.status, item.actionable, item.rated], ["tracked_rpe_on", true, false]);
+  await materializeRpeActivity(athleteId, logicalSessionId, { owner });
+  assert.deepEqual((await read()).rpe, { requested: 1, rated: 0 });
+  await query("update training_load.planned_rpe_workspace_settings set enabled=false, enabled_at=null where owner_club_id=$1", [clubId]);
+  assert.equal((await read()).rpe, null);
+  await submitRpe(athleteId, logicalSessionId);
+  assert.deepEqual((await read()).rpe, { requested: 1, rated: 1 });
+});
 
 test("planned RPE reminder is scoped, ignores answered sessions, and applies cooldown", async () => {
   const { clubId, coachCookie } = await makeClubCoach("reminders");
