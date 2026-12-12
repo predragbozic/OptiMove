@@ -1,3 +1,4 @@
+import { beginAthleteEditor, athleteEditorProps, returnFromAthleteEditor } from './athlete-dashboard-drafts.js';
 import { captureRecordedMetricsScroll, restoreRecordedMetricsScroll } from "./activity-recorded-metrics-scroll.js";
 import { activityCalendarFocus, restoreActivityCalendarFocus, bindActivityCalendarSwipe, disposeActivityMetricsControls, mountActivityMetricsControls } from "./training-load-calendar-view.js";
 import { disposeDataConfigSearch, mountDataConfigSearch } from "./data-config-home-view.js";
@@ -876,7 +877,7 @@ async function handleContentSubmit(event) {
     await handleTrainingLoadAction({
       dataset: { action: `training-load-analysis-${trainingLoadForm.dataset.tlAnalysisForm}-form-submit` },
       querySelector: (selector) => trainingLoadForm.querySelector(selector),
-    }, { renderTrainingLoad: renderActiveTrainingLoadSurface, openWeeklyPlanForAthleteOnDate });
+    }, { renderTrainingLoad: renderActiveTrainingLoadSurface, openWeeklyPlanForAthleteOnDate, openAthleteEditor });
     return;
   }
 
@@ -2697,7 +2698,14 @@ async function loadActiveTab() {
   if (state.activeTab === "athlete-home") return loadAthleteHome();
   if (state.activeTab === "athlete-training-report" && isAthleteMode()) return renderAthleteReportSurface(false);
   if (state.activeTab === "athlete-report-manager" && !isAthleteMode()) return renderAthleteReportSurface(true);
-  if (state.activeTab === "athlete-system-template" && !isAthleteMode()) return renderAthleteReportSurface(true,true);
+  if (state.activeTab === "athlete-system-template") {
+    if (!isAthleteMode() && state.currentUser?.activeWorkspace?.type === "platform" && !viewModuleOpen("dashboards")
+        && state.trainingLoad.analysis.athleteEditor?.owner === state.currentUser.id) {
+      return renderAthleteReportSurface(true,true);
+    }
+    state.activeTab = isAthleteMode() ? "athlete-home" : "coach-home";
+    return loadActiveTab();
+  }
   if (state.activeTab === "my-training") return loadMyTraining();
   if (state.activeTab === "athlete-calendar") return loadAthleteCalendarTab();
   if (state.activeTab === "weekly") return loadWeekly();
@@ -3231,14 +3239,27 @@ function mountAthleteReportEntry() {
     onOpen:()=>{pushAppHistory();state.activeTab='athlete-training-report';void loadActiveTab();},
   });
 }
+function openAthleteEditor(entry={}) {
+  if (isAthleteMode() || state.activeTab !== 'training-load' || state.trainingLoad.section !== 'analysis' || !beginAthleteEditor(entry)) return;
+  pushAppHistory();
+  state.activeTab = 'athlete-system-template';
+  return loadActiveTab();
+}
 function renderAthleteReportSurface(manage,system=false) {
+  const analysis=state.trainingLoad.analysis;
+  const editor=system?athleteEditorProps(analysis):null;
   els.context.textContent=manage?'Training load':'My training';
-  els.title.textContent=system?'Athlete system template':manage?'Athlete dashboards':'My Training Load';
+  els.title.textContent=system?'Dashboards':manage?'Athlete dashboards':'My Training Load';
   els.toolbar.innerHTML='';
   els.content.innerHTML='<div data-athlete-report></div>';
   return mountAthleteReportIsland(els.content.querySelector('[data-athlete-report]'),
     system?'AthleteSystemTemplate':manage?'AthleteReportManager':'AthleteTrainingReport',{
-      onBack:()=>{state.activeTab=manage?'training-load':'athlete-home';void loadActiveTab();},
+      ...editor,
+      onBack:()=>{
+        if (system && !returnFromAthleteEditor(analysis,editor.entry)) return;
+        state.activeTab=manage?'training-load':'athlete-home';
+        void loadActiveTab();
+      },
     });
 }
 
@@ -3648,11 +3669,7 @@ async function handleContentClick(event) {
     state.activeTab='athlete-report-manager';
     return loadActiveTab();
   }
-  if(type==='open-athlete-system-template'&&!isAthleteMode()&&state.currentUser?.activeWorkspace?.type==='platform'){
-    pushAppHistory();
-    state.activeTab='athlete-system-template';
-    return loadActiveTab();
-  }
+  if(type==='open-athlete-system-template')return openAthleteEditor({draftId:action.dataset.athleteDraftId});
   // Opening a native list must not repaint the review before its change event.
   if (action.matches("select") && action.closest(".tl-metric-panel, .tl-analysis-editor, .gpexe-session-review")) return;
   if (type?.startsWith("my-training-")) {
@@ -4477,6 +4494,7 @@ async function onWorkspaceChanged() {
   // later re-entry into it never renders a stale cross-workspace flash
   // before its own fresh fetch lands).
   resetTrainingLoadForWorkspaceChange();
+  if (state.activeTab === 'athlete-system-template') state.activeTab = isAthleteMode() ? 'athlete-home' : 'coach-home';
   // My training is the athlete workspace's own: nothing of another workspace's answer is kept.
   resetMyTraining();
   // So are Home's Upcoming events (K2b-1e): the list and an answer on its way are dropped.

@@ -108,7 +108,173 @@ function loadedDashboard() {
 }
 const writes = () => fetchCalls.filter((c) => c.method !== "GET" && !c.url.endsWith("/query"));
 
+test("new dashboard preserves input, keeps the athlete editor isolated, and writes nothing until saving a draft",async()=>{
+  resetState();loadedDashboard();installFetchMock(defaultResponderForDrafts);
+  function defaultResponderForDrafts(){throw Error("no network call expected");}
+  state.currentUser.activeWorkspace={type:"platform"};
+  const a=state.trainingLoad.analysis;
+  const opened=[];
+  const click=(key,extra={},value)=>handleTrainingLoadAction(fakeAction({action:"training-load-analysis-"+key,...extra},value),
+    {renderTrainingLoad,openAthleteEditor:entry=>opened.push(entry)});
+  a.picker.open=true;a.picker.search="week";
+  await click("new-dashboard");
+  assert.match(renderTrainingLoadAnalysisHtml(),/data-audience="staff" aria-pressed="true"/);
+  await click("dashboard-form-name",{}," Speed ");
+  await click("dashboard-form-description",{},"Weekly");
+  await click("dashboard-audience",{audience:"athletes"});
+  await click("dashboard-starter",{},"template");
+  const html=renderTrainingLoadAnalysisHtml();
+  assert.match(html,/My Training Load · Copy layout/);
+  assert.doesNotMatch(html,/data-action="training-load-analysis-clone-template"/);
+  await click("dashboard-audience",{audience:"staff"});
+  assert.doesNotMatch(renderTrainingLoadAnalysisHtml(),/My Training Load · Copy layout/);
+  await click("dashboard-audience",{audience:"athletes"});
+  await click("dashboard-form-submit");
+  assert.deepEqual(opened,[{initial:{name:"Speed",description:"Weekly",starter:"template"}}]);
+  assert.ok(closeTrainingLoadAnalysisOverlay());
+  assert.equal(a.picker.open,true);
+  assert.equal(a.picker.search,"week");
+  await click("new-dashboard");
+  await click("dashboard-audience",{audience:"athletes"});
+  await click("dashboard-form-name",{},"Blank");
+  await click("dashboard-form-submit");
+  assert.equal(opened[1].initial.starter,"blank");
+  state.currentUser.activeWorkspace={type:"club"};
+  await click("dashboard-form-submit");
+  assert.equal(opened.length,2);
+  assert.equal(fetchCalls.length,0);
+});
+
+test("my athlete draft cards are escaped, searchable and unavailable after workspace changes or a late response",async()=>{
+  resetState();loadedDashboard();
+  const {loadAthleteDraftList}=await import("../athlete-dashboard-drafts.js");
+  state.currentUser.activeWorkspace={type:"platform"};
+  const a=state.trainingLoad.analysis;
+  const draft={id:otherId,name:"Speed <test>",description:"Readiness"};
+  installFetchMock(()=>({status:200,body:{drafts:[draft]}}));
+  a.picker.open=true;
+  await loadAthleteDraftList(renderTrainingLoad);
+  a.picker.search="readiness";
+  const html=renderTrainingLoadAnalysisHtml();
+  assert.match(html,/Speed &lt;test&gt;/);
+  assert.ok(html.includes('data-athlete-draft-id="'+otherId+'"'));
+  assert.equal(a.dashboards.some(row=>row.name===draft.name),false);
+  state.currentUser.id="other-admin";
+  assert.doesNotMatch(renderTrainingLoadAnalysisHtml(),/data-athlete-draft-id=/);
+  const late=loadAthleteDraftList(renderTrainingLoad);
+  state.currentUser.activeWorkspace={type:"club"};
+  await late;
+  assert.deepEqual(a.athleteDraftList.rows,[]);
+  assert.doesNotMatch(renderTrainingLoadAnalysisHtml(),/data-athlete-draft-id=/);
+});
+
+test("returning from a personal dashboard keeps its search and distinguishes it from the open staff report",async()=>{
+  resetState();loadedDashboard();
+  state.currentUser.activeWorkspace={type:"platform"};
+  const {beginAthleteEditor,returnFromAthleteEditor,savedAthleteDraft}=await import("../athlete-dashboard-drafts.js");
+  const a=state.trainingLoad.analysis;
+  a.picker.open=true;a.picker.search='week';
+  assert.equal(beginAthleteEditor({draftId:otherId}),false);
+  assert.equal(beginAthleteEditor({initial:{name:'Week',starter:'blank'}}),true);
+  savedAthleteDraft(a,{id:otherId,name:'Week',description:''});
+  assert.equal(returnFromAthleteEditor(a),true);
+  assert.equal(a.picker.search,'week');
+  assert.match(renderTrainingLoadAnalysisHtml(),/aria-selected="true" data-action="open-athlete-system-template" data-athlete-draft-id=/);
+  assert.equal(a.selectedDashboardId,dashboardId);
+  assert.equal(beginAthleteEditor({draftId:otherId}),true);
+  savedAthleteDraft(a,{id:otherId,name:'Match',description:''});
+  assert.equal(returnFromAthleteEditor(a),true);
+  assert.equal(a.picker.search,'');
+  assert.equal(a.athleteDraftList.rows.length,1);
+  assert.equal(beginAthleteEditor({draftId:otherId}),true);
+  state.currentUser.id="different";
+  assert.equal(returnFromAthleteEditor(a),false);
+});
+
+test("athlete draft navigation covers back, tab, workspace and unload, and rejects stale callbacks",async()=>{
+  resetState();loadedDashboard();
+  state.currentUser.activeWorkspace={type:"platform"};
+  const {beginAthleteEditor,athleteEditorProps,returnFromAthleteEditor}=await import("../athlete-dashboard-drafts.js");
+  const {handleTrainingLoadBeforeUnload,discardTrainingLoadLeaveDrafts}=await import("../training-load-actions.js");
+  const a=state.trainingLoad.analysis;
+  const previous=state.activeTab;
+  const confirm=window.confirm;
+  try{
+    assert.equal(beginAthleteEditor({initial:{name:'One',starter:'blank'}}),true);
+    state.activeTab='athlete-system-template';
+    const first=athleteEditorProps(a);
+    let prompts=0;
+    window.confirm=()=>{prompts++;return false;};
+    assert.equal(confirmLeaveTrainingLoad("training-load"),false);
+    assert.equal(confirmLeaveTrainingLoad("coach-home"),false);
+    assert.equal(confirmLeaveTrainingLoad(null,{discard:false}),false);
+    let stopped=false;
+    assert.ok(handleTrainingLoadBeforeUnload({preventDefault(){stopped=true;}}));
+    assert.ok(stopped);
+    first.onEditorStatus({dirty:true,busy:true});
+    assert.equal(confirmLeaveTrainingLoad("coach-home"),false);
+    assert.equal(returnFromAthleteEditor(a,first.entry),false);
+    assert.equal(prompts,3);
+    first.onEditorStatus({dirty:true,busy:false});
+    window.confirm=()=>true;
+    assert.ok(confirmLeaveTrainingLoad(null,{discard:false}));
+    assert.equal(a.athleteEditor,first.entry);
+    assert.ok(confirmLeaveTrainingLoad("training-load"));
+    assert.equal(a.athleteEditor,null);
+    assert.ok(beginAthleteEditor({initial:{name:'Two',starter:'blank'}}));
+    const second=athleteEditorProps(a);
+    first.onDraftSaved({id:otherId,name:'One',description:''});
+    first.onEditorStatus({dirty:false,busy:true});
+    assert.equal(a.athleteEditor.initial.name,'Two');
+    assert.equal(a.athleteEditor.navigation.busy,false);
+    assert.equal(returnFromAthleteEditor(a,first.entry),false);
+    second.onDraftSaved({id:otherId,name:'Two',description:''});
+    second.onEditorStatus({dirty:false,busy:false});
+    assert.equal(a.athleteEditor.draftId,otherId);
+    assert.equal(handleTrainingLoadBeforeUnload({}),false);
+    queried['.ar-builder .ar-settings[open]']={};
+    window.confirm=()=>false;
+    assert.equal(confirmLeaveTrainingLoad("coach-home"),false);
+    discardTrainingLoadLeaveDrafts();
+    assert.equal(a.athleteEditor,null);
+  }finally{window.confirm=confirm;state.activeTab=previous;queried={};}
+});
+
 // -------------------- Dashboard picker --------------------
+
+test("the platform picker distinguishes its athlete template from a namesake staff dashboard without leaking it to other workspaces", () => {
+  resetState();
+  loadedDashboard();
+  const a=state.trainingLoad.analysis;
+  a.dashboards[0].name="My Training Load";
+  state.currentUser.activeWorkspace={type:"platform"};
+  const athlete=/data-action="open-athlete-system-template"/;
+  assert.doesNotMatch(renderTrainingLoadAnalysisHtml(),athlete);
+  a.picker.open=true;
+  a.picker.search="my training";
+  const html=renderTrainingLoadAnalysisHtml();
+  assert.equal(html.match(new RegExp(athlete,"g"))?.length,1);
+  assert.match(html,/role="option"[^>]+open-athlete-system-template[^>]*>[\s\S]*?My Training Load[\s\S]*?>Athletes<\/span>/);
+  assert.ok(html.includes('data-dashboard-id="'+dashboardId+'"'));
+  assert.ok(!a.dashboards.some(d=>d.athleteTemplate));
+  a.picker.search="sprint";
+  assert.doesNotMatch(renderTrainingLoadAnalysisHtml(),athlete);
+  for (const query of ["athletes", "Athlete system template", "date and match"]) {
+    a.picker.search=query;
+    assert.match(renderTrainingLoadAnalysisHtml(),athlete);
+  }
+  a.editMode=true;
+  assert.doesNotMatch(renderTrainingLoadAnalysisHtml(),athlete);
+  a.editMode=false;
+  a.picker.open=false;
+  a.dashboardForm={mode:"create",name:"",description:""};
+  assert.match(renderTrainingLoadAnalysisHtml(),/Dashboard for/);
+  a.picker.open=true;
+  for(const type of ["club","team","private_coach","team_view"]) {
+    state.currentUser.activeWorkspace={type,scopeId:"local"};
+    assert.doesNotMatch(renderTrainingLoadAnalysisHtml(),athlete);
+  }
+});
 
 test("the picker replaces the <select>: a named trigger, grouped options with badges, archived dashboards requested and listed, and no old select/prompt actions left", async () => {
   resetState();

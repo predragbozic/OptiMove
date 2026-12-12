@@ -82,6 +82,31 @@ function paint(root) {
   };
   for(const node of root.querySelectorAll(hostSelector)) {
     const kind = node.dataset.dashboardControls;
+    if (kind === 'table-scroll') {
+      const table=node.nextElementSibling?.querySelector?.('table.tl-configured-dashboard-table');
+      if(table && !islands.isIslandMounted(table) && table.tHead && table.tBodies?.length===1) {
+        const model=islands.readConfiguredTable(table);
+        const fallback=table.innerHTML;
+        table.setAttribute('data-react-table','');
+        islands.mountIsland(table,islands.ConfiguredTable,{model},{name:'dashboard_table',onError:()=>{
+          table.removeAttribute('data-react-table');
+          table.innerHTML=fallback;
+        }});
+        mounted.push(table);
+      }
+    }
+    if(kind==='table-checks') {
+      if(islands.isIslandMounted(node)) continue;
+      const choices=Array.from(node.querySelectorAll('input'),input=>({
+        key:input.dataset.method??input.dataset.option, checked:input.checked,
+        label:input.closest('label').textContent.trim(),
+        attributes:{disabled:input.disabled,...Object.fromEntries(Array.from(input.attributes)
+          .filter(attr=>attr.name.startsWith('data-')).map(attr=>[attr.name,attr.value]))},
+      }));
+      islands.mountIsland(node,islands.TableChecks,{choices},{name:'table_settings'});
+      mounted.push(node);
+      continue;
+    }
     const [Component,model] = kind === "table-scroll"
       ? [islands.DashboardTableScroll, { scroller: node.nextElementSibling }]
       : props[kind] ?? [];

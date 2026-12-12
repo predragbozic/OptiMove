@@ -14,6 +14,11 @@ function loadLibrary() {
 export function registerDashboardChartElement(scope = globalThis, loader = loadLibrary) {
   if (!scope.customElements || scope.customElements.get("optimove-dashboard-chart")) return;
   class DashboardChart extends scope.HTMLElement {
+    static get observedAttributes() { return ['data-chart']; }
+    attributeChangedCallback(_, previous, current) {
+      if (previous !== current && this.isConnected) this.redraw?.();
+    }
+
     connectedCallback() {
       const generation = this.generation = (this.generation || 0) + 1;
       void this.mount(generation);
@@ -24,14 +29,19 @@ export function registerDashboardChartElement(scope = globalThis, loader = loadL
       try {
         const library = await loader();
         if (!this.isConnected || generation !== this.generation) return;
-        const plot = JSON.parse(this.getAttribute("data-chart"));
+        let rendered;
         const container = this.querySelector(".tl-analysis-echarts");
         const draw = () => {
           if (!this.isConnected || generation !== this.generation || !container.clientWidth || !container.clientHeight) return;
           try {
-            if (chart) chart.resize();
+            const config = this.getAttribute("data-chart");
+            if (chart && rendered === config) chart.resize();
             else {
-              chart = this.chart = library.init(container, null, { renderer: "svg" });
+              const plot = JSON.parse(config);
+              if (chart) {
+                for (const type of ['legendselectchanged','click','datazoom']) chart.off?.(type);
+                this.clearControls();
+              } else chart = this.chart = library.init(container, null, { renderer: "svg" });
               if (plot.radarTooltipLabels) {
                 Object.assign(plot.option.tooltip, {
                   renderMode: 'html', confine: true,
@@ -49,11 +59,13 @@ export function registerDashboardChartElement(scope = globalThis, loader = loadL
               chart.setOption(plot.option, { notMerge: true });
               this.mountControls(plot,chart);
               if (plot.radarLegend) this.mountRadarLegend(plot.option.series[0].data, chart);
+              rendered = config;
             }
           } catch {
             this.showFailure();
           }
         };
+        this.redraw = draw;
         if (scope.ResizeObserver) {
           this.observer = new scope.ResizeObserver(draw);
           this.observer.observe(container);
@@ -239,15 +251,22 @@ export function registerDashboardChartElement(scope = globalThis, loader = loadL
       if (container) container.hidden = true;
     }
 
-    release() {
-      this.observer?.disconnect();
-      this.observer = null;
-      if (this.resize) scope.removeEventListener("resize", this.resize);
-      this.resize = null;
+    clearControls() {
+      this.querySelector(".tl-chart-controls")?.remove();
+      this.querySelector(".tl-chart-point")?.remove();
       this.querySelector(".tl-radar-series-legend")?.remove();
       this.radarLegend = null;
       this.radarStyleDialog?.remove();
       this.radarStyleDialog = null;
+    }
+
+    release() {
+      this.redraw = null;
+      this.observer?.disconnect();
+      this.observer = null;
+      if (this.resize) scope.removeEventListener("resize", this.resize);
+      this.resize = null;
+      this.clearControls();
       this.chart?.dispose();
       this.chart = null;
     }

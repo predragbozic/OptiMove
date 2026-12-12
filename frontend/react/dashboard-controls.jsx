@@ -17,7 +17,7 @@ function scrollDashboardTableWithKeyboard(event) {
   event.preventDefault();
 }
 
-export function DashboardTableScroll({ scroller }) {
+export function DashboardTableScroll({ scroller, touchMetrics=false, model }) {
   const top = useRef(null);
   const touchTrack = useRef(null);
   const topWrite = useRef(null);
@@ -46,7 +46,7 @@ export function DashboardTableScroll({ scroller }) {
     };
     scroller.addEventListener("scroll", syncFromTable, { passive: true });
     scroller.addEventListener("keydown", scrollDashboardTableWithKeyboard);
-    const disposeSorting = mountDashboardTableSorting(table);
+    const disposeSorting = table.hasAttribute('data-react-table') ? ()=>{} : mountDashboardTableSorting(table);
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(sync) : null;
     observer?.observe(scroller);
     observer?.observe(table);
@@ -59,7 +59,7 @@ export function DashboardTableScroll({ scroller }) {
       scroller.removeEventListener("scroll", syncFromTable);
       scroller.removeEventListener("keydown", scrollDashboardTableWithKeyboard);
     };
-  }, [scroller]);
+  }, [scroller,model]);
   useEffect(() => {
     if (touchTrack.current) touchTrack.current.value = String(Math.round(scroller.scrollLeft));
     if (top.current && top.current.scrollLeft !== scroller.scrollLeft) {
@@ -68,7 +68,7 @@ export function DashboardTableScroll({ scroller }) {
     }
   }, [overflow, scroller]);
   if (!overflow) return null;
-  const compactAthletes = scroller.parentElement?.hasAttribute("data-compact-athletes");
+  const compactAthletes = touchMetrics || scroller.parentElement?.hasAttribute("data-compact-athletes");
   const componentAverages = scroller.getAttribute("aria-label") === "Component averages";
   return <><div ref={top} className={`tl-dashboard-table-top-track${componentAverages ? " tl-radar-desktop-track" : compactAthletes ? " tl-table-desktop-track" : ""}`} role="region" tabIndex={0}
     aria-label="Scroll table horizontally"

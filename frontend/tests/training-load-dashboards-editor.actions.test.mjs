@@ -259,6 +259,22 @@ test("H3: Title and Label typed per keystroke go into the draft without a re-ren
 
 // -------------------- saving --------------------
 
+test("Reference colors are opt-in for each table and can be reverted to full cells", async () => {
+  const {server,draft}=await openEditor(widget());
+  assert.match(renderTrainingLoadAnalysisHtml(),/data-option="zoneChips"/);
+  await act("table-appearance",{option:"zoneChips"},"badge");
+  assert.equal(draft().tablePresentation.zoneChips,true);
+  assert.match(renderTrainingLoadAnalysisHtml(),/class="athlete-report-zone-value"/);
+  await act("table-appearance",{option:"zoneChips"},"other");
+  assert.equal(draft().tablePresentation.zoneChips,true);
+  await act("table-appearance",{option:"zoneChips"},"cell");
+  assert.equal(draft().tablePresentation,null);
+  assert.equal(writes().length,0);
+  await act("table-appearance",{option:"zoneChips"},"badge");
+  await act("editor-save");
+  assert.deepEqual(server.display_config.tablePresentation,{zoneChips:true});
+});
+
 test("Table appearance saves numeric freeze columns and the header option", async () => {
   const { server, draft } = await openEditor(widget());
   await act("table-appearance", { option: "freezeColumns" }, "2");
