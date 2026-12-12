@@ -37,13 +37,14 @@ export function ReportTable({widget,rows,columns,reference,onSelect}) {
   const metrics=orderedMetrics(widget,columns);
   const options=widget.tablePresentation;
   const series=metrics.map(metric=>({
-    definition:{metric_definition_id:metric.metricId,analytical_aggregation:metric.aggregation??'sum',metric},
+    definition:{metric_definition_id:metric.metricId,analytical_aggregation:metric.aggregation==='ratio'?'ratio':'sum',metric},
     rateMean:metric.rateMeans?.[widget.kind],
     status:'ready',
     current:rows.map(row=>{
       const cell=row.metrics[metric.key];
       const comparison=cell?.comparison;
-      const fixedReference=options.zones&&comparison?.zone?{...comparison,table:reference,status:'matched'}:null;
+      const fixedReference=comparison?{...comparison,table:reference,status:'matched',
+        zone:options.zones?comparison.zone:null,bands:options.zones?comparison.bands:[]}:null;
       return {identity:{athleteId:null,bucketKey:matches?row.id:row.date,unit:cell?.unit??metric.unit},
         value:cell?.value,status:cell?'value':'missing',raw:{activity:row,fixedReference}};
     }),

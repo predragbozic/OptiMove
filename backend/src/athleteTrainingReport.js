@@ -189,16 +189,17 @@ function pairedAmount(metrics,key) {
   return measurement&&measurement.occasionId===metrics.duration?.occasionId?measurement.value:undefined;
 }
 
-export function dailyRate(sessions,key,unit) {
-  const spec=athleteHistoryMetric(key,unit,'ratio');
-  if(spec?.mode!=='rate')return null;
+export function dailyRate(sessions,key,unit,formula) {
+  const source=formula===undefined?athleteHistoryMetric(key,unit,'ratio')?.input:formula?.input;
+  const scale=formula?.scale??1;
+  if(!source||!['m/min','count/min'].includes(unit)||!Number.isFinite(scale)||scale<=0)return null;
   let total=0,minutes=0;
   for(const {metrics} of sessions) {
-    const amount=pairedAmount(metrics,spec.input);
+    const amount=pairedAmount(metrics,source);
     const duration=metrics.duration?.value;
     if(!metrics.duration?.occasionId||!Number.isFinite(amount)||amount<0||!(duration>0)||!Number.isFinite(duration)
       ||metrics[key]?.occasionId!==metrics.duration.occasionId||!Number.isFinite(metrics[key]?.value))continue;
-    total+=amount;
+    total+=amount*scale;
     minutes+=duration;
   }
   return minutes>0&&Number.isFinite(minutes)&&Number.isFinite(total/minutes)?total/minutes:null;
@@ -229,7 +230,7 @@ const dateBefore=(day,days)=>new Date(Date.parse(day)-days*86400000).toISOString
 // Built-in duration is the denominator and never a plotted intensity axis.
 // Admit stored system rollups only for the published widget format. Both the athlete and
 // the team average require active, visible inputs, including any nested sums.
-const reportValueSql=`(
+const reportValueSql=`d.owner_scope='system' and ($5::boolean or d.key=any($6::text[])) and (
   ver.calculation is null and (v.aggregation_role='standalone' and v.coverage='not_applicable'
     or v.aggregation_role='source_rollup' and v.coverage='complete')
   or $5::boolean and d.owner_scope='system' and v.is_derived and v.aggregation_role='derived_rollup'
@@ -280,8 +281,6 @@ async function componentTeamAverages(query, activityId, teamId, athleteId, compo
         and part.id=any($4::uuid[]) and f.fact_kind='metric_value' and v.value_numeric>=0
         and exists (select 1 from public.athlete_memberships m where m.team_id=t.id and m.athlete_id=f.athlete_id
           and m.membership_type='team' and m.starts_at<=a.started_at and (m.ends_at is null or m.ends_at>a.started_at))
-        and (d.owner_scope='system' or (d.owner_scope='club' and d.owner_club_id=t.club_id)
-          or (d.owner_scope='team' and d.owner_team_id=t.id))
         and ${componentMetricSql}
         and ${reportValueSql}
         and not exists (select 1 from training_load.metric_definition_club_hides h
@@ -299,7 +298,7 @@ async function componentTeamAverages(query, activityId, teamId, athleteId, compo
     select component,key,round(avg(intensity)::numeric,1)::float8 as average
     from intensities where intensity is not null
     group by component,key having count(*) filter (where athlete<>$3)>=3 and bool_or(athlete=$3)`,
-  [activityId,teamId,athleteId,components,withWidgets]);
+  [activityId,teamId,athleteId,components,withWidgets,radarMetrics]);
   return new Map(rows.map(item=>[`${item.component}:${item.key}`,item.average]));
 }
 
@@ -322,7 +321,7 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
     select chosen.id as "activityId",d.id as "metricId",
       case when d.owner_scope='system' then d.key else d.id::text end as key,
       coalesce(nullif(d.short_label,''),d.label) as label,d.label as "fullLabel",d.icon_url as "iconUrl",ver.unit as "definitionUnit",ver.daily_aggregation_method as aggregation,
-      v.value_numeric::float8 as value,v.unit_at_capture as unit,
+      v.value_numeric::float8 as value,v.unit_at_capture as unit,ver.calculation as formula,
       f.detail->>'segmentId' as segment,o.id as "occasionId",c.id as "componentId",coalesce(source_drill.label,c.name_snapshot) as "componentName"
     from unnest($1::uuid[]) chosen(id)
     cross join lateral training.canonical_activity_results(chosen.id) f
@@ -336,18 +335,25 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
     left join training.activity_components c on c.id=link.activity_component_id and c.activity_id=chosen.id
     ${confirmedDrillLabelJoin}
     where f.athlete_id=$2 and f.fact_kind='metric_value' and d.state='active' and ver.value_type='numeric'
-      and (d.owner_scope='system' or (d.owner_scope='club' and d.owner_club_id=t.club_id)
-        or (d.owner_scope='team' and d.owner_team_id=t.id))
       and v.value_numeric is not null
       and ${reportValueSql}
       and (segment.id is null or (chosen.id=$4 and ${componentMetricSql}))
       and not exists (select 1 from training_load.metric_definition_club_hides h where h.club_id=t.club_id and h.metric_definition_id=d.id and h.shown_at is null)
     order by chosen.id,segment.segment_order,segment.id,d.key`,
-    [activities.map(activity=>activity.id),athleteId,assignment.teamId,selected?.id??null,assignment.withWidgets===true]);
+    [activities.map(activity=>activity.id),athleteId,assignment.teamId,selected?.id??null,assignment.withWidgets===true,radarMetrics]);
   const grouped = new Map();
   const columns = new Map();
   const hidden = new Set(assignment.hiddenMetricIds??[]);
+  const byId = new Map(facts.filter(item=>!item.segment).map(item=>[item.metricId,item]));
+  const formulas = new Map();
   for (const fact of facts) {
+    if(!fact.segment&&fact.aggregation==='ratio'){
+      const {inputs=[],scale,kind}=fact.formula??{};
+      const numerator=byId.get(inputs[0]),denominator=byId.get(inputs[1]);
+      const valid=kind==='ratio'&&inputs.length===2&&denominator?.key==='duration'&&denominator.definitionUnit==='min'
+        &&numerator&&numerator.definitionUnit+'/min'===fact.definitionUnit;
+      formulas.set(fact.key,valid?{input:numerator.key,scale}:null);
+    }
     const value=fact.key==='duration'&&fact.definitionUnit==='min'&&fact.unit==='s'?fact.value/60:fact.unit===fact.definitionUnit?fact.value:null;
     if (!Number.isFinite(value)||(value<0&&(fact.segment||radarMetrics.includes(fact.key)))) continue;
     if (!fact.segment && !hidden.has(fact.metricId)) columns.set(fact.key,{
@@ -370,7 +376,7 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
     : new Map();
   const comparisons=(metrics,prior,date,drill=false)=>Object.fromEntries(Object.entries(metrics).flatMap(([key,cell])=>{
     const spec=drill?cell:columns.get(key);
-    if (!cell||!spec) return [];
+    if (!cell||!spec||hidden.has(cell.metricId)) return [];
     const minutes=metrics.duration?.value;
     const rate=drill&&['m','count'].includes(spec.unit)&&spec.aggregation==='sum';
     const value=rate ? cell.value/(metrics.duration?.occasionId===cell.occasionId?minutes:NaN) : cell.value;
@@ -415,7 +421,7 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
     if(sessions.length===1)return withMetrics(sessions[0]);
     const metrics=Object.fromEntries([...columns].flatMap(([key,spec])=>{
       const values=sessions.map(row=>({value:row.metrics[key]?.value,startedAt:row.startedAt})).filter(item=>Number.isFinite(item.value));
-      const value=spec.aggregation==='ratio'?dailyRate(sessions,key,spec.unit):aggregateMetric(values,spec.aggregation);
+      const value=spec.aggregation==='ratio'?dailyRate(sessions,key,spec.unit,formulas.get(key)):aggregateMetric(values,spec.aggregation);
       return Number.isFinite(value)?[[key,{metricId:spec.metricId,label:spec.label,unit:spec.unit,value}]]:[];
     }));
     return {date,metrics:comparisons(metrics,rows.filter(row=>row.type==='match'&&row.date<date),date)};
@@ -427,8 +433,8 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
     // Only return the resulting average. The minutes and input quantities can be hidden.
     if(!assignment.withWidgets||aggregation!=='ratio')return column;
     return {...column,aggregation,rateMeans:{
-      daily:dailyRate(rows.filter(row=>row.date>=daily[6].date&&row.date<=today),column.key,column.unit),
-      matches:dailyRate(rows.filter(row=>row.type==='match'),column.key,column.unit),
+      daily:dailyRate(rows.filter(row=>row.date>=daily[6].date&&row.date<=today),column.key,column.unit,formulas.get(column.key)),
+      matches:dailyRate(rows.filter(row=>row.type==='match'),column.key,column.unit,formulas.get(column.key)),
     }};
   });
   return {name:athleteTrainingReport.name,reference:reference?.name??null,day,columns:savedColumns,

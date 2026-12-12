@@ -10,6 +10,41 @@ before(async()=>{
 });
 afterEach(()=>{for(const host of hosts.splice(0)){islands.unmountIsland(host);host.remove();}});
 after(()=>dom.window.close());
+test('system editor preserves hidden axes at publication and weights preview rates even with colors off',async()=>{
+  const fetch=globalThis.fetch;
+  const writes=[];
+  const widget={id:'week',kind:'daily',page:'overview',title:'Last 7 days',metricIds:null,labels:{},
+    comparison:'reference',width:12,height:8,summaries:['avg'],radarStyles:{},
+    tablePresentation:{info:true,names:true,icons:true,units:true,freezeColumns:1,freezeHeader:true,widgetHidden:false,zones:false}};
+  const metricColumns=['duration','total_distance','distance_per_minute','maximal_running_speed','sprint_distance','hmld_sum'].map((key,i)=>({
+    key,metricId:key,unit:['min','m','m/min','km/h','m','m'][i],label:key,aggregation:['none','sum','ratio','max','sum','sum'][i],
+    radar:i!==0&&i!==2,
+  }));
+  const settings={draftReferenceId:'ref',revision:4,draftHiddenMetricIds:['hmld_sum'],
+    draftWidgets:[widget,{...widget,id:'session',title:'Session intensity',kind:'radar'}]};
+  globalThis.fetch=async(url,options)=>{
+    if(options.method==='PUT')writes.push(JSON.parse(options.body));
+    return new Response(JSON.stringify({settings,references:[{id:'ref',name:'Test'}],metricColumns}));
+  };
+  try{
+    const host=mount('AthleteSystemTemplate',{onBack:()=>{}});
+    const tick=()=>new Promise(resolve=>setTimeout(resolve,12));
+    for(let i=0;i<50&&!host.querySelector('tfoot');i++)await tick();
+    const headings=Array.from(host.querySelectorAll('thead th'),item=>item.textContent);
+    const index=headings.findIndex(text=>text.startsWith('distance_per_minute'));
+    assert.ok(index>0);assert.equal(headings.length,6);
+    assert.equal(host.querySelector('tfoot tr').cells[index].textContent,'88.3');
+    assert.match(host.querySelector('.tl-table-history-summary').textContent,/Fixed game reference/);
+    assert.equal(host.querySelector('td .athlete-report-zone-value'),null);
+    assert.doesNotMatch(host.querySelector('optimove-dashboard-chart').getAttribute('data-chart'),/hmld_sum/);
+    const date=host.querySelector('input[type=date]');
+    assert.equal(Date.parse(date.max)-Date.parse(date.min),180*86400000);
+    for(const label of ['Publish for club review','Confirm publication']){
+      Array.from(host.querySelectorAll('button')).find(b=>b.textContent===label).click();await tick();
+    }
+    assert.deepEqual(writes[0].hiddenMetricIds,['hmld_sum']);
+  }finally{globalThis.fetch=fetch;}
+});
 test('staff uses the shared React table, preserves grouped summaries and the original delegated setting', async()=>{
  const {state,emptyTrainingLoadState}=await import('../state.js');
  const bridge=await import('../dashboard-controls.js');

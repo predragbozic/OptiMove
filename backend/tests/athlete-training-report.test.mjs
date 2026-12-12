@@ -10,6 +10,10 @@ test('weekly rate is per valid pair, and a daily-only widget never returns a mat
   }});
   const daily=dailyRate([sample('1',10,100),sample('2',30,null),sample('3',20,400)],'hmld_per_minute','m/min');
   assert.equal(daily,500/30);
+  const rate={duration:{value:30,occasionId:'a'},brake:{value:15,occasionId:'a'},
+    brake_per_minute:{value:0.5,occasionId:'a'}};
+  assert.equal(dailyRate([{metrics:rate}],'brake_per_minute','count/min',{input:'brake',scale:1}),0.5);
+  assert.equal(dailyRate([{metrics:rate}],'brake_per_minute','count/min',null),null);
   const report={columns:[{metricId:'rate',rateMeans:{daily,matches:42}}],daily:[],matches:[],parts:[]};
   const widget={kind:'daily',metricIds:['rate'],labels:{},tablePresentation:{}};
   assert.deepEqual(applyAthleteWidgets(report,[widget]).columns,[{metricId:'rate',rateMeans:{daily}}]);

@@ -267,7 +267,10 @@ router.get('/assignments',wrap(async(req,res)=>{
     systemTemplate(query),
   ]);
   const ids=new Set(athletes.map(athlete=>athlete.id));
+  const canPreview=can(req.authz,'load.view.athlete',{type:'team',id:teamId});
+  const canIncludeTeamAverage=canPreview&&can(req.authz,'load.view.team',{type:'team',id:teamId});
   res.json({template:athleteTrainingReport,teams,teamId,athletes,references,publishedReferenceId:settings.publishedReferenceId,
+    canPreview,canIncludeTeamAverage,
     assignments:assignments.rows.filter(item=>item.athleteId===null||ids.has(item.athleteId))
       .map(item=>showClubReferences?item:{...item,clubReferenceVersionId:null})});
 }));

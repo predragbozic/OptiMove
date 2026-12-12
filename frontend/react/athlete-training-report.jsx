@@ -13,7 +13,13 @@ const sampleColumns=[['duration','Minutes'],['total_distance','Distance'],['spri
   .map(([key,label])=>({key,label}));
 const number=new Intl.NumberFormat(undefined,{maximumFractionDigits:1});
 
-function useRead(url, scope=url) {
+function ReportDate({today,selection,setSelection}) {
+  const min=new Date(Date.parse(today)-180*86400000).toISOString().slice(0,10);
+  return <label>Date <input type="date" min={min} max={today} value={selection.day}
+    onChange={({target})=>{if(target.value&&target.validity.valid)setSelection({day:target.value});}}/></label>;
+}
+
+function useRead(url, scope=url, attempt=0) {
   const [result,setResult]=useState({});
   useEffect(()=>{
     if(!url)return;
@@ -21,7 +27,7 @@ function useRead(url, scope=url) {
     api(url).then(data=>{if(active)setResult({url,scope,data});})
       .catch(()=>{if(active)setResult({url,scope,error:'Could not load this report.'});});
     return ()=>{active=false;};
-  },[url,scope]);
+  },[url,scope,attempt]);
   if (!url || scope!==result.scope) return {};
   return result.url===url?result:{data:result.data,loading:true};
 }
@@ -125,7 +131,7 @@ function AthleteReportContent({ data, page, setPage, today, selection, setSelect
       }}/>;
     return <>
       <div className="athlete-report-controls">
-        <label>Date <input type="date" max={today} value={selection.day} onChange={event=>{if(event.target.value)setSelection({day:event.target.value});}}/></label>
+        <ReportDate today={today} selection={selection} setSelection={setSelection}/>
         {data.sessions.length>1&&<label>Session <select value={data.selectedActivityId}
           onChange={event=>setSelection({day:selection.day,activityId:event.target.value})}>
           {data.sessions.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
@@ -220,7 +226,21 @@ function systemPreviewData(today, selection, columns, sampleMetrics, targets,ref
   }
   const daySessions=sessions.filter(session=>session.date===selection.day);
   const active=daySessions.find(session=>session.id===selection.activityId)??daySessions[0];
-  return {day:selection.day,selectedActivityId:active?.id,reference:reference||'Sample game reference',sessions:daySessions,parts:active?.parts??[],columns,teamAverageEnabled:true,
+  const tableColumns=columns.map(column=>{
+    if(!column.unit?.endsWith('/min'))return column;
+    const mean=list=>{
+      let amount=0,minutes=0;
+      for(const {metrics} of list){
+        const value=metrics[column.key]?.value, duration=metrics.duration?.value;
+        if(!Number.isFinite(value)||!(duration>0))continue;
+        amount+=value*duration;
+        minutes+=duration;
+      }
+      return minutes>0?amount/minutes:null;
+    };
+    return {...column,rateMeans:{daily:mean(sessions),matches:mean(sessions.filter(s=>s.id==='sample-match'))}};
+  });
+  return {day:selection.day,selectedActivityId:active?.id,reference:reference||'Sample game reference',sessions:daySessions,parts:active?.parts??[],columns:tableColumns,teamAverageEnabled:true,
     daily:dates.map(date=>sessions.find(session=>session.date===date)??{date,metrics:{}}),
     matches:sessions.filter(session=>session.id==='sample-match')};
 }
@@ -233,7 +253,8 @@ export function AthleteTrainingReport({ onBack }) {
   const {data:list,error:listError}=useRead(path+'/self');
   const id=list?.reports.find(item=>item.id===reportId)?.id??list?.reports[0]?.id;
   const url=id?`${path}/self/${id}?${new URLSearchParams({...selection,today})}`:null;
-  const {data,error,loading}=useRead(url,id);
+  const [attempt,retry]=useState(0);
+  const {data,error,loading}=useRead(url,id,attempt);
   const show=row=>{setSelection({day:row.date,...(row.id?{activityId:row.id}:{})});setPage('overview');};
   if(listError)return <p role="alert">{listError}</p>;
   return <div className="athlete-report-grid">
@@ -245,7 +266,7 @@ export function AthleteTrainingReport({ onBack }) {
       {id&&<div className="athlete-report-tabs"><ReportTabs page={page} setPage={setPage} widgets={data?.widgets}/></div>}
     </div>
     {list&&list.reports.length===0?<p role="status">No training load report has been assigned to you.</p>
-      :error?<p role="alert">{error}</p>:!data?<p role="status">Loading report…</p>:<>
+      :error?<p role="alert">{error} <button type="button" className="plain-button" onClick={()=>{setSelection({day:today});retry(n=>n+1);}}>Reload today</button></p>:!data?<p role="status">Loading report…</p>:<>
         {data.reference&&<p className="muted">Reference · {data.reference}</p>}
         {loading&&<p role="status">Updating report…</p>}
         <div className="ar-report-body" aria-busy={!!loading} inert={!!loading}>
@@ -277,7 +298,9 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
   if(error)return <p role="alert">{error} <button type="button" onClick={()=>setVersion(v=>v+1)}>Try again</button>
     <button type="button" onClick={onBack}>Back to dashboards</button></p>;
   if(!data)return <p role="status">Loading template…</p>;
-  const {references,settings,metricColumns:catalog=[]}=data;
+  const {references,settings,metricColumns=[]}=data;
+  const hidden=settings.draftHiddenMetricIds??[];
+  const catalog=metricColumns.filter(item=>!hidden.includes(item.metricId));
   const details=creating?entry.initial:settings;
   const name=personal?(draft?.name??details.name):'My Training Load';
   const description=personal?(draft?.description??details.description??''):'';
@@ -286,9 +309,7 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
     ??references.find(item=>/GPEXE.*Football Game Reference$/i.test(item.name))?.id??references[0]?.id??'';
   const reference=references.find(item=>item.id===selected);
   const published=references.find(item=>item.id===settings.publishedReferenceId);
-  const hidden=settings.draftHiddenMetricIds??[];
-  const widgets=draft?.widgets??(blank?[]:settings.draftWidgets??defaults().map(widget=>
-    widget.kind!=='radar'&&hidden.length?{...widget,metricIds:catalog.filter(c=>!hidden.includes(c.metricId)).map(c=>c.metricId)}:widget));
+  const widgets=draft?.widgets??(blank?[]:settings.draftWidgets??defaults());
   function update(changes){
     setNotice('');setConfirm('');
     setDraft({name,description,referenceId:selected,widgets,...changes});
@@ -301,7 +322,7 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
       const response=await api(creating?athleteDraftPath:url,{
         method:creating?'POST':'PUT',body:JSON.stringify(personal
           ? {...payload,name:name.trim(),description:description.trim()}
-          : {...payload,action,hiddenMetricIds:[]})});
+          : {...payload,action,hiddenMetricIds:hidden})});
       if(personal){
         setDraftId(response.settings.id);
         onDraftSaved?.(response.settings);
@@ -387,15 +408,16 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
 function ClubReportPreview({teamId,athleteId,reference,teamAverage}){
   const today=localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
   const [selection,setSelection]=useState({day:today});
+  const [attempt,retry]=useState(0);
   const {data,error,loading}=useRead(`${path}/club-preview?${new URLSearchParams({teamId,athleteId,referenceId:reference.id,
-    referenceKind:reference.kind,teamAverage:String(teamAverage),today,...selection})}`,JSON.stringify([teamId,athleteId,reference.kind,reference.id,teamAverage]));
+    referenceKind:reference.kind,teamAverage:String(teamAverage),today,...selection})}`,JSON.stringify([teamId,athleteId,reference.kind,reference.id,teamAverage]),attempt);
   const [page,setPage]=useState('overview');
   const show=row=>{setSelection({day:row.date,...(row.id?{activityId:row.id}:{})});setPage('overview');};
   return <section className="athlete-report-panel">
     <h3>Club preview</h3>
     <p className="muted">Changes here do not assign the report to an athlete.</p>
-    <label>Date <input type="date" max={today} value={selection.day} onChange={event=>{if(event.target.value)setSelection({day:event.target.value});}}/></label>
-    {error?<p role="alert">{error}</p>:!data?<p role="status">Loading club preview…</p>:<>
+    <ReportDate today={today} selection={selection} setSelection={setSelection}/>
+    {error?<p role="alert">{error} <button type="button" className="plain-button" onClick={()=>{setSelection({day:today});retry(n=>n+1);}}>Reload today</button></p>:!data?<p role="status">Loading club preview…</p>:<>
       <p className="muted">Reference · {data.reference??'Unavailable'}</p>
       <div className="athlete-report-tabs"><ReportTabs page={page} setPage={setPage} widgets={data.widgets}/></div>
       {loading&&<p role="status">Updating report…</p>}
@@ -424,7 +446,7 @@ export function AthleteReportManager({ onBack }) {
     || (item.kind==='club'&&item.id===assigned?.clubReferenceVersionId));
   const reference=picked??fallback??data?.references?.find(item=>item.kind==='system'&&item.id===data.publishedReferenceId);
   const athleteIds=target==='athletes'?selected:undefined;
-  const includeTeamAverage=teamAverage??(target==='team'&&assigned?.includeTeamAverage===true);
+  const includeTeamAverage=!!data?.canIncludeTeamAverage&&(teamAverage??(target==='team'&&assigned?.includeTeamAverage===true));
   async function save(action){
     setBusy(true);setNotice('');
     try {
@@ -451,13 +473,13 @@ export function AthleteReportManager({ onBack }) {
           {data.references.map(item=><option key={item.id} value={`${item.kind}:${item.id}`}>{item.name} · {item.kind==='system'?'System':'Club'}</option>)}
         </select></label>
       </div>
-      <label><input type="checkbox" checked={includeTeamAverage} disabled={busy}
-        onChange={event=>setTeamAverage(event.target.checked)}/> Include team average for measured components</label>
-      {data.publishedReferenceId?<label>Preview with club data <select value={previewAthlete} onChange={event=>setPreviewAthlete(event.target.value)}>
+      {data.canIncludeTeamAverage&&<label><input type="checkbox" checked={includeTeamAverage} disabled={busy}
+        onChange={event=>setTeamAverage(event.target.checked)}/> Include team average for measured components</label>}
+      {data.publishedReferenceId?data.canPreview&&<label>Preview with club data <select value={previewAthlete} onChange={event=>setPreviewAthlete(event.target.value)}>
         <option value="">Select an athlete to preview</option>
         {data.athletes.map(athlete=><option key={athlete.id} value={athlete.id}>{athlete.name}</option>)}
       </select></label>:<p className="muted">The system template is awaiting publication for club review.</p>}
-      {previewAthlete&&reference&&data.publishedReferenceId&&<ClubReportPreview key={`${data.teamId}:${previewAthlete}`}
+      {data.canPreview&&previewAthlete&&reference&&data.publishedReferenceId&&<ClubReportPreview key={`${data.teamId}:${previewAthlete}`}
         teamId={data.teamId} athleteId={previewAthlete} reference={reference} teamAverage={includeTeamAverage}/>}
       {target==='team'?<p className="muted">{assigned?'Assigned to the team.':'No team assignment.'} Active and future team members inherit team access.</p>
         :<fieldset><legend>Athletes</legend><div className="athlete-report-roster">

@@ -429,7 +429,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.ok(clubPreview.body.matches[0].metrics.total_distance.value>0);
       assert.ok(clubPreview.body.matches[0].metrics.total_distance.comparison?.zone?.tone,clubPreview.text);
       assert.ok(clubPreview.body.columns.some(column=>column.key==='total_distance'));
-      assert.ok(clubPreview.body.columns.length>4,clubPreview.text);
+      assert.deepEqual(clubPreview.body.columns.map(c=>c.key).sort(),['duration','maximal_running_speed','sprint_distance','total_distance']);
       const distance=(await server.api(platformCookie,systemPath)).body.metricColumns.find(column=>column.key==='total_distance');
       assert.equal((await system('save',published.body.settings.revision,[randomUUID()])).status,400);
       const hideDraft=await system('save',published.body.settings.revision,[distance.metricId.toUpperCase()]);
@@ -449,6 +449,8 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       await client.query("delete from public.athlete_memberships where athlete_id=$1 and team_id=$2",[athleteId,team]);
       const assignment=await call(base+'/assignments?teamId='+team);
       assert.equal(assignment.status,200,assignment.text);
+      assert.equal(assignment.body.canPreview,true);
+      assert.equal(assignment.body.canIncludeTeamAverage,true);
       assert.equal(assignment.body.publishedReferenceId,systemReference.id);
       assert.ok(assignment.body.references.some(item=>item.id===systemReference.id));
       const write=async(body)=>await call(base+'/assignments','PUT',{teamId:team,...body});
@@ -502,7 +504,8 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.equal(report.body.matches[0].metrics.total_distance.comparison?.source,'fixed');
       assert.deepEqual(report.body.parts.map(part=>part.name),['I pol','Small group','II pol']);
       assert.equal(report.body.parts[0].metrics.total_distance.unit,'m/min');
-      assert.equal(report.body.parts[0].metrics.accelerations.unit,'count/min');
+      assert.equal(report.body.parts[0].metrics.accelerations,undefined);
+      assert.equal(report.body.matches[0].metrics.total_accelerations_decelerations,undefined);
       assert.equal(report.body.parts[0].metrics.total_distance.teamAverage,undefined);
       const shareAverage=await write({action:'assign',includeTeamAverage:true,reference:{id:systemReference.id,kind:'system'}});
       assert.equal(shareAverage.status,200,shareAverage.text);
@@ -511,7 +514,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.equal(shared.body.teamAverageEnabled,true);
       assert.deepEqual(shared.body.parts.map(part=>part.name),['I pol','Small group','II pol']);
       assert.ok(shared.body.parts[0].metrics.total_distance.teamAverage?.baseline>0,shared.text);
-      assert.ok(shared.body.parts[0].metrics.accelerations.teamAverage?.baseline>0,shared.text);
+      assert.equal(shared.body.parts[0].metrics.accelerations,undefined);
       assert.deepEqual(Object.keys(shared.body.parts[0].metrics.total_distance.teamAverage).sort(),['baseline','percent']);
       assert.equal(shared.body.parts[1].metrics.total_distance.teamAverage,undefined);
       assert.equal(Object.hasOwn(report.body.matches[0],'athleteId'),false);
@@ -621,6 +624,20 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const measured=expanded.body.matches[0].metrics;
       assert.ok(measured.total_accelerations_decelerations?.value>0,Object.keys(measured).join(', '));
       assert.ok(measured.distance_per_minute?.value>0,Object.keys(measured).join(', '));
+      const speedColumn=expanded.body.columns.find(col=>col.key==='distance_per_minute');
+      assert.ok(Math.abs(speedColumn.rateMeans.matches-measured.total_distance.value/measured.duration.value)<0.00001);
+      let nextRevision=rev+4;
+      for(const metricIds of [allWidgets[2].metricIds,null]){
+        const restricted=await server.api(platformCookie,systemPath,{method:'PUT',body:{action:'publish',
+          revision:nextRevision++,referenceId:systemReference.id,widgets:[allMetrics,{...allWidgets[2],metricIds}],hiddenMetricIds:[distance.metricId]}});
+        assert.equal(restricted.status,200,restricted.text);
+        for(const response of [await server.api(athleteCookie,reportPath),await call(previewPath+'&teamAverage=true')]){
+          assert.equal(response.status,200,response.text);
+          assert.ok(response.body.parts[0].metrics.sprint_distance);
+          assert.equal(response.body.parts[0].metrics.total_distance,undefined);
+          assert.ok(!JSON.stringify(response.body).includes(distance.metricId));
+        }
+      }
       const wrong=await server.api(athleteCookie,reportPath.replace(match.activity.id,randomUUID()));
       assert.equal(wrong.status,404,wrong.text);
       const revoked=await write({action:'exclude',athleteIds:[athleteId]});
