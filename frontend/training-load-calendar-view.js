@@ -115,13 +115,28 @@ function calendarDisplayItems(items, nav) {
   return display;
 }
 
-function dayCounts(items) {
+function dayTotals(items) {
   const activities = items.filter(item => item.kind === "activity").length;
   const plans = items.find(item => item.plans)?.plans.length || 0;
   const schedules = items.filter(item => item.kind === "external").length;
+  return { activities, plans, schedules };
+}
+
+function dayCounts(items) {
+  const { activities, plans, schedules } = dayTotals(items);
   return [activities && activities + (activities === 1 ? " activity" : " activities"),
     plans && plans + " planned", schedules && schedules + (schedules === 1 ? " RPE schedule" : " RPE schedules")]
     .filter(Boolean).join(" · ");
+}
+
+function compactDayCounts(items) {
+  if (!items.length) return "";
+  const { activities, plans, schedules } = dayTotals(items);
+  return `<span class="tl-compact-counts" aria-hidden="true">
+    ${activities ? `<span class="tl-month-count tl-month-count--activity">A ${activities}</span>` : ""}
+    ${plans ? `<span class="tl-month-count tl-month-count--planned">P ${plans}</span>` : ""}
+    ${schedules ? `<span class="tl-month-count tl-month-count--external">R ${schedules}</span>` : ""}
+  </span>`;
 }
 
 function renderPlannedTraining(plans) {
@@ -163,6 +178,7 @@ function renderCalendarStripHtml(nav) {
             <span class="training-load-weekly-day-number">${dayNumber}${items.some(itemHasRpe) ? rpeMarkHtml() : ""}${items.some((item) => item.hasGps) ? gpsMarkHtml() : ""}</span>
             ${first ? `<span class="tl-activity-week-preview" title="${escapeAttr(itemShortLabel(first))}">${renderIconSvg(icon, { size: 14 })}<span>${escapeHtml(itemShortLabel(first))}</span></span>` : ""}
             ${items.some(item => item.plans || item.kind === "external") ? `<span class="tl-day-counts">${dayCounts(items)}</span>` : count > 1 ? `<span class="training-load-weekly-day-count" aria-hidden="true">+${count - 1}</span>` : ""}
+            ${compactDayCounts(items)}
           </button>
         `;
       }).join("")}
@@ -205,7 +221,7 @@ function renderCalendarMonthGridHtml(nav) {
                 ${visible.map((item) => `<span class="tl-calendar-month-badge tl-calendar-month-badge-${item.kind}">${escapeHtml(itemShortLabel(item))}</span>`).join("")}
                 ${extra > 0 ? `<span class="tl-calendar-month-badge-more">+${extra}</span>` : ""}
               </span>
-              ${items.length && !visible.length ? `<span class="tl-calendar-month-day-dot" aria-hidden="true"></span>` : ""}
+              ${compactDayCounts(items)}
             </button>
           `;
         }).join("")}
@@ -943,6 +959,7 @@ function renderActivitiesCalendarContent() {
         <button type="button" class="plain-button compact-button" data-action="training-load-calendar-rpe-filter" aria-pressed="${nav.rpeOnly}">RPE requests</button>
       </div>` : ""}
       ${nav.monthMode ? renderCalendarMonthGridHtml(nav) : renderCalendarStripHtml(nav)}
+      <div class="tl-count-key" aria-hidden="true"><span><b>A</b> Activities</span><span><b>P</b> Planned</span><span><b>R</b> RPE schedules</span></div>
       ${nav.monthMode && nav.monthLoading ? `<p class="muted training-load-stale-banner tl-calendar-loading" role="status">Loading month&hellip;</p>` : ""}
       </section>` : ""}
       ${selectedActivityItem ? renderContextBarHtml(nav, selectedActivityItem) : ""}

@@ -710,7 +710,7 @@ function renderScheduleMonthHtml(nav) {
             const count = days.get(day.date)?.length || 0;
             return `<button type="button" class="tl-calendar-month-day${day.isOutside ? " is-outside" : ""}${day.date === date ? " is-selected" : ""}${day.date === today ? " is-today" : ""}" data-action="training-load-weekly-select-day" data-section="schedule" data-date="${day.date}" aria-pressed="${day.date === date}" aria-label="${escapeAttr(formatDate(day.date))}${count ? `, ${count} ${count === 1 ? "entry" : "entries"}, ${scheduleRpeCounts(days.get(day.date))}` : ""}">
               <span class="tl-calendar-month-day-number">${day.dayNumber}</span>
-              ${count ? `<span class="tl-calendar-month-badge">${count} ${count === 1 ? "entry" : "entries"}</span>` : ""}
+              ${count ? `<span class="tl-calendar-month-badge">${count} ${count === 1 ? "entry" : "entries"}</span><span class="tl-month-count tl-month-count--schedule" aria-hidden="true">${count}</span>` : ""}
             </button>`;
           }).join("")}
         </div>

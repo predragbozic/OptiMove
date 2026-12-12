@@ -14114,31 +14114,33 @@ button.tests-assignment-card {
   color: var(--muted);
 }
 
-.tl-calendar-month-day-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  justify-self: start;
-}
-
-/* Narrow mobile: text badges give way to a single dot + count, per item 4's
-   own "ako tekst ne može bezbedno da stane" allowance. */
-@media (max-width: 420px) {
+.tl-compact-counts, .tl-month-count, .tl-count-key { display: none; }
+@media (max-width: 620px) {
   .tl-calendar-month-day {
-    min-height: 48px;
+    min-height: 50px;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    text-align: center;
+    padding-inline: 1px;
   }
-  .tl-calendar-month-badge {
+  .tl-calendar-month-day-badges, .tl-calendar-month-badge,
+  .tl-activity-week .tl-activity-week-preview, .tl-activity-week .training-load-weekly-day-count {
     display: none;
   }
-  .tl-calendar-month-day-dot {
-    display: block;
+  .tl-activity-week .training-load-weekly-day { grid-template-columns: minmax(0, 1fr); }
+  .tl-calendar-month-day-number, .tl-activity-week .training-load-weekly-day-number {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px;
   }
-}
-@media (min-width: 421px) {
-  .tl-calendar-month-day-dot {
-    display: none;
+  .tl-calendar-month-day-number .tl-rpe-day-mark, .tl-activity-week .tl-rpe-day-mark { margin: 0; }
+  .tl-compact-counts { display: grid; gap: 2px; width: 100%; }
+  .tl-month-count {
+    display: block; text-align: center; font-size: 11px; line-height: 16px; font-weight: 650;
+    border-radius: 4px; background: #263240; color: white; font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
   }
+  .tl-month-count--planned { background: #e3eaf2; color: #263240; }
+  .tl-month-count--external { background: #fff1d8; color: #78430e; }
+  .tl-count-key { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 12px; font-size: 11px; color: var(--text); }
 }
 
 .tl-context-bar {

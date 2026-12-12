@@ -565,6 +565,27 @@ test("Activities separates one recorded match from seven plans and filters on re
   assert.doesNotMatch(requests, /Player 6/);
 });
 
+test("narrow weeks and months distinguish activity counts and plans, including plans alone", () => {
+  resetState();
+  const cal = state.trainingLoad.calendar;
+  const dates = {
+    "2026-09-09": [activityItem(), plannedItem()],
+    "2026-09-10": Array.from({ length: 7 }, (_, i) => plannedItem({ logicalSessionId: "p" + i })),
+  };
+  Object.assign(cal, { weekStart: "2026-09-07", selectedDate: "2026-09-09",
+    data: calendarPayload("2026-09-07", dates), monthCursor: "2026-09-01",
+    monthData: monthGridPayload("2026-08-31", "2026-10-11", dates) });
+  for (const monthMode of [false, true]) {
+    cal.monthMode = monthMode;
+    const html = renderTrainingLoadCalendarHtml();
+    assert.equal(html.match(/tl-month-count--activity/g)?.length, 1);
+    assert.match(html, /tl-month-count--activity">A 1</);
+    assert.match(html, /tl-month-count--planned">P 1</);
+    assert.match(html, /tl-month-count--planned">P 7</);
+    assert.match(html, /10, 7 planned/);
+  }
+});
+
 test("multiple activities/planned/external items on the same day each render their own card with only known facts", () => {
   resetState();
   const cal = state.trainingLoad.calendar;
