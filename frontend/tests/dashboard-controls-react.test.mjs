@@ -11,6 +11,31 @@ before(async()=>{
 afterEach(()=>{for(const host of hosts.splice(0)){islands.unmountIsland(host);host.remove();}});
 after(()=>dom.window.close());
 function mount(name,props){const host=document.createElement('div');document.body.append(host);hosts.push(host);islands.mountIsland(host,islands[name],props,{name:'dashboard_controls'});return host;}
+test('platform athlete template previews seven dated rows, matches and the selected session radar',async()=>{
+ const fetch=globalThis.fetch;
+ const calls=[];
+ globalThis.fetch=async (url,options)=>{
+   calls.push([url,options.method??'GET']);
+   return new Response(JSON.stringify({settings:{revision:1},references:[]}),{status:200});
+ };
+ try {
+   const host=mount('AthleteSystemTemplate',{onBack:()=>{}});
+   const preview=host.querySelector('[aria-label="Athlete view preview"]');
+   assert.match(preview.textContent,/Sample data/);
+   assert.deepEqual([...preview.querySelectorAll('thead th')].map(cell=>cell.textContent),
+     ['Date','Minutes','Distance','Sprint','Top speed']);
+   assert.equal(preview.querySelectorAll('tbody tr').length,7);
+   assert.ok(preview.querySelector('optimove-dashboard-chart'));
+   [...preview.querySelectorAll('button')].find(button=>button.textContent==='Matches').click();
+   await new Promise(resolve=>setTimeout(resolve,0));
+   assert.equal(preview.querySelectorAll('tbody tr').length,1);
+   assert.match(preview.querySelector('tbody tr').textContent,/League match/);
+   preview.querySelector('tbody button').click();
+   await new Promise(resolve=>setTimeout(resolve,0));
+   assert.equal(preview.querySelector('select').selectedOptions[0].textContent,'First half');
+   assert.deepEqual(calls,[['/api/training-load/athlete-reports/system-template?refresh=0','GET']]);
+ } finally {globalThis.fetch=fetch;}
+});
 const home={id:'home',name:'Home',is_home:true,position:0};
 const pageProps={pages:[home,{id:'second',name:'Performance',position:1}],selectedPageId:'home',page:home,busy:false,canManage:true};
 test('page tabs retain selected state and renamed Home identity without duplicating Home',()=>{

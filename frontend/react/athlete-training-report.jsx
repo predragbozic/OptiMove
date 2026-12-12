@@ -95,6 +95,82 @@ function SessionRadar({parts,reference,teamAverageEnabled}) {
   </>;
 }
 
+function ReportTabs({ page, setPage }) {
+  return <>
+    <button type="button" className="plain-button athlete-report-icon-label" aria-pressed={page==='overview'}
+      onClick={()=>setPage('overview')}><ReportIcon kind="load"/>Overview</button>
+    <button type="button" className="plain-button athlete-report-icon-label" aria-pressed={page==='matches'}
+      onClick={()=>setPage('matches')}><ReportIcon kind="match"/>Matches</button>
+  </>;
+}
+
+function AthleteReportContent({ data, page, today, selection, setSelection, onSelect }) {
+  if(page==='matches')return <section className="panel athlete-report-panel">
+    <h2>My matches</h2><ReportTable rows={data.matches} onSelect={onSelect} showSession/>
+  </section>;
+  return <>
+    <section className="panel athlete-report-panel"><h2>Last 7 days</h2><ReportTable rows={data.daily} onSelect={onSelect}/></section>
+    <section className="panel athlete-report-panel"><h2 className="athlete-report-icon-label"><ReportIcon kind="radar"/>Session intensity</h2>
+      <div className="athlete-report-actions">
+        <label>Date <input type="date" max={today} value={selection.day} onChange={event=>{if(event.target.value)setSelection({day:event.target.value});}}/></label>
+        {data.sessions.length>1&&<label>Session <select value={data.selectedActivityId}
+          onChange={event=>setSelection({day:selection.day,activityId:event.target.value})}>
+          {data.sessions.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+        </select></label>}
+      </div>
+      <SessionRadar key={data.selectedActivityId??data.day} parts={data.parts} reference={data.reference} teamAverageEnabled={data.teamAverageEnabled}/>
+    </section>
+  </>;
+}
+
+function systemPreviewData(today, selection) {
+  const dates=Array.from({length:7},(_,index)=>{
+    const date=new Date(today+'T12:00:00Z');
+    date.setUTCDate(date.getUTCDate()-index);
+    return date.toISOString().slice(0,10);
+  });
+  const measure=(label,value,unit,baseline)=>({
+    label,value,unit,comparison:{baseline,source:'fixed',percent:value/baseline*100},
+  });
+  const sessionMetrics=(minutes,distance,sprint,speed)=>({
+    duration:measure('Duration',minutes,'min',97),
+    total_distance:measure('Distance',distance,'m',10500),
+    sprint_distance:measure('Sprint distance',sprint,'m',150),
+    maximal_running_speed:measure('Top speed',speed,'km/h',30),
+  });
+  const drillMetrics=(distance,sprint,speed)=>({
+    total_distance:measure('Distance',distance,'m/min',105),
+    sprint_distance:measure('Sprint distance',sprint,'m/min',1.55),
+    maximal_running_speed:measure('Top speed',speed,'km/h',30),
+  });
+  const sessions=[
+    {id:'sample-training',name:'Team training',date:dates[0],metrics:sessionMetrics(72,5790,84,28.4),
+      parts:[{name:'Small-sided game',metrics:drillMetrics(103,1.7,27.2)},{name:'Finishing drill',metrics:drillMetrics(79,1.2,25.5)}]},
+    {id:'sample-match',name:'League match',date:dates[2],metrics:sessionMetrics(91,9550,140,31.2),
+      parts:[{name:'First half',metrics:drillMetrics(108,1.6,30.2)},{name:'Second half',metrics:drillMetrics(102,1.5,31.2)}]},
+    {id:'sample-recovery',name:'Recovery session',date:dates[4],metrics:sessionMetrics(42,2760,21,22),parts:[]},
+  ];
+  const daySessions=sessions.filter(session=>session.date===selection.day);
+  const active=daySessions.find(session=>session.id===selection.activityId)??daySessions[0];
+  return {day:selection.day,selectedActivityId:active?.id,reference:'Sample game reference',sessions:daySessions,parts:active?.parts??[],
+    daily:dates.map(date=>sessions.find(session=>session.date===date)??{date,metrics:{}}),
+    matches:sessions.filter(session=>session.id==='sample-match')};
+}
+
+function SystemReportPreview() {
+  const today=localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
+  const [page,setPage]=useState('overview');
+  const [selection,setSelection]=useState({day:today});
+  const data=systemPreviewData(today,selection);
+  const show=row=>{setSelection({day:row.date,...(row.id?{activityId:row.id}:{})});setPage('overview');};
+  return <section className="athlete-report-grid" aria-label="Athlete view preview">
+    <h3>Athlete view preview</h3>
+    <p className="muted">Sample data</p>
+    <div className="athlete-report-actions"><ReportTabs page={page} setPage={setPage}/></div>
+    <AthleteReportContent data={data} page={page} today={today} selection={selection} setSelection={setSelection} onSelect={show}/>
+  </section>;
+}
+
 export function AthleteTrainingReport({ onBack }) {
   const today=localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
   const [reportId,setReportId]=useState('');
@@ -112,25 +188,12 @@ export function AthleteTrainingReport({ onBack }) {
       {list?.reports.length>1&&<label>Report <select value={id} onChange={event=>{setReportId(event.target.value);setSelection({day:today});}}>
         {list.reports.map(item=><option key={item.id} value={item.id}>{item.teamName} · {item.direct?'Individual':'Team'}</option>)}
       </select></label>}
-      {id&&<><button type="button" className="plain-button athlete-report-icon-label" aria-pressed={page==='overview'} onClick={()=>setPage('overview')}><ReportIcon kind="load"/>Overview</button>
-        <button type="button" className="plain-button athlete-report-icon-label" aria-pressed={page==='matches'} onClick={()=>setPage('matches')}><ReportIcon kind="match"/>Matches</button></>}
+      {id&&<ReportTabs page={page} setPage={setPage}/>}
     </div>
     {list&&list.reports.length===0?<p role="status">No training load report has been assigned to you.</p>
       :error?<p role="alert">{error}</p>:!data?<p role="status">Loading report…</p>:<>
         {data.reference&&<p className="muted">Reference · {data.reference}</p>}
-        {page==='overview'?<>
-          <section className="panel athlete-report-panel"><h2>Last 7 days</h2><ReportTable rows={data.daily} onSelect={show}/></section>
-          <section className="panel athlete-report-panel"><h2 className="athlete-report-icon-label"><ReportIcon kind="radar"/>Session intensity</h2>
-            <div className="athlete-report-actions">
-              <label>Date <input type="date" max={today} value={selection.day} onChange={event=>{if(event.target.value)setSelection({day:event.target.value});}}/></label>
-              {data.sessions.length>1&&<label>Session <select value={data.selectedActivityId}
-                onChange={event=>setSelection({day:selection.day,activityId:event.target.value})}>
-                {data.sessions.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
-              </select></label>}
-            </div>
-            <SessionRadar key={data.selectedActivityId??data.day} parts={data.parts} reference={data.reference} teamAverageEnabled={data.teamAverageEnabled}/>
-          </section>
-        </>:<section className="panel athlete-report-panel"><h2>My matches</h2><ReportTable rows={data.matches} onSelect={show} showSession/></section>}
+        <AthleteReportContent data={data} page={page} today={today} selection={selection} setSelection={setSelection} onSelect={show}/>
       </>}
   </div>;
 }
@@ -158,11 +221,6 @@ export function AthleteSystemTemplate({onBack}) {
   }
   return <section className="panel athlete-report-panel">
     <div className="athlete-report-actions"><button type="button" className="plain-button" onClick={onBack}>Back to dashboards</button><h2>My Training Load</h2></div>
-    <div className="athlete-report-actions">
-      <span className="athlete-report-icon-label"><ReportIcon kind="load"/>Overview · Last 7 days</span>
-      <span className="athlete-report-icon-label"><ReportIcon kind="match"/>Matches</span>
-      <span className="athlete-report-icon-label"><ReportIcon kind="radar"/>Session intensity</span>
-    </div>
     {error?<p role="alert">{error}</p>:!data?<p role="status">Loading template…</p>:<>
       <label>Default system reference <select value={selected} onChange={event=>setDraft(event.target.value)} disabled={busy}>
         <option value="" disabled>Choose a system reference</option>
@@ -175,6 +233,7 @@ export function AthleteSystemTemplate({onBack}) {
       </div>
     </>}
     {notice&&<p role="status">{notice}</p>}
+    <SystemReportPreview/>
   </section>;
 }
 
