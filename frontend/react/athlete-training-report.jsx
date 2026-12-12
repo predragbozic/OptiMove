@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { formatDate, localDateIsoInTimeZone } from '../utils.js';
+import { radarSeriesData } from '../dashboard-radar-presentation.js';
+import { FIXED_ZONE_TONES, GAME_LOAD_ZONES, fixedZoneBands, fixedZoneForValue, fixedZonePercentRange } from '../fixed-reference-zones.js';
 
 const path='/api/training-load/athlete-reports';
-const tableMetrics=[['duration','Minutes'],['total_distance','Distance'],['sprint_distance','Sprint'],['maximal_running_speed','Top speed']];
+const sampleColumns=[['duration','Minutes'],['total_distance','Distance'],['sprint_distance','Sprint'],['maximal_running_speed','Top speed']]
+  .map(([key,label])=>({key,label}));
 const number=new Intl.NumberFormat(undefined,{maximumFractionDigits:1});
 
 function useRead(url) {
@@ -35,21 +38,47 @@ export function AthleteReportEntry({ onOpen }) {
   </button>:null;
 }
 
-function ReportTable({rows,onSelect,showSession=false}) {
+function TableLegend({rows,columns,reference}) {
+  if (!reference) return null;
+  const groups=new Map();
+  for (const row of rows) for (const {key,label} of columns) {
+    const bands=row.metrics[key]?.comparison?.bands;
+    if (!bands?.length) continue;
+    const keyOfBands=JSON.stringify(bands.map(band=>[band.label,band.tone,fixedZonePercentRange(band)]));
+    if (!groups.has(keyOfBands)) groups.set(keyOfBands,{labels:new Set(),bands});
+    groups.get(keyOfBands).labels.add(label);
+  }
+  return <details className="tl-table-legend">
+    <summary aria-label="Table info and legend">ⓘ Info</summary>
+    <p><strong>Reference</strong> · {reference}</p>
+    <p>Cells show recorded values. Colors mark the zone reached against the available comparison.</p>
+    {[...groups].map(([id,{labels,bands}])=><div key={id} className="tl-game-load-legend">
+      {groups.size>1&&<strong>{[...labels].join(', ')}</strong>}
+      <ul>{bands.map((band,index)=><li key={index}>
+        <span className="tl-fixed-criteria-cell tl-game-load-swatch" data-tone={FIXED_ZONE_TONES.includes(band.tone)?band.tone:'neutral'} aria-hidden="true"/>
+        <span>{band.label}</span><span>{fixedZonePercentRange(band)}</span>
+      </li>)}</ul>
+    </div>)}
+  </details>;
+}
+
+function ReportTable({rows,columns=sampleColumns,reference,onSelect,showSession=false}) {
   if(!rows.length)return <p className="muted">No recorded activities in this period.</p>;
-  return <div className="tl-analysis-table-wrap"><table className="tl-analysis-table">
+  return <><TableLegend rows={rows} columns={columns} reference={reference}/>
+    <div className="tl-analysis-table-wrap"><table className="tl-analysis-table">
     <thead><tr><th scope="col">Date</th>{showSession&&<th scope="col">Activity</th>}
-      {tableMetrics.map(([key,label])=><th scope="col" key={key}>{label}</th>)}</tr></thead>
+      {columns.map(({key,label})=><th scope="col" key={key}>{label}</th>)}</tr></thead>
     <tbody>{rows.map(row=><tr key={row.id??row.date}><th scope="row">
       <button type="button" className="plain-button compact-button" onClick={()=>onSelect(row)}>{formatDate(row.date)}</button></th>
-      {showSession&&<td>{row.name}</td>}{tableMetrics.map(([key])=>{
+      {showSession&&<td>{row.name}</td>}{columns.map(({key})=>{
         const metric=row.metrics[key];
-        return <td key={key}>{metric?<>
-          {number.format(metric.value)} {metric.unit}
-          {metric.comparison&&<small className="athlete-report-comparison">{number.format(metric.comparison.percent)}% · {metric.comparison.source==='history'?'History':'Fixed'}</small>}
-        </>:'—'}</td>;
+        const zone=metric?.comparison?.zone;
+        const tone=FIXED_ZONE_TONES.includes(zone?.tone)?zone.tone:undefined;
+        const value=metric?`${number.format(metric.value)} ${metric.unit}`:'—';
+        return <td key={key} className={tone?'tl-fixed-criteria-cell':undefined} data-tone={tone}
+          aria-label={tone?`${value} · ${zone.label}`:undefined}>{value}</td>;
       })}</tr>)}</tbody>
-  </table></div>;
+  </table></div></>;
 }
 
 function SessionRadar({parts,reference,teamAverageEnabled}) {
@@ -71,10 +100,10 @@ function SessionRadar({parts,reference,teamAverageEnabled}) {
     precision:1,radarLegend:true,radarTooltipLabels:axes.map(metric=>metric.label),
     option:{animation:false,legend:{show:false},tooltip:{renderMode:'richText'},
       radar:{indicator:axes.map(metric=>({name:metric.label,max:Math.max(125,...axes.map(item=>Math.ceil(item.comparison.percent/25)*25))}))},
-      series:[{type:'radar',data:[
-        {name:referenceLabel,value:axes.map(()=>100),lineStyle:{type:'dashed'}},
-        {name:part.name,value:axes.map(metric=>metric.comparison.percent)},
-      ]}]},
+      series:[{type:'radar',data:radarSeriesData(
+        {name:referenceLabel,value:axes.map(()=>100),styleKey:'reference'},
+        [{name:part.name,value:axes.map(metric=>metric.comparison.percent),styleKey:'team'}],
+      )}]},
   }:null;
   return <><label>Component <select value={index} onChange={event=>setPartIndex(Number(event.target.value))}>
     {parts.map((item,i)=><option key={i} value={i}>{item.name}</option>)}
@@ -86,7 +115,10 @@ function SessionRadar({parts,reference,teamAverageEnabled}) {
     </select></label>}
     {chart&&<figure className="tl-analysis-plot tl-analysis-sizing-radar">
       <figcaption>{useTeam?referenceLabel:`${reference} · 100% ${axes.every(metric=>metric.comparison.source==='history')?'personal history':axes.every(metric=>metric.comparison.source==='fixed')?'fixed reference':'reference by metric'}`}</figcaption>
-      <optimove-dashboard-chart data-chart={JSON.stringify(chart)}><div className="tl-analysis-echarts" aria-hidden="true"/></optimove-dashboard-chart>
+      <optimove-dashboard-chart key={JSON.stringify(chart)} data-chart={JSON.stringify(chart)}>
+        <div className="tl-analysis-echarts" aria-hidden="true"/>
+        <p className="muted tl-analysis-chart-failure" role="status" hidden>Chart unavailable. See the measured values below.</p>
+      </optimove-dashboard-chart>
     </figure>}
     {teamRequested&&<p className="muted">{useTeam?'100% is the average of the players measured for this component in the selected session.'
       :'Too few comparable player measurements for a team radar. Showing the game reference where available.'}</p>}
@@ -106,10 +138,12 @@ function ReportTabs({ page, setPage }) {
 
 function AthleteReportContent({ data, page, today, selection, setSelection, onSelect }) {
   if(page==='matches')return <section className="panel athlete-report-panel">
-    <h2>My matches</h2><ReportTable rows={data.matches} onSelect={onSelect} showSession/>
+    <h2>My matches</h2><ReportTable rows={data.matches} columns={data.columns} reference={data.reference} onSelect={onSelect} showSession/>
   </section>;
   return <>
-    <section className="panel athlete-report-panel"><h2>Last 7 days</h2><ReportTable rows={data.daily} onSelect={onSelect}/></section>
+    <section className="panel athlete-report-panel"><h2>Last 7 days</h2>
+      <ReportTable rows={data.daily} columns={data.columns} reference={data.reference} onSelect={onSelect}/>
+    </section>
     <section className="panel athlete-report-panel"><h2 className="athlete-report-icon-label"><ReportIcon kind="radar"/>Session intensity</h2>
       <div className="athlete-report-actions">
         <label>Date <input type="date" max={today} value={selection.day} onChange={event=>{if(event.target.value)setSelection({day:event.target.value});}}/></label>
@@ -123,15 +157,16 @@ function AthleteReportContent({ data, page, today, selection, setSelection, onSe
   </>;
 }
 
-function systemPreviewData(today, selection) {
+function systemPreviewData(today, selection, columns) {
   const dates=Array.from({length:7},(_,index)=>{
     const date=new Date(today+'T12:00:00Z');
     date.setUTCDate(date.getUTCDate()-index);
     return date.toISOString().slice(0,10);
   });
-  const measure=(label,value,unit,baseline)=>({
-    label,value,unit,comparison:{baseline,source:'fixed',percent:value/baseline*100},
-  });
+  const measure=(label,value,unit,baseline)=>{
+    const bands=fixedZoneBands(GAME_LOAD_ZONES,baseline);
+    return {label,value,unit,comparison:{baseline,source:'fixed',percent:value/baseline*100,bands,zone:fixedZoneForValue(bands,value)}};
+  };
   const sessionMetrics=(minutes,distance,sprint,speed)=>({
     duration:measure('Duration',minutes,'min',97),
     total_distance:measure('Distance',distance,'m',10500),
@@ -152,16 +187,16 @@ function systemPreviewData(today, selection) {
   ];
   const daySessions=sessions.filter(session=>session.date===selection.day);
   const active=daySessions.find(session=>session.id===selection.activityId)??daySessions[0];
-  return {day:selection.day,selectedActivityId:active?.id,reference:'Sample game reference',sessions:daySessions,parts:active?.parts??[],
+  return {day:selection.day,selectedActivityId:active?.id,reference:'Sample game reference',sessions:daySessions,parts:active?.parts??[],columns,
     daily:dates.map(date=>sessions.find(session=>session.date===date)??{date,metrics:{}}),
     matches:sessions.filter(session=>session.id==='sample-match')};
 }
 
-function SystemReportPreview() {
+function SystemReportPreview({columns}) {
   const today=localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
   const [page,setPage]=useState('overview');
   const [selection,setSelection]=useState({day:today});
-  const data=systemPreviewData(today,selection);
+  const data=systemPreviewData(today,selection,columns);
   const show=row=>{setSelection({day:row.date,...(row.id?{activityId:row.id}:{})});setPage('overview');};
   return <section className="athlete-report-grid" aria-label="Athlete view preview">
     <h3>Athlete view preview</h3>
@@ -202,21 +237,26 @@ export function AthleteSystemTemplate({onBack}) {
   const [version,setVersion]=useState(0);
   const {data,error}=useRead(path+'/system-template?refresh='+version);
   const [draft,setDraft]=useState('');
+  const [draftHidden,setDraftHidden]=useState(null);
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
   const selected=draft||data?.settings.draftReferenceId
     ||data?.references.find(item=>/GPEXE.*Football Game Reference$/i.test(item.name))?.id||'';
   const published=data?.references.find(item=>item.id===data?.settings.publishedReferenceId);
+  const hidden=draftHidden??data?.settings.draftHiddenMetricIds??[];
+  const metricColumns=data?.metricColumns??[];
+  const visibleColumns=metricColumns.length?metricColumns.filter(column=>!hidden.includes(column.metricId)):sampleColumns;
   async function save(action){
     setBusy(true);setNotice('');
     try {
-      await api(path+'/system-template',{method:'PUT',body:JSON.stringify({referenceId:selected,revision:data.settings.revision,action})});
+      await api(path+'/system-template',{method:'PUT',body:JSON.stringify({referenceId:selected,revision:data.settings.revision,action,hiddenMetricIds:hidden})});
       setDraft('');
+      setDraftHidden(null);
       setNotice(action==='publish'?'Template available for club review.':'Draft saved.');
       setVersion(value=>value+1);
     } catch(error) {
       setNotice(error.status===409?'Template changed. The latest version has been loaded.':'Could not save this template.');
-      if(error.status===409){setDraft('');setVersion(value=>value+1);}
+      if(error.status===409){setDraft('');setDraftHidden(null);setVersion(value=>value+1);}
     } finally {setBusy(false);}
   }
   return <section className="panel athlete-report-panel">
@@ -227,13 +267,21 @@ export function AthleteSystemTemplate({onBack}) {
         {data.references.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
       </select></label>
       <p className="muted">{published?`Available to clubs · ${published.name}`:'Draft · Not yet available to clubs'}</p>
+      {metricColumns.length>0&&<details className="tl-table-legend">
+        <summary>Table columns · {visibleColumns.length} shown</summary>
+        <div className="athlete-report-roster">{metricColumns.map(column=><label key={column.metricId}>
+          <input type="checkbox" checked={!hidden.includes(column.metricId)} disabled={busy}
+            onChange={event=>setDraftHidden(event.target.checked?hidden.filter(id=>id!==column.metricId):[...hidden,column.metricId])}/>
+          {column.label}{column.unit?` · ${column.unit}`:''}
+        </label>)}</div>
+      </details>}
       <div className="athlete-report-actions">
         <button type="button" className="plain-button" disabled={!selected||busy} onClick={()=>save('save')}>Save draft</button>
         <button type="button" className="plain-button tl-analysis-primary" disabled={!selected||busy} onClick={()=>save('publish')}>Publish for club review</button>
       </div>
     </>}
     {notice&&<p role="status">{notice}</p>}
-    <SystemReportPreview/>
+    <SystemReportPreview columns={visibleColumns}/>
   </section>;
 }
 
@@ -249,8 +297,8 @@ function ClubReportPreview({teamId,athleteId,reference,teamAverage}){
     <label>Date <input type="date" max={today} value={selection.day} onChange={event=>{if(event.target.value)setSelection({day:event.target.value});}}/></label>
     {error?<p role="alert">{error}</p>:!data?<p role="status">Loading club preview…</p>:<>
       <p className="muted">Reference · {data.reference??'Unavailable'}</p>
-      <h4>Last 7 days</h4><ReportTable rows={data.daily} onSelect={show}/>
-      <h4>Matches</h4><ReportTable rows={data.matches} onSelect={show} showSession/>
+      <h4>Last 7 days</h4><ReportTable rows={data.daily} columns={data.columns} reference={data.reference} onSelect={show}/>
+      <h4>Matches</h4><ReportTable rows={data.matches} columns={data.columns} reference={data.reference} onSelect={show} showSession/>
       <h4>Session intensity</h4>
       {data.sessions.length>1&&<label>Session <select value={data.selectedActivityId}
         onChange={event=>setSelection({day:selection.day,activityId:event.target.value})}>

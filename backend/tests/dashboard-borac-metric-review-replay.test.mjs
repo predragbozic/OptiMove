@@ -146,7 +146,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
   snapshot.definitions.push(...await load('borac-input-definitions.json'), ...await load('borac-nested-definitions.json'));
   snapshot.facts.push(...await load('borac-input-facts.json'), ...await load('borac-nested-facts.json'));
   snapshot.series = await load('borac-all-series.json');
-  const database = await createPagesDatabase({ through: process.env.BORAC_ATHLETE_REPORT ? '202701151244'
+  const database = await createPagesDatabase({ through: process.env.BORAC_ATHLETE_REPORT ? '202701151245'
     : process.env.BORAC_LINKED_APPROVAL_ARTIFACTS || process.env.BORAC_SYSTEM_PREVIEW ? '202701151240' : '202701151238', label: 'borac_metric_review' });
   const client = database.client;
   let server;
@@ -409,8 +409,8 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const self=async()=>await server.api(athleteCookie,base+'/self');
       const today=new Date().toISOString().slice(0,10);
       const systemPath=base+'/system-template';
-      const system=async(action,revision)=>server.api(platformCookie,systemPath,{method:'PUT',
-        body:{action,revision,referenceId:systemReference.id}});
+      const system=async(action,revision,hiddenMetricIds)=>server.api(platformCookie,systemPath,{method:'PUT',
+        body:{action,revision,referenceId:systemReference.id,hiddenMetricIds}});
       const previewPath=base+'/club-preview?'+new URLSearchParams({teamId:team,athleteId,
         referenceId:systemReference.id,referenceKind:'system',day:matchDate,today,activityId:match.activity.id});
       assert.equal((await call(systemPath)).status,404);
@@ -425,6 +425,23 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const clubPreview=await call(previewPath);
       assert.equal(clubPreview.status,200,clubPreview.text);
       assert.ok(clubPreview.body.matches[0].metrics.total_distance.value>0);
+      assert.ok(clubPreview.body.matches[0].metrics.total_distance.comparison?.zone?.tone,clubPreview.text);
+      assert.ok(clubPreview.body.columns.some(column=>column.key==='total_distance'));
+      assert.ok(clubPreview.body.columns.length>4,clubPreview.text);
+      const distance=(await server.api(platformCookie,systemPath)).body.metricColumns.find(column=>column.key==='total_distance');
+      assert.equal((await system('save',published.body.settings.revision,[randomUUID()])).status,400);
+      const hideDraft=await system('save',published.body.settings.revision,[distance.metricId.toUpperCase()]);
+      assert.equal(hideDraft.status,200,hideDraft.text);
+      assert.deepEqual(hideDraft.body.settings.draftHiddenMetricIds,[distance.metricId]);
+      assert.deepEqual(hideDraft.body.settings.publishedHiddenMetricIds,[]);
+      assert.ok((await call(previewPath)).body.columns.some(column=>column.key==='total_distance'));
+      const hidePublished=await system('publish',hideDraft.body.settings.revision,[distance.metricId]);
+      assert.equal(hidePublished.status,200,hidePublished.text);
+      const hidden=await call(previewPath);
+      assert.ok(!hidden.body.columns.some(column=>column.key==='total_distance'));
+      assert.equal(hidden.body.matches[0].metrics.total_distance,undefined);
+      const restored=await system('publish',hidePublished.body.settings.revision,[]);
+      assert.equal(restored.status,200,restored.text);
       assert.equal((await server.api(athleteCookie,previewPath)).status,404);
       assert.deepEqual((await self()).body.reports,[]);
       await client.query("delete from public.athlete_memberships where athlete_id=$1 and team_id=$2",[athleteId,team]);

@@ -16,7 +16,13 @@ test('platform athlete template previews seven dated rows, matches and the selec
  const calls=[];
  globalThis.fetch=async (url,options)=>{
    calls.push([url,options.method??'GET']);
-   return new Response(JSON.stringify({settings:{revision:1},references:[]}),{status:200});
+   return new Response(JSON.stringify({settings:{revision:1},references:[],metricColumns:[
+     {metricId:'one',key:'duration',label:'Minutes'},
+     {metricId:'two',key:'total_distance',label:'Distance'},
+     {metricId:'three',key:'sprint_distance',label:'Sprint'},
+     {metricId:'four',key:'maximal_running_speed',label:'Top speed'},
+     {metricId:'five',key:'walking_distance',label:'Walking distance'},
+   ]}),{status:200});
  };
  try {
    const host=mount('AthleteSystemTemplate',{onBack:()=>{}});
@@ -26,6 +32,19 @@ test('platform athlete template previews seven dated rows, matches and the selec
      ['Date','Minutes','Distance','Sprint','Top speed']);
    assert.equal(preview.querySelectorAll('tbody tr').length,7);
    assert.ok(preview.querySelector('optimove-dashboard-chart'));
+   assert.ok(preview.querySelector('td[data-tone]'));
+   assert.match(preview.querySelector('details').textContent,/Sample game reference/);
+   assert.doesNotMatch(preview.querySelector('tbody').textContent,/%|Fixed/);
+   await new Promise(resolve=>setTimeout(resolve,20));
+   const visibleLabels=()=>[...preview.querySelectorAll('thead th')].map(cell=>cell.textContent);
+   assert.ok(visibleLabels().includes('Walking distance'));
+   const walking=[...host.querySelectorAll('label')].find(label=>label.textContent==='Walking distance');
+   walking.querySelector('input').click();
+   await new Promise(resolve=>setTimeout(resolve,0));
+   assert.ok(!visibleLabels().includes('Walking distance'));
+   walking.querySelector('input').click();
+   await new Promise(resolve=>setTimeout(resolve,0));
+   assert.ok(visibleLabels().includes('Walking distance'));
    [...preview.querySelectorAll('button')].find(button=>button.textContent==='Matches').click();
    await new Promise(resolve=>setTimeout(resolve,0));
    assert.equal(preview.querySelectorAll('tbody tr').length,1);
