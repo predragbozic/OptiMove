@@ -6,7 +6,7 @@ import { isUuid } from '../dashboardSimple/schema.js';
 import { can } from '../permissions.js';
 import { isPlatformAdministrator } from '../authz.js';
 import { dashboardManageOffered, dashboardManageRightsStillHold, lockDashboardActor, lockDashboardManageCeilings, loadDashboardWriteActor } from '../dashboardManageAccess.js';
-import { athleteReferenceChoices, athleteTrainingReport, loadAthleteReport, readAthleteReportAssignments } from '../athleteTrainingReport.js';
+import { athleteReferenceChoices, athleteTrainingReport, athleteReportSystemMetricColumns, loadAthleteReport, readAthleteReportAssignments } from '../athleteTrainingReport.js';
 
 const router = Router();
 const failure = (status,message) => Object.assign(new Error(message),{status});
@@ -53,9 +53,10 @@ function mayUseClubReferences(actor,team) {
 
 async function systemTemplate(run) {
   const {rows:[template]}=await run(`select draft_reference_id as "draftReferenceId",
-    published_reference_id as "publishedReferenceId",revision
+    published_reference_id as "publishedReferenceId",draft_hidden_metric_ids as "draftHiddenMetricIds",
+    published_hidden_metric_ids as "publishedHiddenMetricIds",revision
     from training_load.athlete_report_system_template where singleton`);
-  return template??{draftReferenceId:null,publishedReferenceId:null,revision:0};
+  return template??{draftReferenceId:null,publishedReferenceId:null,draftHiddenMetricIds:[],publishedHiddenMetricIds:[],revision:0};
 }
 
 async function requirePlatformWorkspace(actor,run) {
@@ -66,27 +67,42 @@ async function requirePlatformWorkspace(actor,run) {
 
 router.get('/system-template',wrap(async(req,res)=>{
   await requirePlatformWorkspace(req,query);
-  const [settings,references]=await Promise.all([systemTemplate(query),athleteReferenceChoices(query,null,false)]);
-  res.json({template:athleteTrainingReport,settings,references});
+  const [settings,references,metricColumns]=await Promise.all([systemTemplate(query),athleteReferenceChoices(query,null,false),
+    athleteReportSystemMetricColumns(query)]);
+  res.json({template:athleteTrainingReport,settings,references,metricColumns});
 }));
 
 router.put('/system-template',wrap(async(req,res)=>{
-  const {referenceId,revision,action}=req.body??{};
-  if(!isUuid(referenceId)||!Number.isInteger(revision)||revision<0||!['save','publish'].includes(action))throw badRequest();
+  const {referenceId,revision,action,hiddenMetricIds}=req.body??{};
+  if(!isUuid(referenceId)||!Number.isInteger(revision)||revision<0||!['save','publish'].includes(action)
+    ||(hiddenMetricIds!==undefined&&(!Array.isArray(hiddenMetricIds)||hiddenMetricIds.length>512
+      ||!hiddenMetricIds.every(isUuid)||new Set(hiddenMetricIds.map(id=>id.toLowerCase())).size!==hiddenMetricIds.length)))throw badRequest();
+  const normalizedHidden=hiddenMetricIds?.map(id=>id.toLowerCase())??null;
   await requirePlatformWorkspace(req,query);
   const settings=await transaction(async run=>{
     await lockDashboardActor(run,req);
     const actor=await loadDashboardWriteActor(run,req);
     await requirePlatformWorkspace(actor,run);
     if(!(await athleteReferenceChoices(run,null,false)).some(item=>item.id===referenceId&&item.kind==='system'))throw notFound();
+    if(normalizedHidden){
+      const existing=await systemTemplate(run);
+      const allowed=new Set([...existing.draftHiddenMetricIds,...existing.publishedHiddenMetricIds,
+        ...(await athleteReportSystemMetricColumns(run)).map(column=>column.metricId)]);
+      if(normalizedHidden.some(id=>!allowed.has(id)))throw badRequest();
+    }
     const publish=action==='publish';
     const saved=revision===0
-      ? await run(`insert into training_load.athlete_report_system_template (draft_reference_id,published_reference_id,updated_by)
-          values($1::uuid,case when $2::boolean then $1::uuid else null end,$3) on conflict (singleton) do nothing`,[referenceId,publish,actor.user.id])
+      ? await run(`insert into training_load.athlete_report_system_template
+          (draft_reference_id,published_reference_id,updated_by,draft_hidden_metric_ids,published_hidden_metric_ids)
+          values($1::uuid,case when $2::boolean then $1::uuid else null end,$3,coalesce($4::uuid[],'{}'),
+           case when $2::boolean then coalesce($4::uuid[],'{}') else '{}' end)
+          on conflict (singleton) do nothing`,[referenceId,publish,actor.user.id,normalizedHidden])
       : await run(`update training_load.athlete_report_system_template set draft_reference_id=$1,
           published_reference_id=case when $2::boolean then $1::uuid else published_reference_id end,
+          draft_hidden_metric_ids=coalesce($5::uuid[],draft_hidden_metric_ids),
+          published_hidden_metric_ids=case when $2::boolean then coalesce($5::uuid[],draft_hidden_metric_ids) else published_hidden_metric_ids end,
           revision=revision+1,updated_by=$3,updated_at=clock_timestamp() where singleton and revision=$4`,
-        [referenceId,publish,actor.user.id,revision]);
+        [referenceId,publish,actor.user.id,revision,normalizedHidden]);
     if(!saved.rowCount)throw failure(409,'Template changed. Refresh and try again.');
     return systemTemplate(run);
   });
@@ -135,7 +151,8 @@ router.get('/self/:id',wrap(async (req,res)=>{
     if(!athleteId)throw notFound();
     const assigned=(await readAthleteReportAssignments(run,athleteId)).find(item=>item.id===req.params.id);
     if(!assigned)throw notFound();
-    return loadAthleteReport(run,assigned,athleteId,day,today,activityId);
+    const {publishedHiddenMetricIds}=await systemTemplate(run);
+    return loadAthleteReport(run,{...assigned,hiddenMetricIds:publishedHiddenMetricIds},athleteId,day,today,activityId);
   });
   if(!report)throw notFound();
   res.json(report);
@@ -151,11 +168,12 @@ router.get('/club-preview',wrap(async(req,res)=>{
     const team=(await staffTeams(run,req,workspace)).find(item=>item.id===teamId);
     if(!team||!can(req.authz,'load.view.athlete',{type:'team',id:teamId}))throw notFound();
     if(!(await roster(run,teamId)).some(item=>item.id===athleteId))throw notFound();
-    const {publishedReferenceId}=await systemTemplate(run);
+    const {publishedReferenceId,publishedHiddenMetricIds}=await systemTemplate(run);
     if(!publishedReferenceId||!(await athleteReferenceChoices(run,teamId,mayUseClubReferences(req,team))
       ).some(item=>item.id===referenceId&&item.kind===referenceKind))throw notFound();
     return loadAthleteReport(run,{teamId,systemReferenceId:referenceKind==='system'?referenceId:null,
       clubReferenceVersionId:referenceKind==='club'?referenceId:null,
+      hiddenMetricIds:publishedHiddenMetricIds,
       includeTeamAverage:req.query.teamAverage==='true'&&can(req.authz,'load.view.team',{type:'team',id:teamId})},
     athleteId,day,today,activityId);
   });
