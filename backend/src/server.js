@@ -45,6 +45,7 @@ import calendarEventsRouter from "./routes/calendarEvents.js";
 import calendarSettingsRouter from "./routes/calendarSettings.js";
 import calendarQuestionsRouter from "./routes/calendarQuestions.js";
 import trainingLoadDashboardRouter, { dashboardsViewGate } from "./routes/trainingLoadDashboard.js";
+import athleteTrainingReportRouter from "./routes/athleteTrainingReport.js";
 import gpexeImportRouter from "./routes/gpexeImport.js";
 import sourceConnectionsRouter from "./routes/sourceConnections.js";
 import sourceMetricsRouter from "./routes/sourceMetrics.js";
@@ -236,6 +237,7 @@ app.use("/api/calendar", requireAuth, calendarRouter);
 app.use("/api/training-load/dashboards", requireAuth, dashboardsViewGate);
 if (app.locals.dashboardPagesEnabled) app.use("/api/training-load/dashboards", requireAuth, createPagesRouter({ pool }));
 app.use("/api/training-load/dashboards", requireAuth, trainingLoadDashboardRouter);
+app.use("/api/training-load/athlete-reports",requireAuth,athleteTrainingReportRouter);
 app.use("/api/training-load/gpexe", requireAuth, gpexeImportRouter);
 // Source metric mapping administration (M2): a platform admin, or a club's
 // own admin in that club's workspace; everyone else the same 404. Mounted

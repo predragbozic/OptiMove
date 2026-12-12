@@ -2653,6 +2653,7 @@ function notInViewWorkspace(open) {
 }
 
 async function loadActiveTab() {
+  disposeAthleteReportIsland();
   if (state.activeTab !== "weekly") unmountWeeklyLayout();
   if (isAthleteMode() && state.activeTab === "coach-home") state.activeTab = "athlete-home";
   renderTabs();
@@ -2694,6 +2695,9 @@ async function loadActiveTab() {
   if (state.activeTab === "coach-home") return loadCoachHome();
   if (state.activeTab === "central-calendar") return loadCentralCalendar();
   if (state.activeTab === "athlete-home") return loadAthleteHome();
+  if (state.activeTab === "athlete-training-report" && isAthleteMode()) return renderAthleteReportSurface(false);
+  if (state.activeTab === "athlete-report-manager" && !isAthleteMode()) return renderAthleteReportSurface(true);
+  if (state.activeTab === "athlete-system-template" && !isAthleteMode()) return renderAthleteReportSurface(true,true);
   if (state.activeTab === "my-training") return loadMyTraining();
   if (state.activeTab === "athlete-calendar") return loadAthleteCalendarTab();
   if (state.activeTab === "weekly") return loadWeekly();
@@ -3208,12 +3212,43 @@ function renderMyTraining() {
 // (rate a session, dismiss the saved confirmation) can redraw the WHOLE
 // Home surface (header/wellness/today/week-strip/quick actions, not just
 // its own card) without re-fetching GET /api/athlete-home itself.
+let athleteReportIsland;
+function disposeAthleteReportIsland() {
+  if (!athleteReportIsland) return;
+  athleteReportIsland.islands.unmountIsland(athleteReportIsland.host);
+  athleteReportIsland=null;
+}
+async function mountAthleteReportIsland(host, name, props) {
+  if (!host) return;
+  const islands=await import('./react-build/islands.js');
+  if (!host.isConnected) return;
+  disposeAthleteReportIsland();
+  islands.mountIsland(host,islands[name],props,{name:'athlete_report'});
+  athleteReportIsland={host,islands};
+}
+function mountAthleteReportEntry() {
+  return mountAthleteReportIsland(els.content.querySelector('[data-athlete-report-entry]'),'AthleteReportEntry',{
+    onOpen:()=>{pushAppHistory();state.activeTab='athlete-training-report';void loadActiveTab();},
+  });
+}
+function renderAthleteReportSurface(manage,system=false) {
+  els.context.textContent=manage?'Training load':'My training';
+  els.title.textContent=system?'Athlete system template':manage?'Athlete dashboards':'My Training Load';
+  els.toolbar.innerHTML='';
+  els.content.innerHTML='<div data-athlete-report></div>';
+  return mountAthleteReportIsland(els.content.querySelector('[data-athlete-report]'),
+    system?'AthleteSystemTemplate':manage?'AthleteReportManager':'AthleteTrainingReport',{
+      onBack:()=>{state.activeTab=manage?'training-load':'athlete-home';void loadActiveTab();},
+    });
+}
+
 function renderAthleteHome({ data, error }) {
   if (data) state.lastAthleteHomeData = data;
   // Kept for the repaints that follow (the week's count, My training): a failed Home read stays said, never replaced by
   // "Loading your home..." (code review of #583).
   state.lastAthleteHomeError = data ? "" : error || "";
   els.content.innerHTML = renderAthleteHomeHtml({ data, error });
+  void mountAthleteReportEntry();
   void renderHomeInstallReminder(els.content.querySelector(".athlete-home"));
 }
 
@@ -3221,6 +3256,7 @@ function renderAthleteHomeFromCache() {
   if (state.activeTab !== "athlete-home") return;
   const data = state.lastAthleteHomeData;
   els.content.innerHTML = renderAthleteHomeHtml({ data, error: data ? "" : state.lastAthleteHomeError || "" });
+  void mountAthleteReportEntry();
   void renderHomeInstallReminder(els.content.querySelector(".athlete-home"));
 }
 
@@ -3607,6 +3643,16 @@ async function handleContentClick(event) {
   if (!action) return;
 
   const type = action.dataset.action;
+  if(type==='open-athlete-report-manager'&&!isAthleteMode()){
+    pushAppHistory();
+    state.activeTab='athlete-report-manager';
+    return loadActiveTab();
+  }
+  if(type==='open-athlete-system-template'&&!isAthleteMode()&&state.currentUser?.activeWorkspace?.type==='platform'){
+    pushAppHistory();
+    state.activeTab='athlete-system-template';
+    return loadActiveTab();
+  }
   // Opening a native list must not repaint the review before its change event.
   if (action.matches("select") && action.closest(".tl-metric-panel, .tl-analysis-editor, .gpexe-session-review")) return;
   if (type?.startsWith("my-training-")) {
