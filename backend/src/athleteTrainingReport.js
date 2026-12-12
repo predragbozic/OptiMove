@@ -1,5 +1,6 @@
 import { athleteOwnParticipationSql } from './trainingActivityAccess.js';
 import { qualifyingHistorySessions } from './dashboardReferences/distanceHistory.js';
+import { athleteHistoryMetric } from './dashboardReferences/metricHistory.js';
 import { fixedZoneBands, fixedZoneForValue, namedReferenceRules } from '../../frontend/fixed-reference-zones.js';
 
 export const athleteTrainingReport = Object.freeze({ key: 'my_training_load', name: 'My Training Load' });
@@ -98,10 +99,10 @@ export function athleteComparison({ policy, key, value, minutes, matches, date, 
   const history = historyRule?.history;
   const fallback = safeRules(policy,history?.fallbackTargetName??'game_reference').find(rule => !rule.history)
     ?? (!history ? safeRules(policy,'normal').find(rule=>!rule.history) : null);
-  const volume = readableMetrics[key]?.unit==='m';
+  const volume = rate || readableMetrics[key]?.unit==='m';
   let baseline = fallback?.baseline;
   let source = 'fixed';
-  if (rate && volume) baseline /= referenceMinutes;
+  if (rate) baseline /= referenceMinutes;
   if (history && athleteHistorySupported(history) && matches.length) {
     const current={activityId:null,date,athleteId:'self'};
     const sessions=matches.map(match=>({activityId:match.id,athleteId:'self',date:match.date,
@@ -143,10 +144,20 @@ function athleteHistorySupported(history) {
 
 const dateBefore=(day,days)=>new Date(Date.parse(day)-days*86400000).toISOString().slice(0,10);
 
+// Use the same dimension and aggregation gate for the athlete and cohort.
+// Built-in duration is the denominator and never a plotted intensity axis.
+const componentMetricSql=`(d.key='duration' and d.owner_scope='system' and ver.unit='min' and v.unit_at_capture in ('s','min')
+  or v.unit_at_capture=ver.unit and
+    (ver.unit in ('m','count') and ver.daily_aggregation_method='sum'
+      or ver.unit='km/h' and ver.daily_aggregation_method='max'
+      or ver.unit in ('m/min','count/min') and ver.daily_aggregation_method in ('avg','max','last','min')))`;
+
 async function componentTeamAverages(query, activityId, teamId, athleteId, components) {
   const {rows}=await query(`
     with recorded as (
-      select part.id as component,f.athlete_id as athlete,d.key,o.id::text as occasion,
+      select part.id as component,f.athlete_id as athlete,
+        case when d.owner_scope='system' then d.key else d.id::text end as key,o.id::text as occasion,
+        ver.unit in ('m','count') and ver.daily_aggregation_method='sum' as rate,
         case when d.key='duration' and v.unit_at_capture='s' then v.value_numeric/60 else v.value_numeric end as amount
       from training.activities a
       cross join lateral training.canonical_activity_results(a.id) f
@@ -155,8 +166,9 @@ async function componentTeamAverages(query, activityId, teamId, athleteId, compo
       join training_load.metric_measurement_occasions o on o.id=v.occasion_id
         and o.entry_method in ('manual','api_import','csv_import')
       join training_load.metric_definitions d on d.id=v.metric_definition_id
-        and d.current_version_id=v.metric_definition_version_id and d.owner_scope='system' and d.state='active'
-      join training_load.metric_definition_versions ver on ver.id=v.metric_definition_version_id and ver.calculation is null
+        and d.current_version_id=v.metric_definition_version_id and d.state='active'
+      join training_load.metric_definition_versions ver on ver.id=v.metric_definition_version_id
+        and ver.calculation is null and ver.value_type='numeric'
       join training.activity_component_metric_segment_links link
         on link.metric_event_segment_id=o.segment_id and link.link_status='confirmed'
       join training.activity_components part on part.id=link.activity_component_id and part.activity_id=a.id
@@ -165,18 +177,18 @@ async function componentTeamAverages(query, activityId, teamId, athleteId, compo
         and part.id=any($4::uuid[]) and f.fact_kind='metric_value' and v.value_numeric>=0
         and exists (select 1 from public.athlete_memberships m where m.team_id=t.id and m.athlete_id=f.athlete_id
           and m.membership_type='team' and m.starts_at<=a.started_at and (m.ends_at is null or m.ends_at>a.started_at))
-        and (d.key='duration' and v.unit_at_capture in ('s','min')
-          or d.key in ('total_distance','sprint_distance') and v.unit_at_capture='m'
-          or d.key='maximal_running_speed' and v.unit_at_capture='km/h')
+        and (d.owner_scope='system' or (d.owner_scope='club' and d.owner_club_id=t.club_id)
+          or (d.owner_scope='team' and d.owner_team_id=t.id))
+        and ${componentMetricSql}
         and (v.aggregation_role='standalone' and v.coverage='not_applicable' or v.aggregation_role='source_rollup' and v.coverage='complete')
         and not exists (select 1 from training_load.metric_definition_club_hides h
           where h.club_id=t.club_id and h.metric_definition_id=d.id and h.shown_at is null)
     ), unambiguous as (
-      select component,athlete,key,min(amount) as amount,min(occasion) as occasion
-      from recorded group by component,athlete,key having count(*)=1
+      select component,athlete,key,rate,min(amount) as amount,min(occasion) as occasion
+      from recorded group by component,athlete,key,rate having count(*)=1
     ), intensities as (
       select v.component,v.athlete,v.key,
-        case when v.key='maximal_running_speed' then v.amount else v.amount/nullif(minutes.amount,0) end as intensity
+        case when v.rate then v.amount/nullif(minutes.amount,0) else v.amount end as intensity
       from unambiguous v left join unambiguous minutes
         on minutes.component=v.component and minutes.athlete=v.athlete and minutes.occasion=v.occasion and minutes.key='duration'
       where v.key<>'duration'
@@ -215,7 +227,7 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
     join training_load.metric_definitions d on d.id=v.metric_definition_id and d.current_version_id=v.metric_definition_version_id
     join training_load.metric_definition_versions ver on ver.id=v.metric_definition_version_id and ver.calculation is null
     join training_load.metric_measurement_occasions o on o.id=v.occasion_id and o.entry_method in ('manual','api_import','csv_import')
-    join public.teams t on t.id=$4
+    join public.teams t on t.id=$3
     left join training_load.metric_event_segments segment on segment.id=(f.detail->>'segmentId')::uuid
     left join training.activity_component_metric_segment_links link on link.metric_event_segment_id=segment.id and link.link_status='confirmed'
     left join training.activity_components part on part.id=link.activity_component_id and part.activity_id=chosen.id
@@ -224,23 +236,24 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
         or (d.owner_scope='team' and d.owner_team_id=t.id))
       and v.value_numeric is not null
       and (v.aggregation_role='standalone' and v.coverage='not_applicable' or v.aggregation_role='source_rollup' and v.coverage='complete')
-      and (segment.id is null or (chosen.id=$5 and d.owner_scope='system' and d.key=any($3::text[])))
+      and (segment.id is null or (chosen.id=$4 and ${componentMetricSql}))
       and not exists (select 1 from training_load.metric_definition_club_hides h where h.club_id=t.club_id and h.metric_definition_id=d.id and h.shown_at is null)
     order by chosen.id,segment.segment_order,segment.id,d.key`,
-    [activities.map(activity=>activity.id),athleteId,Object.keys(readableMetrics),assignment.teamId,selected?.id??null]);
+    [activities.map(activity=>activity.id),athleteId,assignment.teamId,selected?.id??null]);
   const grouped = new Map();
   const columns = new Map();
   const hidden = new Set(assignment.hiddenMetricIds??[]);
   for (const fact of facts) {
     const value=fact.key==='duration'&&fact.definitionUnit==='min'&&fact.unit==='s'?fact.value/60:fact.unit===fact.definitionUnit?fact.value:null;
-    if (!Number.isFinite(value)||(value<0&&radarMetrics.includes(fact.key))) continue;
+    if (!Number.isFinite(value)||(value<0&&(fact.segment||radarMetrics.includes(fact.key)))) continue;
     if (!fact.segment && !hidden.has(fact.metricId)) columns.set(fact.key,{
       metricId:fact.metricId,key:fact.key,label:fact.label,unit:fact.definitionUnit,aggregation:fact.aggregation,
     });
     const id = fact.componentId??fact.segment??fact.activityId;
     if (!grouped.has(id)) grouped.set(id,{name:fact.componentName,componentId:fact.componentId,metrics:Object.create(null)});
     const metrics=grouped.get(id).metrics;
-    metrics[fact.key] = Object.hasOwn(metrics,fact.key) ? null : { value,metricId:fact.metricId,occasionId:fact.occasionId };
+    metrics[fact.key] = Object.hasOwn(metrics,fact.key) ? null : {value,metricId:fact.metricId,occasionId:fact.occasionId,
+      label:fact.label,unit:fact.definitionUnit,aggregation:fact.aggregation};
   }
   const rows=activities.map(({id,name,date,type,duration,started_at:startedAt})=>({id,name,date,type,duration,startedAt,metrics:grouped.get(id)?.metrics??{}}));
   const referenceUnits=new Map((reference?.columns??[]).map(column=>[column.definitionId,column.unit]));
@@ -248,18 +261,39 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
   const durationPolicy=referenceUnits.get(durationId)==='min'?reference?.policies?.[durationId]:null;
   const matchDuration=safeRules(durationPolicy,'game_reference').find(rule=>!rule.history)?.baseline;
   const referenceMinutes=Number.isFinite(matchDuration)&&matchDuration>0?matchDuration:outfieldMatchMinutes;
+  const rateReferences=new Map();
+  if (durationId&&facts.some(fact=>fact.segment)&&referenceUnits.size) {
+    const {rows: rateDefinitions}=await query(`
+      select d.id,d.key,v.unit,v.calculation
+      from training_load.metric_definitions d
+      join training_load.metric_definition_versions v on v.id=d.current_version_id
+      where d.id=any($1::uuid[]) and d.owner_scope='system' and d.state='active'
+        and v.calculation->>'kind'='ratio'`,[[...referenceUnits.keys()]]);
+    for(const {id,key,unit,calculation} of rateDefinitions) {
+      const spec=athleteHistoryMetric(key,unit,'ratio');
+      if(spec?.mode!=='rate'||referenceUnits.get(id)!==unit||calculation?.scale!==1
+        ||calculation.inputs?.length!==2||calculation.inputs[1]!==durationId)continue;
+      const inputId=calculation.inputs[0];
+      if (rateReferences.has(inputId)) {rateReferences.set(inputId,null);continue;}
+      rateReferences.set(inputId,{unit,inputKey:spec.input,policy:reference.policies?.[id]});
+    }
+  }
   const comparisons=(metrics,prior,date,drill=false)=>Object.fromEntries(Object.entries(metrics).flatMap(([key,cell])=>{
-    const spec=drill?Object.hasOwn(readableMetrics,key)&&readableMetrics[key]:columns.get(key);
+    const spec=drill?cell:columns.get(key);
     if (!cell||!spec) return [];
     const minutes=metrics.duration?.value;
-    const rate=drill&&spec.unit==='m';
+    const rate=drill&&['m','count'].includes(spec.unit)&&spec.aggregation==='sum';
     const value=rate ? cell.value/(metrics.duration?.occasionId===cell.occasionId?minutes:NaN) : cell.value;
     if (!Number.isFinite(value)) return [];
     const policy=referenceUnits.get(cell.metricId)===spec.unit?reference?.policies?.[cell.metricId]:null;
     const input={policy,key,value,minutes,matches:prior,date,rate,referenceMinutes};
-    const comparison=athleteComparison(input);
-    const gameComparison=drill&&comparison?.source==='history'?athleteComparison({...input,useHistory:false}):comparison;
-    return [[key,{value,unit:rate?'m/min':spec.unit,label:spec.label,comparison,...(drill?{gameComparison}:{})}]];
+    const preferred=athleteComparison(input);
+    const rateReference=rate?rateReferences.get(cell.metricId):null;
+    const exactRate=rateReference?.inputKey===key&&rateReference.unit===`${spec.unit}/min`
+      ? athleteComparison({...input,policy:rateReference.policy,rate:false,useHistory:false}):null;
+    const gameComparison=exactRate??(preferred?.source==='history'?athleteComparison({...input,useHistory:false}):preferred);
+    const comparison=preferred?.source==='history'?preferred:gameComparison;
+    return [[key,{value,unit:rate?`${spec.unit}/min`:spec.unit,label:spec.label,comparison,...(drill?{gameComparison}:{})}]];
   }));
   const withMetrics = ({metrics,id,name,date,type})=>({id,name,date,type,metrics:comparisons(metrics,rows.filter(match=>match.type==='match'&&match.date<date),date)});
   const linkedComponents=[...new Set(facts.map(fact=>fact.componentId).filter(Boolean))];
@@ -274,6 +308,13 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
       if(average>0&&Number.isFinite(metric.value/average)){
         metric.teamAverage={baseline:average,percent:metric.value/average*100};
       }
+    }
+    for(const [key,metric] of Object.entries(metrics)){
+      const alias=athleteHistoryMetric(key,metric.unit,'ratio');
+      const normalized=alias?.mode==='rate'?metrics[alias.input]:null;
+      if(normalized?.unit!==metric.unit)continue;
+      if(metric.comparison||metric.teamAverage||(!normalized.comparison&&!normalized.teamAverage))delete metrics[alias.input];
+      else delete metrics[key];
     }
     return [{name:part.name??`Drill ${index+1}`,metrics}];
   });

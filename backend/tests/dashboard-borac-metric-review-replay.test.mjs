@@ -467,7 +467,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         [match.activity.id,name,order]);
         await client.query(`insert into training.activity_component_metric_segment_links
           (activity_component_id,metric_event_segment_id,link_method,link_status) values($1,$2,'manual','confirmed')`,[component.id,segment.id]);
-        const metricIds=['duration','total_distance','sprint_distance','maximal_running_speed'].map(key=>definition(key).id);
+        const metricIds=['duration','total_distance','sprint_distance','maximal_running_speed','accelerations'].map(key=>definition(key).id);
         await client.query("insert into training_load.metric_definition_scope_capabilities select id,'component' from unnest($1::uuid[]) id on conflict do nothing",[metricIds]);
         await client.query(`with target as (
           insert into training_load.metric_measurement_occasions(event_participant_id,segment_id,entry_method)
@@ -493,6 +493,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.equal(report.body.matches[0].metrics.total_distance.comparison?.source,'fixed');
       assert.deepEqual(report.body.parts.map(part=>part.name),['I pol','Small group']);
       assert.equal(report.body.parts[0].metrics.total_distance.unit,'m/min');
+      assert.equal(report.body.parts[0].metrics.accelerations.unit,'count/min');
       assert.equal(report.body.parts[0].metrics.total_distance.teamAverage,undefined);
       const shareAverage=await write({action:'assign',includeTeamAverage:true,reference:{id:systemReference.id,kind:'system'}});
       assert.equal(shareAverage.status,200,shareAverage.text);
@@ -501,6 +502,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.equal(shared.body.teamAverageEnabled,true);
       assert.deepEqual(shared.body.parts.map(part=>part.name),['I pol','Small group']);
       assert.ok(shared.body.parts[0].metrics.total_distance.teamAverage?.baseline>0,shared.text);
+      assert.ok(shared.body.parts[0].metrics.accelerations.teamAverage?.baseline>0,shared.text);
       assert.deepEqual(Object.keys(shared.body.parts[0].metrics.total_distance.teamAverage).sort(),['baseline','percent']);
       assert.equal(shared.body.parts[1].metrics.total_distance.teamAverage,undefined);
       assert.equal(Object.hasOwn(report.body.matches[0],'athleteId'),false);

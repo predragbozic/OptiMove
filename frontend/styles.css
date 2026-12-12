@@ -15692,6 +15692,32 @@ button.tests-assignment-card {
 .athlete-report-roster { display: grid; gap: 6px; max-height: 280px; overflow: auto; }
 .athlete-report-roster label { padding: 5px; }
 .athlete-report-comparison { display: block; }
+.athlete-report-zone-value {
+  display: inline-flex;
+  align-items: center;
+  gap: .34em;
+  padding: .18em .48em;
+  border-radius: 999px;
+  color: var(--text, #203039);
+  background: color-mix(in srgb, var(--athlete-zone, #adb6bd) 22%, #fff);
+  white-space: nowrap;
+}
+.athlete-report-zone-value::before { content: ""; flex: 0 0 6px; }
+.athlete-report-zone-value::before, .athlete-report-zone-swatch {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--athlete-zone, #75828c);
+}
+:is(.athlete-report-zone-value, .athlete-report-zone-swatch)[data-tone="positive"],
+:is(.athlete-report-zone-value, .athlete-report-zone-swatch)[data-tone="recovery"] { --athlete-zone: #659447; }
+:is(.athlete-report-zone-value, .athlete-report-zone-swatch)[data-tone="low"] { --athlete-zone: #79a561; }
+:is(.athlete-report-zone-value, .athlete-report-zone-swatch)[data-tone="caution"],
+:is(.athlete-report-zone-value, .athlete-report-zone-swatch)[data-tone="moderate"] { --athlete-zone: #bd8a28; }
+:is(.athlete-report-zone-value, .athlete-report-zone-swatch)[data-tone="high"] { --athlete-zone: #c77836; }
+:is(.athlete-report-zone-value, .athlete-report-zone-swatch)[data-tone="negative"],
+:is(.athlete-report-zone-value, .athlete-report-zone-swatch)[data-tone="very-high"] { --athlete-zone: #bb6976; }
+:is(.athlete-report-zone-value, .athlete-report-zone-swatch)[data-tone="maximal"] { --athlete-zone: #bc3540; }
 .athlete-report-icon { width: 19px; height: 19px; flex: 0 0 19px; }
 .athlete-report-icon-label { display: inline-flex; align-items: center; gap: 7px; }
 .athlete-report-grid { min-width: 0; }

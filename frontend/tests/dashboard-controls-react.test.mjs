@@ -21,7 +21,7 @@ test('platform athlete template previews seven dated rows, matches and the selec
      {metricId:'two',key:'total_distance',label:'Distance'},
      {metricId:'three',key:'sprint_distance',label:'Sprint'},
      {metricId:'four',key:'maximal_running_speed',label:'Top speed'},
-     {metricId:'five',key:'walking_distance',label:'Walking distance'},
+     {metricId:'five',key:'walking_distance',label:'Walking distance',unit:'m'},
    ]}),{status:200});
  };
  try {
@@ -32,13 +32,22 @@ test('platform athlete template previews seven dated rows, matches and the selec
      ['Date','Minutes','Distance','Sprint','Top speed']);
    assert.equal(preview.querySelectorAll('tbody tr').length,7);
    assert.ok(preview.querySelector('optimove-dashboard-chart'));
-   assert.ok(preview.querySelector('td[data-tone]'));
+   assert.ok(preview.querySelector('td .athlete-report-zone-value[data-tone]'));
+   assert.equal(preview.querySelector('td[data-tone]'),null);
    assert.match(preview.querySelector('details').textContent,/Sample game reference/);
    assert.doesNotMatch(preview.querySelector('tbody').textContent,/%|Fixed/);
    await new Promise(resolve=>setTimeout(resolve,20));
    const visibleLabels=()=>[...preview.querySelectorAll('thead th')].map(cell=>cell.textContent);
    assert.ok(visibleLabels().includes('Walking distance'));
-   const walking=[...host.querySelectorAll('label')].find(label=>label.textContent==='Walking distance');
+   assert.match(preview.querySelector('tbody tr').lastElementChild.textContent,/\d.*m/);
+   const team=[...preview.querySelectorAll('select')].find(select=>select.options[1]?.textContent==='Team average');
+   team.value='team';
+   team.dispatchEvent(new window.Event('change',{bubbles:true}));
+   await new Promise(resolve=>setTimeout(resolve,0));
+   const plot=JSON.parse(preview.querySelector('optimove-dashboard-chart').getAttribute('data-chart'));
+   assert.equal(plot.option.series[0].data[0].name,'Team average (100%)');
+   assert.ok(plot.radarTooltipLabels.includes('Walking distance'));
+   const walking=[...host.querySelectorAll('label')].find(label=>label.textContent==='Walking distance · m');
    walking.querySelector('input').click();
    await new Promise(resolve=>setTimeout(resolve,0));
    assert.ok(!visibleLabels().includes('Walking distance'));

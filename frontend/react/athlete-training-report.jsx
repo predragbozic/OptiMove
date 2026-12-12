@@ -55,7 +55,7 @@ function TableLegend({rows,columns,reference}) {
     {[...groups].map(([id,{labels,bands}])=><div key={id} className="tl-game-load-legend">
       {groups.size>1&&<strong>{[...labels].join(', ')}</strong>}
       <ul>{bands.map((band,index)=><li key={index}>
-        <span className="tl-fixed-criteria-cell tl-game-load-swatch" data-tone={FIXED_ZONE_TONES.includes(band.tone)?band.tone:'neutral'} aria-hidden="true"/>
+        <span className="athlete-report-zone-swatch" data-tone={FIXED_ZONE_TONES.includes(band.tone)?band.tone:'neutral'} aria-hidden="true"/>
         <span>{band.label}</span><span>{fixedZonePercentRange(band)}</span>
       </li>)}</ul>
     </div>)}
@@ -75,8 +75,9 @@ function ReportTable({rows,columns=sampleColumns,reference,onSelect,showSession=
         const zone=metric?.comparison?.zone;
         const tone=FIXED_ZONE_TONES.includes(zone?.tone)?zone.tone:undefined;
         const value=metric?`${number.format(metric.value)} ${metric.unit}`:'—';
-        return <td key={key} className={tone?'tl-fixed-criteria-cell':undefined} data-tone={tone}
-          aria-label={tone?`${value} · ${zone.label}`:undefined}>{value}</td>;
+        return <td key={key} aria-label={tone?`${value} · ${zone.label}`:undefined}>
+          {tone?<span className="athlete-report-zone-value" data-tone={tone}>{value}</span>:value}
+        </td>;
       })}</tr>)}</tbody>
   </table></div></>;
 }
@@ -90,16 +91,21 @@ function SessionRadar({parts,reference,teamAverageEnabled}) {
   const values=Object.values(part.metrics);
   const hasHistory=values.some(metric=>metric.comparison?.source==='history');
   const teamRequested=teamAverageEnabled&&mode==='team';
-  const hasTeamRadar=values.filter(metric=>metric.teamAverage&&metric.unit!=='min').length>=3;
+  const comparable=(metric,comparison)=>metric.unit!=='min'&&Number.isFinite(comparison?.baseline)&&comparison.baseline>0
+    &&Number.isFinite(comparison.percent)&&comparison.percent>=0;
+  const hasTeamRadar=values.filter(metric=>comparable(metric,metric.teamAverage)).length>=3;
   const useTeam=teamRequested&&hasTeamRadar;
   const measurements=values.map(metric=>({...metric,comparison:useTeam?metric.teamAverage
     :mode==='game'||teamRequested?metric.gameComparison:metric.comparison}));
   const referenceLabel=useTeam?'Team average (100%)':'Reference (100%)';
-  const axes=measurements.filter(metric=>metric.comparison&&metric.comparison.percent>=0&&metric.unit!=='min');
+  const axes=measurements.filter(metric=>comparable(metric,metric.comparison));
   const chart=axes.length>=3?{
     precision:1,radarLegend:true,radarTooltipLabels:axes.map(metric=>metric.label),
     option:{animation:false,legend:{show:false},tooltip:{renderMode:'richText'},
-      radar:{indicator:axes.map(metric=>({name:metric.label,max:Math.max(125,...axes.map(item=>Math.ceil(item.comparison.percent/25)*25))}))},
+      radar:{radius:'52%',axisNameGap:6,indicator:axes.map(metric=>({
+        name:metric.label.length>13?metric.label.slice(0,12).trimEnd()+'…':metric.label,
+        max:Math.max(125,...axes.map(item=>Math.ceil(item.comparison.percent/25)*25)),
+      }))},
       series:[{type:'radar',data:radarSeriesData(
         {name:referenceLabel,value:axes.map(()=>100),styleKey:'reference'},
         [{name:part.name,value:axes.map(metric=>metric.comparison.percent),styleKey:'team'}],
@@ -157,27 +163,48 @@ function AthleteReportContent({ data, page, today, selection, setSelection, onSe
   </>;
 }
 
-function systemPreviewData(today, selection, columns) {
+function systemPreviewData(today, selection, columns, sampleMetrics) {
   const dates=Array.from({length:7},(_,index)=>{
     const date=new Date(today+'T12:00:00Z');
     date.setUTCDate(date.getUTCDate()-index);
     return date.toISOString().slice(0,10);
   });
-  const measure=(label,value,unit,baseline)=>{
+  const measure=(label,value,unit,baseline,teamBaseline)=>{
     const bands=fixedZoneBands(GAME_LOAD_ZONES,baseline);
-    return {label,value,unit,comparison:{baseline,source:'fixed',percent:value/baseline*100,bands,zone:fixedZoneForValue(bands,value)}};
+    const comparison={baseline,source:'fixed',percent:value/baseline*100,bands,zone:fixedZoneForValue(bands,value)};
+    return {label,value,unit,comparison,
+      ...(teamBaseline?{gameComparison:comparison,teamAverage:{baseline:teamBaseline,percent:value/teamBaseline*100}}:{})};
   };
+  const coreKeys=new Set(sampleColumns.map(column=>column.key));
+  const extraMetrics=sampleMetrics.filter(metric=>!coreKeys.has(metric.key));
+  const sampleBaseline={m:1150,count:85,'km/h':32,min:97,'s':5820,'m/s²':5,'m/s2':5,AU:700,'m/min':104,'count/min':1.2};
+  const sessionExtras=minutes=>Object.fromEntries(extraMetrics.map(({key,label,unit},index)=>{
+    const baseline=sampleBaseline[unit]??100;
+    return [key,measure(label,Number((baseline*minutes/97*(1+(index%5)*0.07)).toFixed(1)),unit??'',baseline)];
+  }));
   const sessionMetrics=(minutes,distance,sprint,speed)=>({
     duration:measure('Duration',minutes,'min',97),
     total_distance:measure('Distance',distance,'m',10500),
     sprint_distance:measure('Sprint distance',sprint,'m',150),
     maximal_running_speed:measure('Top speed',speed,'km/h',30),
+    ...sessionExtras(minutes),
   });
-  const drillMetrics=(distance,sprint,speed)=>({
-    total_distance:measure('Distance',distance,'m/min',105),
-    sprint_distance:measure('Sprint distance',sprint,'m/min',1.55),
-    maximal_running_speed:measure('Top speed',speed,'km/h',30),
-  });
+  const drillMetrics=(distance,sprint,speed)=>{
+    const sample=Number((0.92+distance/1400).toFixed(2));
+    const measured=(label,value,unit,baseline)=>measure(label,value,unit,baseline,Number((baseline*sample).toFixed(2)));
+    const normalizable=new Set(['m','count']);
+    const radarUnits=new Set(['m','count','km/h','m/min','count/min']);
+    return {
+      total_distance:measured('Distance',distance,'m/min',105),
+      sprint_distance:measured('Sprint distance',sprint,'m/min',1.55),
+      maximal_running_speed:measured('Top speed',speed,'km/h',30),
+      ...Object.fromEntries(extraMetrics.filter(metric=>radarUnits.has(metric.unit)).map(({key,label,unit},index)=>{
+        const baseline=sampleBaseline[unit]/(normalizable.has(unit)?97:1);
+        const value=Number((baseline*(0.79+distance/460+(index%4)*0.08)).toFixed(2));
+        return [key,measured(label,value,normalizable.has(unit)?`${unit}/min`:unit,baseline)];
+      })),
+    };
+  };
   const sessions=[
     {id:'sample-training',name:'Team training',date:dates[0],metrics:sessionMetrics(72,5790,84,28.4),
       parts:[{name:'Small-sided game',metrics:drillMetrics(103,1.7,27.2)},{name:'Finishing drill',metrics:drillMetrics(79,1.2,25.5)}]},
@@ -187,16 +214,16 @@ function systemPreviewData(today, selection, columns) {
   ];
   const daySessions=sessions.filter(session=>session.date===selection.day);
   const active=daySessions.find(session=>session.id===selection.activityId)??daySessions[0];
-  return {day:selection.day,selectedActivityId:active?.id,reference:'Sample game reference',sessions:daySessions,parts:active?.parts??[],columns,
+  return {day:selection.day,selectedActivityId:active?.id,reference:'Sample game reference',sessions:daySessions,parts:active?.parts??[],columns,teamAverageEnabled:true,
     daily:dates.map(date=>sessions.find(session=>session.date===date)??{date,metrics:{}}),
     matches:sessions.filter(session=>session.id==='sample-match')};
 }
 
-function SystemReportPreview({columns}) {
+function SystemReportPreview({columns,sampleMetrics}) {
   const today=localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
   const [page,setPage]=useState('overview');
   const [selection,setSelection]=useState({day:today});
-  const data=systemPreviewData(today,selection,columns);
+  const data=systemPreviewData(today,selection,columns,sampleMetrics);
   const show=row=>{setSelection({day:row.date,...(row.id?{activityId:row.id}:{})});setPage('overview');};
   return <section className="athlete-report-grid athlete-report-preview" aria-label="Athlete view preview">
     <h3>Athlete view preview</h3>
@@ -281,7 +308,7 @@ export function AthleteSystemTemplate({onBack}) {
       </div>
     </>}
     {notice&&<p role="status">{notice}</p>}
-    <SystemReportPreview columns={visibleColumns}/>
+    <SystemReportPreview columns={visibleColumns} sampleMetrics={metricColumns}/>
   </section>;
 }
 
