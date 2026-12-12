@@ -58,7 +58,7 @@ function compatibleParent(parent, destination) {
 
 const portableDisplayKeys = ["tableColumns", "tableDimensions", "tableSummaries"];
 const portableTableAppearance = [
-  "names", "icons", "units", "domains", "categories", "info", "widgetHidden", "freezeHeader", "freezeColumns",
+  "names", "icons", "units", "domains", "categories", "info", "widgetHidden", "freezeHeader", "freezeColumns", "zoneChips",
   "boracGameRadar", "gameRadarOnly", "gameRadarTotal", "gameRadarTeamHistory", "componentRadar", "componentTableCustom",
 ];
 

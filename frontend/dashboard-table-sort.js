@@ -1,6 +1,6 @@
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-function tableCellValue(cell) {
+export function tableCellValue(cell) {
   if (!cell) return null;
   const text = (cell.dataset.sortValue ?? cell.textContent).trim();
   if (!text || ["—", "Unavailable", "Conflict"].includes(text)) return null;
@@ -9,7 +9,7 @@ function tableCellValue(cell) {
   return /^-?\d+(?:\.\d+)?$/.test(text) ? Number(text) : text;
 }
 
-function compareCells(left, right, direction) {
+export function compareCells(left, right, direction) {
   if (left === null || right === null) return Number(left === null) - Number(right === null);
   const comparison = typeof left === "number" && typeof right === "number"
     ? left - right : collator.compare(String(left), String(right));

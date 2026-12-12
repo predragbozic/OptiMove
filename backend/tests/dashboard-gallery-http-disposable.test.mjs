@@ -285,7 +285,7 @@ test('table display configuration writes and resets require the dashboard worksp
  const before = await rows();
  const pageRevision = (await q.query('select revision from training_load.dashboard_pages where id=$1',[page.id])).rows[0].revision;
  const dashRevision = (await q.query('select revision from training_load.dashboards where id=$1',[dash.id])).rows[0].revision;
- const updated = {...config,tableDimensions:['date','athlete'],tablePresentation:{freezeColumns:2,freezeHeader:true,
+ const updated = {...config,tableDimensions:['date','athlete'],tablePresentation:{freezeColumns:2,freezeHeader:true,zoneChips:true,
   componentRadar:true,componentTableCustom:true,componentTableColumns:{'builtin:duration_minutes':{aggregation:'sum',tableOnly:true}}}};
  const changeWorkspace = (type,id) => q.query('update public.user_workspace_preferences set workspace_type=$2,scope_id=$3 where user_id=$1',[club.id,type,id]);
  await q.query("insert into public.user_team_roles(user_id,team_id,role,is_active) values($1,$2,'team_coach',true)",[club.id,world.ids.teamA]);
@@ -322,6 +322,10 @@ test('table display configuration writes and resets require the dashboard worksp
    ...updated,tablePresentation:{freezeColumns:3,freezeHeader:true}
   }},'PATCH',club);
   assert.equal(invalid.status,400,invalid.text);
+  const badStyle=await api(url+'/'+widgetId,{expectedWidgetRevision:current.revision,displayConfig:{
+   ...updated,tablePresentation:{zoneChips:'false'}
+  }},'PATCH',club);
+  assert.equal(badStyle.status,400,badStyle.text);
   const invalidTable = await api(url+'/'+widgetId,{expectedWidgetRevision:current.revision,displayConfig:{
    ...updated,tablePresentation:{componentTableColumns:{'builtin:duration_minutes':{aggregation:'ratio',tableOnly:true}}}
   }},'PATCH',club);

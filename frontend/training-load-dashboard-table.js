@@ -83,7 +83,7 @@ export const tableSummaryLabels = { sum: "Total", avg: "Average", min: "Minimum"
 export const tablePresentationDefaults = Object.freeze({
   names: true, icons: true, units: true, domains: true, categories: true, info: true, boracGameRadar: false,
   gameRadarOnly: false, gameRadarTotal: false, gameRadarTeamHistory: false, widgetHidden: false, componentRadar: false,
-  freezeColumns: 1, freezeHeader: false,
+  freezeColumns: 1, freezeHeader: false, zoneChips: false,
 });
 export const tablePresentationLabels = Object.freeze({
   names: 'Variable names', icons: 'Icons', units: 'Units',
@@ -143,6 +143,30 @@ function renderBoracRadar(columns, rows, options) {
   </figure>`;
 }
 
+export function metricSummary(column, cells, method) {
+  const included = cells.filter(cell => cell?.status === 'value' && Number.isFinite(cell.value));
+  if (column.mixed || !included.length) return null;
+  const values = included.map(cell => cell.value);
+  if (method === 'max' || method === 'min') return values.reduce((a,b) => Math[method](a,b));
+  const rate = column.aggregation === 'ratio' || column.calculation?.kind === 'ratio' || /\/min$/i.test(column.unit);
+  if (method === 'sum' && (rate || /^(km\/h|m\/s|mph|kph|kmh|%)$/i.test(column.unit)
+    || ['maximal_running_speed','speed_max','max_speed'].includes(column.metric?.key))) return null;
+  if (rate) {
+    // Self reports expose only the result for the visible table, never its hidden inputs.
+    if (Number.isFinite(column.rateMean)) return column.rateMean;
+    let amount = 0, weight = 0;
+    for (const {raw} of included) {
+      if (!Number.isFinite(raw?.numerator) || !Number.isFinite(raw.denominator) || raw.denominator <= 0) continue;
+      amount += raw.numerator;
+      weight += raw.denominator;
+    }
+    const mean = amount * (column.calculation?.scale ?? 1) / weight;
+    return weight > 0 && Number.isFinite(weight) && Number.isFinite(mean) ? mean : null;
+  }
+  const total = values.reduce((sum,value) => sum + value,0);
+  return Number.isFinite(total) ? method === 'avg' ? total / values.length : total : null;
+}
+
 export function renderConfiguredDashboardTable(model, athletes, descriptions, describeSeries, { dimensions, summaries, presentation, historyRule, athletePositions, components = [] } = {}) {
   if (model.series.some(series => series.definition.analytical_aggregation === "none")) return null;
   const names = new Map(athletes.map(({ id, name }) => [String(id).toLowerCase(), name]));
@@ -165,7 +189,7 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
     const { label, shortLabel, icon, unit, domain, category, metric } = describeSeries(series.definition);
     const {metric_definition_id, built_in_series_key} = series.definition;
     const binding = metric_definition_id || (built_in_series_key ? componentMetricKey({kind:'builtin',key:built_in_series_key}) : null);
-    return { index, binding, label: uuid.test(label) ? "Metric" : label, shortLabel: shortLabel && !uuid.test(shortLabel) ? shortLabel : null, icon, domain, category, metric, unit: units.size === 1 ? [...units][0] : units.size === 0 ? unit : null, mixed: units.size > 1, status: series.status, aggregation: series.definition.analytical_aggregation };
+    return { index, binding, calculation: series.calculation, rateMean: series.rateMean, label: uuid.test(label) ? "Metric" : label, shortLabel: shortLabel && !uuid.test(shortLabel) ? shortLabel : null, icon, domain, category, metric, unit: units.size === 1 ? [...units][0] : units.size === 0 ? unit : null, mixed: units.size > 1, status: series.status, aggregation: series.definition.analytical_aggregation };
   });
   const options = { ...tablePresentationDefaults, ...presentation };
   if (options.componentRadar) return model.groupBy === 'component'
@@ -205,21 +229,13 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
       : values[column.key];
     return value && !uuid.test(value) ? value : "—";
   };
-  const sorted = [...rows.values()].sort((a, b) => text(a, { key: "athlete" }).localeCompare(text(b, { key: "athlete" }))
+  const sorted = options.dateActions ? [...rows.values()] : [...rows.values()].sort((a, b) => text(a, { key: "athlete" }).localeCompare(text(b, { key: "athlete" }))
     || String(a.activity?.date ?? a.bucketKey).localeCompare(String(b.activity?.date ?? b.bucketKey)));
   const summaryRows = (items, methods, scope) => (methods ?? []).filter(method => Object.hasOwn(tableSummaryLabels, method)).map(method => {
     const label = escapeHtml(scope + " · " + tableSummaryLabels[method]);
     const cells = columns.filter(column => !column.key).map(column => {
-      const values = items.map(row => row.cells[column.index]).filter(cell => cell?.status === "value" && Number.isFinite(cell.value)).map(cell => cell.value);
-      let value = "—";
-      if (!column.mixed && values.length) {
-        if (method === "min" || method === "max") value = values.reduce(method === "min" ? (a, b) => Math.min(a, b) : (a, b) => Math.max(a, b));
-        else {
-          const total = values.reduce((sum, number) => sum + number, 0);
-          value = method === "avg" ? total / values.length : total;
-        }
-      }
-      return [column.index, escapeHtml(typeof value === "number" ? formatDashboardValue(value, format) : value)];
+      const value = metricSummary(column,items.map(row => row.cells[column.index]),method);
+      return [column.index, escapeHtml(value == null ? '—' : formatDashboardValue(value,format))];
     });
     const byIndex = new Map(cells);
     const labelIndex = columns.findIndex(column => column.key);
@@ -250,16 +266,30 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
         ? row.tableLabels?.[column.key] ?? row.activity?.date ?? row.bucketKey
         : typeof measurement === "number" && !column.mixed && rawValue !== "—" ? measurement : rawValue;
       const sortAttr = ` data-sort-value="${escapeAttr(sortValue)}"`;
+      if (options.dateActions && column.key === "date") {
+        return `<td${sortAttr}><button type="button" class="plain-button compact-button" data-report-date="${escapeAttr(row.bucketKey)}">${value}</button></td>`;
+      }
       if (column.key) return column.key === "athlete" ? '<td class="tl-configured-athlete-cell">' + value + '</td>'
         : '<td' + (dateColumn ? sortAttr : '') + '>' + value + '</td>';
       const reference = !column.key && !column.mixed && row.cells[column.index]?.raw?.fixedReference;
-      if (!options.info && reference?.history) return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${escapeHtml(reference.zone?.tone??'neutral')}">${value}</td>`;
+      const tone = FIXED_ZONE_TONES.includes(reference?.zone?.tone) ? reference.zone.tone : "neutral";
+      const matched = reference?.status === "matched" && tone !== "neutral" && Number.isFinite(measurement);
+      const cell = options.zoneChips && matched
+        ? `<td class="tl-configured-metric-cell tl-zone-badge-cell"${sortAttr}><span class="athlete-report-zone-value" data-tone="${tone}" title="${escapeAttr(reference.zone.label??'')}">${value}</span></td>`
+        : `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${matched?tone:'neutral'}">${value}</td>`;
+      if (options.info && options.dateActions && reference?.status === 'matched' && reference.source) {
+        const history = reference.source === 'history';
+        historySources[history ? 'athleteHistory' : 'fixedFallback']++;
+        if (history) {
+          if (!historyDetails.has(row)) historyDetails.set(row, {context:text(row,{key:'date'}),metrics:[]});
+          historyDetails.get(row).metrics.push('<p>'+escapeHtml(column.label)+' · '+escapeHtml(formatDashboardValue(reference.baseline,format))+' '+escapeHtml(column.unit ?? '')+'</p>');
+        }
+      }
       if (reference?.history) {
+        if (!options.info) return cell;
         const {history}=reference;
         const source = Object.hasOwn(historySources, history.source) ? history.source : 'unavailable';
         historySources[source] += 1;
-        const tone=FIXED_ZONE_TONES.includes(reference.zone?.tone)?reference.zone.tone:'neutral';
-        const cell = `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${tone}">${value}</td>`;
         if (source !== 'athleteHistory') return cell;
         const measurement=(number,unit)=>`${escapeHtml(formatDashboardValue(number,format))} ${unit}`;
         const sessions=history.included.map(session=>`<li>${escapeHtml(session.date)} · ${escapeHtml(session.name??session.activityType)}${session.matchCycle?` · ${escapeHtml(session.matchCycle.day.replace('-','−'))} · ${session.matchCycle.length===null?'unknown cycle length':escapeHtml(session.matchCycle.length)+' days'}`:''} · ${measurement(session.minutes,'min')} · ${measurement(session.value??session.distance,session.unit??'m')}</li>`).join('');
@@ -273,8 +303,7 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
         return cell;
       }
       if (reference?.status !== 'matched') return '<td class="tl-configured-metric-cell">' + value + '</td>';
-      const tone = FIXED_ZONE_TONES.includes(reference.zone.tone) ? reference.zone.tone : 'neutral';
-      return `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${tone}">${value}</td>`;
+      return cell;
     }).join('') + '</tr>').join('')
     + (id ? summaryRows(items, summaries?.athlete, text(items[0], { key: "athlete" })) : "")).join("");
   const totals = summaryRows(sorted, summaries?.table, "Whole table");
@@ -292,7 +321,7 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
   const loadLegend = [...legendGroups.values()].map(({ table, bands, sources }) => `
     <section class="tl-game-load-legend" aria-label="Load zones">
       <strong>Load zones · ${escapeHtml(dashboardReferenceLabel(table))}</strong>
-      ${sources.has('fixed') ? '<p>Uses the player’s position when available.</p>' : ''}
+      ${options.dateActions ? '<p>Color shows the comparison zone. Unmarked values have no matching zone.</p>' : sources.has('fixed') ? '<p>Uses the player’s position when available.</p>' : ''}
       <ul>${bands.map(band => `
         <li><span class="tl-fixed-criteria-cell tl-game-load-swatch" data-tone="${FIXED_ZONE_TONES.includes(band.tone) ? band.tone : 'neutral'}" aria-hidden="true"></span><span>${escapeHtml(band.label)}</span><span>${escapeHtml(fixedZonePercentRange(band))}</span></li>`).join('')}</ul>
     </section>`).join('');

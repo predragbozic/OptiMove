@@ -1,4 +1,5 @@
 import { dashboardUsesOrganizationFilter } from "./access.js";
+import { canOpenAthleteTemplate, ownAthleteDrafts, platformAuthor } from "./athlete-dashboard-drafts.js";
 import { canSumComponentMetric, componentMetricKey, isComponentTableMetric } from "./daily-report-component-radar.js";
 import {namedReferenceRules} from './fixed-reference-zones.js';
 import {dashboardSelectable,canPreviewSystemDashboard,analysisEditorCanPreview,analysisEditorPreviewBody,metricPanelCanPreview,metricPanelPreviewBody} from './training-load-analysis-data.js';
@@ -19,6 +20,7 @@ import { dashboardGroupLabels } from "./training-load-analysis-group-labels.js";
 import { renderDashboardChartPlots } from "./training-load-analysis-echarts-options.js";
 import { escapeAttr, escapeHtml, formatDate } from "./utils.js";
 import { renderMetricIconHtml } from "./icon-render.js";
+import { renderWidgetSeriesRow } from "./dashboard-widget-series-row.js";
 import { pickable, pickerName } from "./metric-picker-visibility.js";
 import { CALCULATED_TEXT } from "./calculated-text.js";
 
@@ -174,6 +176,7 @@ function popoverBackdropHtml() {
 function dashboardBadges(dashboard) {
   const a = state.trainingLoad.analysis;
   const badges = [];
+  if (platformAuthor()) badges.push('<span class="tl-dash-badge">Staff</span>');
   if (dashboard.id === a.activeDashboardId) badges.push(`<span class="tl-dash-badge is-active">Active</span>`);
   if (dashboard.is_template) badges.push(`<span class="tl-dash-badge">${dashboard.owner_scope === "system" ? "System template" : dashboard.owner_scope === "club" ? "Club template" : "Template"}</span>`);
   if (dashboard.status === "archived") badges.push(`<span class="tl-dash-badge">Archived</span>`);
@@ -205,8 +208,30 @@ function renderDashboardPickerHtml() {
   const current = (a.dashboards || []).find((d) => d.id === a.selectedDashboardId) || a.dashboard;
   const open = a.picker.open;
   const groups = dashboardPickerGroups(a.dashboards.filter(d => dashboardSelectable(d, a)), a.picker.search);
+  const search = (a.picker.search || "").trim().toLowerCase();
+  const drafts = canOpenAthleteTemplate() ? ownAthleteDrafts().filter(row =>
+    `${row.name} ${row.description} athletes draft`.toLowerCase().includes(search)) : [];
+  if (drafts.length) {
+    let mine = groups.find(group => group.key === "mine");
+    if (!mine) {
+      mine = {key:"mine",label:"My dashboards",rows:[]};
+      groups.splice(groups[0]?.key === "recent" ? 1 : 0, 0, mine);
+    }
+    mine.athleteDrafts = drafts;
+  }
+  const athleteAliases = ["my training load athletes", "athlete system template", "personal report by date and match"];
+  const returned = canOpenAthleteTemplate() ? a.picker.returnedAthleteId : null;
+  if (canOpenAthleteTemplate() && athleteAliases.some(label => label.includes(search))) {
+    let templates = groups.find(group => group.key === "templates");
+    if (!templates) {
+      templates = { key: "templates", label: "Templates", rows: [] };
+      const archived = groups.findIndex(group => group.key === "archived");
+      groups.splice(archived < 0 ? groups.length : archived, 0, templates);
+    }
+    templates.athleteTemplate = true;
+  }
   return `
-    <div class="tl-popover-anchor tl-dash-picker-anchor">
+    <div class="tl-popover-anchor tl-dash-picker-anchor"${platformAuthor() ? ' data-platform-picker' : ''}>
       <button type="button" class="plain-button tl-dash-picker-trigger ${open ? "is-open" : ""}" data-action="training-load-analysis-open-picker" aria-haspopup="dialog" aria-expanded="${open ? "true" : "false"}" aria-label="Choose dashboard">
         <span class="tl-dash-picker-trigger-text">
           <small>Dashboard</small>
@@ -216,16 +241,27 @@ function renderDashboardPickerHtml() {
       </button>
       ${open ? `
         ${popoverBackdropHtml()}
-        <div class="tl-popover tl-dash-picker" role="dialog" aria-label="Choose dashboard">
+        <div class="tl-popover tl-dash-picker"${platformAuthor() ? ' data-platform-picker' : ''} role="dialog" aria-label="Choose dashboard">
           <label class="search-field tl-dash-picker-search"><span>Search dashboards</span><input type="search" data-action="training-load-analysis-picker-search" data-tl-analysis-search="picker" value="${escapeAttr(a.picker.search)}" placeholder="Search dashboards" autocomplete="off"></label>
+          ${canOpenAthleteTemplate() && a.athleteDraftList?.failed ? `<button type="button" class="plain-button compact-button" data-action="training-load-retry-athlete-drafts">Retry loading athlete drafts</button>` : ""}
+          ${canOpenAthleteTemplate() && a.athleteDraftList?.loading ? '<small role="status">Loading athlete drafts…</small>' : ""}
           <div class="tl-dash-picker-list" role="listbox" aria-label="Dashboards">
             ${a.listLoading ? `<p class="muted tl-analysis-loading" aria-live="polite">Loading dashboards...</p>` : ""}
             ${!a.listLoading && !groups.length ? `<p class="muted tl-dash-picker-empty">${a.picker.search.trim() ? "No dashboards match your search." : readOnlyView() ? "No dashboards are shared here yet." : "No dashboards yet - create your first one below."}</p>` : ""}
             ${groups.map((group) => `
               <div class="tl-dash-picker-group" role="group" aria-label="${escapeAttr(group.label)}">
                 <p class="eyebrow">${escapeHtml(group.label)}</p>
+                ${(group.athleteDrafts || []).map(draft => `
+                  <button type="button" class="tl-dash-option ${draft.id===returned?'is-selected':''}" role="option" aria-selected="${draft.id===returned}" data-action="open-athlete-system-template" data-athlete-draft-id="${escapeAttr(draft.id)}">
+                    <span class="tl-dash-option-text"><strong>${escapeHtml(draft.name)}</strong><small>${escapeHtml(draft.description || "Private draft")}</small></span>
+                    <span class="tl-dash-option-badges"><span class="tl-dash-badge ar-draft-label">Athletes · Draft</span></span>
+                  </button>`).join("")}
+                ${group.athleteTemplate ? `<button type="button" class="tl-dash-option ${returned==='system'?'is-selected':''}" role="option" aria-selected="${returned==='system'}" data-action="open-athlete-system-template">
+                  <span class="tl-dash-option-text"><strong>My Training Load</strong><small>Personal report by date and match</small></span>
+                  <span class="tl-dash-option-badges"><span class="tl-dash-badge">Athletes</span></span>
+                </button>` : ""}
                 ${group.rows.map((d) => `
-                  <button type="button" class="tl-dash-option ${d.id === a.selectedDashboardId ? "is-selected" : ""}" role="option" aria-selected="${d.id === a.selectedDashboardId ? "true" : "false"}" data-action="training-load-analysis-select-dashboard" data-dashboard-id="${escapeAttr(d.id)}">
+                  <button type="button" class="tl-dash-option ${!returned && d.id === a.selectedDashboardId ? "is-selected" : ""}" role="option" aria-selected="${!returned && d.id === a.selectedDashboardId ? "true" : "false"}" data-action="training-load-analysis-select-dashboard" data-dashboard-id="${escapeAttr(d.id)}">
                     <span class="tl-dash-option-text">
                       <strong>${escapeHtml(d.name)}</strong>
                       <small>${escapeHtml([d.description, d.updated_at ? `Updated ${formatDate(d.updated_at)}` : ""].filter(Boolean).join(" · "))}</small>
@@ -718,7 +754,9 @@ function renderDashboardFormHtml() {
   const form = state.trainingLoad.analysis.dashboardForm;
   if (!form) return "";
   const isRename = form.mode === "rename";
-  const templates = isRename ? [] : state.trainingLoad.analysis.dashboards.filter(d => d.is_template && d.status === "active");
+  const showAudience = !isRename && platformAuthor() && canCreateDashboard();
+  const forAthletes = showAudience && form.audience === "athletes";
+  const templates = isRename || forAthletes ? [] : state.trainingLoad.analysis.dashboards.filter(d => d.is_template && d.status === "active");
   const templateGroups = [
     { label: "System templates", rows: templates.filter(template => template.owner_scope === "system") },
     { label: "Workspace templates", rows: templates.filter(template => template.owner_scope !== "system") },
@@ -731,11 +769,23 @@ function renderDashboardFormHtml() {
           <strong id="tl-dash-form-title">${isRename ? "Rename dashboard" : "New dashboard"}</strong>
           <button type="button" class="plain-button icon-button" data-action="training-load-analysis-dashboard-form-cancel" aria-label="Close">&times;</button>
         </div>
+        ${showAudience ? `<fieldset class="ar-audience-choice" ${form.submitting ? "disabled" : ""}>
+          <legend>Dashboard for</legend>
+          <div>${["Staff","Athletes"].map(label => `<button class="plain-button" type="button" data-action="training-load-analysis-dashboard-audience" data-audience="${label.toLowerCase()}" aria-pressed="${(label === 'Athletes') === forAthletes}">${label}</button>`).join("")}</div>
+          <p>${forAthletes ? "Personal results by date or match. Only you can see this draft." : "Analyse players and teams you have access to."}</p>
+        </fieldset>` : ""}
         <div class="tl-analysis-editor-grid tl-dash-form-grid">
           <label>Name<input type="text" name="name" data-action="training-load-analysis-dashboard-form-name" value="${escapeAttr(form.name)}" maxlength="200" required autocomplete="off" ${form.submitting ? "disabled" : ""}></label>
-          ${isRename ? "" : `<label>Description <span class="muted">(optional)</span><input type="text" name="description" data-action="training-load-analysis-dashboard-form-description" value="${escapeAttr(form.description)}" maxlength="2000" autocomplete="off" ${form.submitting ? "disabled" : ""}></label>`}
+          ${isRename ? "" : `<label><span>Description <span class="muted">(optional)</span></span><input type="text" name="description" data-action="training-load-analysis-dashboard-form-description" value="${escapeAttr(form.description)}" maxlength="2000" autocomplete="off" ${form.submitting ? "disabled" : ""}></label>`}
         </div>
-        ${!isRename && state.trainingLoad.analysis.clubTemplateScopeId ? `<label><input type="checkbox" name="clubTemplate" ${form.clubTemplate ? "checked" : ""} ${form.submitting ? "disabled" : ""}> Create as a club template</label>` : ""}
+        ${forAthletes ? `<label class="ar-starter">Start with
+          <select name="starter" data-action="training-load-analysis-dashboard-starter">
+            <option value="blank">Blank dashboard</option>
+            <option value="template" ${form.starter==="template"?"selected":""}>My Training Load · Copy layout</option>
+          </select>
+          <small>Choose your reference and widgets, then select Save draft.</small>
+        </label>` : ""}
+        ${!isRename && !forAthletes && state.trainingLoad.analysis.clubTemplateScopeId ? `<label><input type="checkbox" name="clubTemplate" ${form.clubTemplate ? "checked" : ""} ${form.submitting ? "disabled" : ""}> Create as a club template</label>` : ""}
         ${templateGroups.filter(group => group.rows.length).map(group => `<details><summary>${group.label}</summary>
           <p class="muted">Create a dashboard that uses data from this workspace.</p>
           ${group.rows.map(template => state.trainingLoad.analysis.clubTemplateScopeId ? `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-select-dashboard" data-template-preview="true" data-dashboard-id="${escapeAttr(template.id)}" ${form.submitting ? "disabled" : ""}>${escapeHtml(template.name)}</button>` : `<button type="button" class="plain-button compact-button" data-action="training-load-analysis-clone-template" data-template-id="${escapeAttr(template.id)}" ${form.submitting ? "disabled" : ""}>${escapeHtml(template.name)}</button>`).join("")}
@@ -743,7 +793,7 @@ function renderDashboardFormHtml() {
         ${form.error ? `<p class="builder-error" role="alert">${escapeHtml(form.error)}</p>` : ""}
         <div class="tl-analysis-modal-actions tl-dash-form-actions">
           <button type="button" class="plain-button compact-button" data-action="training-load-analysis-dashboard-form-cancel" ${form.submitting ? "disabled" : ""}>Cancel</button>
-          <button type="submit" class="plain-button compact-button tl-analysis-primary" ${form.submitting ? "disabled" : ""}>${form.submitting ? "Saving..." : (isRename ? "Save name" : "Create dashboard")}</button>
+          <button type="submit" class="plain-button compact-button tl-analysis-primary" ${form.submitting ? "disabled" : ""}>${form.submitting ? "Saving..." : isRename ? "Save name" : forAthletes ? "Continue" : "Create dashboard"}</button>
         </div>
       </form>
     </div>
@@ -1129,17 +1179,7 @@ function renderEditorHtml() {
               }
               const label = editorMetricLabel(item.metric, item.fields.displayLabel || "");
               const metric = definitionFor(item);
-              const itemKey = `data-series-key="${escapeAttr(item.key)}"`;
-              return `<div class="tl-editor-variable-row" ${table ? `data-table-metric-column="${escapeAttr(item.key)}"` : ""}>
-                ${table ? `<span class="tl-table-metric-grip" draggable="${!saving}" data-table-metric-move="${escapeAttr(item.key)}" aria-hidden="true">⠿</span>` : ""}
-                <button type="button" class="tl-analysis-series-row ${entry?.key === item.key ? "is-active" : ""}" aria-pressed="${entry?.key === item.key}" data-action="training-load-analysis-select-series" ${itemKey} ${off}>
-                  ${renderMetricIconHtml(metric?.iconUrl, { fallback: `<span class="tl-metric-icon-fallback" aria-hidden="true">${escapeHtml(metric?.icon || label[0] || "?")}</span>` })}
-                  <span><strong>${escapeHtml(label)}</strong><small>${escapeHtml(status(item))}</small></span>
-                </button>
-                <button type="button" class="plain-button icon-button" data-action="training-load-analysis-series-up" ${itemKey} aria-label="Move up: ${escapeAttr(label)}" ${saving || index === 0 ? "disabled" : ""}>&uarr;</button>
-                <button type="button" class="plain-button icon-button" data-action="training-load-analysis-series-down" ${itemKey} aria-label="Move down: ${escapeAttr(label)}" ${saving || index === orderedColumns.length - 1 ? "disabled" : ""}>&darr;</button>
-                <button type="button" class="plain-button icon-button tl-editor-remove-variable" data-action="training-load-analysis-delete-series" ${itemKey} aria-label="Remove variable: ${escapeAttr(label)}" title="Remove variable" ${off}>&times;</button>
-              </div>`;
+              return renderWidgetSeriesRow({item,metric,label,table,entry,saving,off,index,count:orderedColumns.length,subtitle:status(item)});
             }).join("") || `<p class="muted">Add a variable to show data.</p>`}
             ${table ? '<div class="tl-table-metric-end" data-table-metric-end></div>' : ""}
           </div>
@@ -1174,7 +1214,7 @@ function renderEditorHtml() {
           <legend>Table summary</legend>
           ${[["athlete", "Below each athlete"], ["table", "At the bottom of the table"]].map(([scope, label]) => {
             if (scope === "athlete" && (draft.tableDimensions ? !draft.tableDimensions.includes("athlete") : draft.groupBy === "cohort")) return "";
-            return `<div role="group" aria-label="${label}"><strong>${label}</strong><div class="tl-table-summary-options">
+            return `<div role="group" aria-label="${label}"><strong>${label}</strong><div class="tl-table-summary-options" data-dashboard-controls="table-checks">
               ${Object.entries(tableSummaryLabels).map(([method, name]) => `<label class="tl-table-description-choice"><input type="checkbox" data-action="training-load-analysis-table-summary" data-scope="${scope}" data-method="${method}" ${draft.tableSummaries?.[scope]?.includes(method) ? "checked" : ""} ${off}> <span>${name}</span></label>`).join("")}
             </div></div>`;
           }).join("")}
@@ -1182,8 +1222,19 @@ function renderEditorHtml() {
         ${table ? `<details class="tl-table-group-disclosure" ${editor.tableAppearanceOpen?"open":""}>
           <summary><strong>Table appearance</strong></summary>
           <div class="tl-table-appearance-options">
+          <div class="tl-appearance-checks" data-dashboard-controls="table-checks">
           ${Object.entries(tablePresentationLabels).filter(([key]) => key !== 'gameRadarTotal').map(([key,label])=>`<label class="tl-table-description-choice">
             <input type="checkbox" data-action="training-load-analysis-table-appearance" data-option="${key}" ${(draft.tablePresentation?.[key]??tablePresentationDefaults[key])?"checked":""} ${off}> ${label}</label>`).join("")}
+          </div>
+          ${!draft.tablePresentation?.gameRadarOnly&&!draft.tablePresentation?.componentRadar?`<div class="tl-zone-display">
+            <label>Reference colors
+              <select data-action="training-load-analysis-table-appearance" data-option="zoneChips" ${off}>
+                ${optionHtml("cell","Full cell",draft.tablePresentation?.zoneChips?"badge":"cell")}
+                ${optionHtml("badge","Value badge",draft.tablePresentation?.zoneChips?"badge":"cell")}
+              </select>
+            </label>
+            <span aria-hidden="true" class="tl-zone-sample"><span class="${draft.tablePresentation?.zoneChips?'athlete-report-zone-value':'tl-fixed-criteria-cell'}" data-tone="high">76.7</span></span>
+          </div>`:""}
           <label class="tl-table-description-row">Freeze columns
             <select data-action="training-load-analysis-table-appearance" data-option="freezeColumns" ${off}>
               ${[0,1,2].map(value => optionHtml(String(value), String(value), String(draft.tablePresentation?.freezeColumns ?? tablePresentationDefaults.freezeColumns))).join("")}
@@ -1294,8 +1345,6 @@ export function renderTrainingLoadAnalysisHtml() {
     <div class="tl-analysis">
       <div${a.simpleEditor?.open || a.referenceEditorOpen ? ' inert' : ''}>
       ${renderTopBarHtml()}
-      ${!a.editMode && state.currentUser?.activeWorkspace?.type==="platform"
-        ? '<button type="button" class="plain-button compact-button" data-action="open-athlete-system-template">Athlete system template</button>' : ""}
       ${!a.editMode && canCreateDashboard() && ["club","team"].includes(state.currentUser?.activeWorkspace?.type)
         ? '<button type="button" class="plain-button compact-button" data-action="open-athlete-report-manager">Assign to athletes</button>' : ""}
       ${renderDashboardPages()}

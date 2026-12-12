@@ -1,4 +1,6 @@
 import { dashboardUsesOrganizationFilter } from "./access.js";
+import { tableWidgetLimits } from "./dashboard-widget-size.js";
+import { loadAthleteDraftList } from "./athlete-dashboard-drafts.js";
 import {galleryDraftSettings,galleryEditorProblem,gallerySettingsChanged,galleryEditorPresentation} from './training-load-gallery-editor.js';
 import { orderedTableEditorColumns } from './training-load-dashboard-table.js';
 import {loadDashboardPages,pageApiPath} from './training-load-pages-data.js';
@@ -56,7 +58,7 @@ export function analysisWidgetSupportsComparison(widgetType) {
 
 const ANALYSIS_LAYOUT_LIMITS = {
   kpi: { minWidth: 2, maxWidth: 4, minHeight: 2, maxHeight: 3 },
-  table: { minWidth: 3, maxWidth: 12, minHeight: 3, maxHeight: 12 },
+  table: tableWidgetLimits,
   line_chart: { minWidth: 3, maxWidth: 12, minHeight: 3, maxHeight: 8 },
   bar_chart: { minWidth: 3, maxWidth: 12, minHeight: 3, maxHeight: 8 },
 };
@@ -445,6 +447,8 @@ async function selectFallbackDashboard(onPainted, { force = false, excludedId = 
 
 export async function loadDashboards(onPainted) {
   const analysis = state.trainingLoad.analysis;
+  // Keep private drafts out of the cached staff catalog and off the query's critical path.
+  void loadAthleteDraftList(onPainted);
   const generation = ++dashboardsGeneration;
   analysis.canCreateDashboard = false;
   analysis.clubTemplateScopeId = null;

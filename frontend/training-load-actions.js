@@ -18,6 +18,7 @@ import { handleGpexeImportAction } from "./gpexe-import-actions.js";
 import { simpleEditor, openSimpleEditor, leaveSimpleEditor, handleSimpleEditorAction } from './training-load-simple-actions.js';
 import { analysisEditorPlan, analysisPageWriteBase, writtenAnalysisWidgetRevision, previewAnalysisMetricPanel, previewAnalysisWidgetEditor } from './training-load-analysis-data.js';
 import {api} from './api.js';
+import { athleteEditorPending, canOpenAthleteTemplate, leaveAthleteEditor, loadAthleteDraftList, platformAuthor } from './athlete-dashboard-drafts.js';
 import {
   clearGpexeIdentities, closeGpexeCandidate, importsUnloadShouldWarn, loadGpexeImports, reloadGpexeCandidates } from "./gpexe-import-data.js";
 import { estimateTargetsOf, reviewHasWorkInFlight } from "./gpexe-estimate-link.js";
@@ -214,6 +215,7 @@ export function setTrainingLoadSection(asked) {
 function closeAnalysisPopovers() {
   const a = state.trainingLoad.analysis;
   const wasOpen = a.picker.open || Boolean(a.menu);
+  if (a.picker.open) delete a.picker.returnedAthleteId;
   a.picker.open = false;
   a.menu = "";
   return wasOpen;
@@ -289,6 +291,7 @@ function discardAnalysisLayoutDraft() {
 // it navigates; a successful workspace switch resets Training Load anyway
 // (resetTrainingLoadForWorkspaceChange) or reloads the page.
 export function confirmLeaveTrainingLoad(_nextTab, { discard = true } = {}) {
+  if (state.activeTab === 'athlete-system-template') return leaveAthleteEditor(discard);
   if (state.activeTab !== "training-load") return leaveSimpleEditor({ discard });
   // Imports (phase 4b): an import of several sessions that is still running
   // must not be lost unseen, and a selection made but not imported is asked
@@ -359,7 +362,7 @@ function importsBatchMayBeLeft(nextTab) {
 // browser's own (a custom one would not be shown). Otherwise nothing is
 // blocked. Returns whether it asked.
 export function handleTrainingLoadBeforeUnload(event) {
-  if (!simpleEditor.dirty && !simpleEditor.pending && !importsUnloadShouldWarn() && !rosterUnloadShouldWarn() && !variablesUnloadShouldWarn() && !sourceFieldsUnloadShouldWarn() && !mappingsUnloadShouldWarn() && !boardUnloadShouldWarn()) return false;
+  if (!athleteEditorPending() && !simpleEditor.dirty && !simpleEditor.pending && !importsUnloadShouldWarn() && !rosterUnloadShouldWarn() && !variablesUnloadShouldWarn() && !sourceFieldsUnloadShouldWarn() && !mappingsUnloadShouldWarn() && !boardUnloadShouldWarn()) return false;
   event.preventDefault();
   // Legacy browsers read the flag from returnValue; the string is not shown.
   event.returnValue = "An import is still running or its result is not confirmed.";
@@ -367,6 +370,7 @@ export function handleTrainingLoadBeforeUnload(event) {
 }
 
 export function discardTrainingLoadLeaveDrafts() {
+  if (state.activeTab === 'athlete-system-template') state.trainingLoad.analysis.athleteEditor = null;
   if (state.activeTab !== "training-load") return;
   dropVariablesForm();
   if (state.trainingLoad.sourceFields) state.trainingLoad.sourceFields.form = null;
@@ -389,11 +393,16 @@ function analysisWidgetActionsBlocked() {
 // a popover first, then the dashboard dialog, then the metric panel (never
 // while its save is in flight). Returns whether anything closed so the
 // caller knows to re-render.
+function cancelDashboardForm(a) {
+  if (a.dashboardForm?.returnToPicker) a.picker.open = true;
+  a.dashboardForm = null;
+}
+
 export function closeTrainingLoadAnalysisOverlay() {
   if (simpleEditor.model) return leaveSimpleEditor();
   const a = state.trainingLoad.analysis;
   if (closeAnalysisPopovers()) return true;
-  if (a.dashboardForm && !a.dashboardForm.submitting) { a.dashboardForm = null; return true; }
+  if (a.dashboardForm && !a.dashboardForm.submitting) { cancelDashboardForm(a); return true; }
   if (a.metricPanel && !a.metricPanel.saving) { a.metricPanel = null; return true; }
   if (a.editor?.tableCriteriaEditing) {
     if (!referencesMayBeLeft()) return false;
@@ -839,7 +848,7 @@ export function bindTrainingLoadAnalysisLayoutInteractions(root = document, rend
 // app.js's handleContentClick), deliberately its own module so this
 // feature never shares state or code with tests-actions.js.
 
-export async function handleTrainingLoadAction(action, { renderTrainingLoad, openWeeklyPlanForAthleteOnDate }) {
+export async function handleTrainingLoadAction(action, { renderTrainingLoad, openWeeklyPlanForAthleteOnDate, openAthleteEditor }) {
   const type = action.dataset.action;
   if (!type?.startsWith("training-load-")) return false;
   if (type.startsWith('training-load-simple-')) {
@@ -1375,6 +1384,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const open = !a.picker.open;
     closeAnalysisPopovers();
     a.picker.open = open;
+    delete a.picker.returnedAthleteId;
     if (!open) a.picker.search = "";
     renderTrainingLoad();
     if (open) document.querySelector("[data-tl-analysis-search='picker']")?.focus();
@@ -1419,15 +1429,44 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     await queryAnalysisDashboard(renderTrainingLoad);
     return true;
   }
+  if (type === "training-load-retry-athlete-drafts") {
+    if (canOpenAthleteTemplate()) {
+      const refresh = loadAthleteDraftList(renderTrainingLoad);
+      renderTrainingLoad();
+      await refresh;
+    }
+    return true;
+  }
   if (type === "training-load-analysis-new-dashboard" || type === "training-load-analysis-rename-dashboard") {
     const a = state.trainingLoad.analysis;
     const rename = type.endsWith("rename-dashboard");
+    const returnToPicker = !rename && platformAuthor() && a.picker.open;
     if (rename && !a.dashboard) return true;
     closeAnalysisPopovers();
     if (!releaseAnalysisLayoutDraft()) { renderTrainingLoad(); return true; }
     a.dashboardForm = { mode: rename ? "rename" : "create", name: rename ? a.dashboard.name : "", description: "", error: "", submitting: false };
+    if (returnToPicker) a.dashboardForm.returnToPicker = true;
     renderTrainingLoad();
     document.querySelector("[data-action='training-load-analysis-dashboard-form-name']")?.focus();
+    return true;
+  }
+  if (type === "training-load-analysis-dashboard-audience" || type === "training-load-analysis-dashboard-starter") {
+    const a = state.trainingLoad.analysis;
+    const form = a.dashboardForm;
+    if (!canOpenAthleteTemplate() || !a.canCreateDashboard || form?.mode !== "create") return true;
+    if (type.endsWith("-starter")) {
+      if (form.audience === "athletes") form.starter = action.value === "template" ? "template" : "blank";
+      return true;
+    }
+    const audience = action.dataset.audience;
+    if (!["staff","athletes"].includes(audience) || audience === (form.audience ?? "staff")) return true;
+    const fields = action.closest?.("form");
+    form.name = fields?.querySelector('[name="name"]')?.value ?? form.name;
+    form.description = fields?.querySelector('[name="description"]')?.value ?? form.description;
+    form.audience = audience;
+    form.error = "";
+    renderTrainingLoad();
+    document.querySelector('[data-action="training-load-analysis-dashboard-audience"][aria-pressed="true"]')?.focus();
     return true;
   }
   if (type === "training-load-analysis-dashboard-form-name" || type === "training-load-analysis-dashboard-form-description") {
@@ -1439,7 +1478,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   if (type === "training-load-analysis-dashboard-form-cancel") {
     const a = state.trainingLoad.analysis;
     if (a.dashboardForm?.submitting) return true;
-    a.dashboardForm = null;
+    cancelDashboardForm(a);
     renderTrainingLoad();
     return true;
   }
@@ -1459,6 +1498,16 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     if (!name) {
       form.error = "Give the dashboard a name.";
       renderTrainingLoad();
+      return true;
+    }
+    if (form.audience === "athletes") {
+      const starter = action.querySelector?.('[name="starter"]')?.value ?? form.starter;
+      if (form.mode !== "create" || !a.canCreateDashboard || !canOpenAthleteTemplate() || !openAthleteEditor) {
+        form.error = "Athlete drafts are unavailable in this workspace.";
+        renderTrainingLoad();
+        return true;
+      }
+      await openAthleteEditor({initial:{name,description:form.description.trim(),starter:starter==="template"?"template":"blank"}});
       return true;
     }
     if (form.mode === "rename" && name === a.dashboard?.name) {
@@ -2055,7 +2104,9 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const key=action.dataset.option;
     if(editor?.draft?.widgetType!=="table"||editor.saving||!Object.hasOwn(tablePresentationDefaults,key))return true;
     const next={...editor.draft.tablePresentation};
-    const enabled=key==="freezeColumns" ? Number(action.value) : key==="gameRadarTotal" ? action.value==="total"
+    if(key==="zoneChips"&&!["cell","badge"].includes(action.value))return true;
+    const enabled=key==="zoneChips" ? action.value==="badge"
+      : key==="freezeColumns" ? Number(action.value) : key==="gameRadarTotal" ? action.value==="total"
       : key==="gameRadarTeamHistory" ? action.value==="history" : action.checked;
     if(key==="freezeColumns" && ![0,1,2].includes(enabled))return true;
     next[key]=enabled;

@@ -10,6 +10,33 @@ before(async()=>{
 });
 afterEach(()=>{for(const host of hosts.splice(0)){islands.unmountIsland(host);host.remove();}});
 after(()=>dom.window.close());
+test('staff uses the shared React table, preserves grouped summaries and the original delegated setting', async()=>{
+ const {state,emptyTrainingLoadState}=await import('../state.js');
+ const bridge=await import('../dashboard-controls.js');
+ state.trainingLoad=emptyTrainingLoadState();
+ state.currentUser={id:'test-user',activeWorkspace:{type:'club',scopeId:'test-club'}};
+ const root=document.createElement('div');
+ document.body.append(root);
+ try {
+  root.innerHTML='<div data-dashboard-controls="table-checks"><label><input type="checkbox" data-method="avg" data-action="summary" checked>Average</label></div>'
+   +'<div data-dashboard-controls="table-scroll"></div><div><table class="tl-configured-dashboard-table"><thead><tr><th>Day</th><th>Load</th></tr></thead>'
+   +'<tbody><tr><td>A</td><td>2</td></tr><tr class="tl-table-summary-row"><td>A total</td><td>2</td></tr>'
+   +'<tr><td>B</td><td>10</td></tr><tr class="tl-table-summary-row"><td>B total</td><td>10</td></tr></tbody><tfoot><tr><td>Total</td><td>12</td></tr></tfoot></table></div>';
+  await bridge.mountDashboardControls(root);
+  assert.ok(islands.isIslandMounted(root.querySelector('table')));
+  const header=root.querySelector('thead th:last-child button');
+  header.click();await new Promise(resolve=>setTimeout(resolve,10));
+  const text=()=>Array.from(root.querySelectorAll('tbody tr, tfoot tr'),row=>row.cells[0].textContent);
+  assert.deepEqual(text(),['B','B total','A','A total','Total']);
+  await bridge.mountDashboardControls(root);
+  header.click();await new Promise(resolve=>setTimeout(resolve,10));
+  assert.deepEqual(text(),['A','A total','B','B total','Total']);
+  let sent;
+  root.addEventListener('change',event=>{sent=event.target.dataset.method;});
+  const check=root.querySelector('[data-action="summary"]');
+  assert.ok(check.checked);check.click();assert.equal(sent,'avg');
+ } finally {bridge.disposeDashboardControls();root.remove();}
+});
 function mount(name,props){const host=document.createElement('div');document.body.append(host);hosts.push(host);islands.mountIsland(host,islands[name],props,{name:'dashboard_controls'});return host;}
 test('platform athlete template previews seven dated rows, matches and the selected session radar',async()=>{
  const fetch=globalThis.fetch;
@@ -26,20 +53,22 @@ test('platform athlete template previews seven dated rows, matches and the selec
  };
  try {
    const host=mount('AthleteSystemTemplate',{onBack:()=>{}});
+   const tick=async()=>new Promise(resolve=>setTimeout(resolve,10));
+   for(let i=0;i<50&&!host.querySelector('tbody');i++)await tick();
    const preview=host.querySelector('[aria-label="Athlete view preview"]');
    assert.match(preview.textContent,/Sample data/);
-   assert.deepEqual([...preview.querySelectorAll('thead th')].map(cell=>cell.textContent),
-     ['Date','Minutes','Distance','Sprint','Top speed']);
+   assert.equal(preview.querySelectorAll('thead th').length,6);
+   assert.ok(preview.querySelector('thead th svg'));
    assert.equal(preview.querySelectorAll('tbody tr').length,7);
    assert.ok(preview.querySelector('optimove-dashboard-chart'));
    assert.ok(preview.querySelector('td .athlete-report-zone-value[data-tone]'));
    assert.equal(preview.querySelector('td[data-tone]'),null);
-   assert.match(preview.querySelector('details').textContent,/Sample game reference/);
+   assert.match(preview.querySelector('.tl-table-legend').textContent,/Sample game reference/);
    assert.doesNotMatch(preview.querySelector('tbody').textContent,/%|Fixed/);
    await new Promise(resolve=>setTimeout(resolve,20));
-   const visibleLabels=()=>[...preview.querySelectorAll('thead th')].map(cell=>cell.textContent);
+   const visibleLabels=()=>[...preview.querySelectorAll('thead th')].map(cell=>cell.textContent.split(' (')[0]);
    assert.ok(visibleLabels().includes('Walking distance'));
-   assert.match(preview.querySelector('tbody tr').lastElementChild.textContent,/\d.*m/);
+   assert.match(preview.querySelector('tbody tr').lastElementChild.textContent,/\d/);
    const team=[...preview.querySelectorAll('select')].find(select=>select.options[1]?.textContent==='Team average');
    team.value='team';
    team.dispatchEvent(new window.Event('change',{bubbles:true}));
@@ -47,21 +76,69 @@ test('platform athlete template previews seven dated rows, matches and the selec
    const plot=JSON.parse(preview.querySelector('optimove-dashboard-chart').getAttribute('data-chart'));
    assert.equal(plot.option.series[0].data[0].name,'Team average (100%)');
    assert.ok(plot.radarTooltipLabels.includes('Walking distance'));
-   const walking=[...host.querySelectorAll('label')].find(label=>label.textContent==='Walking distance · m');
-   walking.querySelector('input').click();
-   await new Promise(resolve=>setTimeout(resolve,0));
+   const press=async label=>{[...host.querySelectorAll('button')].find(button=>button.textContent===label).click();await tick();};
+   const openSettings=async()=>{
+     const trigger=host.querySelector('button[aria-label="Widget actions: Last 7 days"]');
+     assert.equal(host.querySelector('[role="menu"]'),null);
+     trigger.click();await tick();
+     assert.equal(host.querySelector('[role="menuitem"]').textContent,'Settings');
+     await press('Settings');
+     assert.ok(host.querySelector('dialog'));
+     assert.equal(host.querySelector('[role="menu"]'),null);
+   };
+   const editLayout=async()=>{
+     host.querySelector('button[aria-label="Widget actions: Last 7 days"]').click();await tick();
+     await press('Edit layout');
+   };
+   const first=()=>preview.querySelector('.ar-card');
+   const nudge=async label=>{first().querySelector('[aria-label="'+label+'"]').click();await tick();};
+   await editLayout();
+   await nudge('Narrower');
+   await nudge('Taller');
+   assert.equal(first().style.getPropertyValue('--ar-width'),'11');
+   assert.equal(first().style.getPropertyValue('--ar-height'),'476px');
+   await press('Cancel');
+   assert.equal(first().style.getPropertyValue('--ar-width'),'12');
+   assert.equal(first().style.getPropertyValue('--ar-height'),'420px');
+   await editLayout();
+   await nudge('Narrower');
+   await press('Apply to draft');
+   await openSettings();
+   assert.equal(host.querySelectorAll('.ar-metric-picker .ar-options button:disabled').length,5);
+   host.querySelector('[aria-label="Remove variable: Walking distance"]').click();
+   await tick();
+   await press('Apply to draft');
    assert.ok(!visibleLabels().includes('Walking distance'));
-   walking.querySelector('input').click();
-   await new Promise(resolve=>setTimeout(resolve,0));
+   assert.equal(first().style.getPropertyValue('--ar-width'),'11');
+   assert.ok(JSON.parse(preview.querySelector('optimove-dashboard-chart').getAttribute('data-chart')).radarTooltipLabels.includes('Walking distance'));
+   await openSettings();
+   await press('+ Add metric');
+   host.querySelector('.ar-options button[aria-label="Add metric: Walking distance"]').click();
+   await tick();
+   await press('Apply to draft');
    assert.ok(visibleLabels().includes('Walking distance'));
    [...preview.querySelectorAll('button')].find(button=>button.textContent==='Matches').click();
-   await new Promise(resolve=>setTimeout(resolve,0));
+   await tick();
    assert.equal(preview.querySelectorAll('tbody tr').length,1);
    assert.match(preview.querySelector('tbody tr').textContent,/League match/);
    preview.querySelector('tbody button').click();
-   await new Promise(resolve=>setTimeout(resolve,0));
+   await tick();
    assert.equal(preview.querySelector('select').selectedOptions[0].textContent,'First half');
    assert.deepEqual(calls,[['/api/training-load/athlete-reports/system-template?refresh=0','GET']]);
+ } finally {globalThis.fetch=fetch;}
+});
+test('a reference with intensity only keeps the volume cells neutral and the radar usable',async()=>{
+ const fetch=globalThis.fetch;
+ const metricColumns=['total_distance','sprint_distance','hmld_sum'].map((key,i)=>({metricId:String(i),key,label:key,unit:'m',radar:true}));
+ const targets={game:Object.fromEntries(metricColumns.map(({metricId})=>[metricId,{radarBaseline:100}]))};
+ globalThis.fetch=async()=>new Response(JSON.stringify({settings:{revision:1},references:[{id:'game',name:'Rate only'}],targets,metricColumns}),{status:200});
+ try {
+   const host=mount('AthleteSystemTemplate',{onBack:()=>{}});
+   for(let i=0;i<50&&!host.querySelector('tbody');i++)await new Promise(resolve=>setTimeout(resolve,10));
+   assert.equal(host.querySelectorAll('tbody tr').length,7);
+   assert.equal(host.querySelectorAll('td .athlete-report-zone-value[data-tone]').length,0);
+   const chart=JSON.parse(host.querySelector('optimove-dashboard-chart').getAttribute('data-chart'));
+   assert.equal(chart.radarTooltipLabels.length,3);
  } finally {globalThis.fetch=fetch;}
 });
 const home={id:'home',name:'Home',is_home:true,position:0};

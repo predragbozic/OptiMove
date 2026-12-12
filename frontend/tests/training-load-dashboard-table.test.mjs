@@ -1,4 +1,22 @@
 import { test } from "node:test";
+import { metricSummary } from "../training-load-dashboard-table.js";
+
+test('summary uses actual paired inputs per metric, never a total for speed or intensity',()=>{
+  const rate={unit:'m/min',aggregation:'ratio'};
+  const cell=(value,minutes)=>({value,status:'value',raw:{numerator:value*minutes,denominator:minutes}});
+  const pairs=[cell(102,50),cell(112,30),cell(200,0),cell(90),{...cell(300,40),status:'conflict'}];
+  assert.equal(metricSummary(rate,pairs,'avg'),105.75);
+  assert.equal(metricSummary({...rate,calculation:{scale:2}},pairs,'avg'),211.5);
+  assert.equal(metricSummary(rate,pairs.slice(2),'avg'),null);
+  assert.equal(metricSummary(rate,pairs,'sum'),null);
+  assert.equal(metricSummary({...rate,mixed:true},pairs,'avg'),null);
+  const speed=[cell(30),cell(32)];
+  assert.equal(metricSummary({unit:'km/h'},speed,'sum'),null);
+  assert.equal(metricSummary({unit:'km/h'},speed,'avg'),31);
+  assert.equal(metricSummary({unit:'km/h'},speed,'max'),32);
+  assert.equal(metricSummary({unit:'min'},speed,'sum'),62);
+  assert.equal(metricSummary({unit:'m'},[cell(5100),cell(3360)],'sum'),8460);
+});
 import assert from "node:assert/strict";
 import { normalizeDashboardDisplayConfig } from "../training-load-analysis-display-config.js";
 import { removeEditorSeries } from "../training-load-analysis-data.js";
@@ -230,6 +248,15 @@ test("table Info lists the comparison sources actually used and shares their col
   assert.equal((mixed.match(/ · 1 metric<\/summary>/g) || []).length, 1);
   assert.equal((mixed.match(/aria-label="Load zones"/g) || []).length, 1);
   assert.ok(mixed.indexOf('Compared with') < mixed.indexOf('Metrics and units'));
+  assert.doesNotMatch(mixed,/athlete-report-zone-value/);
+  const chips = renderConfiguredDashboardTable(model("session",[series("distance",[fallback,compared("b","athleteHistory")])]),
+    athletes,[],describe,{presentation:{zoneChips:true,freezeColumns:2}});
+  assert.equal((chips.match(/class="athlete-report-zone-value" data-tone="high"/g)??[]).length,2);
+  assert.equal((chips.match(/data-sort-value="100"/g)??[]).length,2);
+  assert.equal((chips.match(/aria-label="Load zones"/g)??[]).length,1);
+  assert.match(chips,/Athlete history: 1 value · Fixed game reference: 1 value/);
+  assert.match(chips,/Athlete history details/);
+  assert.match(chips,/data-freeze-columns="2"/);
 });
 
 test("removing a metric preserves the order of surviving table columns", () => {
