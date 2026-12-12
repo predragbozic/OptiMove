@@ -4,6 +4,7 @@ import { pickFallbackWorkspace,resolveActiveWorkspaceReadOnly } from '../workspa
 import { athleteTrainingLoadAllowed } from '../athleteTrainingLoadLicence.js';
 import { isUuid } from '../dashboardSimple/schema.js';
 import { can } from '../permissions.js';
+import { isPlatformAdministrator } from '../authz.js';
 import { dashboardManageOffered, dashboardManageRightsStillHold, lockDashboardActor, lockDashboardManageCeilings, loadDashboardWriteActor } from '../dashboardManageAccess.js';
 import { athleteReferenceChoices, athleteTrainingReport, loadAthleteReport, readAthleteReportAssignments } from '../athleteTrainingReport.js';
 
@@ -15,7 +16,7 @@ const wrap = handler => async (req,res,next) => {
   res.set('Cache-Control','no-store');
   try { await handler(req,res); }
   catch (error) {
-    if (error.status===400||error.status===404) res.status(error.status).json({error:error.message});
+    if ([400,404,409].includes(error.status)) res.status(error.status).json({error:error.message});
     else next(error);
   }
 };
@@ -50,6 +51,48 @@ function mayUseClubReferences(actor,team) {
     && can(actor.authz,'variables.view',{type:'team',id:team.id});
 }
 
+async function systemTemplate(run) {
+  const {rows:[template]}=await run(`select draft_reference_id as "draftReferenceId",
+    published_reference_id as "publishedReferenceId",revision
+    from training_load.athlete_report_system_template where singleton`);
+  return template??{draftReferenceId:null,publishedReferenceId:null,revision:0};
+}
+
+async function requirePlatformWorkspace(actor,run) {
+  if(!actor||!isPlatformAdministrator(actor.authz))throw notFound();
+  const {workspace}=await resolveActiveWorkspaceReadOnly(actor.user.id,actor.authz,run);
+  if(workspace?.type!=='platform'||workspace.view)throw notFound();
+}
+
+router.get('/system-template',wrap(async(req,res)=>{
+  await requirePlatformWorkspace(req,query);
+  const [settings,references]=await Promise.all([systemTemplate(query),athleteReferenceChoices(query,null,false)]);
+  res.json({template:athleteTrainingReport,settings,references});
+}));
+
+router.put('/system-template',wrap(async(req,res)=>{
+  const {referenceId,revision,action}=req.body??{};
+  if(!isUuid(referenceId)||!Number.isInteger(revision)||revision<0||!['save','publish'].includes(action))throw badRequest();
+  await requirePlatformWorkspace(req,query);
+  const settings=await transaction(async run=>{
+    await lockDashboardActor(run,req);
+    const actor=await loadDashboardWriteActor(run,req);
+    await requirePlatformWorkspace(actor,run);
+    if(!(await athleteReferenceChoices(run,null,false)).some(item=>item.id===referenceId&&item.kind==='system'))throw notFound();
+    const publish=action==='publish';
+    const saved=revision===0
+      ? await run(`insert into training_load.athlete_report_system_template (draft_reference_id,published_reference_id,updated_by)
+          values($1::uuid,case when $2::boolean then $1::uuid else null end,$3) on conflict (singleton) do nothing`,[referenceId,publish,actor.user.id])
+      : await run(`update training_load.athlete_report_system_template set draft_reference_id=$1,
+          published_reference_id=case when $2::boolean then $1::uuid else published_reference_id end,
+          revision=revision+1,updated_by=$3,updated_at=clock_timestamp() where singleton and revision=$4`,
+        [referenceId,publish,actor.user.id,revision]);
+    if(!saved.rowCount)throw failure(409,'Template changed. Refresh and try again.');
+    return systemTemplate(run);
+  });
+  res.json({settings});
+}));
+
 async function roster(run, teamId) {
   const {rows}=await run(`select a.id,coalesce(nullif(a.display_name,''),a.full_name) as name from public.athletes a
     where coalesce(a.is_active,true) and exists (select 1 from public.athlete_memberships m
@@ -76,11 +119,16 @@ function safeDay(value) {
     &&new Date(value).toISOString().slice(0,10)===value;
 }
 
-router.get('/self/:id',wrap(async (req,res)=>{
-  const {day,today,activityId}=req.query;
-  if(!isUuid(req.params.id)||!safeDay(day)||!safeDay(today)||day>today
+function reportPeriod({day,today,activityId}) {
+  if(!safeDay(day)||!safeDay(today)||day>today
     || Math.abs(Date.parse(today)-Date.now())>2*86400000
     || Date.parse(today)-Date.parse(day)>180*86400000 || (activityId!==undefined&&!isUuid(activityId))) throw badRequest();
+  return {day,today,activityId};
+}
+
+router.get('/self/:id',wrap(async (req,res)=>{
+  const {day,today,activityId}=reportPeriod(req.query);
+  if(!isUuid(req.params.id))throw badRequest();
   const report=await transaction(async run=>{
     await run('set transaction isolation level repeatable read read only');
     const athleteId=await ownId(req,run);
@@ -88,6 +136,28 @@ router.get('/self/:id',wrap(async (req,res)=>{
     const assigned=(await readAthleteReportAssignments(run,athleteId)).find(item=>item.id===req.params.id);
     if(!assigned)throw notFound();
     return loadAthleteReport(run,assigned,athleteId,day,today,activityId);
+  });
+  if(!report)throw notFound();
+  res.json(report);
+}));
+
+router.get('/club-preview',wrap(async(req,res)=>{
+  const {day,today,activityId}=reportPeriod(req.query);
+  const {teamId,athleteId,referenceId,referenceKind}=req.query;
+  if(![teamId,athleteId,referenceId].every(isUuid)||!['system','club'].includes(referenceKind))throw badRequest();
+  const report=await transaction(async run=>{
+    await run('set transaction isolation level repeatable read read only');
+    const {workspace}=await resolveActiveWorkspaceReadOnly(req.user.id,req.authz,run);
+    const team=(await staffTeams(run,req,workspace)).find(item=>item.id===teamId);
+    if(!team||!can(req.authz,'load.view.athlete',{type:'team',id:teamId}))throw notFound();
+    if(!(await roster(run,teamId)).some(item=>item.id===athleteId))throw notFound();
+    const {publishedReferenceId}=await systemTemplate(run);
+    if(!publishedReferenceId||!(await athleteReferenceChoices(run,teamId,mayUseClubReferences(req,team))
+      ).some(item=>item.id===referenceId&&item.kind===referenceKind))throw notFound();
+    return loadAthleteReport(run,{teamId,systemReferenceId:referenceKind==='system'?referenceId:null,
+      clubReferenceVersionId:referenceKind==='club'?referenceId:null,
+      includeTeamAverage:req.query.teamAverage==='true'&&can(req.authz,'load.view.team',{type:'team',id:teamId})},
+    athleteId,day,today,activityId);
   });
   if(!report)throw notFound();
   res.json(report);
@@ -101,15 +171,16 @@ router.get('/assignments',wrap(async(req,res)=>{
   const team=teams.find(item=>item.id===teamId);
   if(!team)throw notFound();
   const showClubReferences=mayUseClubReferences(req,team);
-  const [athletes,references,assignments]=await Promise.all([
+  const [athletes,references,assignments,settings]=await Promise.all([
     roster(query,teamId),
     athleteReferenceChoices(query,teamId,showClubReferences),
     query(`select athlete_id as "athleteId",system_reference_id as "systemReferenceId",
       club_reference_version_id as "clubReferenceVersionId",include_team_average as "includeTeamAverage",excluded
       from training_load.athlete_report_assignments where team_id=$1`,[teamId]),
+    systemTemplate(query),
   ]);
   const ids=new Set(athletes.map(athlete=>athlete.id));
-  res.json({template:athleteTrainingReport,teams,teamId,athletes,references,
+  res.json({template:athleteTrainingReport,teams,teamId,athletes,references,publishedReferenceId:settings.publishedReferenceId,
     assignments:assignments.rows.filter(item=>item.athleteId===null||ids.has(item.athleteId))
       .map(item=>showClubReferences?item:{...item,clubReferenceVersionId:null})});
 }));
@@ -138,7 +209,8 @@ router.put('/assignments',wrap(async(req,res)=>{
       const valid=new Set((await roster(run,teamId)).map(athlete=>athlete.id));
       if(athleteIds.some(id=>!valid.has(id)))throw notFound();
     }
-    if(action==='assign'&&!(await athleteReferenceChoices(run,teamId,mayUseClubReferences(actor,team))).some(option=>option.id===reference.id&&option.kind===reference.kind))throw notFound();
+    if(action==='assign'&&(!(await systemTemplate(run)).publishedReferenceId
+      ||!(await athleteReferenceChoices(run,teamId,mayUseClubReferences(actor,team))).some(option=>option.id===reference.id&&option.kind===reference.kind)))throw notFound();
     const ids=athleteIds??[null];
     if(action==='remove'||action==='restore'){
       for(const id of ids)await run(`delete from training_load.athlete_report_assignments

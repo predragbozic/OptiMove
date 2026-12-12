@@ -22,4 +22,4 @@ export { ActivityAttendanceControl, ActivityMetricsControls, ActivityMetricChoic
 export { ClubStorageAllocations } from "./club-storage-allocations.jsx";
 export { ActivitySwitchCalendar } from "./activity-switch-calendar.jsx";
 export { CoachHomeCalendar } from "./coach-home-calendar.jsx";
-export { AthleteReportEntry, AthleteTrainingReport, AthleteReportManager } from "./athlete-training-report.jsx";
+export { AthleteReportEntry, AthleteTrainingReport, AthleteReportManager, AthleteSystemTemplate } from "./athlete-training-report.jsx";

@@ -135,6 +135,73 @@ export function AthleteTrainingReport({ onBack }) {
   </div>;
 }
 
+export function AthleteSystemTemplate({onBack}) {
+  const [version,setVersion]=useState(0);
+  const {data,error}=useRead(path+'/system-template?refresh='+version);
+  const [draft,setDraft]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState('');
+  const selected=draft||data?.settings.draftReferenceId
+    ||data?.references.find(item=>/GPEXE.*Football Game Reference$/i.test(item.name))?.id||'';
+  const published=data?.references.find(item=>item.id===data?.settings.publishedReferenceId);
+  async function save(action){
+    setBusy(true);setNotice('');
+    try {
+      await api(path+'/system-template',{method:'PUT',body:JSON.stringify({referenceId:selected,revision:data.settings.revision,action})});
+      setDraft('');
+      setNotice(action==='publish'?'Template available for club review.':'Draft saved.');
+      setVersion(value=>value+1);
+    } catch(error) {
+      setNotice(error.status===409?'Template changed. The latest version has been loaded.':'Could not save this template.');
+      if(error.status===409){setDraft('');setVersion(value=>value+1);}
+    } finally {setBusy(false);}
+  }
+  return <section className="panel athlete-report-panel">
+    <div className="athlete-report-actions"><button type="button" className="plain-button" onClick={onBack}>Back to dashboards</button><h2>My Training Load</h2></div>
+    <div className="athlete-report-actions">
+      <span className="athlete-report-icon-label"><ReportIcon kind="load"/>Overview · Last 7 days</span>
+      <span className="athlete-report-icon-label"><ReportIcon kind="match"/>Matches</span>
+      <span className="athlete-report-icon-label"><ReportIcon kind="radar"/>Session intensity</span>
+    </div>
+    {error?<p role="alert">{error}</p>:!data?<p role="status">Loading template…</p>:<>
+      <label>Default system reference <select value={selected} onChange={event=>setDraft(event.target.value)} disabled={busy}>
+        <option value="" disabled>Choose a system reference</option>
+        {data.references.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+      </select></label>
+      <p className="muted">{published?`Available to clubs · ${published.name}`:'Draft · Not yet available to clubs'}</p>
+      <div className="athlete-report-actions">
+        <button type="button" className="plain-button" disabled={!selected||busy} onClick={()=>save('save')}>Save draft</button>
+        <button type="button" className="plain-button tl-analysis-primary" disabled={!selected||busy} onClick={()=>save('publish')}>Publish for club review</button>
+      </div>
+    </>}
+    {notice&&<p role="status">{notice}</p>}
+  </section>;
+}
+
+function ClubReportPreview({teamId,athleteId,reference,teamAverage}){
+  const today=localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
+  const [selection,setSelection]=useState({day:today});
+  const {data,error}=useRead(`${path}/club-preview?${new URLSearchParams({teamId,athleteId,referenceId:reference.id,
+    referenceKind:reference.kind,teamAverage:String(teamAverage),today,...selection})}`);
+  const show=row=>setSelection({day:row.date,...(row.id?{activityId:row.id}:{})});
+  return <section className="athlete-report-panel">
+    <h3>Club preview</h3>
+    <p className="muted">Changes here do not assign the report to an athlete.</p>
+    <label>Date <input type="date" max={today} value={selection.day} onChange={event=>{if(event.target.value)setSelection({day:event.target.value});}}/></label>
+    {error?<p role="alert">{error}</p>:!data?<p role="status">Loading club preview…</p>:<>
+      <p className="muted">Reference · {data.reference??'Unavailable'}</p>
+      <h4>Last 7 days</h4><ReportTable rows={data.daily} onSelect={show}/>
+      <h4>Matches</h4><ReportTable rows={data.matches} onSelect={show} showSession/>
+      <h4>Session intensity</h4>
+      {data.sessions.length>1&&<label>Session <select value={data.selectedActivityId}
+        onChange={event=>setSelection({day:selection.day,activityId:event.target.value})}>
+        {data.sessions.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
+      </select></label>}
+      <SessionRadar key={data.selectedActivityId??data.day} parts={data.parts} reference={data.reference} teamAverageEnabled={data.teamAverageEnabled}/>
+    </>}
+  </section>;
+}
+
 export function AthleteReportManager({ onBack }) {
   const [team,setTeam]=useState('');
   const [target,setTarget]=useState('team');
@@ -144,13 +211,14 @@ export function AthleteReportManager({ onBack }) {
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
   const [teamAverage,setTeamAverage]=useState(null);
+  const [previewAthlete,setPreviewAthlete]=useState('');
   const url=`${path}/assignments?${new URLSearchParams({...(team?{teamId:team}:{}),refresh:revision})}`;
   const {data,error}=useRead(url);
   const assigned=data?.assignments?.find(item=>item.athleteId===null);
   const picked=data?.references?.find(item=>`${item.kind}:${item.id}`===referenceKey);
   const fallback=data?.references?.find(item=>(item.kind==='system'&&item.id===assigned?.systemReferenceId)
     || (item.kind==='club'&&item.id===assigned?.clubReferenceVersionId));
-  const reference=picked??fallback??data?.references?.find(item=>item.kind==='system'&&/GPEXE.*Football Game Reference$/i.test(item.name));
+  const reference=picked??fallback??data?.references?.find(item=>item.kind==='system'&&item.id===data.publishedReferenceId);
   const athleteIds=target==='athletes'?selected:undefined;
   const includeTeamAverage=teamAverage??(target==='team'&&assigned?.includeTeamAverage===true);
   async function save(action){
@@ -168,7 +236,7 @@ export function AthleteReportManager({ onBack }) {
     {error?<p role="alert">{error}</p>:!data?<p role="status">Loading teams…</p>:!data.teams.length?<p>No teams available for assignment.</p>:<>
       <p><strong>{data.template.name}</strong></p>
       <div className="athlete-report-actions">
-        <label>Team <select value={data.teamId} disabled={busy} onChange={event=>{setTeam(event.target.value);setSelected([]);setReference('');setTeamAverage(null);}}>
+        <label>Team <select value={data.teamId} disabled={busy} onChange={event=>{setTeam(event.target.value);setSelected([]);setReference('');setTeamAverage(null);setPreviewAthlete('');}}>
           {data.teams.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
         </select></label>
         <label>Assign to <select value={target} disabled={busy} onChange={event=>{setTarget(event.target.value);setTeamAverage(null);}}>
@@ -181,6 +249,12 @@ export function AthleteReportManager({ onBack }) {
       </div>
       <label><input type="checkbox" checked={includeTeamAverage} disabled={busy}
         onChange={event=>setTeamAverage(event.target.checked)}/> Include team average for measured components</label>
+      {data.publishedReferenceId?<label>Preview with club data <select value={previewAthlete} onChange={event=>setPreviewAthlete(event.target.value)}>
+        <option value="">Select an athlete to preview</option>
+        {data.athletes.map(athlete=><option key={athlete.id} value={athlete.id}>{athlete.name}</option>)}
+      </select></label>:<p className="muted">The system template is awaiting publication for club review.</p>}
+      {previewAthlete&&reference&&data.publishedReferenceId&&<ClubReportPreview key={`${data.teamId}:${previewAthlete}`}
+        teamId={data.teamId} athleteId={previewAthlete} reference={reference} teamAverage={includeTeamAverage}/>}
       {target==='team'?<p className="muted">{assigned?'Assigned to the team.':'No team assignment.'} Active and future team members inherit team access.</p>
         :<fieldset><legend>Athletes</legend><div className="athlete-report-roster">
           {data.athletes.map(athlete=>{
@@ -192,7 +266,7 @@ export function AthleteReportManager({ onBack }) {
           })}
         </div></fieldset>}
       <div className="athlete-report-actions">
-        <button type="button" className="plain-button tl-analysis-primary" disabled={busy||!reference||athleteIds?.length===0} onClick={()=>save('assign')}>Assign dashboard</button>
+        <button type="button" className="plain-button tl-analysis-primary" disabled={busy||!reference||!data.publishedReferenceId||athleteIds?.length===0} onClick={()=>save('assign')}>Assign dashboard</button>
         {target==='team'?<button type="button" className="plain-button" disabled={busy||!assigned} onClick={()=>save('remove')}>Remove team assignment</button>
           :<><button type="button" className="plain-button" disabled={busy||!selected.length} onClick={()=>save('exclude')}>Revoke access</button>
             <button type="button" className="plain-button" disabled={busy||!selected.length} onClick={()=>save('remove')}>Use team access</button></>}

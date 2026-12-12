@@ -2697,6 +2697,7 @@ async function loadActiveTab() {
   if (state.activeTab === "athlete-home") return loadAthleteHome();
   if (state.activeTab === "athlete-training-report" && isAthleteMode()) return renderAthleteReportSurface(false);
   if (state.activeTab === "athlete-report-manager" && !isAthleteMode()) return renderAthleteReportSurface(true);
+  if (state.activeTab === "athlete-system-template" && !isAthleteMode()) return renderAthleteReportSurface(true,true);
   if (state.activeTab === "my-training") return loadMyTraining();
   if (state.activeTab === "athlete-calendar") return loadAthleteCalendarTab();
   if (state.activeTab === "weekly") return loadWeekly();
@@ -3230,13 +3231,13 @@ function mountAthleteReportEntry() {
     onOpen:()=>{pushAppHistory();state.activeTab='athlete-training-report';void loadActiveTab();},
   });
 }
-function renderAthleteReportSurface(manage) {
+function renderAthleteReportSurface(manage,system=false) {
   els.context.textContent=manage?'Training load':'My training';
-  els.title.textContent=manage?'Athlete dashboards':'My Training Load';
+  els.title.textContent=system?'Athlete system template':manage?'Athlete dashboards':'My Training Load';
   els.toolbar.innerHTML='';
   els.content.innerHTML='<div data-athlete-report></div>';
   return mountAthleteReportIsland(els.content.querySelector('[data-athlete-report]'),
-    manage?'AthleteReportManager':'AthleteTrainingReport',{
+    system?'AthleteSystemTemplate':manage?'AthleteReportManager':'AthleteTrainingReport',{
       onBack:()=>{state.activeTab=manage?'training-load':'athlete-home';void loadActiveTab();},
     });
 }
@@ -3645,6 +3646,11 @@ async function handleContentClick(event) {
   if(type==='open-athlete-report-manager'&&!isAthleteMode()){
     pushAppHistory();
     state.activeTab='athlete-report-manager';
+    return loadActiveTab();
+  }
+  if(type==='open-athlete-system-template'&&!isAthleteMode()&&state.currentUser?.activeWorkspace?.type==='platform'){
+    pushAppHistory();
+    state.activeTab='athlete-system-template';
     return loadActiveTab();
   }
   // Opening a native list must not repaint the review before its change event.

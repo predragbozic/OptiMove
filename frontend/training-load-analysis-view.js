@@ -1294,6 +1294,8 @@ export function renderTrainingLoadAnalysisHtml() {
     <div class="tl-analysis">
       <div${a.simpleEditor?.open || a.referenceEditorOpen ? ' inert' : ''}>
       ${renderTopBarHtml()}
+      ${!a.editMode && state.currentUser?.activeWorkspace?.type==="platform"
+        ? '<button type="button" class="plain-button compact-button" data-action="open-athlete-system-template">Athlete system template</button>' : ""}
       ${!a.editMode && canCreateDashboard() && ["club","team"].includes(state.currentUser?.activeWorkspace?.type)
         ? '<button type="button" class="plain-button compact-button" data-action="open-athlete-report-manager">Assign to athletes</button>' : ""}
       ${renderDashboardPages()}

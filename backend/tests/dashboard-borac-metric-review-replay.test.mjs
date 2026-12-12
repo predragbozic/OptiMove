@@ -146,7 +146,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
   snapshot.definitions.push(...await load('borac-input-definitions.json'), ...await load('borac-nested-definitions.json'));
   snapshot.facts.push(...await load('borac-input-facts.json'), ...await load('borac-nested-facts.json'));
   snapshot.series = await load('borac-all-series.json');
-  const database = await createPagesDatabase({ through: process.env.BORAC_ATHLETE_REPORT ? '202701151243'
+  const database = await createPagesDatabase({ through: process.env.BORAC_ATHLETE_REPORT ? '202701151244'
     : process.env.BORAC_LINKED_APPROVAL_ARTIFACTS || process.env.BORAC_SYSTEM_PREVIEW ? '202701151240' : '202701151238', label: 'borac_metric_review' });
   const client = database.client;
   let server;
@@ -405,11 +405,32 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const athleteId=[...match.people.values()][0].athleteId;
       const account=await f.user('Report athlete');
       await client.query('update public.athletes set user_id=$1 where id=$2',[account,athleteId]);
-      await client.query("delete from public.athlete_memberships where athlete_id=$1 and team_id=$2",[athleteId,team]);
       const athleteCookie=await server.cookieFor(account);
       const self=async()=>await server.api(athleteCookie,base+'/self');
+      const today=new Date().toISOString().slice(0,10);
+      const systemPath=base+'/system-template';
+      const system=async(action,revision)=>server.api(platformCookie,systemPath,{method:'PUT',
+        body:{action,revision,referenceId:systemReference.id}});
+      const previewPath=base+'/club-preview?'+new URLSearchParams({teamId:team,athleteId,
+        referenceId:systemReference.id,referenceKind:'system',day:matchDate,today,activityId:match.activity.id});
+      assert.equal((await call(systemPath)).status,404);
+      const draft=await system('save',0);
+      assert.equal(draft.status,200,draft.text);
+      assert.equal(draft.body.settings.publishedReferenceId,null);
+      assert.equal((await call(previewPath)).status,404);
+      const published=await system('publish',draft.body.settings.revision);
+      assert.equal(published.status,200,published.text);
+      assert.equal(published.body.settings.publishedReferenceId,systemReference.id);
+      assert.equal((await system('save',0)).status,409);
+      const clubPreview=await call(previewPath);
+      assert.equal(clubPreview.status,200,clubPreview.text);
+      assert.ok(clubPreview.body.matches[0].metrics.total_distance.value>0);
+      assert.equal((await server.api(athleteCookie,previewPath)).status,404);
+      assert.deepEqual((await self()).body.reports,[]);
+      await client.query("delete from public.athlete_memberships where athlete_id=$1 and team_id=$2",[athleteId,team]);
       const assignment=await call(base+'/assignments?teamId='+team);
       assert.equal(assignment.status,200,assignment.text);
+      assert.equal(assignment.body.publishedReferenceId,systemReference.id);
       assert.ok(assignment.body.references.some(item=>item.id===systemReference.id));
       const write=async(body)=>await call(base+'/assignments','PUT',{teamId:team,...body});
       const set=await write({action:'assign',reference:{id:systemReference.id,kind:'system'}});
@@ -445,7 +466,6 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       await withPart([...match.people.values()].slice(0,5),'I pol',10);
       await withPart([otherAthlete],'Teammate only',11);
       await withPart([...match.people.values()].slice(0,2),'Small group',12);
-      const today=new Date().toISOString().slice(0,10);
       const reportPath=base+'/self/'+inherited.id+'?'+new URLSearchParams({day:matchDate,today,activityId:match.activity.id});
       const report=await server.api(athleteCookie,reportPath);
       assert.equal(report.status,200,report.text);
