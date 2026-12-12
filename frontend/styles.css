@@ -15694,6 +15694,22 @@ button.tests-assignment-card {
 .athlete-report-comparison { display: block; }
 .athlete-report-icon { width: 19px; height: 19px; flex: 0 0 19px; }
 .athlete-report-icon-label { display: inline-flex; align-items: center; gap: 7px; }
+.athlete-report-grid { min-width: 0; }
+.athlete-report-preview { border-top: 1px solid var(--border, #dce3e8); padding-top: 14px; }
+.athlete-report-preview > h3,
+.athlete-report-preview > p { margin: 0; }
+.athlete-report-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.athlete-report-tabs button[aria-pressed="true"] { background: #e7f3f0; color: var(--accent, #216e66); border-color: currentColor; }
+.athlete-report-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 8px; }
+.athlete-report-controls > label { display: grid; gap: 4px; min-width: 0; }
+.athlete-report-controls select,
+.athlete-report-controls input { width: 100%; min-width: 0; min-height: 40px; padding: 6px 10px; border: 1px solid var(--border, #dce3e8); border-radius: 9px; background: var(--surface, #fff); color: inherit; }
+.athlete-report-column-settings { border-block: 1px solid var(--border, #dce3e8); padding-block: 8px; min-width: 0; }
+.athlete-report-column-settings summary { cursor: pointer; font-weight: 650; }
+.athlete-report-column-settings summary span { margin-inline-start: 7px; font-weight: 400; }
+.athlete-report-column-list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); margin-top: 8px; }
+.athlete-report-column-list label { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.athlete-report-column-list input { flex: none; width: auto; }
 .athlete-report-entry {
   width: 100%;
   min-height: 52px;

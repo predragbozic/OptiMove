@@ -105,7 +105,7 @@ function SessionRadar({parts,reference,teamAverageEnabled}) {
         [{name:part.name,value:axes.map(metric=>metric.comparison.percent),styleKey:'team'}],
       )}]},
   }:null;
-  return <><label>Component <select value={index} onChange={event=>setPartIndex(Number(event.target.value))}>
+  return <><div className="athlete-report-controls"><label>Component <select value={index} onChange={event=>setPartIndex(Number(event.target.value))}>
     {parts.map((item,i)=><option key={i} value={i}>{item.name}</option>)}
   </select></label>
     {teamAverageEnabled&&<label>Compare with <select value={!hasHistory&&mode==='reference'?'game':mode} onChange={event=>setMode(event.target.value)}>
@@ -113,7 +113,7 @@ function SessionRadar({parts,reference,teamAverageEnabled}) {
       <option value="game">Game reference</option>
       <option value="team">Team average</option>
     </select></label>}
-    {chart&&<figure className="tl-analysis-plot tl-analysis-sizing-radar">
+</div>{chart&&<figure className="tl-analysis-plot tl-analysis-sizing-radar">
       <figcaption>{useTeam?referenceLabel:`${reference} · 100% ${axes.every(metric=>metric.comparison.source==='history')?'personal history':axes.every(metric=>metric.comparison.source==='fixed')?'fixed reference':'reference by metric'}`}</figcaption>
       <optimove-dashboard-chart key={JSON.stringify(chart)} data-chart={JSON.stringify(chart)}>
         <div className="tl-analysis-echarts" aria-hidden="true"/>
@@ -138,14 +138,14 @@ function ReportTabs({ page, setPage }) {
 
 function AthleteReportContent({ data, page, today, selection, setSelection, onSelect }) {
   if(page==='matches')return <section className="panel athlete-report-panel">
-    <h2>My matches</h2><ReportTable rows={data.matches} columns={data.columns} reference={data.reference} onSelect={onSelect} showSession/>
+    <h2 className="athlete-report-icon-label"><ReportIcon kind="match"/>My matches</h2><ReportTable rows={data.matches} columns={data.columns} reference={data.reference} onSelect={onSelect} showSession/>
   </section>;
   return <>
-    <section className="panel athlete-report-panel"><h2>Last 7 days</h2>
+    <section className="panel athlete-report-panel"><h2 className="athlete-report-icon-label"><ReportIcon kind="load"/>Last 7 days</h2>
       <ReportTable rows={data.daily} columns={data.columns} reference={data.reference} onSelect={onSelect}/>
     </section>
     <section className="panel athlete-report-panel"><h2 className="athlete-report-icon-label"><ReportIcon kind="radar"/>Session intensity</h2>
-      <div className="athlete-report-actions">
+      <div className="athlete-report-controls">
         <label>Date <input type="date" max={today} value={selection.day} onChange={event=>{if(event.target.value)setSelection({day:event.target.value});}}/></label>
         {data.sessions.length>1&&<label>Session <select value={data.selectedActivityId}
           onChange={event=>setSelection({day:selection.day,activityId:event.target.value})}>
@@ -198,10 +198,10 @@ function SystemReportPreview({columns}) {
   const [selection,setSelection]=useState({day:today});
   const data=systemPreviewData(today,selection,columns);
   const show=row=>{setSelection({day:row.date,...(row.id?{activityId:row.id}:{})});setPage('overview');};
-  return <section className="athlete-report-grid" aria-label="Athlete view preview">
+  return <section className="athlete-report-grid athlete-report-preview" aria-label="Athlete view preview">
     <h3>Athlete view preview</h3>
     <p className="muted">Sample data</p>
-    <div className="athlete-report-actions"><ReportTabs page={page} setPage={setPage}/></div>
+    <div className="athlete-report-tabs"><ReportTabs page={page} setPage={setPage}/></div>
     <AthleteReportContent data={data} page={page} today={today} selection={selection} setSelection={setSelection} onSelect={show}/>
   </section>;
 }
@@ -223,7 +223,7 @@ export function AthleteTrainingReport({ onBack }) {
       {list?.reports.length>1&&<label>Report <select value={id} onChange={event=>{setReportId(event.target.value);setSelection({day:today});}}>
         {list.reports.map(item=><option key={item.id} value={item.id}>{item.teamName} · {item.direct?'Individual':'Team'}</option>)}
       </select></label>}
-      {id&&<ReportTabs page={page} setPage={setPage}/>}
+      {id&&<div className="athlete-report-tabs"><ReportTabs page={page} setPage={setPage}/></div>}
     </div>
     {list&&list.reports.length===0?<p role="status">No training load report has been assigned to you.</p>
       :error?<p role="alert">{error}</p>:!data?<p role="status">Loading report…</p>:<>
@@ -267,9 +267,9 @@ export function AthleteSystemTemplate({onBack}) {
         {data.references.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
       </select></label>
       <p className="muted">{published?`Available to clubs · ${published.name}`:'Draft · Not yet available to clubs'}</p>
-      {metricColumns.length>0&&<details className="tl-table-legend">
-        <summary>Table columns · {visibleColumns.length} shown</summary>
-        <div className="athlete-report-roster">{metricColumns.map(column=><label key={column.metricId}>
+      {metricColumns.length>0&&<details className="athlete-report-column-settings">
+        <summary>Table columns <span>{visibleColumns.length} shown</span></summary>
+        <div className="athlete-report-roster athlete-report-column-list">{metricColumns.map(column=><label key={column.metricId}>
           <input type="checkbox" checked={!hidden.includes(column.metricId)} disabled={busy}
             onChange={event=>setDraftHidden(event.target.checked?hidden.filter(id=>id!==column.metricId):[...hidden,column.metricId])}/>
           {column.label}{column.unit?` · ${column.unit}`:''}
