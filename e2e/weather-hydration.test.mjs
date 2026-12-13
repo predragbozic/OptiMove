@@ -137,9 +137,8 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
     await page.getByRole("button", { name: "Use device location" }).click();
     await page.getByText("Current conditions · Test City").waitFor();
     assert.deepEqual(requests.at(-1), { latitude: 44.81, longitude: 20.45 });
-    assert.equal(await page.locator(".weather-advisory").isVisible(), false);
-    await page.getByText("Weather information", { exact: true }).click();
-    assert.match(await page.locator(".weather-advisory").innerText(), /can be inaccurate/);
+    assert.equal(await page.locator(".weather-advisory").isVisible(), true);
+    assert.match(await page.locator(".weather-advisory").innerText(), /inaccurate for your place or time/);
     assert.match(await page.locator(".weather-advisory").innerText(), /official weather services/);
     if (width === 360) {
       const count = requests.length;
@@ -216,6 +215,11 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
       assert.equal(await page.getByLabel("City or training location").count(), 0);
       assert.equal(await page.locator(".weather-session-options").getByLabel("Duration (minutes)").isVisible(), false);
       await page.getByText("Weigh yourself before and after training for a personal estimate.").waitFor();
+      await page.getByText("Estimate water for training", { exact: true }).click();
+      await page.getByRole("button", { name: "Calculate" }).click();
+      await page.getByText("Water to bring · about 550 mL", { exact: true }).waitFor();
+      assert.equal(await page.getByText("Based on duration and intensity only.").isVisible(), true);
+      await page.getByText("Estimate water for training", { exact: true }).click();
       const beforeLocation = requests.length;
       await device.click();
       await page.getByText("Device location is unavailable.", { exact: false }).waitFor();

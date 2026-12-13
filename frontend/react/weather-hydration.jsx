@@ -378,10 +378,7 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, ath
           {weather.forecast ? "Fetched" : "Updated"} {formatClock(weather.forecast ? weather.fetchedAt : weather.updatedAt, weather.timezone)}
         </span>{" · "}<a href="https://www.weatherapi.com/" target="_blank" rel="noopener noreferrer">WeatherAPI.com</a>
       </p>
-      <details className="weather-location-info">
-        <summary>Weather information</summary>
-        <p className="weather-advisory">Local weather estimates can be inaccurate. This information is general. Consult official weather services and relevant authorities for safety-critical decisions, including flights, marine navigation and emergencies.</p>
-      </details>
+      <p className="weather-advisory">General weather information may be inaccurate for your place or time. Never rely on it alone for safety, flights, marine navigation or emergencies. Check official weather services and authorities.</p>
     </div>}
     {manual && !athlete && <div className="weather-hydration-fields">
       {[["temperature", "Temperature (°C)", -90, 65], ["humidity", "Humidity (%)", 0, 100], ["uv", "UV index (optional)", 0, 30]]
@@ -392,7 +389,7 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, ath
           }} /></label>)}
     </div>}
     {athlete && <AthleteHydration athleteId={athleteId} minutes={minutes} intensity={intensity}
-      preparation={result && result.rate < 1200 ? result.total : null} />}
+      preparation={result && result.rate < 1200 ? result.total : null} hasWeather={Boolean(weather)} />}
     {athlete ? <details className="weather-location-info weather-session-options">
       <summary>Estimate water for training</summary>
       <form onSubmit={event => {

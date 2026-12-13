@@ -23,7 +23,7 @@ function readMeasurements(key) {
   } catch { return []; }
 }
 
-export function AthleteHydration({ athleteId, minutes, intensity, preparation, recovery = false }) {
+export function AthleteHydration({ athleteId, minutes, intensity, preparation, hasWeather, recovery = false }) {
   const key = athleteId ? "optimove:hydration:" + athleteId : null;
   const [, refresh] = useState(0);
   const [status, setStatus] = useState("");
@@ -68,6 +68,7 @@ export function AthleteHydration({ athleteId, minutes, intensity, preparation, r
             <p>Based on your {sample.minutes}-minute {sample.intensity}-intensity session ({sample.rate} mL/h).</p>
             {Number(minutes) >= 90 && <p>Consider electrolytes if sweating heavily.</p>}</>
           : preparation != null ? <><strong>Water to bring · about {preparation} mL</strong>
+            {!hasWeather && <p>Based on duration and intensity only.</p>}
             <p>Weigh yourself before and after training for a personal estimate.</p></>
           : <strong>Weigh yourself before and after training for a personal estimate.</strong>}
       </div>
