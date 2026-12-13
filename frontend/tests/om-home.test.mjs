@@ -7,7 +7,7 @@ globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
 const { renderCoachHomeHtml } = await import("../coach-home.js");
 const { renderWorkspaceScopeCard } = await import("../organization-view.js");
 
-const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 // The PR3 block only: it ends where the next design block starts.
 const pr3Start = css.indexOf("Design PR3: Home for the three roles");
 const pr3End = css.indexOf("\n/* =====", pr3Start);

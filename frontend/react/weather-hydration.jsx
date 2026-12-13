@@ -43,6 +43,8 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, loc
   const [weather, setWeather] = useState(null);
   const [status, setStatus] = useState("");
   const [manual, setManual] = useState(false);
+  const [configured, setConfigured] = useState(null);
+  const [attempt, setAttempt] = useState(0);
   const [phonePlace, setPhonePlace] = useState(null);
   const root = useRef(null);
   const gps = useRef(null);
@@ -51,20 +53,32 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, loc
   const pending = useRef(null);
   useEffect(() => () => pending.current?.abort(), []);
   useEffect(() => {
-    if (suppliedCity || athlete || activity) return;
+    if (recovery) return;
+    const controller = new AbortController();
+    const finish = enabled => {
+      if (controller.signal.aborted) return;
+      setConfigured(enabled);
+      if (!enabled) setManual(true);
+    };
+    void api("/api/weather/availability", { signal: controller.signal })
+      .then(data => finish(data?.configured === true), () => finish(false));
+    return () => controller.abort();
+  }, [attempt, recovery]);
+  useEffect(() => {
+    if (!configured || suppliedCity || athlete || activity) return;
     const controller = new AbortController();
     void api("/api/weather/club-location", { signal: controller.signal }).then(({ city }) => {
       if (!controller.signal.aborted) setResolvedCity(city);
     }, () => {});
     return () => controller.abort();
-  }, [suppliedCity, athlete, activity]);
+  }, [configured, suppliedCity, athlete, activity]);
 
   const [checked, setChecked] = useState(null);
   const [savedPlace, setSavedPlace] = useState(null);
   const eventKey = relevant?.eventId;
   const known = Boolean((athlete || activity) && (relevant?.city || relevant?.coordinates || relevant?.placeKnown));
-  const checkRequired = athlete && !recovery && eventKey && !known;
-  const canLocate = !recovery && !known && !savedPlace && (!athlete || (eventKey && (activity || locationReady)))
+  const checkRequired = configured && athlete && !recovery && eventKey && !known;
+  const canLocate = configured && !recovery && !known && !savedPlace && (!athlete || (eventKey && (activity || locationReady)))
     && (!checkRequired || (checked?.id === eventKey && checked.place === null));
   const eventZone = relevant?.timezone || checked?.timezone;
   const scheduled = weatherTime({ ...relevant, timezone: eventZone,
@@ -116,13 +130,13 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, loc
   }, [athlete, eventKey, upcoming, canLocate]);
 
   useEffect(() => {
-    if ((!activity && !athlete) || recovery || !visible() || edited.current) return;
+    if (!configured || (!activity && !athlete) || recovery || !visible() || edited.current) return;
     const place = savedPlace || relevant?.coordinates || (relevant?.city ? { city: relevant.city } : null);
     if (!place) return;
     const controller = start("Loading weather…");
     void lookup({ ...place, ...scheduled }, controller);
     return () => controller.abort();
-  }, [savedPlace, recovery, scheduled.at, scheduled.localAt]);
+  }, [configured, savedPlace, recovery, scheduled.at, scheduled.localAt]);
 
   function abandonDevice() {
     edited.current = true;
@@ -175,6 +189,14 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, loc
       return data;
     } catch (error) {
       if (controller.signal.aborted) return;
+      if (error.status === 503) {
+        setConfigured(false);
+        setWeather(null);
+        setPhonePlace(null);
+        setStatus("");
+        setManual(true);
+        return;
+      }
       const message = error.data?.error === "weather_forecast_hour_missing"
         ? "No forecast for this time. The free plan covers today and the next two days. Enter conditions or try closer to the activity."
         : error.status === 422 ? "Weather unavailable for this place. Try a nearby city or enter conditions."
@@ -273,7 +295,14 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, loc
   return <section ref={root} className="weather-hydration" aria-label="Weather and hydration">
     {activity ? <p>{activity.label}</p> : <h2>Weather and hydration</h2>}
     {athlete && !activity && relevant && <p>{relevant.label}</p>}
-    <form onSubmit={event => {
+    {configured === false && <div className="weather-offline">
+      <p role="status">Live weather is unavailable. Enter conditions below to use the calculator.</p>
+      <button type="button" onClick={() => {
+        setConfigured(null);
+        setAttempt(value => value + 1);
+      }} className="plain-button compact-button">Retry weather</button>
+    </div>}
+    {configured && <form onSubmit={event => {
       event.preventDefault();
       manualLookup({ city: city.trim(), ...scheduled });
     }}>
@@ -285,13 +314,13 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, loc
         setCity(event.target.value);
       }} maxLength={160} required /></label>
       <button type="submit" disabled={!city.trim()}>Check weather</button>
-    </form>
-    <div className="weather-hydration-actions">
-      {clubCity && <button type="button" onClick={() => manualLookup({ city: clubCity, ...scheduled })}>Use club location</button>}
-      <button type="button" disabled={!canLocate || confirming} onClick={() => locate()}>Use device location</button>
+    </form>}
+    {configured !== false && <div className="weather-hydration-actions">
+      {configured && clubCity && <button type="button" onClick={() => manualLookup({ city: clubCity, ...scheduled })}>Use club location</button>}
+      {configured && <button type="button" disabled={!canLocate || confirming} onClick={() => locate()}>Use device location</button>}
       <button type="button" onClick={enterConditions}>Enter conditions</button>
-    </div>
-    {!activity && choices.length > 0 && <form onSubmit={event => {
+    </div>}
+    {configured && !activity && choices.length > 0 && <form onSubmit={event => {
       event.preventDefault();
       if (relevant && forecastPlace) manualLookup({ ...forecastPlace, ...scheduled });
     }}>
@@ -307,22 +336,27 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, loc
       </select></label>
       <button type="submit" disabled={!relevant || !forecastPlace}>Check forecast</button>
     </form>}
-    <p className="weather-hydration-note">WeatherAPI.com receives the place you choose or approximate coordinates from your device.</p><div role="status">{status}</div>
+    {configured && <p className="weather-hydration-note">When OptiMove requests weather from WeatherAPI.com, it sends the selected place or approximate coordinates.</p>}
+    <div role="status">{status}</div>
     {athlete && eventKey && phonePlace && canLocate && upcoming && <div>
       <p>Device conditions are current. Confirm this place for your training at {relevant.startTime?.slice(0, 5)} ({eventZone || "local time at venue"}).</p>
       <button type="button" disabled={confirming} onClick={confirmTrainingPlace}>Confirm this training place</button>
     </div>}
     {placeConfirmed && <p>Training place confirmed for you.</p>}
-    {weather && <div>
+    {weather && <div className="weather-result">
       <strong>{weather.forecast ? "Forecast" : "Current conditions"} · {weather.location}</strong>
       <p>{conditions.temperature} °C · {conditions.humidity}% humidity · UV {conditions.uv || "unavailable"}</p>
       {weather.forecast && <p>Forecast hour {weather.timezone ? formatTime(weather.validAt, weather.timezone) : weather.localTime ? weather.localTime + " · local time at venue" : formatTime(weather.validAt)}</p>}
-      <p>{weather.forecast ? "Fetched" : "Updated"} {formatTime(weather.forecast ? weather.fetchedAt : weather.updatedAt, weather.timezone)} · <a href="https://www.weatherapi.com/">WeatherAPI.com</a></p>
+      <p>{weather.forecast ? "Fetched" : "Updated"} {formatTime(weather.forecast ? weather.fetchedAt : weather.updatedAt, weather.timezone)} · <a href="https://www.weatherapi.com/" target="_blank" rel="noopener noreferrer">WeatherAPI.com</a></p>
+      <p className="weather-advisory"><strong>For general information only.</strong> Local conditions and forecasts can be wrong at a given time. Never rely on these estimates alone for safety, flights, marine navigation or emergencies. Always check official weather services and relevant authorities.</p>
     </div>}
     {manual && <div className="weather-hydration-fields">
       {[["temperature", "Temperature (°C)", -90, 65], ["humidity", "Humidity (%)", 0, 100], ["uv", "UV index (optional)", 0, 30]]
         .map(([key, label, min, max]) => <label key={key}>{label}<input type="number" min={min} max={max} step="any"
-          value={conditions[key]} onChange={event => setDraft({ ...draft, [key]: event.target.value })} /></label>)}
+          value={conditions[key]} onChange={event => {
+            edited.current = true;
+            setDraft({ ...draft, [key]: event.target.value });
+          }} /></label>)}
     </div>}
     <div className="weather-hydration-fields">
       <label>Duration (minutes)<input type="number" min="15" max="180" step="1" value={minutes}

@@ -674,6 +674,28 @@ async function questionsSwitchAction(type, render) {
   return true;
 }
 
+// The image is requested through the existing club-only map route. A failed
+// or unreadable response must leave the draft and the focused field alone.
+export function handleCalendarMapImage(event) {
+  const image = event.target;
+  if (!image?.matches?.("img[data-cs-map-image]")) return false;
+  const map = image.closest(".cs-location-map");
+  const fields = map?.closest('[data-calendar-settings-form="location"]');
+  const form = cs().form;
+  if (!map?.isConnected || !fields || form?.kind !== "location") return true;
+  if (event.type === "load" && image.naturalWidth && image.naturalHeight) {
+    map.querySelector('[role="status"]')?.remove();
+    map.querySelector("[data-cs-map-ready]").hidden = false;
+  } else {
+    form.mapCenter = form.mapPin = null;
+    map.remove();
+    form.mapStatus = "Map unavailable. Keep the address or enter latitude, longitude and time zone below.";
+    const status = fields.querySelector('[data-action="calendar-settings-map-open"] + [role="status"]');
+    if (status) status.textContent = form.mapStatus;
+  }
+  return true;
+}
+
 export async function handleCalendarSettingsAction(action, { render, event } = {}) {
   const type = action?.dataset?.action || "";
   if (type.startsWith("icon-picker-")) {
@@ -747,6 +769,7 @@ export async function handleCalendarSettingsAction(action, { render, event } = {
       const token = {};
       form.mapSearchToken = token;
       form.mapPlaces = [];
+      form.mapCenter = form.mapPin = null;
       form.mapStatus = "Searching…";
       render?.();
       try {
@@ -756,7 +779,7 @@ export async function handleCalendarSettingsAction(action, { render, event } = {
         form.mapStatus = places.length ? "" : "No matching address. You can enter a pin manually.";
       } catch {
         if (cs().form !== form || form.mapSearchToken !== token) return true;
-        form.mapStatus = "Address search unavailable. You can enter a pin manually.";
+        form.mapStatus = "Address search unavailable. You can save the address as typed or enter coordinates and time zone below.";
       }
     } else if (type === "calendar-settings-map-result") {
       const place = form.mapPlaces?.[Number(action.dataset.index)];
@@ -769,6 +792,7 @@ export async function handleCalendarSettingsAction(action, { render, event } = {
       }
       form.mapPlaces = [];
     } else if (type === "calendar-settings-map-open") {
+      form.mapSearchToken = null;
       const position = calendarPlaceCoordinates(form.draft);
       form.mapCenter = position?.latitude != null ? position : null;
       form.mapPin = { x: 50, y: 50 };
