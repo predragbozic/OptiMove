@@ -3,6 +3,8 @@
 // day(s) and time, and its place with *Open in maps* (the K2b-1d panel's place, reused); a cancelled event is marked and
 // shows no place. Nothing here talks to the server.
 import { localSlot } from "./calendar-clock.js";
+import { recentRecoveryEvent } from "./athlete-home-events-data.js";
+import { eventWeatherPanelHtml } from "./event-weather-panel.js";
 import {
   ATHLETE_HOME_EVENTS_DAYS, ATHLETE_HOME_EVENTS_LIMIT, athleteHomeEventsNow, athleteHomeVisibleEventRows, registerAthleteHomeEventsSectionPainter,
 } from "./athlete-home-events-data.js";
@@ -71,6 +73,7 @@ function rowHtml(row, today) {
         ${status}
         <p class="athlete-home-event-when">${escapeHtml(meta)}</p>
         ${place}
+        ${eventWeatherPanelHtml(row, { athlete: true })}
       </div>
     </li>`;
 }
@@ -107,6 +110,7 @@ export function renderAthleteHomeEventsHtml(slice) {
         <p class="muted athlete-home-events-range">Next ${ATHLETE_HOME_EVENTS_DAYS} days</p>
       </div>
       ${bodyHtml(slice)}
+      ${eventWeatherPanelHtml(recentRecoveryEvent(slice.rows) || {}, { athlete: true, recovery: true })}
     </section>
   `;
 }
@@ -115,7 +119,7 @@ export function renderAthleteHomeEventsHtml(slice) {
 // section that had the focus has it again after the swap: a button by its data-action (Show N more / Show fewer), a
 // control of a row (Open in maps) by its row's event and its place in that row, the title by its id; when its row has
 // gone, the section's title takes the focus. Without the section on the page it changes nothing and answers false.
-const FOCUSABLE = "a[href], button, [tabindex]";
+const FOCUSABLE = "a[href], button, summary, [tabindex]";
 export function repaintAthleteHomeEventsSection(doc = globalThis.document) {
   const section = doc?.querySelector?.("section.athlete-home-events");
   if (!section) return false;
@@ -134,6 +138,11 @@ export function repaintAthleteHomeEventsSection(doc = globalThis.document) {
   const template = doc.createElement("template");
   template.innerHTML = renderAthleteHomeEventsHtml(state.athleteHomeEvents).trim();
   const next = template.content.firstElementChild;
+  const beforeRecovery = section.querySelector("[data-athlete-recovery]");
+  const nextRecovery = next?.querySelector("[data-athlete-recovery]");
+  if (beforeRecovery && nextRecovery && beforeRecovery.dataset.eventWeather === nextRecovery.dataset.eventWeather) {
+    nextRecovery.open = beforeRecovery.open;
+  }
   if (next) section.replaceWith(next);
   else section.remove();
   if (!next || !inside) return true;

@@ -99,6 +99,7 @@ export function applyCentralCalendarTeamPlace(form, catalog) {
   const locationId = teamId ? catalog.teamDefaults[teamId] : "";
   const live = locationId && catalog.locations.some((place) => String(place.id) === String(locationId));
   form.draft.placeChoice = live ? String(locationId) : "";
+  if (!form.timezoneTouched) applyPlaceZone(form, catalog);
   form.placeFromTeam = Boolean(live);
 }
 
@@ -116,9 +117,19 @@ export function initCentralCalendarEditDetails(form, event) {
   form.addFieldId = "";
 }
 
-export function setCentralCalendarPlaceChoice(form, value) {
+function applyPlaceZone(form, catalog) {
+  const { draft, original } = form;
+  const place = catalog.locations.find(item => String(item.id) === draft.placeChoice);
+  // Returning to the original choice restores its recorded zone even if the catalog changed.
+  draft.timezone = original && draft.placeChoice === original.placeChoice ? original.timezone : place?.timezone || "";
+  draft.timezoneMode = "";
+  if (form.errors) { delete form.errors.timezone; delete form.errors.timezoneMode; }
+}
+
+export function setCentralCalendarPlaceChoice(form, value, catalog) {
   if (form.draft.placeChoice === value) return false;
   form.draft.placeChoice = value;
+  if (!form.timezoneTouched && catalog) applyPlaceZone(form, catalog);
   form.placeTouched = true;
   form.placeFromTeam = false;
   form.dirty = true;
@@ -129,6 +140,10 @@ export function setCentralCalendarPlaceChoice(form, value) {
 // that has not added any) it is the only place control, so typing it is the
 // choice of "Another place"; typing never brings back a team's default.
 export function setCentralCalendarPlaceText(form, value) {
+  if (!form.timezoneTouched && form.original?.placeChoice === OTHER_PLACE) {
+    form.draft.timezone = oneLine(value) === oneLine(form.original.location) ? form.original.timezone : "";
+    form.draft.timezoneMode = "";
+  }
   form.draft.location = value;
   if (!form.draft.placeChoice) form.draft.placeChoice = OTHER_PLACE;
   form.placeTouched = true;

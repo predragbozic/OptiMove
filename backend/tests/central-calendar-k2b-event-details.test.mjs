@@ -818,3 +818,33 @@ test("10. a read writes nothing, and the number of statements of the calendar do
   }
   assert.deepEqual(await digests(), before, "no read wrote a row");
 });
+
+test("1248: two catalog edits retain the pre-upgrade place for an older event and weather", async () => {
+  const { readAthleteWeatherEvent } = await import("../src/calendarWeatherReminders.js");
+  const c = await freshClub("Saved place");
+  const athlete = await env.fx.makeAthlete("Saved place athlete", { clubId: c.clubId, teamId: c.teamId });
+  const hall = await newPlace(c.admin, "Original hall", { address: "Old road", note: "Gate B" });
+  const event = await clubEvent(c, { locationId: hall.id, startTime: "10:00", endTime: "11:00",
+    targets: [{ kind: "athlete", id: athlete.athleteId }] });
+  // Only in the fixture's disposable database. Stage a pre-1248 event inside
+  // a rollback-only transaction, keeping all audit triggers enabled.
+  await q("begin");
+  try {
+    const [created] = await q("select place_snapshot from calendar.events where id = $1", [event.id]);
+    assert.equal(created.place_snapshot.name, "Original hall");
+    await q("update calendar.events set place_snapshot = null, revision = revision + 1 where id = $1", [event.id]);
+    await q("update calendar.locations set name = 'New hall', address = 'New road', latitude = 43, longitude = 18, timezone = 'Europe/Sarajevo', revision = revision + 1 where id = $1", [hall.id]);
+    await q("update calendar.locations set name = 'Third hall', revision = revision + 1 where id = $1", [hall.id]);
+    const [row] = await q("select l.name, l.legacy_place_snapshot, e.place_snapshot, e.revision from calendar.events e join calendar.locations l on l.id = e.location_id where e.id = $1", [event.id]);
+    assert.equal(row.name, "Third hall");
+    assert.deepEqual(row.legacy_place_snapshot, created.place_snapshot);
+    assert.equal(row.place_snapshot, null);
+    assert.equal(row.revision, event.revision + 1);
+    const weather = await readAthleteWeatherEvent(env.admin, { eventId: event.id, userId: athlete.userId, athleteId: athlete.athleteId });
+    assert.equal(weather.place.name, "Original hall");
+    assert.equal(weather.place.address, "Old road");
+    assert.equal(weather.place.latitude, null);
+  } finally {
+    await q("rollback");
+  }
+});

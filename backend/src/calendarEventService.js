@@ -333,6 +333,7 @@ const EVENT_VIEW_SQL = `
             case when ${eventShowsTypeSql("e", "t", "et")} then et.label end as event_type_label,
          -- K2b-1b: the library place, only of the event's club now (D41).
          pl.id as place_id, pl.name as place_name, pl.address as place_address, pl.note as place_note,
+         e.place_snapshot, pl.legacy_place_snapshot, pl.latitude as place_latitude, pl.longitude as place_longitude, pl.timezone as place_timezone,
          t.club_id as owner_team_club_id, coalesce(t.is_active, true) as owner_team_active,
          coalesce(c.is_active, true) as owner_club_active, coalesce(tc.is_active, true) as owner_team_club_active,
          (select coalesce(jsonb_agg(jsonb_build_object(

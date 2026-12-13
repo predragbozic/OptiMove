@@ -193,6 +193,7 @@ export function athleteCalendarCard(item, { questions = [], today = localDateIso
       word,
       title: base.title || word,
       when: timeRange(item.startTime, item.endTime, item.timezone),
+      from: item.span?.from || date, to: item.span?.to || date, startTime: item.startTime, endTime: item.endTime, timezone: item.timezone,
       eventKind: text(item.eventKind),
       eventTypeIconKey: text(item.eventTypeIconKey),
       eventTypeColorKey: text(item.eventTypeColorKey),

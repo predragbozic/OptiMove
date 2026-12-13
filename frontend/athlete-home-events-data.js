@@ -31,7 +31,7 @@ const g = () => state.athleteHomeEvents;
 let generation = 0;
 
 export function athleteHomeEventsRange(today) {
-  return { from: today, to: addDaysIso(today, ATHLETE_HOME_EVENTS_DAYS - 1) };
+  return { from: addDaysIso(today, -1), to: addDaysIso(today, ATHLETE_HOME_EVENTS_DAYS - 1) };
 }
 
 export function athleteHomeEventsContextKey(today) {
@@ -40,7 +40,7 @@ export function athleteHomeEventsContextKey(today) {
 
 export function athleteHomeEventsUrl(today) {
   const { from, to } = athleteHomeEventsRange(today);
-  return `/api/calendar?${new URLSearchParams({ from, to, today, kinds: "event" }).toString()}`;
+  return `/api/calendar?${new URLSearchParams({ from, to, today, kinds: "event,planned" }).toString()}`;
 }
 
 const text = (value) => (typeof value === "string" && value.trim() ? value : null);
@@ -50,7 +50,8 @@ const isoDay = (value) => (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.te
 export function pickAthleteEventPlace(place, location) {
   if (place && typeof place === "object") {
     if (place.source === "library") {
-      const picked = { source: "library", name: text(place.name), address: text(place.address), note: text(place.note) };
+      const picked = { source: "library", name: text(place.name), address: text(place.address), note: text(place.note),
+        ...(Number.isFinite(place.latitude) && Number.isFinite(place.longitude) ? { latitude: place.latitude, longitude: place.longitude } : {}) };
       // Nothing to show: no empty place line.
       return picked.name || picked.address || picked.note ? picked : null;
     }
@@ -63,6 +64,15 @@ export function pickAthleteEventPlace(place, location) {
 // One row per event, at its first day in the answer (the answer has one card per day of a multi-day event), in the
 // order: that day, then the events with a start time by the time, then those without (the calendar's own day list puts
 // them last, under "No time"), then the title.
+export function weatherActivityRows(answer) {
+  const planned = (answer?.days || []).flatMap(day => (day.items || []).filter(item =>
+    item.kind === "planned" && item.key && item.startTime && !item.cancelled).map(item => ({
+    eventId: item.key, title: item.title || "Training", day: item.date || day.date,
+    from: item.date || day.date, startTime: item.startTime, endTime: item.endTime || null, timezone: item.timezone || null,
+  })));
+  return [...athleteHomeEventRows(answer), ...planned];
+}
+
 export function athleteHomeEventRows(answer) {
   const rows = new Map();
   for (const day of Array.isArray(answer?.days) ? answer.days : []) {
@@ -182,8 +192,18 @@ export function registerAthleteHomeEventsSectionPainter(paint) {
   sectionPainter = typeof paint === "function" ? paint : null;
 }
 // The rows still to come and the device's date (the day words change at midnight even when no event ends).
+export function recentRecoveryEvent(rows, now = athleteHomeEventsNow()) {
+  let last;
+  for (const row of rows || []) {
+    if (row.cancelled || !["training", "match"].includes(row.eventKind) || !row.endTime || !row.timezone) continue;
+    const end = athleteHomeWallTimeInstant(row.to || row.from, row.endTime, row.timezone);
+    if (Number.isFinite(end) && now >= end && now - end < 4 * 3_600_000 && (!last || end > last.end)) last = { end, row };
+  }
+  return last?.row;
+}
+
 const signatureOf = () => (g()?.status === "ready"
-  ? `${localDateIso(new Date(clock()))}|${athleteHomeVisibleEventRows(g().rows, clock()).map((row) => row.eventId).join(",")}`
+  ? `${localDateIso(new Date(clock()))}|${athleteHomeVisibleEventRows(g().rows, clock()).map((row) => row.eventId).join(",")}|${recentRecoveryEvent(g().rows, clock())?.eventId ?? ""}`
   : "");
 export function stopAthleteHomeEventsTick() {
   if (tickTimer !== null) globalThis.clearInterval(tickTimer);
@@ -239,7 +259,7 @@ export async function loadAthleteHomeEvents({ render, forceRefresh = false, toda
     },
     applyData: (data) => {
       if (!current()) return;
-      Object.assign(g(), { status: "ready", rows: athleteHomeEventRows(data), today, contextKey, error: "", canRetry: true });
+      Object.assign(g(), { status: "ready", rows: athleteHomeEventRows(data), weatherRows: weatherActivityRows(data), today, contextKey, error: "", canRetry: true });
       render?.();
       startAthleteHomeEventsTick();
     },
@@ -247,9 +267,9 @@ export async function loadAthleteHomeEvents({ render, forceRefresh = false, toda
       if (!current()) return;
       // 403: no athlete profile or no workspace - nothing she can do here, so the section is not shown. A lost sign-in
       // (401) is said without Try again (K2b-1d's D11).
-      if (error?.status === 403) Object.assign(g(), { status: "hidden", rows: [], error: "" });
-      else if (error?.status === 401) Object.assign(g(), { status: "error", rows: [], error: "Sign in again to see your events.", canRetry: false });
-      else Object.assign(g(), { status: "error", rows: [], error: "Events could not be loaded.", canRetry: true });
+      if (error?.status === 403) Object.assign(g(), { status: "hidden", rows: [], weatherRows: [], error: "" });
+      else if (error?.status === 401) Object.assign(g(), { status: "error", rows: [], weatherRows: [], error: "Sign in again to see your events.", canRetry: false });
+      else Object.assign(g(), { status: "error", rows: [], weatherRows: [], error: "Events could not be loaded.", canRetry: true });
       render?.();
     },
     // The account and workspace the read was made for; the date is the one captured above, so an answer that lands

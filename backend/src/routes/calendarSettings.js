@@ -7,6 +7,7 @@
 // takes a requestKey. Stable codes only — a database message is logged,
 // never sent.
 import { Router } from "express";
+import { queryCalendarMap } from "../calendarGeoapify.js";
 import {
   archiveField, archiveLocation, archiveType, createField, createLocation, createType, getSettings, orderTypes, restoreField,
   restoreLocation, restoreType, setQuestionsSwitch, settingsClub, updateField, updateLocation, updateTeam, updateType,
@@ -58,6 +59,19 @@ router.post("/fields", command((ctx, req) => createField(ctx, req.body)));
 router.patch("/fields/:fieldId", command((ctx, req) => updateField(ctx, req.params.fieldId, req.body)));
 router.post("/fields/:fieldId/archive", command((ctx, req) => archiveField(ctx, req.params.fieldId, req.body)));
 router.post("/fields/:fieldId/restore", command((ctx, req) => restoreField(ctx, req.params.fieldId, req.body)));
+
+router.get("/locations/geocode", calendarCommand(async (ctx, req) => {
+  settingsClub(ctx);
+  return { status: 200, body: { places: await queryCalendarMap({ search: req.query.text ?? "" }) } };
+}, { ...ERRORS, read: true }));
+router.get("/locations/map", async (req, res) => {
+  try {
+    const ctx = await calendarContextOf(req);
+    settingsClub(ctx);
+    const buffer = await queryCalendarMap({ latitude: req.query.lat, longitude: req.query.lon });
+    res.set("Cache-Control", "private, max-age=300").type("png").send(buffer);
+  } catch (error) { respondCalendarError(req, res, error, { ...ERRORS, read: true }); }
+});
 
 router.post("/locations", command((ctx, req) => createLocation(ctx, req.body)));
 router.patch("/locations/:locationId", command((ctx, req) => updateLocation(ctx, req.params.locationId, req.body)));

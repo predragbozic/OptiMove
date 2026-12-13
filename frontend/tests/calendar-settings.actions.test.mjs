@@ -611,6 +611,27 @@ test("15. field_answered: a detail answered meanwhile - its frozen parts go back
 // ---------------------------------------------------------------------------
 // Places and teams (P2)
 // ---------------------------------------------------------------------------
+test("An address change clears stale coordinates and zone, including the inputs read again on Save", async () => {
+  Object.assign(db.locations[0], { latitude: 45.26, longitude: 19.83, timezone: "Europe/Belgrade" });
+  await loaded();
+  await click('[data-action="calendar-settings-section"][data-calendar-settings-section="places"]');
+  await click('[data-action="calendar-settings-edit"][data-kind="location"][data-id="' + L1 + '"]');
+  await click('[data-action="calendar-settings-map-open"]');
+  const page = doc();
+  assert.ok(page.querySelector(".cs-location-map"));
+  const previous = d().form.mapSearchToken = {};
+  type(page, "#cs-location-address", "New ground");
+  assert.ok(d().form.mapSearchToken !== previous);
+  assert.equal(Boolean(page.querySelector(".cs-location-map")), false);
+  for (const field of ["latitude", "longitude", "timezone"]) {
+    assert.equal(page.querySelector("#cs-location-" + field).value, "");
+    assert.equal(d().form.draft[field], "");
+  }
+  await submit(page);
+  const { requestKey, ...change } = writes()[0].body;
+  assert.deepEqual(change, { expectedRevision: 1, address: "New ground", latitude: null, longitude: null, timezone: null });
+});
+
 test("16. Places: the address with Open in maps (a new tab, no referrer), the note on its lines, the teams it is the default of; a new place's body", async () => {
   await loaded();
   await click('[data-action="calendar-settings-section"][data-calendar-settings-section="places"]');

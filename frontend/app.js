@@ -120,6 +120,9 @@ import { handleWeeklyTemplateAction } from "./builder-weekly-template-actions.js
 import { handleWeeklyAssignAction, updateWeeklyAssignStartDate } from "./builder-weekly-assign-actions.js";
 import { handleSaveWeeksAction, updateSaveWeeksName } from "./builder-weekly-save-actions.js";
 import { coachHomeViewRoster, invalidateCoachHomeCache, loadCoachHome as loadCoachHomeData, loadCoachHomeExtras, loadMoreCoachHomeExercises, resetCoachHomeForWorkspaceChange } from "./coach-home-data.js";
+import { bindEventWeatherPanels, eventWeatherPanelHtml } from "./event-weather-panel.js";
+import { mountWeatherHome, observeWeatherHome, updateWeatherActivities } from "./weather-home.js";
+import { weatherActivityRows } from "./athlete-home-events-data.js";
 import { renderAthleteHomeHtml } from "./athlete-home.js";
 import { enterMyTraining, handleMyTrainingAction, handleMyTrainingBack, refreshMyTrainingEntry } from "./my-training-actions.js";
 import { resetMyTraining } from "./my-training-data.js";
@@ -589,6 +592,8 @@ function bindEvents() {
     });
   });
 
+  observeWeatherHome(els.content);
+  bindEventWeatherPanels(els.content);
   els.content.addEventListener("click", guardHandler(handleContentClick));
   // Builder section editor on phones: a name cut to two lines unfolds on tap.
   els.content.addEventListener("click", (event) => { toggleClampedTitle(event.target); });
@@ -2202,7 +2207,7 @@ async function handleGlobalClick(event) {
   if (await handleWorkspaceAction(action, { onWorkspaceChanged, beforeSwitch: boardBeforeSwitch, afterSwitchFailed: boardSwitchFailed, confirmLeave: (leave) => askLeaveTrainingLoad() && centralCalendarMayBeLeft({ final: leave?.reload ? "switch" : false }) && calendarSettingsMayBeLeft({ final: "switch" }) && rolesMayBeLeft({ final: "switch" }) })) {
     return;
   }
-  if (await handleNotificationAction(action, { openProgramRequests: notInViewWorkspace(openProgramRequests), openTestAssignment: notInViewWorkspace(openTestAssignment), openTestsToday: notInViewWorkspace(openTestsToday), openTestsResults: notInViewWorkspace(openTestsResults), openTrainingLoadAssignment: notInViewWorkspace(openTrainingLoadAssignment), openPlannedRpe: notInViewWorkspace(openPlannedRpeNotification), openTrainingLoadResults: notInViewWorkspace(openTrainingLoadResults), openCalendarQuestion: notInViewWorkspace((questionId) => openCalendarQuestion(questionId, athleteQuestionHandlers())), openWeeklyPlanFromNotification: notInViewWorkspace(openWeeklyPlanOnDate), openSpecificProgramFromNotification: notInViewWorkspace(openSpecificProgramFromNotification), confirmLeave: askLeaveTrainingLoad, discardLeave: discardTrainingLoadLeaveDrafts })) {
+  if (await handleNotificationAction(action, { openEventWeather: openEventWeatherFromNotification, openProgramRequests: notInViewWorkspace(openProgramRequests), openTestAssignment: notInViewWorkspace(openTestAssignment), openTestsToday: notInViewWorkspace(openTestsToday), openTestsResults: notInViewWorkspace(openTestsResults), openTrainingLoadAssignment: notInViewWorkspace(openTrainingLoadAssignment), openPlannedRpe: notInViewWorkspace(openPlannedRpeNotification), openTrainingLoadResults: notInViewWorkspace(openTrainingLoadResults), openCalendarQuestion: notInViewWorkspace((questionId) => openCalendarQuestion(questionId, athleteQuestionHandlers())), openWeeklyPlanFromNotification: notInViewWorkspace(openWeeklyPlanOnDate), openSpecificProgramFromNotification: notInViewWorkspace(openSpecificProgramFromNotification), confirmLeave: askLeaveTrainingLoad, discardLeave: discardTrainingLoadLeaveDrafts })) {
     renderMessages();
     return;
   }
@@ -2777,7 +2782,7 @@ function renderCentralCalendar() {
   }
   restoreCentralCalendarView(calendar, snapshot);
   bindCentralCalendarGestures(calendar);
-  bindCentralCalendarTimePicker(calendar);
+  bindCentralCalendarTimePicker(calendar, state.centralCalendar.form);
   // K6: the chosen athlete's pill stays in view after every repaint.
   athleteSwitcherScrollIntoView(els.content);
 }
@@ -2920,6 +2925,10 @@ function renderImportsBackBand() {
   else els.toolbar.insertAdjacentHTML("beforeend", html);
 }
 
+function coachWeatherScope(user) {
+  return JSON.stringify(["coach", user?.id, user?.activeWorkspace?.type, user?.activeWorkspace?.scopeId]);
+}
+
 function renderCoachHome({ rows, error, clubs = [] }) {
   coachHomeRows = rows || [];
   // A late answer (the roster, the clubs) never draws Home over the screen the user opened meanwhile;
@@ -2939,6 +2948,10 @@ function renderCoachHome({ rows, error, clubs = [] }) {
     : renderCoachHomeHtml({ ...viewHome, error, user: state.currentUser, clubs });
   const home = els.content.querySelector(".coach-home");
   mountCoachHomeCalendar(home, clubs);
+  const workspace = state.currentUser?.activeWorkspace;
+  const club = clubs.find(item => String(item.id) === String(workspace?.type === "club" ? workspace.scopeId : workspace?.clubId));
+  mountWeatherHome(home, { scope: coachWeatherScope(state.currentUser),
+    clubCity: club?.city ? [club.city, club.country].filter(Boolean).join(", ") : undefined });
   void renderHomeInstallReminder(home);
   restoreCoachHomeView(home, view);
   bindCoachHomeCarousels(home, { onNearEnd: loadMoreCoachHomeOnNearEnd });
@@ -2966,6 +2979,11 @@ function mountCoachHomeCalendar(home, clubs) {
     const mounted = mountIsland(container, CoachHomeCalendar, {
       identity: JSON.stringify([user.id, workspace.type, workspace.scopeId, access]),
       workspace, access, clubs,
+      onWeatherActivities: (answer) => {
+        if (container.isConnected && user === state.currentUser && state.activeTab === "coach-home") {
+          updateWeatherActivities(coachWeatherScope(user), weatherActivityRows(answer));
+        }
+      },
       athleteImages: new Map((state.athletes || []).filter((athlete) => athlete.athlete_uuid && athlete.athlete_image_url)
         .map((athlete) => [athlete.athlete_uuid, athlete.athlete_image_url])),
       onPlan: ({ date, key, scope }) => {
@@ -3119,6 +3137,31 @@ function athleteQuestionHandlers() {
 
 // The athlete's Calendar (K4a, docs/ai/central-calendar-k4a-contract.md section 2): her week by days. `weekStart`
 // (Home's See all) opens a given week; the rail opens the week last shown, this week at first.
+async function openEventWeatherFromNotification(eventId, recovery) {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(eventId)) return false;
+  const account = state.currentUser?.id;
+  try {
+    const path = "/api/calendar/events/" + eventId + "/my-weather-place";
+    const { event } = await api(recovery ? path + "?purpose=recovery" : path);
+    if (state.currentUser?.id !== account || state.currentUser?.activeWorkspace?.type !== "athlete") return false;
+    const html = eventWeatherPanelHtml(event, { athlete: true, recovery });
+    if (!html) return false;
+    els.content.querySelector("[data-weather-notice-dialog]")?.remove();
+    const dialog = document.createElement("dialog");
+    dialog.dataset.weatherNoticeDialog = "";
+    dialog.setAttribute("aria-label", recovery ? "Training recovery" : "Training weather and hydration");
+    dialog.innerHTML = '<form method="dialog"><button type="submit" class="plain-button">Close</button></form>' + html;
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    els.content.append(dialog);
+    dialog.showModal();
+    const disclosure = dialog.querySelector("details");
+    disclosure.open = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function loadAthleteCalendarTab({ weekStart = "" } = {}) {
   state.navStack = [];
   els.context.textContent = "Your week";
@@ -3270,7 +3313,10 @@ function renderAthleteHome({ data, error }) {
   state.lastAthleteHomeError = data ? "" : error || "";
   els.content.innerHTML = renderAthleteHomeHtml({ data, error });
   void mountAthleteReportEntry();
-  void renderHomeInstallReminder(els.content.querySelector(".athlete-home"));
+  const home = els.content.querySelector(".athlete-home");
+  mountWeatherHome(home, { scope: JSON.stringify(["athlete", state.currentUser?.id, state.currentUser?.activeWorkspace?.scopeId]),
+    rows: state.athleteHomeEvents.weatherRows, athlete: true, locationReady: state.athleteHomeEvents.status === "ready" });
+  void renderHomeInstallReminder(home);
 }
 
 function renderAthleteHomeFromCache() {
@@ -3278,7 +3324,10 @@ function renderAthleteHomeFromCache() {
   const data = state.lastAthleteHomeData;
   els.content.innerHTML = renderAthleteHomeHtml({ data, error: data ? "" : state.lastAthleteHomeError || "" });
   void mountAthleteReportEntry();
-  void renderHomeInstallReminder(els.content.querySelector(".athlete-home"));
+  const home = els.content.querySelector(".athlete-home");
+  mountWeatherHome(home, { scope: JSON.stringify(["athlete", state.currentUser?.id, state.currentUser?.activeWorkspace?.scopeId]),
+    rows: state.athleteHomeEvents.weatherRows, athlete: true, locationReady: state.athleteHomeEvents.status === "ready" });
+  void renderHomeInstallReminder(home);
 }
 
 // Coach "Training load" tab (Schedule / Data & Analysis) - own weekly fetch,
@@ -4087,7 +4136,7 @@ async function handleContentClick(event) {
   // must not repaint the control it is opening.
   if (action.dataset.action === "source-connections-pair-team") return;
   if (await handleSourceConnectionsAction(action, { render: renderDataSourcesSurface, openDataSources: openDataSourcesFromSourceConnections })) return;
-  if (await handleCalendarSettingsAction(action, { render: renderCalendarSettingsSurface })) return;
+  if (await handleCalendarSettingsAction(action, { render: renderCalendarSettingsSurface, event })) return;
   if (await handleRolesAction(action, { render: renderRolesSurface, renderUsers: renderRolesUsersSurface, refreshOrganization: () => renderOrganizationPanel() })) return;
   if (await handleStorageAdminAction(action, { render: renderDataSourcesSurface })) return;
   if (await handleDriveImportAction(action, { render: renderDataSourcesSurface })) return;

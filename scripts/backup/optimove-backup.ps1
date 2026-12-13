@@ -147,9 +147,19 @@ try {
   $dumpPath = $reserved
   $dumpName = [System.IO.Path]::GetFileName($dumpPath)
   Write-Host "Dumping to $dumpName ..."
-  $run = Invoke-OmPgTool -Exe $tools.PgDump -Arguments (Get-OmPgDumpArgs -HostName $hostName -Port $port -User $user -Database $database -DumpPath $dumpPath) @connection
+  $run = Invoke-OmPgTool -Exe $tools.PgDump -Arguments (Get-OmPgDumpArgs -ServerSchemas $serverSchemas -HostName $hostName -Port $port -User $user -Database $database -DumpPath $dumpPath) @connection
   if ($run.ExitCode -ne 0) { Write-Host $run.StdErr; $toolError = $run.StdErr; throw "pg_dump ended with exit code $($run.ExitCode)" }
   if (-not (Test-Path -LiteralPath $dumpPath -PathType Leaf)) { throw 'pg_dump wrote no file' }
+
+  # A deployment may have added a schema between discovery and pg_dump.
+  # A changed inventory cannot certify the just-written archive.
+  $step = 'rechecking the schemas'
+  $run = Invoke-OmPgTool -Exe $tools.Psql -Arguments (@('--no-psqlrc', '--tuples-only', '--no-align', '--set', 'ON_ERROR_STOP=1', '--command', $schemaQuery) + $connectionArgs) @connection
+  if ($run.ExitCode -ne 0) { $toolError = $run.StdErr; throw 'the list of schemas could not be checked again' }
+  $afterSchemas = @($run.StdOut -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+  if (Compare-Object -ReferenceObject $serverSchemas -DifferenceObject $afterSchemas -CaseSensitive) {
+    throw 'the schema list changed during the backup. Run the backup again.'
+  }
 
   $step = 'pg_restore --list'
   $run = Invoke-OmPgTool -Exe $tools.PgRestore -Arguments @('--list', $dumpPath)

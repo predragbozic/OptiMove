@@ -119,8 +119,17 @@ for (const width of [1280, 390, 375, 360]) {
         assert.equal(await overflow(page, width), 0, "no horizontal page scroll with the form's band");
         await shot(page, `k2c3-04-form-${width}`);
         await page.locator('.cc-event-form [data-cc-focus="field:title"], .cc-event-form input[name="title"]').first().fill("Evening session");
-        const start = page.locator('.cc-event-form input[type="time"]').first();
-        await start.fill("18:00");
+        const start = page.locator('.cc-event-form [data-cc-event-field="startTime"]');
+        if (width < 600) {
+          const picker = page.locator('.cc-event-form .cc-time-picker');
+          await picker.locator('[data-time-field="0"]').click();
+          const hour = picker.locator('[data-time-wheel="0"]');
+          const turns = (18 - Number(await hour.locator("output").textContent()) + 24) % 24;
+          for (let i = 0; i < turns; i++) await hour.locator('[data-tick="1"]').click();
+          await picker.locator(".cc-time-picker-apply").click();
+        } else await start.fill("18:00");
+        assert.equal(await start.inputValue(), "18:00");
+        await page.locator('[data-cc-event-field="timezone"]').fill("Europe/Belgrade");
         await page.locator('.cc-event-form [data-action="central-calendar-event-save"], .cc-event-form button[type="submit"]').first().click();
         await page.waitForFunction(() => /The event Evening session · 18:00 is in the calendar\./.test(document.querySelector(".builder-workspace")?.textContent || ""), null, { timeout: 30_000 });
         await page.waitForFunction(() => [...document.querySelectorAll('[data-action="builder-events-open"]')].some((b) => /Evening session/.test(b.textContent)), null, { timeout: 20_000 });

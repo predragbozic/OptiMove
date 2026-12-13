@@ -1371,14 +1371,6 @@ const WRITES = Object.freeze({
   values: (form) => setCentralCalendarEventFields(form.eventId, form.sentBody),
 });
 
-function browserTimeZone() {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
-}
-
 // The form's Save / Create event / Cancel event (app.js routes the form's
 // submit here). A fresh requestKey for every new send; only Check result
 // sends the same one again.
@@ -1386,7 +1378,7 @@ export async function submitCentralCalendarEventForm({ render } = {}) {
   const cal = state.centralCalendar;
   const form = cal.form;
   if (!form || form.busy || form.unconfirmed || form.loading || form.loadError) return;
-  const { body, errors, unchanged, confirmClose } = buildCentralCalendarEventRequest(form, { timezone: browserTimeZone() });
+  const { body, errors, unchanged, confirmClose } = buildCentralCalendarEventRequest(form);
   form.errors = errors;
   form.error = "";
   if (body && confirmClose) {
@@ -1531,7 +1523,7 @@ export function centralCalendarEventErrorText(info) {
   if (info.status === 403) return "Events cannot be created or changed in this workspace. Nothing was saved.";
   if (info.code === "try_again") return "The calendar is busy. Nothing was saved; try again in a moment.";
   if (info.code === "nothing_to_change") return "Nothing changed: change a field, or Close.";
-  if (info.code === "invalid_timezone") return "Your device's time zone is not one OptiMove knows. Nothing was saved.";
+  if (info.code === "invalid_timezone") return "Check the training location time zone. Nothing was saved.";
   if (FIELD_OF_CODE[info.code] || info.code === "invalid_value") return "Check the marked fields. Nothing was saved.";
   if (info.code === "invalid_values") return "The details could not be read as sent. Nothing was saved.";
   return "Nothing was saved. Try again.";
@@ -2187,13 +2179,18 @@ export function handleCentralCalendarInput(target, { render } = {}) {
   if (!form || form.busy || form.unconfirmed) return true;
   const dataset = target.dataset || {};
   if (dataset.ccEventField) {
-    if (setCentralCalendarFormField(form, dataset.ccEventField, String(target.value ?? ""), { types: cal.eventTypes, catalog: centralCalendarCatalogOf(cal) })) render?.();
+    if (setCentralCalendarFormField(form, dataset.ccEventField, String(target.value ?? ""), { types: cal.eventTypes, catalog: centralCalendarCatalogOf(cal) })) {
+      // The phone picker clears both fields in one click. Let the second change arrive before repainting.
+      if (dataset.ccEventField === "startTime" && !target.value && form.draft.endTime) {
+        queueMicrotask(() => { if (cal.form === form && form.draft.endTime) render?.(); });
+      } else render?.();
+    }
     return true;
   }
   // K2b-1d: the place's select (Another place… shows the text), the detail
   // to add, and a value of Enter details (a radio counts only when chosen).
   if ("ccEventPlace" in dataset) {
-    if (setCentralCalendarPlaceChoice(form, String(target.value ?? ""))) render?.();
+    if (setCentralCalendarPlaceChoice(form, String(target.value ?? ""), centralCalendarCatalogOf(cal))) render?.();
     return true;
   }
   if ("ccEventAddField" in dataset) {

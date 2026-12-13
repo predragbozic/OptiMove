@@ -6,6 +6,25 @@ import { fitPanelToViewport } from "./panel-fit.js";
 import { state } from "./state.js";
 import { escapeAttr, escapeHtml } from "./utils.js";
 
+const weatherPreferencesPath = "/api/notifications/calendar-weather-preferences";
+let weatherPreferences;
+let weatherPreferencesAccount;
+let weatherPreferencesSaving = false;
+let weatherPreferencesError = "";
+
+async function readWeatherPreferences() {
+  const account = state.currentUser?.id;
+  if (!account) return;
+  weatherPreferences = null;
+  weatherPreferencesAccount = account;
+  weatherPreferencesError = "";
+  try {
+    const value = await api(weatherPreferencesPath);
+    if (state.currentUser?.id === account && weatherPreferencesAccount === account && !weatherPreferencesSaving) weatherPreferences = value;
+  } catch { /* Accounts without an athlete profile do not get these controls. */ }
+  renderNotifications();
+}
+
 const pushRoute = "/api/notifications/program-push";
 let pushKey;
 let pushSubscription;
@@ -353,6 +372,7 @@ export function renderNotifications() {
 // failed request loses nothing. Opening a conversation only opens the Messages
 // panel over the current screen, so it is not listed.
 const NAVIGATING_NOTIFICATION_ACTIONS = new Set([
+  "notification-open-event-weather",
   "notification-open-calendar-question",
   "notification-open-program-requests",
   "notification-open-test-assignment",
@@ -376,11 +396,34 @@ export async function handleNotificationAction(action, handlers = {}) {
     return true;
   }
   if (NAVIGATING_NOTIFICATION_ACTIONS.has(type) && handlers.confirmLeave && !handlers.confirmLeave()) return true;
+  if (type === "calendar-weather-preference") {
+    const key = action.dataset.weatherPreference;
+    const account = state.currentUser?.id;
+    if (!weatherPreferences || weatherPreferencesAccount !== account || weatherPreferencesSaving || !["hydration", "recovery"].includes(key)) return true;
+    weatherPreferencesSaving = true;
+    weatherPreferencesError = "";
+    renderNotifications();
+    try {
+      const value = await api(weatherPreferencesPath, { method: "PUT", body: JSON.stringify({ ...weatherPreferences, [key]: !weatherPreferences[key] }) });
+      if (state.currentUser?.id === account) weatherPreferences = value;
+    } catch { weatherPreferencesError = "Could not save the notification preference."; }
+    finally { weatherPreferencesSaving = false; renderNotifications(); }
+    return true;
+  }
+  if (type === "notification-open-event-weather") {
+    const { eventId, notificationId, recovery } = action.dataset;
+    if (await handlers.openEventWeather?.(eventId, recovery === "true") === false) return true;
+    await markReadBeforeLeaving(notificationId, handlers);
+    state.notifications.open = false;
+    renderNotifications();
+    return true;
+  }
   if (type === "notifications-toggle") {
     state.notifications.open = !state.notifications.open;
     if (state.notifications.open && state.messages) state.messages.open = false;
     if (state.notifications.open) {
       void loadProgramPushControl().catch(() => {});
+      void readWeatherPreferences();
       await loadNotifications({ silent: true });
     }
     else renderNotifications();
@@ -570,6 +613,10 @@ function renderNotificationPanelHtml() {
     </div>
     ${pushKey || pushEnabled ? `<button class="plain-button compact-button" data-action="program-push-toggle" type="button" ${pushBusy ? "disabled" : ""}>${pushEnabled ? "Disable" : "Enable"} program alerts on this device</button>` : ""}
     ${pushStatus ? `<p class="empty-note" role="status">${escapeHtml(pushStatus)}</p>` : ""}
+    ${weatherPreferences && weatherPreferencesAccount === state.currentUser?.id ? `<div aria-label="Training notification preferences">
+      ${[["hydration", "Hydration before training"], ["recovery", "Recovery after training"]].map(([key, label]) => `<button type="button" class="plain-button compact-button" data-action="calendar-weather-preference" data-weather-preference="${key}" aria-pressed="${weatherPreferences[key]}" ${weatherPreferencesSaving ? "disabled" : ""}>${label}</button>`).join("")}
+      ${weatherPreferencesError ? `<p role="status">${escapeHtml(weatherPreferencesError)}</p>` : ""}
+    </div>` : ""}
     <div class="notification-list">${content}</div>
   `;
 }
@@ -605,7 +652,8 @@ function renderNotificationRow(row) {
     ? String(row.metadata?.questionId || "")
     : "";
   const isCalendarQuestion = Boolean(calendarQuestionId);
-  const rowAction = isPlannedRpe ? "notification-open-planned-rpe" : isProgramAccessRequest
+  const isEventWeather = row.entity_type === "calendar_event" && ["calendar_weather_hydration", "calendar_weather_recovery"].includes(row.type);
+  const rowAction = isEventWeather ? "notification-open-event-weather" : isPlannedRpe ? "notification-open-planned-rpe" : isProgramAccessRequest
     ? "notification-open-program-requests"
     : isConversationNotification
       ? "notification-open-conversation"
@@ -628,7 +676,7 @@ function renderNotificationRow(row) {
                       : "notification-read";
   return `
     <article class="notification-row${unreadClass}">
-      <button class="notification-row-hit" data-action="${rowAction}" data-notification-id="${escapeAttr(row.id)}" data-conversation-id="${escapeAttr(isConversationNotification ? row.entity_id : "")}" data-assignment-id="${escapeAttr(isTestAssignmentNotification ? row.entity_id : isTrainingLoadAssignmentNotification ? row.entity_id : "")}" data-schedule-id="${escapeAttr(isFinalDigestNotification ? row.metadata?.scheduleId || "" : "")}" data-logical-session-id="${escapeAttr(isPlannedRpe ? row.entity_id : "")}" data-scheduled-date="${escapeAttr(isPlannedRpe ? row.metadata.sessionDate || "" : isTrainingLoadFinalDigestNotification ? row.metadata?.scheduledDate || "" : "")}" data-week-start="${escapeAttr(isWeeklyPlanAssigned ? row.metadata?.weekStart || "" : "")}" data-plan-id="${escapeAttr(isSpecificProgramAssigned ? row.entity_id : "")}" data-question-id="${escapeAttr(calendarQuestionId)}" type="button">
+      <button class="notification-row-hit" data-action="${rowAction}" data-event-id="${escapeAttr(isEventWeather ? row.entity_id : "")}" data-recovery="${row.type === "calendar_weather_recovery"}" data-notification-id="${escapeAttr(row.id)}" data-conversation-id="${escapeAttr(isConversationNotification ? row.entity_id : "")}" data-assignment-id="${escapeAttr(isTestAssignmentNotification ? row.entity_id : isTrainingLoadAssignmentNotification ? row.entity_id : "")}" data-schedule-id="${escapeAttr(isFinalDigestNotification ? row.metadata?.scheduleId || "" : "")}" data-logical-session-id="${escapeAttr(isPlannedRpe ? row.entity_id : "")}" data-scheduled-date="${escapeAttr(isPlannedRpe ? row.metadata.sessionDate || "" : isTrainingLoadFinalDigestNotification ? row.metadata?.scheduledDate || "" : "")}" data-week-start="${escapeAttr(isWeeklyPlanAssigned ? row.metadata?.weekStart || "" : "")}" data-plan-id="${escapeAttr(isSpecificProgramAssigned ? row.entity_id : "")}" data-question-id="${escapeAttr(calendarQuestionId)}" type="button">
         <span>
           <strong>${escapeHtml(row.title || "Notification")}</strong>
           ${row.body ? `<small>${escapeHtml(row.body)}</small>` : ""}

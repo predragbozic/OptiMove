@@ -200,7 +200,14 @@ export function eventShowsPlaceSql(e, t, l) {
 // place of another club (the team moved) is none — never its name, address
 // or id.
 export function eventPlaceOf(row) {
-  if (row.place_id) return { source: "library", locationId: String(row.place_id), name: row.place_name, address: row.place_address ?? null, note: row.place_note ?? null };
+  if (row.place_id) {
+    // Select one whole version. A missing address or coordinate must never
+    // come from a later catalog entry for the same location id.
+    const place = row.place_snapshot ?? row.legacy_place_snapshot ?? { name: row.place_name, address: row.place_address, note: row.place_note,
+      latitude: row.place_latitude, longitude: row.place_longitude, timezone: row.place_timezone };
+    return { source: "library", locationId: String(row.place_id), name: place.name, address: place.address ?? null, note: place.note ?? null,
+      ...(place.latitude != null ? { latitude: place.latitude, longitude: place.longitude } : {}), ...(place.timezone ? { timezone: place.timezone } : {}) };
+  }
   if (row.location) return { source: "one_off", text: row.location };
   return null;
 }

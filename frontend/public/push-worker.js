@@ -1,6 +1,8 @@
 /* global self */
 
 const NOTICE_TITLES = {
+  calendar_weather_hydration: "Hydration before training",
+  calendar_weather_recovery: "Recovery after training",
   weekly_plan_assigned: "New weekly plan",
   specific_program_assigned: "New program assigned",
   weekly_plan_training_added: "Training added to your weekly plan",
