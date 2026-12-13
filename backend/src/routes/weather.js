@@ -37,6 +37,12 @@ export function readWeather(data, at, localAt) {
 
 export function createWeatherRouter({ fetchWeather = fetch, key = () => process.env.WEATHERAPI_KEY, now = Date.now, clubLocation } = {}) {
   const router = Router();
+  // The router is mounted behind requireAuth. This is configuration, not a
+  // provider health check, and must not require a city or device coordinates.
+  const configuredKey = () => key()?.trim();
+  router.get("/availability", (_req, res) => {
+    res.set("Cache-Control", "no-store").json({ configured: Boolean(configuredKey()) });
+  });
   let windowStart = 0;
   let calls = 0;
   const accountCalls = new Map();
@@ -49,7 +55,7 @@ export function createWeatherRouter({ fetchWeather = fetch, key = () => process.
     res.set("Cache-Control", "no-store");
     const input = weatherQuery(req.body);
     if (!input) return res.status(400).json({ error: "weather_invalid_location" });
-    const apiKey = key();
+    const apiKey = configuredKey();
     if (!apiKey) return res.status(503).json({ error: "weather_unavailable" });
     const time = now();
     if (time - windowStart >= 3_600_000) {

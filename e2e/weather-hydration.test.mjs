@@ -73,6 +73,13 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
         },
       } });
     });
+    let configured = true;
+    let availabilityGate;
+    await page.route("**/api/weather/availability", async route => {
+      if (availabilityGate) await availabilityGate;
+      if (configured === null) return route.fulfill({ status: 503, json: {} });
+      return route.fulfill({ json: { configured } });
+    });
     await page.route("**/api/weather/club-location", route => route.fulfill({ json: { city: "Club City" } }));
     await page.route("**/api/app-errors", route => route.fulfill({ json: {} }));
     await page.route("**/api/weather/conditions", async route => {
@@ -133,6 +140,9 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
     await page.getByRole("button", { name: "Use device location" }).click();
     await page.getByText("Current conditions · Test City").waitFor();
     assert.deepEqual(requests.at(-1), { latitude: 44.81, longitude: 20.45 });
+    assert.equal(await page.locator(".weather-advisory").isVisible(), true);
+    assert.match(await page.locator(".weather-advisory").innerText(), /Never rely on these estimates alone for safety/);
+    assert.match(await page.locator(".weather-advisory").innerText(), /official weather services/);
     if (width === 360) {
       const count = requests.length;
       await page.evaluate(() => { window.delayTestLocation = true; });
@@ -355,6 +365,62 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
       assert.ok(confirmationUrls.at(-1).endsWith("/" + key + "/my-weather-place"));
       assert.equal(confirmations.at(-1).eventRevision, 9);
       assert.deepEqual(requests.at(-1), { latitude: 44.81, longitude: 20.45, at });
+    }
+    // An existing grant must not trigger even a permission query if the server
+    // cannot use weather. Manual entry also works while the check is pending.
+    if (width === 360 || width === 1280) {
+      const counters = () => page.evaluate(() => [window.permissionReads, window.positionCalls]);
+      const start = await counters();
+      const calls = requests.length;
+      const offline = page.getByText("Live weather is unavailable.", { exact: false });
+      const retry = page.getByRole("button", { name: "Retry weather" });
+      const device = page.getByRole("button", { name: "Use device location" });
+      const disclosure = page.locator(".weather-hydration-note");
+      let placeCalls = 0;
+      page.on("request", req => { if (req.url().endsWith("/my-weather-place")) placeCalls++; });
+      configured = false;
+      await page.evaluate(() => {
+        window.permissionMode = "granted";
+        window.allowTestLocation = true;
+        window.openTestEvent({ timezone: "UTC" });
+      });
+      await offline.waitFor();
+      assert.equal(await device.count(), 0);
+      assert.equal(await disclosure.count(), 0);
+      assert.equal(await page.locator(".weather-advisory").count(), 0);
+      await page.getByLabel("Temperature (°C)").fill("20");
+      await page.getByLabel("Humidity (%)").fill("60");
+      await page.getByText(/Approximate hydration estimate/).waitFor();
+      configured = null;
+      await page.evaluate(() => window.openAthleteHome(true));
+      await page.getByRole("heading", { name: "Weather and hydration" }).waitFor();
+      await offline.waitFor();
+      assert.deepEqual(await counters(), start);
+      assert.equal(requests.length, calls);
+      assert.equal(placeCalls, 0);
+      let release;
+      availabilityGate = new Promise(resolve => { release = resolve; });
+      const checking = page.waitForRequest(req => req.url().endsWith("/weather/availability"));
+      await retry.click();
+      await checking;
+      await page.getByRole("button", { name: "Enter conditions" }).click();
+      await page.getByLabel("Temperature (°C)").fill("23");
+      await page.getByLabel("Humidity (%)").fill("65");
+      assert.deepEqual(await counters(), start);
+      configured = true;
+      release();
+      availabilityGate = null;
+      await disclosure.waitFor();
+      assert.equal(await page.getByLabel("Temperature (°C)").inputValue(), "23");
+      assert.equal(await page.getByLabel("Humidity (%)").inputValue(), "65");
+      await page.getByLabel("City or training location").fill("Test City");
+      await page.getByRole("button", { name: "Check weather" }).click();
+      await page.getByText("Forecast · Test City", { exact: true }).waitFor();
+      assert.equal(await page.locator(".weather-advisory").isVisible(), true);
+      assert.match(await disclosure.innerText(), /When OptiMove requests weather/);
+      assert.equal(requests.length, calls + 1);
+      assert.equal(requests.at(-1).city, "Test City");
+      assert.deepEqual(await counters(), start);
     }
     await page.close();
   }

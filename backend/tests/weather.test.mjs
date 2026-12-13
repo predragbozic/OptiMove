@@ -44,9 +44,20 @@ test("serves normalized weather over HTTP and handles missing key, failed provid
   const post = body => fetch("http://127.0.0.1:" + server.address().port + "/conditions", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
+  const availability = async configured => {
+    const result = await fetch("http://127.0.0.1:" + server.address().port + "/availability");
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await result.json(), { configured });
+    assert.equal(upstream, undefined);
+  };
+  await availability(false);
+  key = "   ";
+  await availability(false);
   assert.equal((await post({ city: "Test City" })).status, 503);
   assert.equal(upstream, undefined);
   key = "test-placeholder";
+  await availability(true);
   const response = await post({ city: "Test City" });
   assert.equal(response.headers.get("cache-control"), "no-store");
   assert.equal((await response.json()).uv, 0);

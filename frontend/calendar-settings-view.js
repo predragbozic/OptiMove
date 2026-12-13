@@ -635,11 +635,26 @@ function placeFormHtml(form, d) {
   return formShell(form, d, create ? "New place" : `Edit “${subjectTitle("location", place)}”`, `
       ${textInput(form, "name", "Name", { max: LIMITS.locationName, required: true, first: true })}
       ${textInput(form, "address", "Address", { max: LIMITS.address, hint: "Street, number and town, as a map would find it." })}
-      <button type="button" class="plain-button compact-button" data-action="calendar-settings-map-search">Find address</button>
+      <div class="cs-address-search">
+        <button type="button" class="plain-button compact-button" data-action="calendar-settings-map-search">Find address</button>
+        <span>Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noopener noreferrer">Geoapify</a></span>
+      </div>
       <button type="button" class="plain-button compact-button" data-action="calendar-settings-map-open">Open map</button>
       <p role="status" class="muted">${escapeHtml(form.mapStatus || "")}</p>
       ${(form.mapPlaces || []).map((result, index) => `<button type="button" class="plain-button" data-action="calendar-settings-map-result" data-index="${index}">${escapeHtml(result.address)}</button>`).join("")}
-      ${form.mapCenter ? `<div class="cs-location-map"><button type="button" class="plain-button cs-map-image" data-action="calendar-settings-map-pin" aria-label="Choose a pin on the map"><img alt="Map of the training location" width="420" height="270" src="/api/calendar/settings/locations/map?lat=${escapeHtml(String(form.mapCenter.latitude))}&amp;lon=${escapeHtml(String(form.mapCenter.longitude))}"><span aria-hidden="true" class="cs-map-pin" style="left:${form.mapPin?.x ?? 50}%;top:${form.mapPin?.y ?? 50}%"></span></button><p class="muted">Click the map to move the pin, or enter coordinates. <a href="https://www.geoapify.com/">Geoapify</a> · <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></p></div>` : ""}
+      ${form.mapCenter ? `<div class="cs-location-map">
+        <p role="status">Loading map…</p>
+        <div hidden data-cs-map-ready>
+          <button type="button" class="plain-button cs-map-image" data-action="calendar-settings-map-pin" aria-label="Choose a pin on the map">
+            <img data-cs-map-image alt="Map of the training location" width="420" height="270" src="/api/calendar/settings/locations/map?lat=${escapeHtml(String(form.mapCenter.latitude))}&amp;lon=${escapeHtml(String(form.mapCenter.longitude))}">
+            <span aria-hidden="true" class="cs-map-pin" style="left:${form.mapPin?.x ?? 50}%;top:${form.mapPin?.y ?? 50}%"></span>
+          </button>
+          <p>Click the map to move the pin, or enter coordinates.
+            <small><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>
+              · <a href="https://openmaptiles.org/" target="_blank" rel="noopener noreferrer">© OpenMapTiles</a></small>
+          </p>
+        </div>
+      </div>` : ""}
       <div class="cs-form-grid">
         ${textInput(form, "latitude", "Latitude", { max: 20 })}
         ${textInput(form, "longitude", "Longitude", { max: 20 })}

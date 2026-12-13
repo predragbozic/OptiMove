@@ -195,7 +195,7 @@ import {
 } from "./media.js";
 import { closeMedia, handleFullscreenChange, handleMediaAction } from "./media-modal.js";
 import { startAppUpdateWatch } from "./app-update.js";
-import { CALENDAR_SETTINGS_ICON_HOST, calendarSettingsMayBeLeft, handleCalendarSettingsAction, handleCalendarSettingsBeforeUnload, handleCalendarSettingsInput, submitCalendarSettingsForm } from "./calendar-settings-actions.js";
+import { CALENDAR_SETTINGS_ICON_HOST, calendarSettingsMayBeLeft, handleCalendarMapImage, handleCalendarSettingsAction, handleCalendarSettingsBeforeUnload, handleCalendarSettingsInput, submitCalendarSettingsForm } from "./calendar-settings-actions.js";
 import { calendarSettingsNeedLoad, enterCalendarSettingsSection, loadCalendarSettings, resetCalendarSettingsForWorkspaceChange } from "./calendar-settings-data.js";
 import { renderCalendarSettingsPanelHtml } from "./calendar-settings-view.js";
 import { syncCalendarDefaults } from "./calendar-defaults.js";
@@ -760,6 +760,7 @@ function bindEvents() {
   document.addEventListener("touchcancel", () => { if (endTestsCalendarDrag()) renderTests(); }, { passive: true, capture: true });
   document.addEventListener("click", guardHandler(handleGlobalClick));
   document.addEventListener("submit", guardHandler(handleGlobalSubmit));
+  document.addEventListener("load", handleCalendarMapImage, true);
   document.addEventListener("error", handleImageError, true);
   // R2 pictures (FE-1): whatever renders one, its short-lived address is
   // asked for in a batch on the next frame - see media-playback.js.
@@ -2075,6 +2076,7 @@ function openCentralCalendarFromRail() {
 }
 
 function handleImageError(event) {
+  if (handleCalendarMapImage(event)) return;
   const image = event.target;
   if (!(image instanceof HTMLImageElement)) return;
 
