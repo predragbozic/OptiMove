@@ -52,8 +52,8 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
   });
   t.after(() => browser.close());
 
-  for (const width of [360, 375, 390, 1280]) {
-    const page = await browser.newPage({ viewport: { width, height: 900 } });
+  for (const width of [320, 360, 375, 390, 1280]) {
+    const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch: width < 600 });
     const requests = [];
     let fail = false;
     let zoneGate;
@@ -201,7 +201,7 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
       assert.deepEqual(requests.at(-1), { city: "Home venue", at });
       assert.equal(await device.count(), 0);
     }
-    if (width === 360 || width === 1280) {
+    {
       const device = page.getByRole("button", { name: "Use my location", exact: true });
       await page.evaluate(async () => {
         const { mountWeatherHome } = await import("/weather-home.js");
@@ -229,6 +229,39 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
       await page.getByText("Current conditions · Test City").waitFor();
       assert.deepEqual(requests.at(-1), { latitude: 44.81, longitude: 20.45 });
       await page.getByText("UV 0", { exact: true }).waitFor();
+      const card = page.locator(".weather-hydration-athlete");
+      const source = card.locator(".weather-source");
+      const toggle = source.getByRole("button", { name: "Weather notice", exact: true });
+      const notice = card.locator(".weather-notice");
+      const closeNotice = notice.getByRole("button", { name: "Close weather notice" });
+      await closeNotice.waitFor({ timeout: 3000 });
+      assert.equal(await source.getByRole("link", { name: "WeatherAPI.com" }).isVisible(), true);
+      assert.equal(await source.evaluate(row => row.offsetHeight === row.firstElementChild.offsetHeight), true);
+      assert.equal(await toggle.evaluate(el => el.offsetWidth >= 44 && el.offsetHeight >= 44), true);
+      assert.equal(await notice.evaluate(el => {
+        const r = el.getBoundingClientRect();
+        const card = el.closest(".weather-hydration").getBoundingClientRect();
+        return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight
+          && (r.top >= card.bottom || r.bottom <= card.top);
+      }), true);
+      if (process.env.WEATHER_TEST_SCREENSHOT && (width === 360 || width === 1280)) {
+        const clip = await notice.boundingBox();
+        await page.screenshot({
+          path: process.env.WEATHER_TEST_SCREENSHOT.replace(/\.png$/, "-notice-" + width + ".png"),
+          clip: { x: 0, y: 0, width, height: Math.ceil(clip.y + clip.height + 16) },
+        });
+      }
+      const originalHeight = (await card.boundingBox()).height;
+      const waterTop = (await card.locator(".hydration-note").boundingBox()).y;
+      if (width < 600) await closeNotice.tap(); else await closeNotice.click();
+      assert.equal(await notice.isVisible(), false);
+      assert.equal((await card.boundingBox()).height, originalHeight);
+      assert.equal((await card.locator(".hydration-note").boundingBox()).y, waterTop);
+      if (width < 600) await toggle.tap(); else await toggle.press("Enter");
+      await closeNotice.waitFor({ timeout: 3000 });
+      await toggle.press("Escape");
+      assert.equal(await notice.isVisible(), false);
+      assert.equal(await toggle.evaluate(el => document.activeElement === el), true);
       assert.equal(await page.getByRole("button", { name: "Confirm this training place" }).count(), 0);
       await page.getByText("Estimate water for training", { exact: true }).click();
       const sessionOptions = page.locator(".weather-session-options");
@@ -254,6 +287,26 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
       if (process.env.WEATHER_TEST_SCREENSHOT && width === 360) {
         await page.getByText("Estimate water for training", { exact: true }).click();
         await page.locator(".weather-hydration-athlete").screenshot({ path: process.env.WEATHER_TEST_SCREENSHOT });
+      }
+      await page.evaluate(() => window.openAthleteHome(true, { place: { address: "Home venue" } }));
+      await page.getByText("Forecast · Test City", { exact: true }).waitFor();
+      await closeNotice.waitFor({ timeout: 3000 }); // Another athlete has a separate preference.
+      await closeNotice.click();
+      await page.reload();
+      await page.evaluate(() => window.openAthleteHome(true, { place: { address: "Home venue" } }));
+      await page.getByText("Forecast · Test City", { exact: true }).waitFor();
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+      assert.equal(await notice.count(), 0);
+      if (width === 320) {
+        await page.setViewportSize({ width, height: 480 });
+        const heightBefore = (await card.boundingBox()).height;
+        await toggle.tap();
+        await closeNotice.waitFor({ timeout: 3000 });
+        assert.equal((await card.boundingBox()).height, heightBefore);
+        const box = await closeNotice.boundingBox();
+        assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 480);
+        await closeNotice.tap();
+        assert.equal(await notice.count(), 0);
       }
     }
     await page.close();

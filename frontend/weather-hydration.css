@@ -24,6 +24,44 @@
 }
 .weather-source { font-size: .875rem; color: var(--muted, #526070); }
 .weather-source a { color: inherit; }
+.weather-hydration-athlete .weather-source {
+  position: relative;
+  padding-inline-end: 44px;
+}
+.weather-hydration .weather-notice-toggle, .weather-hydration .weather-notice button {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  inset-inline-end: 0;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  box-shadow: none;
+}
+.weather-hydration .weather-notice-toggle { top: calc(50% - 22px); }
+.weather-hydration .weather-notice button { top: 0; font-size: 20px; }
+.weather-hydration :is(.weather-notice-toggle, .weather-notice button):is(:hover, :focus-visible) {
+  background: var(--surface-soft, #f7f8fa);
+  color: var(--text, #20242a);
+}
+.weather-notice {
+  position: fixed;
+  z-index: 10;
+  width: min(340px, calc(100vw - 16px));
+  box-sizing: border-box;
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  border: 1px solid var(--line, #e1e5eb);
+  border-radius: 12px;
+  padding: 12px 44px 12px 14px;
+  background: var(--surface, #fff);
+  box-shadow: 0 6px 24px #0f172a1a;
+}
+.weather-notice .weather-advisory { font-size: .8125rem; color: var(--text, #20242a); }
 .weather-metrics { display: flex; flex-wrap: wrap; gap: 6px; }
 .weather-metrics span, .hydration-note {
   display: flex;

@@ -1,144 +1,123 @@
-// "My training" (owner, 2026-11-16): the athlete sees her own recorded sessions and values, read-only, through the real
-// athlete-results routes (PR #578). The entry (Home and the menu) is there only once the server says she has a
-// recorded session. The session comes from a real import of the fake source (invented data); the athlete account is
-// linked to its GPEXE athlete 101. 1280, 390 and 360 px; screenshots go to E2E_SHOT_DIR when it is set.
-import { after, before, test } from "node:test";
+// The athlete has GPS data throughout. Only an active report assignment may
+// expose Training Load on Home, in the sidebar or in the phone's More sheet.
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
+import pg from "pg";
 import { startWorld } from "../lib/world.mjs";
 import { prepareImports } from "../lib/imports-setup.mjs";
-import { launch } from "../lib/browser.mjs";
+import { launch, navTo } from "../lib/browser.mjs";
 
-let browser;
-before(async () => { browser = await launch(); });
-after(async () => { await browser?.close(); });
+const reports = "/api/training-load/athlete-reports/self";
+const nav = '.sidebar [data-athlete-tab="athlete-training-report"]';
+const shot = async (page, name) => {
+  if (process.env.E2E_SHOT_DIR) await page.screenshot({ path: process.env.E2E_SHOT_DIR + "/" + name + ".png" });
+};
 
-const G = "/api/training-load/gpexe";
-const shot = (page, name) => page.screenshot({ path: process.env.E2E_SHOT_DIR ? `${process.env.E2E_SHOT_DIR}/${name}.png` : "/dev/null", fullPage: true }).catch(() => {});
-
-async function openAthlete(world, width) {
-  const account = world.accounts.find((a) => a.role === "athlete");
-  const context = await browser.newContext({ viewport: { width, height: 800 }, ...(width < 800 ? { isMobile: true, hasTouch: true } : {}) });
-  await context.addCookies([{ name: "optimove_session", value: account.sessionToken, url: world.baseUrl }]);
-  const page = await context.newPage();
-  const pageErrors = [];
-  page.on("pageerror", (e) => pageErrors.push(String(e)));
-  // The app's own read of whether she has a recorded session.
-  const selfAnswer = page.waitForResponse((r) => r.url().endsWith("/api/training-activity/self"), { timeout: 20_000 });
-  await page.goto(`${world.baseUrl}/athlete`, { waitUntil: "load" });
-  await page.getByText("Today's training", { exact: false }).first().waitFor({ timeout: 20_000 });
-  const under44 = (selector) => page.evaluate((sel) => [...document.querySelectorAll(sel)].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height < 43.5; }).map((e) => `${(e.innerText || "").trim().slice(0, 30)} ${Math.round(e.getBoundingClientRect().height)}`), selector);
-  const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-  return { context, page, pageErrors, under44, overflow, selfAnswer };
+async function seedReport(db, world) {
+  await db.query("begin");
+  try {
+    await db.query("select set_config('optimove.reference_assignment_writer',txid_current()::text,true)");
+    const { rows } = await db.query(`insert into training_load.dashboard_reference_system_templates
+      (name,structure,source_system,catalog_version) values ('Example reference','{}','gpexe',1) returning id`);
+    await db.query(`insert into training_load.athlete_report_assignments(team_id,system_reference_id,updated_by)
+      values ($1,$2,$3)`, [world.ids.teamA, rows[0].id, world.accounts.find(a => a.role === "platform_admin").id]);
+    await db.query("commit");
+  } catch (error) {
+    await db.query("rollback");
+    throw error;
+  }
 }
 
-test("no recorded session: no entry on Home or in the menu, and the server says so", async () => {
-  const world = await startWorld();
-  try {
-    const a = await openAthlete(world, 390);
-    try {
-      // The app read the server's answer (no) and drew the screen after it.
-      assert.deepEqual(await (await a.selfAnswer).json(), { hasRecordedSessions: false });
-      await a.page.waitForTimeout(200);
-      assert.equal(await a.page.locator(".my-training-home").count(), 0, "no Home entry");
-      assert.equal(await a.page.locator('.sidebar [data-athlete-tab="my-training"]').first().isHidden(), true, "no menu item");
-      assert.deepEqual(a.pageErrors, []);
-    } finally { await a.context.close(); }
-  } finally { await world.stop(); }
-});
-
-test("an imported session: Home and the menu lead to her sessions; a session shows her values, the whole session then each drill", async () => {
+test("GPS alone never opens My training. Training Load follows the team assignment and individual exclusion", async () => {
   const world = await startWorld({ fakeSource: { visibleTeams: ["7001"], sessions: "imports" } });
+  const db = new pg.Client({ connectionString: world.databaseUrl });
+  let browser;
   try {
+    await db.connect();
+    browser = await launch();
     const setup = await prepareImports(world);
-    const c = setup.candidates.find((x) => String(x.gpexeTeamSessionId) === "9101");
-    const detail = (await setup.call("platform_admin", "GET", `${G}/teams/${setup.teamId}/candidates/${c.id}`)).body.candidate;
-    const approved = await setup.call("platform_admin", "POST", `${G}/teams/${setup.teamId}/candidates/${c.id}/approve`, { previewHash: detail.previewHash, acceptChanges: false });
-    assert.equal(approved.status, 200, JSON.stringify(approved.body).slice(0, 200));
-
-    for (const width of [1280, 390, 360]) {
-      const a = await openAthlete(world, width);
+    const candidate = setup.candidates.find(x => String(x.gpexeTeamSessionId) === "9101");
+    const path = "/api/training-load/gpexe/teams/" + setup.teamId + "/candidates/" + candidate.id;
+    const detail = (await setup.call("platform_admin", "GET", path)).body.candidate;
+    const approved = await setup.call("platform_admin", "POST", path + "/approve", { previewHash: detail.previewHash, acceptChanges: false });
+    assert.equal(approved.status, 200);
+    const athlete = world.accounts.find(a => a.role === "athlete");
+    for (const width of [390, 1280, 360, 320]) {
+      const context = await browser.newContext({ viewport: { width, height: 800 }, isMobile: width < 800, hasTouch: width < 800 });
       try {
-        const home = a.page.locator(".my-training-home");
-        await home.waitFor({ timeout: 15_000 });
-        await a.page.waitForFunction(() => /Last:/.test(document.querySelector(".my-training-home")?.textContent || ""), null, { timeout: 15_000 });
-        assert.deepEqual(await a.under44(".my-training-home"), []);
-        assert.equal(await a.overflow(), 0, "Home");
-        await shot(a.page, `my-training-home-${width}`);
-        // A computer goes in from Home; a phone from the bottom bar's More (both ways are there).
-        if (width < 800) {
-          await a.page.waitForSelector('.om-bottom-nav [data-nav-id="more"]', { timeout: 20_000 });
-          await a.page.click('.om-bottom-nav [data-nav-id="more"]');
-          const item = a.page.locator(".om-bottom-sheet-item", { has: a.page.getByText("My training", { exact: true }) });
-          assert.equal(await item.isVisible(), true, "the More item");
-          assert.deepEqual(await a.under44(".om-bottom-sheet-item"), []);
-          await item.click();
-        } else {
-          assert.equal(await a.page.locator('.sidebar [data-athlete-tab="my-training"]').first().isVisible(), true, "the menu item");
-          await home.click();
+        await context.addCookies([{ name: "optimove_session", value: athlete.sessionToken, url: world.baseUrl }]);
+        const page = await context.newPage();
+        const errors = [];
+        const legacy = [];
+        const requests = [];
+        page.on("pageerror", error => errors.push(String(error)));
+        page.on("request", request => {
+          const url = new URL(request.url());
+          if (url.pathname.startsWith("/api/training-activity")) legacy.push(url.pathname);
+          if (url.pathname === reports) requests.push(url.pathname);
+        });
+        const entry = page.locator(".athlete-report-entry");
+        const visit = async () => {
+          requests.length = 0;
+          const read = page.waitForResponse(r => r.url().endsWith(reports));
+          await page.goto(world.baseUrl + "/athlete");
+          await page.locator(".athlete-home-quick-actions").waitFor();
+          const answer = await read;
+          assert.equal(answer.status(), 200);
+          assert.equal(requests.length, 1, "one shared check per Home load");
+          assert.equal(await page.locator('.my-training-home,[data-athlete-tab="my-training"]').count(), 0);
+          return (await answer.json()).reports.length;
+        };
+        if (width === 390) {
+          const gps = await context.request.get(world.baseUrl + "/api/training-activity/self");
+          assert.deepEqual(await gps.json(), { hasRecordedSessions: true });
+          assert.equal(await visit(), 0);
+          assert.equal(await entry.count(), 0);
+          assert.equal(await page.locator(nav).getAttribute("hidden") !== null, true);
+          await seedReport(db, world);
         }
-        const row = a.page.locator('[data-action="my-training-open"]').first();
-        await row.waitFor({ timeout: 15_000 });
-        await a.page.waitForFunction(() => !document.body.classList.contains("mobile-nav-open"), null, { timeout: 10_000 });
-        await a.page.waitForTimeout(400);
-        assert.match(await row.innerText(), /Recorded by a device/);
-        assert.deepEqual(await a.under44('[data-action="my-training-open"]'), []);
-        assert.equal(await a.overflow(), 0, "the list");
-        await shot(a.page, `my-training-list-${width}`);
-        await row.click();
-        await a.page.locator(".my-training-values").first().waitFor({ timeout: 15_000 });
-        const look = await a.page.evaluate(() => ({
-          sections: [...document.querySelectorAll(".my-training-values > h4, .my-training-drill-title")].map((h) => h.textContent.trim()),
-          values: document.querySelectorAll(".my-training-value").length,
-          keys: [...document.querySelectorAll(".my-training-value")].map((v) => v.dataset.valueKey),
-          text: document.querySelector(".my-training").innerText,
-        }));
-        assert.equal(look.sections[0], "Whole session", JSON.stringify(look.sections));
-        assert.ok(look.sections.length >= 2, `the drills follow: ${JSON.stringify(look.sections)}`);
-        assert.ok(look.values > 0);
-        // Drills start folded; one opens on a tap and shows its values.
-        const firstDrill = a.page.locator(".my-training-drill").first();
-        assert.equal(await firstDrill.evaluate((d) => d.open), false);
-        assert.deepEqual(await a.under44(".my-training-drill summary"), []);
-        await firstDrill.locator("summary").click();
-        assert.ok(await firstDrill.locator(".my-training-value").first().isVisible(), "an opened drill shows its values");
-        assert.equal(new Set(look.keys).size, look.keys.length, "one row per value");
-        // No source id (the GPEXE athlete, team or session numbers) reaches her screen; names are the stored names.
-        assert.doesNotMatch(look.text, /\b(?:101|7001|9101)\b/, `no source ids: ${look.text.slice(0, 600)}`);
-        assert.deepEqual(await a.under44(".my-training-back"), []);
-        assert.equal(await a.overflow(), 0, "the session");
-        await shot(a.page, `my-training-session-${width}`);
-        // Back to her list, by the button (and on a phone by Back).
-        if (width < 800) await a.page.goBack(); else await a.page.locator(".my-training-back").click();
-        await a.page.locator('[data-action="my-training-open"]').first().waitFor({ timeout: 10_000 });
-        // A quick double tap on "‹ My training" ends on her list, not on Home (code review).
-        await a.page.locator('[data-action="my-training-open"]').first().click();
-        await a.page.locator(".my-training-values").first().waitFor({ timeout: 15_000 });
-        await a.page.locator(".my-training-back").evaluate((b) => { b.click(); b.click(); });
-        await a.page.waitForTimeout(600);
-        await a.page.locator('[data-action="my-training-open"]').first().waitFor({ timeout: 10_000 });
-        assert.equal(await a.page.locator(".athlete-home-week").count(), 0, "still My training, not Home");
-        // The folded drill shows a chevron.
-        await a.page.locator('[data-action="my-training-open"]').first().click();
-        await a.page.locator(".my-training-drill summary").first().waitFor({ timeout: 15_000 });
-        assert.equal(await a.page.locator(".my-training-drill summary").first().evaluate((s) => getComputedStyle(s, "::after").content), '"›"');
-        assert.deepEqual(a.pageErrors, []);
-      } finally { await a.context.close(); }
+        assert.equal(await visit(), 1);
+        await entry.waitFor();
+        assert.equal(await entry.count(), 1);
+        assert.equal((await entry.innerText()).includes("Training Load"), true);
+        assert.equal(await page.locator(nav).getAttribute("hidden"), null);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+        // The independently loaded week and events can replace the Home DOM.
+        await page.waitForFunction(() => document.querySelector(".athlete-report-entry")?.getBoundingClientRect().height >= 44, null, { timeout: 5000 });
+        await entry.scrollIntoViewIfNeeded();
+        await shot(page, "training-load-home-" + width);
+        if (width < 800) await entry.tap(); else await entry.click();
+        await page.getByText("Reference · Example reference").waitFor({ timeout: 12000 });
+        assert.equal(await page.locator("#screenTitle").innerText(), "Training Load");
+        assert.equal(await page.getByText("My training", { exact: true }).count(), 0);
+        await page.getByRole("button", { name: "Back to Home" }).click();
+        await entry.waitFor();
+        await navTo(page, nav);
+        await page.getByText("Reference · Example reference").waitFor({ timeout: 12000 });
+        if (width === 320) {
+          const refresh = page.waitForResponse(r => r.url().endsWith(reports));
+          await page.getByRole("button", { name: "Back to Home" }).click();
+          await refresh;
+          await entry.waitFor();
+          await db.query(`insert into training_load.athlete_report_assignments(team_id,athlete_id,excluded,updated_by)
+            values ($1,$2,true,$3)`, [world.ids.teamA, world.ids.athleteIds[0], world.accounts.find(a => a.role === "platform_admin").id]);
+          // A Home tab may still be open when the coach withdraws access.
+          await entry.tap();
+          await page.getByText("No training load report has been assigned to you.").waitFor({ timeout: 10000 });
+          await page.locator(nav + "[hidden]").waitFor({ state: "attached" });
+          assert.equal(await visit(), 0);
+          assert.equal(await entry.count(), 0);
+          assert.equal(await page.locator(nav).getAttribute("hidden") !== null, true);
+          const gps = await context.request.get(world.baseUrl + "/api/training-activity/self");
+          assert.deepEqual(await gps.json(), { hasRecordedSessions: true });
+        }
+        assert.deepEqual(errors, []);
+        assert.deepEqual(legacy, [], "the retired screen must not trigger any GPS reads");
+      } finally { await context.close(); }
     }
-
-    // Her only recorded session is deleted (an administrator undoes the import): the server now says no, and the entry
-    // goes from Home and the menu (owner, 2026-11-17).
-    const preview = (await setup.call("platform_admin", "GET", `${G}/teams/${setup.teamId}/candidates/${c.id}/undo-preview`)).body.undoPreview;
-    const undone = await setup.call("platform_admin", "POST", `${G}/teams/${setup.teamId}/candidates/${c.id}/undo-import`,
-      { requestKey: crypto.randomUUID(), reason: "e2e: the athlete's entry follows the server", expected: { eventId: preview.eventId } });
-    assert.equal(undone.status, 200, JSON.stringify(undone.body).slice(0, 300));
-    const after = await openAthlete(world, 390);
-    try {
-      assert.deepEqual(await (await after.selfAnswer).json(), { hasRecordedSessions: false });
-      await after.page.waitForTimeout(200);
-      assert.equal(await after.page.locator(".my-training-home").count(), 0, "no Home entry after the delete");
-      assert.equal(await after.page.locator('.sidebar [data-athlete-tab="my-training"]').first().isHidden(), true, "no menu item after the delete");
-      assert.deepEqual(after.pageErrors, []);
-    } finally { await after.context.close(); }
-  } finally { await world.stop(); }
+  } finally {
+    await browser?.close();
+    await db.end();
+    await world.stop();
+  }
 });

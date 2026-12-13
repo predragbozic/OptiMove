@@ -1320,6 +1320,7 @@ export const createInitialState = () => ({
   notifications: { rows: [], unreadCount: 0, open: false, loading: false, error: "" },
   tests: emptyTestsState(),
   trainingLoad: emptyTrainingLoadState(),
+  athleteReportAvailable: false,
   myTraining: emptyMyTrainingState(),
   athleteHomeEvents: emptyAthleteHomeEventsState(),
   athleteQuestions: emptyAthleteQuestionsState(),

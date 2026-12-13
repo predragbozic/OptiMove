@@ -136,12 +136,24 @@ export const MENU_CACHE_POLICIES = {
     rationale:
       "K4a (docs/ai/central-calendar-k4a-contract.md section 2): her week by days, one GET /api/calendar per shown week with include=athletes (athlete-calendar-data.js), keyed [...workspace parts, the week's Monday, her local date]. Read again on every entry of the tab (enterAthleteCalendar's forceRefresh), so an answer given on Home or a coach's change shows at once; moving between weeks inside the tab reads each week once within the default TTL. After a confirmed RPE answer from the tab the week is read again. Cleared on a workspace switch (resetAthleteCalendar in app.js onWorkspaceChanged, which also drops an answer on its way) and on sign-out (clearAllViewCache).",
   },
-  "my-training": {
-    label: "My training (athlete shell)",
+  "athlete-training-report": {
+    label: "Training Load (athlete shell)",
     policy: "always-refresh",
     namespace: null,
     rationale:
-      "The athlete's own recorded sessions and values (owner, 2026-11-16; my-training-data.js). Read again on every entry: a session recorded or imported a moment ago must show at once, and the reads are hers alone (GET /api/training-activity as the athlete, the server's own scope). The entry itself is the server's GET /api/training-activity/self answer, read with Home and again on entering the tab; an answer of no hides it again (owner, 2026-11-17).",
+      "Check the athlete's assigned reports on Home and again when opening Training Load. Home and the menus share the same visibility decision. Never cache report data across workspaces.",
+  },
+  "athlete-report-manager": {
+    label: "Athlete dashboards",
+    policy: "always-refresh",
+    namespace: null,
+    rationale: "Read current team assignments and reference choices when opening the manager.",
+  },
+  "athlete-system-template": {
+    label: "Athlete dashboard editor",
+    policy: "always-refresh",
+    namespace: null,
+    rationale: "Load the current system template or private draft for the active administrator on entry.",
   },
   "athlete-settings": {
     label: "Account (athlete shell)",
