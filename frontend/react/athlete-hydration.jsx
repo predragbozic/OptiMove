@@ -6,6 +6,9 @@ const paths = {
   temperature: "M9 14.8V6a3 3 0 1 1 6 0v8.8a5 5 0 1 1-6 0ZM12 10v8",
   drop: "M12 3c3 4 6 7.6 6 11a6 6 0 0 1-12 0c0-3.4 3-7 6-11Z",
   sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19",
+  device: "M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0M12 1v4m0 14v4M1 12h4m14 0h4M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0",
+  place: "M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0ZM9 10a3 3 0 1 0 6 0 3 3 0 1 0-6 0",
+  edit: "M14 5l5 5M4 15 16 3a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L9 20l-6 1 1-6Z",
 };
 
 export function HydrationIcon({ name }) {
@@ -75,7 +78,7 @@ export function AthleteHydration({ athleteId, minutes, intensity, preparation, h
       {key && <details className="weather-location-info">
         <summary>Log a completed session</summary>
         <p>Use the same scale and similar dry clothing. Only the calculated measurement is saved on this device.</p>
-        <form onSubmit={save}>
+        <form className="hydration-measurement" onSubmit={save}>
           <label>Before (kg)<input name="before" type="number" min="1" step="any" required /></label>
           <label>After (kg)<input name="after" type="number" min="1" step="any" required /></label>
           <label>Drank (L)<input name="drank" type="number" min="0" step="any" required /></label>

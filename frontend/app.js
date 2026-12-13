@@ -2946,7 +2946,7 @@ function renderCoachHome({ rows, error, clubs = [] }) {
   mountCoachHomeCalendar(home, clubs);
   const workspace = state.currentUser?.activeWorkspace;
   const club = clubs.find(item => String(item.id) === String(workspace?.type === "club" ? workspace.scopeId : workspace?.clubId));
-  mountWeatherHome(home, { scope: coachWeatherScope(state.currentUser),
+  mountWeatherHome(home, { scope: coachWeatherScope(state.currentUser), viewerId: state.currentUser?.id,
     clubCity: club?.city ? [club.city, club.country].filter(Boolean).join(", ") : undefined });
   void renderHomeInstallReminder(home);
   restoreCoachHomeView(home, view);

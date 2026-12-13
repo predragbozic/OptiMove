@@ -19,11 +19,11 @@ const formatClock = (value, timeZone = "UTC") => {
 
 const activityKey = item => String(item?.id ?? item?.eventId ?? "");
 
-function WeatherSource({ weather, athlete, athleteId }) {
+function WeatherSource({ weather, viewerId }) {
   const noticeId = useId();
   const trigger = useRef(null);
   const panel = useRef(null);
-  const preference = athlete && athleteId ? "optimove:weather-notice:v1:" + athleteId : null;
+  const preference = viewerId ? "optimove:weather-notice:v1:" + viewerId : null;
   const [expanded, setExpanded] = useState(() => {
     try { return !preference || localStorage.getItem(preference) !== "dismissed"; }
     catch { return true; }
@@ -40,7 +40,7 @@ function WeatherSource({ weather, athlete, athleteId }) {
   }
 
   useEffect(() => {
-    if (!athlete || !expanded) return;
+    if (!expanded) return;
     const button = trigger.current;
     const notice = panel.current;
     const card = button.closest(".weather-hydration");
@@ -72,7 +72,7 @@ function WeatherSource({ weather, athlete, athleteId }) {
       window.removeEventListener("resize", positionNotice);
       window.removeEventListener("scroll", positionNotice, true);
     };
-  }, [athlete, expanded]);
+  }, [expanded]);
 
   const message = "For guidance only. Estimates may be inaccurate for your place or time. For safety, flights, marine navigation or emergencies, always check official weather services and authorities.";
   return <>
@@ -82,7 +82,7 @@ function WeatherSource({ weather, athlete, athleteId }) {
           {weather.forecast ? "Fetched" : "Updated"} {formatClock(timestamp, weather.timezone)}
         </span>{" · "}<a href="https://www.weatherapi.com/" target="_blank" rel="noopener noreferrer">WeatherAPI.com</a>
       </span>
-      {athlete && <button type="button" className="weather-notice-toggle" ref={trigger}
+      <button type="button" className="weather-notice-toggle" ref={trigger}
         aria-label="Weather notice" aria-expanded={expanded}
         aria-controls={expanded ? noticeId : undefined}
         onKeyDown={event => { if (expanded && event.key === "Escape") { event.stopPropagation(); closeNotice(); } }}
@@ -91,10 +91,9 @@ function WeatherSource({ weather, athlete, athleteId }) {
           strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
           <circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 7.5v.5" />
         </svg>
-      </button>}
+      </button>
     </div>
-    {!athlete && <p className="weather-advisory">{message}</p>}
-    {athlete && expanded && <aside className="weather-notice" id={noticeId} ref={panel} hidden
+    {expanded && <aside className="weather-notice" id={noticeId} ref={panel} hidden
       onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); closeNotice(); } }}>
       <p className="weather-advisory">{message}</p>
       <button type="button" aria-label="Close weather notice" onClick={closeNotice}>×</button>
@@ -121,7 +120,7 @@ export function WeatherHydration(props) {
   return <WeatherForm key={key} {...props} relevant={relevant} onSelect={setSelection} />;
 }
 
-function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, athleteId, locationReady = false, activity = null, recovery = false, relevant, onSelect }) {
+function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, athleteId, viewerId = athleteId, locationReady = false, activity = null, recovery = false, relevant, onSelect }) {
   const [resolvedCity, setResolvedCity] = useState(null);
   const clubCity = suppliedCity || resolvedCity;
   const [city, setCity] = useState("");
@@ -378,7 +377,9 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, ath
     uv: number(conditions.uv), minutes: number(minutes), intensity,
   });
 
-  if (recovery) return athlete && <AthleteHydration athleteId={athleteId} minutes={minutes} intensity={intensity} recovery />;
+  if (recovery) return athlete && <div className="weather-hydration weather-hydration-athlete">
+    <AthleteHydration athleteId={athleteId} minutes={minutes} intensity={intensity} recovery />
+  </div>;
   const forecastCity = relevant?.city || clubCity;
   const forecastPlace = savedPlace || relevant?.coordinates || (forecastCity ? { city: forecastCity } : null);
   const choices = events.filter(item => activityKey(item) && (athlete || item.coordinates || item.city || clubCity));
@@ -413,13 +414,13 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, ath
       <button type="submit" disabled={!city.trim()}>Check weather</button>
     </form>}
     {!athlete && configured !== false && <div className="weather-hydration-actions">
-      {configured && clubCity && <button type="button" onClick={() => manualLookup({ city: clubCity, ...scheduled })}>Use club location</button>}
-      {configured && <button type="button" disabled={!canLocate || confirming} onClick={() => locate()}>Use device location</button>}
-      <button type="button" onClick={enterConditions}>Enter conditions</button>
+      {configured && clubCity && <button type="button" onClick={() => manualLookup({ city: clubCity, ...scheduled })}><HydrationIcon name="place" />Use club location</button>}
+      {configured && <button type="button" disabled={!canLocate || confirming} onClick={() => locate()}><HydrationIcon name="device" />Use device location</button>}
+      <button type="button" onClick={enterConditions}><HydrationIcon name="edit" />Enter conditions</button>
     </div>}
     {athlete && canLocate && !weather && <div className="weather-hydration-actions">
       <button className="plain-button compact-button" type="button" disabled={confirming || status === "Locating device…" || status === "Loading weather…"} onClick={() => locate()}>
-        Use my location
+        <HydrationIcon name="device" />Use my location
       </button>
     </div>}
     {configured && !athlete && !activity && choices.length > 0 && <form onSubmit={event => {
@@ -456,7 +457,7 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, ath
         <span><HydrationIcon name="sun" />UV {conditions.uv || "unavailable"}</span>
       </div>
       {weather.forecast && <p>Forecast hour {weather.timezone ? formatTime(weather.validAt, weather.timezone) : weather.localTime ? weather.localTime + " · local time at venue" : formatTime(weather.validAt)}</p>}
-      <WeatherSource key={athleteId} weather={weather} athlete={athlete} athleteId={athleteId} />
+      <WeatherSource key={viewerId} weather={weather} viewerId={viewerId} />
     </div>}
     {manual && !athlete && <div className="weather-hydration-fields">
       {[["temperature", "Temperature (°C)", -90, 65], ["humidity", "Humidity (%)", 0, 100], ["uv", "UV index (optional)", 0, 30]]

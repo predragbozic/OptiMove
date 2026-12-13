@@ -2470,6 +2470,29 @@ body.login-mode .content {
   width: min(460px, 100%);
 }
 
+/* Bare controls share the app's neutral surfaces. Component, error and
+   keyboard-focus styles take precedence over this browser fallback. */
+:where(select, textarea, button) {
+  color: var(--text);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background-color: #f7f7f7;
+}
+:where(select, textarea) {
+  font: inherit;
+  font-size: max(1rem, 16px);
+}
+:where(button:not([class]), select:not([class]), textarea:not([class])) {
+  padding-inline: 10px;
+}
+:where(select, textarea, button):where(:focus-visible) {
+  outline: 2px solid #444;
+  outline-offset: 2px;
+}
+:where(select, textarea, button):where(:disabled) {
+  color: var(--muted);
+  cursor: default;
+}
 button,
 input {
   font: inherit;
@@ -2824,6 +2847,15 @@ input {
   background: var(--surface);
   color: var(--text);
   outline: none;
+}
+
+input:where(:not([type]), [type="text"], [type="search"], [type="email"], [type="tel"], [type="url"],
+            [type="password"], [type="number"], [type="time"], [type="date"], [type="datetime-local"]) {
+  border-color: transparent;
+  background-color: #f7f7f7;
+}
+@media (forced-colors: active) {
+  input, select, textarea, button { border-color: ButtonText; }
 }
 
 input:focus {

@@ -15,11 +15,12 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
       import { weatherActivityRows } from "/athlete-home-events-data.js";
       const content = document.querySelector("#content");
       observeWeatherHome(content);
-      bindEventWeatherPanels(content);
+      window.testViewer = "coach-one";
+      bindEventWeatherPanels(content, () => window.testViewer);
       const practice = { eventId: "12345678-1234-4234-8234-123456789012", eventKind: "training", title: "Future training",
         day: "2099-01-01", from: "2099-01-01", startTime: "18:00" };
-      window.openTestEvent = (extra = {}) => {
-        content.innerHTML = eventWeatherPanelHtml({ ...practice, ...extra }, { athlete: true });
+      window.openTestEvent = (extra = {}, athlete = true, recovery = false) => {
+        content.innerHTML = eventWeatherPanelHtml({ ...practice, ...extra }, { athlete, recovery });
         content.querySelector("details").open = true;
       };
       window.openAthleteHome = (ready, extra = {}) => {
@@ -33,7 +34,7 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
       };
       window.repaintHome = () => {
         content.innerHTML = '<div id="home"></div>';
-        mountWeatherHome(content.firstChild, { scope: "test", rows: [{
+        mountWeatherHome(content.firstChild, { scope: "test", viewerId: window.testViewer, rows: [{
           eventId: "event", title: "Evening practice", day: "2099-01-01", from: "2099-01-01",
           startTime: "18:00", timezone: "UTC", place: { address: "Practice venue" },
         }, ...weatherActivityRows({ days: [{ date: "2099-01-01", items: [
@@ -52,8 +53,31 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
   });
   t.after(() => browser.close());
 
-  for (const width of [320, 360, 375, 390, 1280]) {
+  for (const width of [320, 360, 375, 390, 724, 1280]) {
     const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch: width < 600 });
+    const checkControls = async name => {
+      const card = page.locator(".weather-hydration");
+      const issues = await card.evaluate(panel => {
+        const result = [];
+        if (panel.scrollWidth > panel.clientWidth || panel.getBoundingClientRect().right > innerWidth) result.push("overflow");
+        for (const el of panel.querySelectorAll("input,select,button")) {
+          const style = getComputedStyle(el);
+          const bounds = el.getBoundingClientRect();
+          if (!bounds.height) continue;
+          const [red, green, blue, alpha = 1] = style.backgroundColor.match(/[\d.]+/g).map(Number);
+          if (alpha && (red !== green || green !== blue || red < 230)) {
+            result.push(el.tagName + " unexpected background " + style.backgroundColor);
+          }
+          if (bounds.height < 44 || bounds.width < 44 || style.borderTopWidth !== "0px" ||
+              (el.tagName !== "BUTTON" && parseFloat(style.fontSize) < 16)) result.push(el.outerHTML.slice(0, 90));
+        }
+        return result;
+      });
+      assert.deepEqual(issues, [], name + " " + width);
+      if (process.env.WEATHER_TEST_SCREENSHOT && [320,390,724].includes(width)) {
+        await card.screenshot({ path: process.env.WEATHER_TEST_SCREENSHOT.replace(/\.png$/, "-" + name + "-" + width + ".png") });
+      }
+    };
     const requests = [];
     let fail = false;
     let zoneGate;
@@ -137,9 +161,34 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
     await page.getByRole("button", { name: "Use device location" }).click();
     await page.getByText("Current conditions · Test City").waitFor();
     assert.deepEqual(requests.at(-1), { latitude: 44.81, longitude: 20.45 });
-    assert.equal(await page.locator(".weather-advisory").isVisible(), true);
+    const staffNotice = page.getByRole("button", { name: "Weather notice", exact: true });
+    const closeStaff = page.getByRole("button", { name: "Close weather notice" });
+    await staffNotice.scrollIntoViewIfNeeded({ timeout: 3000 });
+    await closeStaff.waitFor({ timeout: 3000 });
     assert.match(await page.locator(".weather-advisory").innerText(), /inaccurate for your place or time/);
     assert.match(await page.locator(".weather-advisory").innerText(), /official weather services/);
+    const original = await page.locator(".weather-hydration").boundingBox();
+    await closeStaff.click();
+    assert.equal(await page.locator(".weather-advisory").count(), 0);
+    assert.equal((await page.locator(".weather-hydration").boundingBox()).height, original.height);
+    assert.equal(await page.getByRole("link", { name: "WeatherAPI.com" }).isVisible(), true);
+    await checkControls("coach");
+    await staffNotice.press("Enter");
+    await closeStaff.waitFor({ timeout: 3000 });
+    await staffNotice.press("Escape");
+    assert.equal(await staffNotice.getAttribute("aria-expanded"), "false");
+    if (width === 724) {
+      await page.evaluate(() => window.openTestEvent({ timezone: "UTC", place: { address: "Known venue" } }, false));
+      await page.getByText("Forecast · Test City", { exact: true }).waitFor();
+      assert.equal(await staffNotice.getAttribute("aria-expanded"), "false");
+      await page.evaluate(() => {
+        window.testViewer = "coach-two";
+        window.openTestEvent({ timezone: "UTC", place: { address: "Known venue" } }, false);
+      });
+      await closeStaff.waitFor({ timeout: 3000 });
+      await closeStaff.click();
+      assert.equal(await page.getByText("Log a completed session").count(), 0);
+    }
     if (width === 360) {
       const count = requests.length;
       await page.evaluate(() => { window.delayTestLocation = true; });
@@ -212,6 +261,11 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
         window.allowTestLocation = false;
       });
       await device.waitFor();
+      await page.getByText("Log a completed session", { exact: true }).click();
+      await page.getByText("Estimate water for training", { exact: true }).click();
+      await checkControls("measurement");
+      await page.getByText("Log a completed session", { exact: true }).click();
+      await page.getByText("Estimate water for training", { exact: true }).click();
       assert.equal(await page.getByLabel("City or training location").count(), 0);
       assert.equal(await page.locator(".weather-session-options").getByLabel("Duration (minutes)").isVisible(), false);
       await page.getByText("Weigh yourself before and after training for a personal estimate.").waitFor();
@@ -309,6 +363,12 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
         assert.equal(await notice.count(), 0);
       }
     }
+    await page.evaluate(() => window.openTestEvent({}, true, true));
+    await page.getByText("Log a completed session", { exact: true }).click();
+    await checkControls("recovery");
+    assert.equal(await page.locator(".hydration-measurement").evaluate(el => getComputedStyle(el).display), "grid");
+    await page.getByLabel("Intensity").selectOption("high");
+    assert.equal(await page.getByLabel("Intensity").inputValue(), "high");
     await page.close();
   }
 });
