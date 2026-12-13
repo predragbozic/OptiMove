@@ -23,11 +23,12 @@ import { renderUndoHtml, renderUndoneNoteHtml } from "./gpexe-undo-view.js";
 import { undoBusy } from "./gpexe-undo-data.js";
 import { timezoneAdmin, timezoneBusy, timezoneSet } from "./gpexe-timezone-data.js";
 import { renderTimezoneFixHtml, timezoneAskSentence } from "./gpexe-timezone-view.js";
-import { importedActivityOf, renderEstimateTargetsHtml } from "./gpexe-estimate-link.js";
+import { importedActivityOf, renderEstimateTargetsHtml, renderImportedActivityLink } from "./gpexe-estimate-link.js";
 import { renderTeamSwitchLineHtml, renderTeamSwitchPanelHtml } from "./team-import-switch-view.js";
 import { escapeAttr, escapeHtml, formatDate, renderOption } from "./utils.js";
 import { lastImportedDay, monthCounts, periodText, renderPeriodHtml, shownMonth } from "./gpexe-period-view.js";
 import { periodOf, sessionDay } from "./gpexe-period-data.js";
+import { calendarTime, calendarDay } from "./calendar-clock.js";
 import { renderImportsHelpHtml } from "./gpexe-help-view.js";
 import { renderFixSheetHtml } from "./gpexe-fix-view.js";
 import { FIX_GROUPS } from "./gpexe-fix-data.js";
@@ -390,8 +391,29 @@ function resultLabel(result) {
 
 // The session's name without a raw timestamp at its end; the date and time
 // are shown next to it anyway.
-// U6a-2 (D5): "Tue 03.11." - the day a session is listed under, in the viewer's time.
+// U6a-2 (D5): short weekday for the date of the session.
 const WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+// Search days are UTC. A candidate's clock belongs to the recorded session,
+// independently of the device or today's team configuration.
+function importClock(c) {
+  const stamp = c?.sessionStartedAt;
+  const utc = sessionDay(stamp);
+  if (!utc) return { day: "", time: "", full: "", period: "" };
+  const zone = c.sessionTimezone || c.preview?.session?.timezone || "UTC";
+  const local = calendarDay(stamp, zone);
+  const time = calendarTime(stamp, zone);
+  if (!local || !time) return { day: "", time: "", full: "", period: "" };
+  const week = new Date(local + "T00:00:00Z").getUTCDay();
+  const day = WEEKDAY_NAMES[(week + 6) % 7] + " " + local.slice(8) + "." + local.slice(5, 7) + ".";
+  const note = utc === local ? "" : " · Search date " + formatDate(utc) + " UTC";
+  return {
+    day,
+    time: time + note,
+    full: formatDate(local) + " " + time + note,
+    period: (utc === local ? "" : formatDate(local) + " ") + time,
+  };
+}
+
 function sessionDayText(value) {
   if (!value) return "";
   const d = new Date(value);
@@ -645,7 +667,7 @@ function renderSourcePeriodHtml(gx, status) {
   const running = searchRunning(gx, status);
   const suggested = datesNeededFor(gx.candidates || [], gx);
   return `
-    ${renderPeriodHtml(gx, status, { nameOf: niceSessionName, timeOf: sessionTimeText, running, suggested, quiet: groupLeads(gx, status), capped: !periodMonthComplete(gx, shownMonth(gx, new Date(), suggested?.to || "").month), monthFacts: gx.candidates && !listsAllStates(status) ? monthFactsText(gx, suggested?.to || "") : "" })}
+    ${renderPeriodHtml(gx, status, { nameOf: niceSessionName, timeOf: (_stamp, c) => importClock(c).period, running, suggested, quiet: groupLeads(gx, status), capped: !periodMonthComplete(gx, shownMonth(gx, new Date(), suggested?.to || "").month), monthFacts: gx.candidates && !listsAllStates(status) ? monthFactsText(gx, suggested?.to || "") : "" })}
   `;
 }
 
@@ -1094,7 +1116,7 @@ function renderFixHtml(gx, status) {
     return a ? renderLinkHtml(a, c, linkChoicesOf(preview, c), { fix: true }) : "";
   };
   return renderFixSheetHtml(gx, status, {
-    title: c ? `${niceSessionName(c)}${c.sessionStartedAt ? ` · ${fmtDateTime(c.sessionStartedAt)}` : ""}` : "Session",
+    title: c ? `${niceSessionName(c)}${c.sessionStartedAt ? ` · ${importClock(c).full}` : ""}` : "Session",
     day: c ? isoDay(c.sessionStartedAt) : "",
     linkHtml,
     AskWho,
@@ -1188,16 +1210,16 @@ function renderSessionRowHtml(c, status, kind, pick = false, group = "") {
   if (pick && batchSelectable(c, gx)) {
     const checked = Object.hasOwn(gx.batch.selected, c.id);
     const full = !checked && Object.keys(gx.batch.selected).length >= BATCH_MAX;
-    box = `<label class="imports-pick"><input type="checkbox" data-action="training-load-gpexe-pick" data-candidate-id="${escapeAttr(c.id)}" aria-label="Select ${escapeAttr(niceSessionName(c))} ${escapeAttr(fmtDateTime(c.sessionStartedAt))}" ${checked ? "checked" : ""} ${full || gx.batch.sending ? "disabled" : ""}></label>`;
+    box = `<label class="imports-pick"><input type="checkbox" data-action="training-load-gpexe-pick" data-candidate-id="${escapeAttr(c.id)}" aria-label="Select ${escapeAttr(niceSessionName(c))} ${escapeAttr(importClock(c).full)}" ${checked ? "checked" : ""} ${full || gx.batch.sending ? "disabled" : ""}></label>`;
   }
-  const later = kind === "ready" && !box ? `<button type="button" class="plain-button gpexe-button imports-later" data-action="training-load-gpexe-later" data-candidate-id="${escapeAttr(c.id)}"${gx.batch?.sending ? " disabled" : ""} aria-label="${escapeAttr(`Later: put ${niceSessionName(c)} ${sessionDayText(c.sessionStartedAt)} aside on this device`)}">Later</button>` : "";
+  const later = kind === "ready" && !box ? `<button type="button" class="plain-button gpexe-button imports-later" data-action="training-load-gpexe-later" data-candidate-id="${escapeAttr(c.id)}"${gx.batch?.sending ? " disabled" : ""} aria-label="${escapeAttr(`Later: put ${niceSessionName(c)} ${importClock(c).day} aside on this device`)}">Later</button>` : "";
   return `
     <li class="${[box ? "imports-pick-row" : "", later ? "imports-later-row" : ""].filter(Boolean).join(" ")}">
       ${box}
       <button type="button" class="gpexe-candidate" data-action="${kind === "attention" && fixOpens(group) ? "training-load-gpexe-fix" : "training-load-gpexe-open"}" data-candidate-id="${escapeAttr(c.id)}"${group ? ` data-group="${escapeAttr(group)}"` : ""}>
         <span class="gpexe-candidate-main">
-          <strong>${escapeHtml([sessionDayText(c.sessionStartedAt), niceSessionName(c)].filter(Boolean).join(" · "))}</strong>
-          <span class="muted">${escapeHtml([sessionTimeText(c.sessionStartedAt) || fmtDateTime(c.sessionStartedAt), ...sessionSizeFacts(c)].filter(Boolean).join(" · "))}</span>
+          <strong>${escapeHtml([importClock(c).day, niceSessionName(c)].filter(Boolean).join(" · "))}</strong>
+          <span class="muted">${escapeHtml([importClock(c).time, ...sessionSizeFacts(c)].filter(Boolean).join(" · "))}</span>
         </span>
         ${badge}
         ${rowEnd}
@@ -1236,7 +1258,7 @@ function laterNoticeHtml(gx) {
   const c = id && (gx.candidates || []).find((x) => x.id === id);
   if (!c) return "";
   // UX review: short, in the row's own words; "on this device" is said once, in the line under the list.
-  return `<p class="gpexe-notice imports-later-notice" role="status"><span>${escapeHtml(`Put aside: ${[sessionDayText(c.sessionStartedAt), niceSessionName(c)].filter(Boolean).join(" · ")}.`)}</span> <button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-later-back" data-candidate-id="${escapeAttr(c.id)}">Undo</button></p>`;
+  return `<p class="gpexe-notice imports-later-notice" role="status"><span>${escapeHtml(`Put aside: ${[importClock(c).day, niceSessionName(c)].filter(Boolean).join(" · ")}.`)}</span> <button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-later-back" data-candidate-id="${escapeAttr(c.id)}">Undo</button></p>`;
 }
 
 // One line under the Ready list: how many are put aside, and Show; shown, each with Bring back.
@@ -1247,7 +1269,7 @@ function laterListHtml(list, gx) {
   return `
     <div class="imports-later-aside">
       <p class="muted">${escapeHtml(`${plural(aside.length, "session is", "sessions are")} put aside for later on this device.`)} <button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-later-show" aria-expanded="${open ? "true" : "false"}">${open ? "Hide" : "Show"}</button></p>
-      ${open ? `<ul class="imports-later-list">${aside.map((c) => `<li><span>${escapeHtml([sessionDayText(c.sessionStartedAt), niceSessionName(c), sessionTimeText(c.sessionStartedAt)].filter(Boolean).join(" · "))}</span><button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-later-back" data-candidate-id="${escapeAttr(c.id)}">Bring back</button></li>`).join("")}</ul>` : ""}
+      ${open ? `<ul class="imports-later-list">${aside.map((c) => `<li><span>${escapeHtml([importClock(c).day, niceSessionName(c), importClock(c).time].filter(Boolean).join(" · "))}</span><button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-later-back" data-candidate-id="${escapeAttr(c.id)}">Bring back</button></li>`).join("")}</ul>` : ""}
     </div>
   `;
 }
@@ -1381,7 +1403,7 @@ function batchFacts(c) {
 
 function batchSessionLine(c, candidateId) {
   if (!c) return `<strong>Session</strong> <span class="muted">(no longer in the list)</span>`;
-  return `<strong>${escapeHtml(niceSessionName(c))}</strong> <span class="muted">${escapeHtml(fmtDateTime(c.sessionStartedAt))}</span>`;
+  return `<strong>${escapeHtml(niceSessionName(c))}</strong> <span class="muted">${escapeHtml(importClock(c).full)}</span>`;
 }
 
 function renderBatchOverlayHtml(gx) {
@@ -1604,7 +1626,8 @@ function mapValuesText(a) {
 function mapLastSeenText(a) {
   const s = a.lastSeen;
   if (!s) return "Not seen in any session that is still available.";
-  const when = s.sessionStartedAt ? fmtDateTime(s.sessionStartedAt) : "";
+  const candidate = state.trainingLoad.gpexe?.candidates?.find((c) => c.id === s.candidateId);
+  const when = importClock({ ...s, sessionTimezone: candidate?.sessionTimezone ?? s.sessionTimezone }).full;
   const title = niceSessionName({ label: s.sessionLabel, gpexeTeamSessionId: s.gpexeTeamSessionId });
   const raw = s.evidence === "raw_snapshot" ? " · this session can't be imported, so it gives no values" : "";
   return `Last seen ${[when, title].filter(Boolean).join(" · ")}${raw}`;
@@ -2021,7 +2044,7 @@ function renderCandidateDetailHtml(gx, status) {
   // Not closable while an approval runs: its answer must be seen.
   const busy = detail.approving || detail.verifying || undoBusy(gx) || timezoneBusy(gx) ? "disabled" : "";
   const title = c ? niceSessionName(c) : "Session";
-  const dialogTitle = c?.sessionStartedAt ? `${title} · ${fmtDateTime(c.sessionStartedAt)}` : title;
+  const dialogTitle = c?.sessionStartedAt ? `${title} · ${importClock(c).full}` : title;
   const approval = c ? renderApproveHtml(c, detail, status) : "";
   const approvalBody = typeof approval === "string" ? approval : approval.body;
   const footer = typeof approval === "string" ? "" : approval.footer;
@@ -2031,7 +2054,7 @@ function renderCandidateDetailHtml(gx, status) {
       <button type="button" class="builder-athlete-backdrop" data-action="training-load-gpexe-close" aria-label="Close" ${busy}></button>
       <section class="panel builder-athlete-picker gpexe-detail gpexe-session-review" role="dialog" aria-modal="true" aria-label="${escapeAttr(dialogTitle)}">
         <div class="builder-section-panel-head">
-          <div><p class="eyebrow">Imports · GPEXE review</p><h3>${escapeHtml(title)}</h3>${c?.sessionStartedAt ? `<p class="muted">${escapeHtml(fmtDateTime(c.sessionStartedAt))}</p>` : ""}</div>
+          <div><p class="eyebrow">Imports · GPEXE review</p><h3>${escapeHtml(title)}</h3>${c?.sessionStartedAt ? `<p class="muted">${escapeHtml(importClock(c).full)}</p>` : ""}</div>
           <button type="button" class="plain-button icon-button builder-athlete-picker-cancel" data-action="training-load-gpexe-close" aria-label="Close" ${busy}>&times;</button>
         </div>
         <div class="gpexe-detail-body">
@@ -2068,6 +2091,7 @@ function renderCandidateBodyHtml(c, detail, status, approvalBody) {
     ${renderSessionTypeHtml(c, detail, status)}
     ${adminTechHtml([["GPEXE session name", c.label]])}
     ${renderApprovalRecordHtml(c)}
+    ${renderImportedActivityLink(detail)}
     ${renderUndoneNoteHtml(c, state.trainingLoad.gpexe)}
     ${!preview ? `<p class="muted">${c.snapshot?.available === false ? "The GPEXE data is too old. Find new sessions to see it again." : "No preview."}</p>` : `
       ${renderBlockedHtml(preview, c)}

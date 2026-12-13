@@ -103,7 +103,7 @@ import {
   centralCalendarRefusedPairKey,
   centralCalendarSessionLinkGroups,
 } from "./central-calendar-links.js";
-import { centralCalendarDeleteOffered, centralCalendarDisplayedDays, centralCalendarTitle } from "./central-calendar-view.js";
+import { centralCalendarDeleteOffered, centralCalendarDisplayedDays, centralCalendarDisplayItems, centralCalendarTitle } from "./central-calendar-view.js";
 
 // Central calendar (K1b, K2a-2) - every data-action="central-calendar-*" of
 // the screen (docs/ai/central-calendar-k1b-plan.md,
@@ -245,6 +245,12 @@ function cssValue(value) {
 // After a close the focus goes back to the card (or the month's compact
 // card) the panel was opened from: the sheet is modal below 1024 px and the
 // repaint destroyed the old element.
+function displayedKey(cal, key, date) {
+  const items = centralCalendarShownData(cal)?.days?.find(day => day.date === date)?.items;
+  const group = centralCalendarDisplayItems(items, cal.filters).find(card => card.members?.some(item => item.key === key));
+  return group?.key || key;
+}
+
 function focusCard(key) {
   if (!key) return;
   const value = cssValue(key);
@@ -291,7 +297,7 @@ export function closeCentralCalendarPanel(render) {
     render?.();
     return true;
   }
-  const key = cal.panel.key;
+  const key = displayedKey(cal, cal.panel.key, cal.panel.date);
   cal.panel = closedPanel();
   cal.panelQuestions = null;
   cal.k3 = null;
@@ -2378,11 +2384,17 @@ export async function handleCentralCalendarAction(action, { render, openWeeklyPl
       render?.();
       return true;
     }
-    cal.panel = { open: true, key, date, athletes: null, loading: true, error: "" };
+    const group = key.startsWith("builder-group:");
+    if (group) {
+      const items = centralCalendarShownData(cal)?.days?.find(day => day.date === date)?.items;
+      if (!centralCalendarDisplayItems(items, cal.filters).some(card => card.key === key)) return true;
+    }
+    cal.panel = { open: true, key, date, athletes: null, loading: !group, error: "" };
     resetPanelReads(cal);
     render?.();
     // The sheet is modal below 1024 px: the focus moves to its Close.
     globalThis.document?.querySelector?.(".cc-sheet .cc-panel-close")?.focus?.();
+    if (group) return true;
     await loadCentralCalendarDay({ render });
     if (cal.panel.open && cal.panel.key === key) await syncPanelEvent(cal, render);
     return true;
@@ -2397,7 +2409,7 @@ export async function handleCentralCalendarAction(action, { render, openWeeklyPl
       closeEventForm(render);
       return true;
     }
-    const key = cal.panel.key;
+    const key = displayedKey(cal, cal.panel.key, cal.panel.date);
     if (!cal.linkWrite) cal.questionStep = null;
     cal.panel = closedPanel();
     cal.panelQuestions = null;

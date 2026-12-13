@@ -39,8 +39,21 @@ export async function verifyClubHomeCalendar({ server, cases, date, club, team, 
           const visible = agenda.locator(".home-calendar-player:visible");
           assert.equal(await visible.count(), 5);
           assert.equal(await visible.first().locator(".coach-home-avatar").count(), 1);
-          if (role === "platform") assert.equal(await visible.first().locator(".coach-home-avatar-fallback").count(), 1);
-          else if (role === "club") assert.equal(await visible.first().locator("img.coach-home-avatar").count(), 1);
+          if (role === "platform" || role === "club") {
+            const requestedDay = requests.some(({ pathname, searchParams }) =>
+              pathname === "/api/calendar" && searchParams.get("include") === "athletes" &&
+              searchParams.get("kinds") === "planned" && searchParams.get("teamIds") === team &&
+              searchParams.get("homePhotoDay") === date);
+            assert.equal(requestedDay, role === "platform", "only Platform reads the selected day's team photos from Calendar");
+            const avatar = visible.first().locator("img.coach-home-avatar");
+            assert.equal(await avatar.count(), 1);
+            assert.equal(await avatar.getAttribute("src"), "/icons/icon-192.png");
+            await avatar.scrollIntoViewIfNeeded();
+            assert.equal(await avatar.evaluate(async (img) => {
+              await img.decode();
+              return img.complete && img.naturalWidth > 0 && img.naturalHeight > 0;
+            }), true, "the browser decodes the fixture photo");
+          }
           await agenda.getByRole("button", { name: "Show all 6 players", expanded: false }).click();
           assert.equal(await visible.count(), 6);
           assert.equal(await page.getByRole("dialog").count(), 0);

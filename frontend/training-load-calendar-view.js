@@ -1,3 +1,4 @@
+import { calendarTime } from "./calendar-clock.js";
 import { currentUserWorkspaceContextParts } from "./access.js";
 import { viewTrainingLoadSections } from "./view-modules.js";
 import { estimateLabelText } from "./activity-estimate.js";
@@ -37,13 +38,12 @@ function formatWeekRangeLabel(weekStart, weekEnd) {
 // field.
 function itemShortLabel(item) {
   if (item.kind === "activity") return item.name || "Activity";
-  if (item.kind === "planned") return item.athleteName || item.sessionName || "Session";
+  if (item.kind === "planned") return item.plans ? "Planned training (" + item.plans.length + ")" : item.athleteName || item.sessionName || "Session";
   return item.eventName || "RPE request";
 }
 function itemTime(item) {
-  if (item.kind === "activity") return item.startedAt ? new Date(item.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
   if (item.kind === "planned") return (item.sessionTime || "").slice(0, 5);
-  return item.opensAt ? new Date(item.opensAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  return calendarTime(item.kind === "activity" ? item.startedAt : item.opensAt, item.timezoneSnapshot);
 }
 function itemKey(item) {
   return item.kind === "activity" ? `a:${item.activityId}` : item.kind === "planned" ? `p:${item.logicalSessionId}` : `e:${item.externalAssignmentId}`;
@@ -75,15 +75,33 @@ function renderCalendarNavHeaderHtml(nav) {
 }
 
 function itemHasRpe(item) {
-  return item.kind === "external" || (item.kind === "activity" && item.rpe?.requested > 0) || (item.kind === "planned" && item.rpeEnabled);
+  if (item.plans) return item.plans.some(itemHasRpe);
+  if (item.kind === "planned") return item.rated === true || item.actionable === true;
+  return item.rpe?.requested > 0;
+}
+
+function planStatus(item) {
+  if (item.rated) return "RPE received";
+  if (item.actionable) return "RPE requested";
+  if (item.ownershipUnresolved) return "RPE workspace not assigned";
+  if (item.status === "not_tracked") return "Not tracked";
+  if (item.status === "tracked_rpe_off") return "Tracked · RPE off";
+  if (item.status === "workspace_off") return "Workspace automatic RPE off";
+  return "No data yet";
 }
 
 function calendarDisplayItems(items, nav) {
   const requests = new Map();
   const display = [];
+  const plans = [];
   for (const item of items) {
-    if (state.trainingLoad.analysis.pickingActivity && item.kind !== "activity") continue;
-    if (item.kind === "external" && item.scheduleId) {
+    if (state.trainingLoad.analysis.pickingActivity) {
+      if (item.kind === "activity") display.push(item);
+      continue;
+    }
+    if (nav.rpeOnly && !itemHasRpe(item)) continue;
+    if (item.kind === "planned") plans.push(item);
+    else if (item.kind === "external" && item.scheduleId) {
       let group = requests.get(item.scheduleId);
       if (!group) {
         group = { ...item, requests: [] };
@@ -91,11 +109,44 @@ function calendarDisplayItems(items, nav) {
         display.push(group);
       }
       group.requests.push(item);
-    } else if (!nav.rpeOnly || state.trainingLoad.analysis.pickingActivity || itemHasRpe(item)) {
-      display.push(item);
-    }
+    } else display.push(item);
   }
+  if (plans.length) display.push({ kind: "planned", logicalSessionId: "day", plans });
   return display;
+}
+
+function dayTotals(items) {
+  const activities = items.filter(item => item.kind === "activity").length;
+  const plans = items.find(item => item.plans)?.plans.length || 0;
+  const schedules = items.filter(item => item.kind === "external").length;
+  return { activities, plans, schedules };
+}
+
+function dayCounts(items) {
+  const { activities, plans, schedules } = dayTotals(items);
+  return [activities && activities + (activities === 1 ? " activity" : " activities"),
+    plans && plans + " planned", schedules && schedules + (schedules === 1 ? " RPE schedule" : " RPE schedules")]
+    .filter(Boolean).join(" · ");
+}
+
+function compactDayCounts(items) {
+  if (!items.length) return "";
+  const { activities, plans, schedules } = dayTotals(items);
+  return `<span class="tl-compact-counts" aria-hidden="true">
+    ${activities ? `<span class="tl-month-count tl-month-count--activity">A ${activities}</span>` : ""}
+    ${plans ? `<span class="tl-month-count tl-month-count--planned">P ${plans}</span>` : ""}
+    ${schedules ? `<span class="tl-month-count tl-month-count--external">R ${schedules}</span>` : ""}
+  </span>`;
+}
+
+function renderPlannedTraining(plans) {
+  const requested = plans.filter(itemHasRpe).length;
+  const received = plans.filter(item => item.rated).length;
+  const summary = requested ? `RPE ${received}/${requested} answered` : "No RPE requests";
+  return `<details class="tl-planned-day">
+    <summary><strong>Planned training (${plans.length})</strong><span>${summary}</span></summary>
+    <div class="tl-agenda-list">${plans.map(item => renderAgendaCardHtml(item)).join("")}</div>
+  </details>`;
 }
 
 function gpsMarkHtml() {
@@ -104,12 +155,6 @@ function gpsMarkHtml() {
 
 function rpeMarkHtml() {
   return `<span class="tl-rpe-day-mark" role="img" aria-label="RPE requested" title="RPE requested">${renderIconSvg("gauge", { size: 13 })}</span>`;
-}
-
-function dayItemCount(data, date) {
-  if (!data) return 0;
-  const bucket = data.days.find((d) => d.date === date);
-  return bucket ? bucket.items.length : 0;
 }
 
 function renderCalendarStripHtml(nav) {
@@ -128,11 +173,12 @@ function renderCalendarStripHtml(nav) {
           ? ({ match: "trophy", training_session: "run", recovery_session: "bed", testing_session: "clipboard" }[first.activityTypeKey] || "activity")
           : first?.kind === "planned" ? "barbell" : "gauge";
         return `
-          <button type="button" class="training-load-weekly-day ${isSelected ? "is-selected" : ""} ${isToday ? "is-today" : ""}" role="tab" aria-selected="${isSelected ? "true" : "false"}" data-action="training-load-calendar-select-day" data-date="${escapeAttr(day.date)}" aria-label="${escapeAttr(formatWeekday(day.date))} ${dayNumber}${count ? `, ${count} activit${count === 1 ? "y" : "ies"}, ${escapeAttr(itemShortLabel(first))}` : ""}">
+          <button type="button" class="training-load-weekly-day ${isSelected ? "is-selected" : ""} ${isToday ? "is-today" : ""}" role="tab" aria-selected="${isSelected ? "true" : "false"}" data-action="training-load-calendar-select-day" data-date="${escapeAttr(day.date)}" aria-label="${escapeAttr(formatWeekday(day.date))} ${dayNumber}${count ? `, ${dayCounts(items)}, ${escapeAttr(itemShortLabel(first))}` : ""}">
             <span class="training-load-weekly-day-name">${escapeHtml(formatWeekday(day.date))}</span>
             <span class="training-load-weekly-day-number">${dayNumber}${items.some(itemHasRpe) ? rpeMarkHtml() : ""}${items.some((item) => item.hasGps) ? gpsMarkHtml() : ""}</span>
             ${first ? `<span class="tl-activity-week-preview" title="${escapeAttr(itemShortLabel(first))}">${renderIconSvg(icon, { size: 14 })}<span>${escapeHtml(itemShortLabel(first))}</span></span>` : ""}
-            ${count > 1 ? `<span class="training-load-weekly-day-count" aria-hidden="true">+${count - 1}</span>` : ""}
+            ${items.some(item => item.plans || item.kind === "external") ? `<span class="tl-day-counts">${dayCounts(items)}</span>` : count > 1 ? `<span class="training-load-weekly-day-count" aria-hidden="true">+${count - 1}</span>` : ""}
+            ${compactDayCounts(items)}
           </button>
         `;
       }).join("")}
@@ -169,13 +215,13 @@ function renderCalendarMonthGridHtml(nav) {
           const visible = items.slice(0, 2);
           const extra = items.length - visible.length;
           return `
-            <button type="button" class="tl-calendar-month-day ${day.isOutside ? "is-outside" : ""} ${isSelected ? "is-selected" : ""} ${isToday ? "is-today" : ""}" role="tab" aria-selected="${isSelected ? "true" : "false"}" data-action="training-load-calendar-select-day" data-date="${escapeAttr(day.date)}" aria-label="${escapeAttr(formatWeekday(day.date))} ${day.dayNumber}${items.length ? `, ${items.length} activit${items.length === 1 ? "y" : "ies"}` : ""}">
+            <button type="button" class="tl-calendar-month-day ${day.isOutside ? "is-outside" : ""} ${isSelected ? "is-selected" : ""} ${isToday ? "is-today" : ""}" role="tab" aria-selected="${isSelected ? "true" : "false"}" data-action="training-load-calendar-select-day" data-date="${escapeAttr(day.date)}" aria-label="${escapeAttr(formatWeekday(day.date))} ${day.dayNumber}${items.length ? `, ${dayCounts(items)}` : ""}">
               <span class="tl-calendar-month-day-number">${day.dayNumber}${items.some(itemHasRpe) ? rpeMarkHtml() : ""}${items.some((item) => item.hasGps) ? gpsMarkHtml() : ""}</span>
               <span class="tl-calendar-month-day-badges">
                 ${visible.map((item) => `<span class="tl-calendar-month-badge tl-calendar-month-badge-${item.kind}">${escapeHtml(itemShortLabel(item))}</span>`).join("")}
                 ${extra > 0 ? `<span class="tl-calendar-month-badge-more">+${extra}</span>` : ""}
               </span>
-              ${items.length && !visible.length ? `<span class="tl-calendar-month-day-dot" aria-hidden="true"></span>` : ""}
+              ${compactDayCounts(items)}
             </button>
           `;
         }).join("")}
@@ -247,9 +293,12 @@ function findComponentById(detail, componentId) {
 // ------------------------------------------------------------
 
 function renderAgendaCardHtml(item) {
+  if (item.plans) return renderPlannedTraining(item.plans);
   const time = itemTime(item);
   if (item.kind === "activity") {
     const badges = [];
+    if (item.hasGps) badges.push('<span class="tl-agenda-badge">GPS</span>');
+    if (item.attendance?.needsState > 0) badges.push(`<span class="tl-agenda-badge tl-agenda-badge-warn">Check attendance · ${Number(item.attendance.needsState)}</span>`);
     if (item.rpe) badges.push(`<span class="tl-agenda-badge">RPE ${item.rpe.rated}/${item.rpe.requested}</span>`);
     if (item.metrics) badges.push(`<span class="tl-agenda-badge">Metrics ${item.metrics.withData}/${item.metrics.total}</span>`);
     if (item.conflictCount > 0) badges.push(`<span class="tl-agenda-badge tl-agenda-badge-warn">${item.conflictCount} conflict${item.conflictCount === 1 ? "" : "s"}</span>`);
@@ -275,13 +324,13 @@ function renderAgendaCardHtml(item) {
   }
   if (item.kind === "external" && item.requests) {
     const actionable = !state.trainingLoad.analysis.pickingActivity && viewTrainingLoadSections() === null;
-    const asked = item.requests.filter((entry) => !["excused", "cancelled"].includes(entry.assignmentStatus));
-    const rated = asked.filter((entry) => entry.assignmentStatus === "completed").length;
+    const asked = item.rpe?.requested || 0;
+    const rated = item.rpe?.rated || 0;
     const tag = actionable ? "button" : "div";
     return `<${tag} class="tl-agenda-card${actionable ? "" : " tl-agenda-card-static"}" ${actionable ? `type="button" data-action="training-load-open-external-schedule" data-from-activities="true" data-schedule-id="${escapeAttr(item.scheduleId)}"` : ""}>
       <span class="tl-agenda-time">${escapeHtml(time)}</span>
-      <span class="tl-agenda-main"><span class="tl-agenda-name">${escapeHtml(itemShortLabel(item))}</span><span class="tl-agenda-subtitle">RPE request${item.scheduleStatus !== "active" ? ` · ${escapeHtml(item.scheduleStatus)}` : ""}</span></span>
-      <span class="tl-agenda-badges"><span class="tl-agenda-badge">${rated}/${asked.length} answered</span></span>
+      <span class="tl-agenda-main"><span class="tl-agenda-name">${escapeHtml(itemShortLabel(item))}</span><span class="tl-agenda-subtitle">${asked ? "RPE request" : "RPE schedule"}${item.scheduleStatus !== "active" ? ` · ${escapeHtml(item.scheduleStatus)}` : ""}</span></span>
+      <span class="tl-agenda-badges"><span class="tl-agenda-badge">${asked ? `${Number(rated)}/${Number(asked)} answered` : "No RPE requests"}</span></span>
     </${tag}>`;
   }
   if (item.kind === "planned") {
@@ -290,9 +339,9 @@ function renderAgendaCardHtml(item) {
         <span class="tl-agenda-time">${escapeHtml(time)}</span>
         <span class="tl-agenda-main">
           <span class="tl-agenda-name">${escapeHtml(item.athleteName)}</span>
-          <span class="tl-agenda-subtitle">${escapeHtml(item.sessionName || "Training session")}${item.rpeEnabled ? " &middot; RPE requested" : ""}</span>
+          <span class="tl-agenda-subtitle">${escapeHtml(item.sessionName || "Training session")}</span>
         </span>
-        <span class="tl-agenda-badges"><span class="tl-agenda-badge tl-agenda-badge-muted">No data yet</span></span>
+        <span class="tl-agenda-badges"><span class="tl-agenda-badge tl-agenda-badge-muted">${planStatus(item)}</span></span>
       </div>
     `;
   }
@@ -320,6 +369,7 @@ function renderDaySummaryHtml(nav) {
   const items = calendarDisplayItems(bucket?.items || [], nav).filter(item => !state.trainingLoad.analysis.pickingActivity || item.kind === "activity");
   if (!items.length) return `<p class="muted training-load-empty">No matching activities on this day.</p>`;
   return `
+    <p class="tl-day-breakdown">${dayCounts(items)}</p>
     <div class="tl-agenda-list">
       ${items.map((item) => `<div key="${escapeAttr(itemKey(item))}">${renderAgendaCardHtml(item)}</div>`).join("")}
     </div>
@@ -354,7 +404,7 @@ function renderOverviewTabHtml(nav, activitySummary, detail) {
     <div class="tl-activity-overview">
       <div class="tl-overview-grid">
         <div class="tl-overview-tile"><span class="tl-overview-label">Type</span><span class="tl-overview-value">${escapeHtml((activitySummary.activityTypeKey || "-").replace(/_/g, " "))}</span></div>
-        <div class="tl-overview-tile"><span class="tl-overview-label">Date &amp; time</span><span class="tl-overview-value">${escapeHtml(formatDate(activitySummary.occurredLocalDate))}${activitySummary.startedAt ? ` &middot; ${escapeHtml(new Date(activitySummary.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}` : ""}</span></div>
+        <div class="tl-overview-tile"><span class="tl-overview-label">Date &amp; time</span><span class="tl-overview-value">${escapeHtml(formatDate(activitySummary.occurredLocalDate))}${activitySummary.startedAt ? ` &middot; ${escapeHtml(calendarTime(activitySummary.startedAt, activitySummary.timezoneSnapshot))}` : ""}</span></div>
         <div class="tl-overview-tile"><span class="tl-overview-label">Athletes</span><span class="tl-overview-value">${activitySummary.participantCount}</span></div>
         <div class="tl-overview-tile"><span class="tl-overview-label">Origin</span><span class="tl-overview-value">${escapeHtml(originLabel)}</span></div>
         <div class="tl-overview-tile"><span class="tl-overview-label">Status</span><span class="tl-overview-value tl-status-${activitySummary.lifecycleState}">${escapeHtml(stateLabel)}</span></div>
@@ -866,6 +916,19 @@ function renderAthleteDrawerHtml(nav, detail, athleteNamesById) {
 // ------------------------------------------------------------
 
 export function renderTrainingLoadCalendarHtml() {
+  const load = state.trainingLoad;
+  const gx = load.gpexe;
+  const target = gx?.activityReturn;
+  // Keep the way back visible even while loading, or if access changed after the review.
+  const back = target && load.section === "today" && viewTrainingLoadSections() === null
+    && target.teamId === gx.teamId && target.generation === gx.generation
+    && target.activityId === load.calendar.selectedActivityId
+    ? '<button type="button" class="plain-button compact-button" data-action="training-load-back-to-imports">‹ Back to Imports</button>'
+    : "";
+  return back + renderActivitiesCalendarContent();
+}
+
+function renderActivitiesCalendarContent() {
   const nav = state.trainingLoad.calendar;
   if (nav.loading && !nav.data) return `<p class="muted training-load-empty tl-calendar-loading" aria-live="polite">Loading calendar&hellip;</p>`;
   if (nav.error) return `<p class="builder-error" role="alert">${escapeHtml(nav.error)}</p>`;
@@ -896,6 +959,7 @@ export function renderTrainingLoadCalendarHtml() {
         <button type="button" class="plain-button compact-button" data-action="training-load-calendar-rpe-filter" aria-pressed="${nav.rpeOnly}">RPE requests</button>
       </div>` : ""}
       ${nav.monthMode ? renderCalendarMonthGridHtml(nav) : renderCalendarStripHtml(nav)}
+      <div class="tl-count-key" aria-hidden="true"><span><b>A</b> Activities</span><span><b>P</b> Planned</span><span><b>R</b> RPE schedules</span></div>
       ${nav.monthMode && nav.monthLoading ? `<p class="muted training-load-stale-banner tl-calendar-loading" role="status">Loading month&hellip;</p>` : ""}
       </section>` : ""}
       ${selectedActivityItem ? renderContextBarHtml(nav, selectedActivityItem) : ""}

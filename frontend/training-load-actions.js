@@ -21,7 +21,8 @@ import {api} from './api.js';
 import { athleteEditorPending, canOpenAthleteTemplate, leaveAthleteEditor, loadAthleteDraftList, platformAuthor } from './athlete-dashboard-drafts.js';
 import {
   clearGpexeIdentities, closeGpexeCandidate, importsUnloadShouldWarn, loadGpexeImports, reloadGpexeCandidates } from "./gpexe-import-data.js";
-import { estimateTargetsOf, reviewHasWorkInFlight } from "./gpexe-estimate-link.js";
+import { estimateTargetsOf, importedActivityTarget, reviewHasWorkInFlight } from "./gpexe-estimate-link.js";
+import { leaveTimezoneReview } from "./gpexe-timezone-data.js";
 import { handleActivityRosterAction, loadRosterForOpenActivity, rosterMayBeLeft, rosterUnloadShouldWarn } from "./activity-roster-actions.js";
 import { resetActivityRoster } from "./activity-roster-data.js";
 import { lookUpSessionImportUndo, openSessionImportUndo } from "./training-load-import-undo.js";
@@ -201,6 +202,7 @@ export function setTrainingLoadSection(asked) {
   // Leaving Imports drops the GPEXE names and dates of birth it held.
   if (state.trainingLoad.section === "imports" && section !== "imports") clearGpexeIdentities();
   state.trainingLoad.section = section;
+  if (section !== "today" && state.trainingLoad.gpexe) state.trainingLoad.gpexe.activityReturn = null;
   if (section !== "today") {
     state.trainingLoad.analysis.pickingActivity = false;
     state.trainingLoad.analysis.activityCandidateId = "";
@@ -1145,6 +1147,16 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
 
   // -------------------- Coach: Schedule / Data & Analysis sections --------------------
 
+  if (type === "training-load-back-to-imports") {
+    const load = state.trainingLoad;
+    const gx = load.gpexe;
+    const target = gx?.activityReturn;
+    if (load.section !== "today" || viewTrainingLoadSections() !== null || !target
+      || target.activityId !== load.calendar.selectedActivityId || target.generation !== gx.generation
+      || target.teamId !== gx.teamId || sessionUndoSending() || !rosterMayBeLeft()) return true;
+    return handleTrainingLoadAction({ dataset: { action: "training-load-section", section: "imports" } },
+      { renderTrainingLoad, openWeeklyPlanForAthleteOnDate });
+  }
   if (type === "training-load-section") {
     // Imports P4: the phone's period sheet belongs to Imports; leaving it closes the sheet (P5: and the help).
     closeImportsOverlays(state.trainingLoad.gpexe);
@@ -3475,15 +3487,16 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     renderTrainingLoad();
     return true;
   }
-  if (type === "training-load-estimate-in-activities") {
+  if (type === "training-load-open-imported-activity" || type === "training-load-estimate-in-activities") {
+    const openOnly = type === "training-load-open-imported-activity";
     // 6b-C2 (decision (A)): from an imported session's review to the activity's Roster tab with this athlete's estimate open.
     // One write path: the Roster tab's own estimate panel (6b-C1). The review is left the way its Close leaves it.
     const gx = state.trainingLoad.gpexe;
     const detail = gx.detail;
     // Read again for the import shown now: an undo made in this review since removes the link.
-    const t = estimateTargetsOf(detail);
-    const athleteId = action.dataset.athleteId;
-    if (!t || !t.athletes.some((a) => a.athleteId === athleteId)) return true;
+    const t = openOnly ? importedActivityTarget(detail) : estimateTargetsOf(detail);
+    const athleteId = openOnly ? null : action.dataset.athleteId;
+    if (!t || (!openOnly && !t.athletes.some((a) => a.athleteId === athleteId))) return true;
     // An approval or an undo whose answer must be seen keeps the review (as its Close does).
     if (detail.approving || detail.verifying || gx.undo?.step === "sending") return true;
     // Every question before the review is closed: a No to any of them keeps it as it is.
@@ -3500,7 +3513,16 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const refresh = closeGpexeCandidate();
     if (gx.undo && gx.undo.step !== "unknown") gx.undo = null;
     if (refresh) void reloadGpexeCandidates(renderTrainingLoad);
+    if (openOnly) {
+      leaveTimezoneReview(gx);
+      closeImportsOverlays(gx);
+      if (state.trainingLoad.scheduleDetail?.fromActivities) state.trainingLoad.scheduleDetail = null;
+      gx.activityReturn = {
+        activityId: t.activityId, teamId: gx.teamId, generation: gx.generation,
+      };
+    }
     await handleTrainingLoadAction({ dataset: { action: "training-load-results-view-activity-in-calendar", activityId: t.activityId, date: t.date } }, { renderTrainingLoad, openWeeklyPlanForAthleteOnDate });
+    if (openOnly) return true;
     const cal = state.trainingLoad.calendar;
     // Another session's roster with a write in flight may have kept the coach there (its own question).
     if (cal.selectedActivityId !== t.activityId || !cal.roster?.data) return true;

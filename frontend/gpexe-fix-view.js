@@ -6,6 +6,7 @@
 import { escapeAttr, escapeHtml, formatDate } from "./utils.js";
 import { fixScreen, fixMustStay, openMultiTrackIds } from "./gpexe-fix-data.js";
 import { trackEntry } from "./gpexe-fix-tracks-data.js";
+import { calendarDay, calendarTime } from "./calendar-clock.js";
 
 const GIVE_UP_AFTER_CHECKS = 3;
 
@@ -13,14 +14,13 @@ function button(cls, action, label, { disabled = false, attrs = "" } = {}) {
   return `<button type="button" class="${cls} gpexe-button" data-action="${escapeAttr(action)}" ${attrs} ${disabled ? "disabled" : ""}>${escapeHtml(label)}</button>`;
 }
 
-const two = (n) => String(n).padStart(2, "0");
 // A recording as a coach can tell it apart: when it started, how long, how far. Never its GPEXE id.
 function recordingText(t, i) {
   const parts = [];
-  const at = t?.startedAt ? new Date(t.startedAt) : null;
+  const at = calendarTime(t?.startedAt, t?.timezone);
   // A number first: two recordings can start in the same minute.
   parts.push(`Recording ${i + 1}`);
-  if (at && !Number.isNaN(at.getTime())) parts.push(`started ${two(at.getHours())}:${two(at.getMinutes())}`);
+  if (at) parts.push("started " + formatDate(calendarDay(t.startedAt, t.timezone)) + " " + at);
   if (Number.isFinite(t?.wholeSessionSeconds)) parts.push(`${Math.round(t.wholeSessionSeconds / 60)} min`);
   if (Number.isFinite(t?.wholeSessionDistance)) parts.push(`${Math.round(t.wholeSessionDistance).toLocaleString("en-US")} m`);
   // The drills a recording covers help tell two of the same start apart.

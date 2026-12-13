@@ -953,7 +953,7 @@ export const emptyGpexeImportState = () => ({
   batch: { selected: {}, confirming: false, sending: false, checking: false, results: null, summary: null, unknown: null, dropped: "", error: null, progress: null, stopRequested: false, stopReason: "" },
   // P4: the period chooser (gpexe-period-data.js): the phone's sheet open, the month shown, the first day tapped and the
   // chosen days. Local to Imports; never the shared week.
-  period: { open: false, month: "", anchor: "", from: "", to: "" },
+  period: { open: false, month: "", anchor: "", from: "", to: "", mode: "day", expanded: false },
   // U6a: whether the person opened the folded "Import settings" card (kept across repaints).
   settingsOpen: false,
 });

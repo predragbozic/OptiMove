@@ -46,7 +46,7 @@ import {
 import { eventOwnerOfRow, eventPlaceOf, eventShowsFieldSql, eventShowsPlaceSql, eventShowsTypeSql, eventWriteBasis } from "./calendarEventAccess.js";
 // The one published-weekly-plan rule, shared with GET /weekly and GET
 // /calendar of routes/trainingLoad.js.
-import { WEEKLY_PLAN_SESSION_FILTER_SQL } from "./trainingLoadAccess.js";
+import { CALENDAR_LINKED_RPE_SQL, WEEKLY_PLAN_SESSION_FILTER_SQL } from "./trainingLoadAccess.js";
 
 export const CALENDAR_MAX_RANGE_DAYS = 62;
 export const CALENDAR_KINDS = Object.freeze(["planned", "activity", "external", "test", "event"]);
@@ -197,20 +197,21 @@ function slotKeyOf(planId, day, amPm, bta, order) {
 // Reads — one statement each, for the whole window.
 // ---------------------------------------------------------------------------
 
-async function readPlannedRows(ctx, { from, to, filters, teamIds }) {
+async function readPlannedRows(ctx, { from, to, filters, teamIds, homePhotoDay }) {
   const params = [from, to, teamIds];
   const scope = calendarAthleteScopeSql(ctx, "ath", params, "pd.date");
   const extra = calendarAthleteFilterSql("ath", filters, params, "pd.date");
   const result = await query(
     `select ps.id as session_id, ps.logical_session_id, gs.group_session_id, ps.name as session_name, ps.session_time, ps.am_pm, ps.bta, ps.session_order,
             ps.rpe_enabled, ps.training_load_enabled,
+            ${homePhotoDay ? `case when pd.date = $${params.push(homePhotoDay)}::date then ath.image_url end as home_photo,` : ""}
             pd.date as day, p.id as plan_id,
             pwo.owner_scope as plan_owner_scope,
             case pwo.owner_scope when 'club' then pwo.owner_club_id::text when 'team' then pwo.owner_team_id::text
                                  when 'user' then pwo.owner_user_id::text when 'system' then 'system' end as plan_owner_id,
             ath.id as athlete_id, ${athleteNameSql("ath")} as athlete_name,
             ${athleteTeamIdsSql("ath", 3, "pd.date")} as team_ids,
-            (ps.rpe_enabled = true and training_load.planned_rpe_effective_for_plan(p.id, pd.date)) as rpe_expected,
+            training_load.planned_rpe_actionable(p.id, pd.date, ps.training_load_enabled, ps.rpe_enabled) as rpe_expected,
             exists (select 1 from training_load.session_feedback sf where sf.athlete_id = ath.id and sf.logical_session_id = ps.logical_session_id) as rpe_submitted
        from plans.plan_sessions ps
        join plans.plan_days pd on pd.id = ps.plan_day_id
@@ -229,8 +230,7 @@ async function readPlannedRows(ctx, { from, to, filters, teamIds }) {
 
 // Every canonical activity of the window in the caller's READ scope, with
 // its canonical participants, the Training Load calendar's own "RPE
-// requested / rated" rule (an external-assignment link is always a request,
-// a planned-session link only when that session's rpe_enabled is true) and
+// requested / rated" rule (including previous answers), and
 // the logical sessions and external assignments its alias set is linked to
 // (for the folding). The roster question (training.activity_has_roster, v44)
 // is asked only of the activities that stay their own card, in
@@ -264,13 +264,7 @@ async function readActivityRows(ctx, { from, to, filters }) {
           where ap.activity_id = a.id and ap.merge_status = 'canonical'${selfSql}
        ) pc on true
        left join lateral (
-         select count(*) filter (where l.external_assignment_id is not null or ps.rpe_enabled = true) as requested,
-                count(*) filter (where sf.id is not null and (l.external_assignment_id is not null or ps.rpe_enabled = true)) as rated
-           from training.activity_participants ap
-           join training.activity_participant_session_links l on l.activity_participant_id = ap.id and l.link_status = 'confirmed'
-           left join plans.plan_sessions ps on ps.logical_session_id = l.logical_session_id
-           left join training_load.session_feedback sf on sf.athlete_id = ap.athlete_id
-             and ((l.logical_session_id is not null and sf.logical_session_id = l.logical_session_id) or (l.external_assignment_id is not null and sf.external_assignment_id = l.external_assignment_id))
+         select ${CALENDAR_LINKED_RPE_SQL}
           where ap.activity_id = a.id and ap.merge_status = 'canonical'${selfSql}
        ) rc on true
        left join lateral (
@@ -887,7 +881,7 @@ function newCard(fields) {
   };
 }
 
-export async function readCalendar(ctx, { from, to, today, kinds, filters, includeAthletes, includeHomeWellness = false }) {
+export async function readCalendar(ctx, { from, to, today, kinds, filters, includeAthletes, includeHomeWellness = false, homePhotoDay = null }) {
   const wantPlanned = kinds.has("planned");
   const allowRpe = ctx.type !== "athlete" || await athleteTrainingLoadAllowed(ctx.athleteId);
   const wantActivity = allowRpe && kinds.has("activity");
@@ -1015,8 +1009,9 @@ export async function readCalendar(ctx, { from, to, today, kinds, filters, inclu
   // read as well when an event of the window has a linked session (its RPE
   // channel).
   if (wantPlanned || wantActivity || slotToEventKey.size) {
-    for (const row of await readPlannedRows(ctx, { from, to, filters, teamIds })) {
+    for (const row of await readPlannedRows(ctx, { from, to, filters, teamIds, homePhotoDay })) {
       const day = dateStr(row.day);
+      if (row.rpe_submitted) row.rpe_expected = true;
       // A session linked to an event shown on that day folds under it; the
       // rest of its group stays a planned card (an athlete added to the
       // training after the attach stays visible beside the event).
@@ -1043,6 +1038,7 @@ export async function readCalendar(ctx, { from, to, today, kinds, filters, inclu
       teamIdsOfAthlete.forEach((id) => card.teamIds.add(id));
       card.athletes.push({
         athleteId: row.athlete_id, name: row.athlete_name, teamIds: teamIdsOfAthlete,
+        ...(homePhotoDay === day && row.home_photo ? { imageUrl: row.home_photo } : {}),
         planId: row.plan_id, sessionId: row.session_id, logicalSessionId: row.logical_session_id,
         ...(row.group_session_id ? { builderGroupSessionId: row.group_session_id } : {}),
         rpe: row.rpe_expected ? (row.rpe_submitted ? "submitted" : "missing") : "not_asked",
@@ -1056,6 +1052,7 @@ export async function readCalendar(ctx, { from, to, today, kinds, filters, inclu
       card.title = pickTitle(card.titleVotes);
       // The time every session of the group shares; different times show
       // the slot words instead of a time that is wrong for some athletes.
+      card.withoutTime = card.times.size === 1 && card.times.has("");
       card.startTime = card.times.size === 1 ? ([...card.times][0] || null) : null;
       // RPE x/y over the sessions that ask (a group may mix rpe_enabled).
       const asked = card.athletes.filter((a) => a.rpe !== "not_asked").length;
@@ -1252,7 +1249,7 @@ export async function readCalendar(ctx, { from, to, today, kinds, filters, inclu
       const card = newCard({
         key: `activity:${row.id}`, kind: "activity", date: dateStr(row.day), title: row.name || null,
         origin: row.origin, activityTypeKey: row.activity_type_key || null,
-        startTime: row.start_time || null, startsAt: row.started_at ? new Date(row.started_at).toISOString() : null,
+        timezone: row.timezone_snapshot, startTime: row.start_time || null, startsAt: row.started_at ? new Date(row.started_at).toISOString() : null,
         athletes: participants.map((p) => ({ athleteId: p.athleteId, name: p.name, teamIds: [] })),
         expects,
         rpe: row.rpe_requested > 0 ? { asked: row.rpe_requested, submitted: row.rpe_rated } : null,
@@ -1464,9 +1461,12 @@ function publicCard(card, includeAthletes, { athleteViewer = false, hideAthleteI
     links: card.links,
   };
   if (card.kind === "activity") {
+    out.timezone = card.timezone ?? null;
     out.origin = card.origin;
     out.activityTypeKey = card.activityTypeKey ?? null;
   }
+  // A null shared start may also mean several different known times.
+  if (card.kind === "planned" && card.withoutTime) out.builderUntimed = true;
   if (card.kind === "external") out.eventType = card.eventType ?? null;
   if (card.kind === "event") {
     out.eventId = card.eventId;

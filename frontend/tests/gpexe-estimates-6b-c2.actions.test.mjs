@@ -365,3 +365,85 @@ test("12. right after an import made in this review (the session not read again 
   assert.match(replacedSection(), /replaced them in this import/);
   assert.doesNotMatch(replacedSection(), /when you import/);
 });
+
+
+const openActivity = "training-load-open-imported-activity";
+const returnToImports = "training-load-back-to-imports";
+function linkedRoster() {
+  const roster = rosterBody({ estimates: false, canDecideRoster: false, states: { "ath-1": "measured" } });
+  roster.activity.ownerTeamId = TEAM_A;
+  return roster;
+}
+
+test("confirmed import opens its authorized activity without estimate rights and returns to the same team and period", async () => {
+  await openImportedReview({ roster: linkedRoster() });
+  Object.assign(gx().period, { month: "2026-10", from: "2026-10-03", to: "2026-10-09", open: false });
+  const period = { ...gx().period };
+  assert.ok(html().includes(openActivity));
+  assert.equal(targetsSection(), "");
+  await act(openActivity, { activityId: "wrong-activity", date: "2020-01-01", athleteId: "ath-1" });
+  assert.equal(gx().detail, null);
+  assert.equal(state.trainingLoad.section, "today");
+  assert.equal(state.trainingLoad.calendar.selectedActivityId, ACT);
+  assert.equal(state.trainingLoad.calendar.selectedDate, "2026-10-05");
+  assert.ok(html().includes(returnToImports), "back remains available even if the calendar read fails");
+  await act(returnToImports);
+  assert.equal(state.trainingLoad.section, "imports");
+  assert.equal(gx().teamId, TEAM_A);
+  assert.deepEqual(gx().period, period);
+  assert.equal(gx().activityReturn, null);
+  assert.equal(fetchCalls.some(c => c.url.includes("/estimates/proposal")), false);
+  assert.equal(fetchCalls.some(c => c.method !== "GET"), false);
+});
+
+test("open activity follows a merged activity only through its server-resolved canonical id", async () => {
+  const roster = linkedRoster();
+  roster.canonicalActivityId = "act-survivor";
+  await openImportedReview({ roster });
+  await act(openActivity);
+  assert.equal(state.trainingLoad.calendar.selectedActivityId, "act-survivor");
+  assert.equal(state.trainingLoad.calendar.selectedDate, roster.activity.occurredLocalDate);
+});
+
+test("no activity link for pending, undone, denied, mismatched or stale imports", async () => {
+  async function stays() {
+    const detail = gx().detail;
+    assert.equal(html().includes(openActivity), false);
+    const before = fetchCalls.length;
+    await act(openActivity, { activityId: ACT, date: "2026-10-05" });
+    assert.equal(gx().detail, detail);
+    assert.equal(state.trainingLoad.section, "imports");
+    assert.equal(fetchCalls.length, before);
+  }
+  await openReview({});
+  await stays();
+  await openImportedReview({ roster: linkedRoster(), extra: { importUndoneAt: "2026-10-07T10:00:00Z" } });
+  await stays();
+  await openImportedReview({ roster: () => ({ status: 403, body: { error: "forbidden" } }) });
+  await stays();
+  for (const patch of [{ id: "other" }, { ownerTeamId: "other" }, { occurredLocalDate: "2026-02-30" }]) {
+    const roster = linkedRoster();
+    Object.assign(roster.activity, patch);
+    await openImportedReview({ roster });
+    await stays();
+  }
+  await openImportedReview({ roster: linkedRoster() });
+  gx().undo = { id: gx().detail.id, step: "unknown" };
+  await stays();
+  gx().undo = null;
+  gx().generation += 1;
+  await stays();
+});
+
+test("open activity respects active attendance work and a declined exit", async () => {
+  await openImportedReview({ roster: linkedRoster() });
+  gx().detail.states = { ...(gx().detail.states || {}), saving: true, groups: {} };
+  confirmAnswer = false;
+  try {
+    await act(openActivity);
+    assert.ok(gx().detail);
+    assert.equal(state.trainingLoad.section, "imports");
+  } finally {
+    confirmAnswer = true;
+  }
+});

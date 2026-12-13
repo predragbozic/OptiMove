@@ -519,7 +519,7 @@ export function scheduleRpeFollowUpOccurrence(load, detail) {
 }
 
 export function calendarRpeMissing(items, now = Date.now()) {
-  return items.filter((item) => ["pending", "open", "in_progress", "missed"].includes(item.assignmentStatus))
+  return items.filter((item) => !item.rated && ["pending", "open", "in_progress", "missed"].includes(item.assignmentStatus))
     .map((item) => {
       const closes = Date.parse(item.closesAt);
       const closed = item.assignmentStatus === "missed" || closes <= now;

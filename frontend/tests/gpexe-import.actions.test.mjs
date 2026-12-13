@@ -87,16 +87,8 @@ const ORG = {
 };
 
 // One source athlete as GET /source-athletes returns it (phase 3a).
-// The screens show a session's start in the viewer's local time
-// (gpexe-import-view.js fmtDateTime); the expected text is built from the
-// same instant the same way, so the tests pass in any time zone - a UTC
-// cloud machine as well as a workstation in Belgrade.
-function localStampPattern(iso) {
-  const d = new Date(iso);
-  const two = (n) => String(n).padStart(2, "0");
-  return `${two(d.getDate())}\\.${two(d.getMonth() + 1)}\\.${d.getFullYear()} ${two(d.getHours())}:${two(d.getMinutes())}`;
-}
-const LAST_SEEN_STAMP = localStampPattern("2026-09-14T16:08:12Z");
+// This legacy fixture has no event zone. The fallback must stay explicit on every device.
+const LAST_SEEN_STAMP = "14\\.09\\.2026 16:08 UTC";
 
 function sourceAthlete(overrides = {}) {
   return {
@@ -786,22 +778,25 @@ test("approve: a 409 already_imported refreshes the candidate, so no Approve but
   assert.ok(!/data-action="training-load-gpexe-approve"/.test(html));
 });
 
-test("dates are shown on the local clock: day and time from the same clock", async () => {
-  resetState();
-  const utcLate = "2026-09-16T22:30:00Z";
-  const local = new Date(utcLate);
-  // U6a-2 (D5): the row reads "Wed 16.09. · <title>" and the time beside it - both from the local clock.
-  const day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][local.getDay()];
-  const expected = `${day} ${String(local.getDate()).padStart(2, "0")}.${String(local.getMonth() + 1).padStart(2, "0")}.`;
-  const time = `${String(local.getHours()).padStart(2, "0")}:${String(local.getMinutes()).padStart(2, "0")}`;
-  const base = gpexeServer({});
-  installFetchMock(async (call) => {
-    if (/\/candidates(\?|$)/.test(call.url)) return { status: 200, body: { candidates: [candidateSummary({ sessionStartedAt: utcLate })] } };
-    return base(call);
-  });
-  await openImports();
-  assert.ok(renderTrainingLoadCoachHtml().includes(expected), expected);
-  assert.ok(renderTrainingLoadCoachHtml().includes(`<span class="muted">${time}</span>`), time);
+test("the list and review show the event zone, with a separate UTC search date across midnight", async () => {
+  for (const [sessionStartedAt, sessionTimezone, expectedDay, expectedTime, fullDay] of [
+    ["2026-12-10T18:57:00Z", "Europe/Belgrade", "Thu 10.12.", "19:57 Europe/Belgrade", "10.12.2026"],
+    ["2026-09-16T22:30:00Z", "Europe/Belgrade", "Thu 17.09.", "00:30 Europe/Belgrade · Search date 16.09.2026 UTC", "17.09.2026"],
+    ["2026-09-16T01:30:00Z", "America/New_York", "Tue 15.09.", "21:30 America/New_York · Search date 16.09.2026 UTC", "15.09.2026"],
+    ["2026-09-16T22:30:00Z", null, "Wed 16.09.", "22:30 UTC", "16.09.2026"],
+  ]) {
+    resetState();
+    const stamp = { sessionStartedAt, sessionTimezone };
+    installFetchMock(gpexeServer({
+      candidateList: [candidateSummary(stamp)],
+      onCandidate: () => ({ status: 200, body: { candidate: { ...candidateDetail(), ...stamp } } }),
+    }));
+    await openImports();
+    assert.ok(renderTrainingLoadCoachHtml().includes(expectedDay), expectedDay);
+    assert.ok(renderTrainingLoadCoachHtml().includes('<span class="muted">' + expectedTime + '</span>'), expectedTime);
+    await openCandidate();
+    assert.ok(renderTrainingLoadCoachHtml().includes('<p class="muted">' + fullDay + " " + expectedTime + '</p>'), expectedTime);
+  }
 });
 
 test("approve: after a lost answer a still-pending candidate is never 'checked: not imported' - the first approval may still be running", async () => {
@@ -931,7 +926,7 @@ test("blocked sessions: the coach reads why and what to do; the server's message
     assert.match(block, k.step, k.code);
     assert.ok(!block.includes(k.message) && !block.includes(k.code), `${k.code}: no server message or code in the main text`);
     assert.ok(html.includes(`<dt>Server message</dt><dd>${k.message.replaceAll('"', "&quot;")}</dd>`), `${k.code}: server message in Technical details`);
-    assert.match(html, /aria-label="Official match · \d\d\.\d\d\.\d{4} \d\d:\d\d"/, "a plain-words title and a DD.MM.YYYY date, no raw timestamp");
+    assert.match(html, /aria-label="Official match · \d\d\.\d\d\.\d{4} \d\d:\d\d UTC"/, "a plain-words title and a DD.MM.YYYY date, no raw timestamp");
   }
 });
 
@@ -2861,7 +2856,7 @@ test("J20-A2 M2/L1: the heading is plain words and a DD.MM.YYYY date (the raw GP
   await openImports();
   await openCandidate();
   let html = renderTrainingLoadCoachHtml();
-  assert.match(html, /<h3>[A-Z][a-z ]+<\/h3><p class="muted">\d\d\.\d\d\.\d{4} \d\d:\d\d<\/p>/, (html.match(/<h3>[^<]*<\/h3>/g) || []).join(" | "));
+  assert.match(html, /<h3>[A-Z][a-z ]+<\/h3><p class="muted">\d\d\.\d\d\.\d{4} \d\d:\d\d UTC<\/p>/, (html.match(/<h3>[^<]*<\/h3>/g) || []).join(" | "));
   assert.ok(!/GPEXE session name/.test(html));
   resetState();
   platformView(); // P2: Technical details are the platform admin's only (owner 2026-11-13, O1)

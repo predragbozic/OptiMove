@@ -264,15 +264,15 @@ test("4. Next session is off while something of the review must still be seen (a
   assert.match(html(), /data-action="training-load-gpexe-group-next" >Next session</);
 });
 
-test("5. (D5) a row reads 'Tue 01.09. · <name>' with the time beside it, on the local clock", async () => {
+test("5. (D5) a row reads 'Tue 01.09. · <name>' with an explicit UTC fallback when no session zone was supplied", async () => {
   resetState();
   const iso = "2026-11-03T16:08:12Z";
   installFetchMock(gpexeServer({ teamStatus: { [TEAM_A]: {} }, candidates: [ready(1, { sessionStartedAt: iso, label: "FULL TRAINING MD-4" })] }));
   await openImports();
   const d = new Date(iso);
   const two = (n) => String(n).padStart(2, "0");
-  const day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()];
-  assert.ok(html().includes(`<strong>${day} ${two(d.getDate())}.${two(d.getMonth() + 1)}. · Full training md-4</strong>\n          <span class="muted">${two(d.getHours())}:${two(d.getMinutes())}</span>`));
+  const day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getUTCDay()];
+  assert.ok(html().includes(`<strong>${day} ${two(d.getUTCDate())}.${two(d.getUTCMonth() + 1)}. · Full training md-4</strong>\n          <span class="muted">${two(d.getUTCHours())}:${two(d.getUTCMinutes())} UTC</span>`));
 });
 
 test("5b. (D5 counts) the time is followed by the session's athletes and drills from the list; one is singular, no drill says nothing, and an unknown count adds nothing", async () => {
@@ -288,7 +288,7 @@ test("5b. (D5 counts) the time is followed by the session's athletes and drills 
   await openImports();
   const page = html();
   const two = (n) => String(n).padStart(2, "0");
-  const time = (v) => { const d = new Date(v); return `${two(d.getHours())}:${two(d.getMinutes())}`; };
+  const time = (v) => { const d = new Date(v); return `${two(d.getUTCHours())}:${two(d.getUTCMinutes())} UTC`; };
   assert.ok(page.includes(`<span class="muted">${time(iso)} · 18 athletes · 5 drills</span>`));
   assert.ok(page.includes(`<span class="muted">${time("2026-11-02T16:08:12Z")} · 1 athlete · 1 drill</span>`));
   assert.ok(page.includes(`<span class="muted">${time("2026-11-01T16:08:12Z")} · 12 athletes</span>`), "no drill: no drill count");

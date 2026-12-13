@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api.js";
 import { iconByKey } from "../icon-render.js";
 import { COACH_HOME_MENU_ICONS } from "../coach-home.js";
+import { calendarTime, localSlot } from "../calendar-clock.js";
 import { imageSources } from "../media.js";
 import { HOME_CALENDAR_MARKS, homeCalendarDateMarks, homeCalendarDays, homeCalendarPlayers, homeCalendarUrls } from "../coach-home-calendar.js";
 import { centralCalendarRange } from "../central-calendar-data.js";
@@ -9,10 +10,7 @@ import { addDaysIso, localDateIso, monthLabel, programInitials } from "../utils.
 
 const rangeLabel = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 const dayLabel = new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
-const clock = (item) => {
-  if (!item.startedAt) return "";
-  return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: item.timezoneSnapshot || "UTC" }).format(new Date(item.startedAt));
-};
+const clock = (item) => calendarTime(item.startedAt, item.timezoneSnapshot);
 const planType = (plan) => plan.eventKind === "match" ? "Match" : "Training";
 const loadType = (activity) => activity.activityTypeKey === "match" ? "Match" : "Training";
 const emptyDay = { plan: [], load: [] };
@@ -61,8 +59,8 @@ function Agenda({ selected, day, players, athleteImages, mode, dashboard, onPlan
   const listId = useId();
   const renderRow = (item) => {
     if (mode === "players") return <button className="home-calendar-player" type="button" key={item.id} onClick={() => onPlayer({ athlete: item, date: selected, players })}>
-      <span className="home-calendar-player-identity"><PlayerAvatar key={athleteImages?.get(item.id) || item.id}
-        name={item.name} sources={imageSources(athleteImages?.get(item.id))} /><strong>{item.name}</strong></span><span className="muted">{item.sessions.size} {item.sessions.size === 1 ? "session" : "sessions"}</span>
+      <span className="home-calendar-player-identity"><PlayerAvatar key={item.imageUrl || athleteImages?.get(item.id) || item.id}
+        name={item.name} sources={imageSources(item.imageUrl || athleteImages?.get(item.id))} /><strong>{item.name}</strong></span><span className="muted">{item.sessions.size} {item.sessions.size === 1 ? "session" : "sessions"}</span>
     </button>;
     if (mode === "load") return <article className="home-calendar-entry" key={item.activityId}>
       <div className="home-calendar-lane is-measured">
@@ -78,7 +76,7 @@ function Agenda({ selected, day, players, athleteImages, mode, dashboard, onPlan
       <div className="home-calendar-lane is-planned">
         <span className="home-calendar-kicker">Planned · {planType(item)}</span>
         <strong>{item.title || planType(item)}</strong>
-        {item.startTime && <span className="muted">{item.startTime.slice(0, 5)}</span>}
+        {item.startTime && <span className="muted">{localSlot(item)}</span>}
         {planScope ? <button className="plain-button" type="button" onClick={() => onPlan({ date: selected, key: item.key, scope: planScope })}>View plan</button> : <span className="muted">Choose a team to open the plan.</span>}
       </div>
     </article>;
@@ -111,7 +109,8 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteI
   const { from, to } = centralCalendarRange(view, selected);
   const [answer, setAnswer] = useState(null);
   const [retry, setRetry] = useState(0);
-  const token = JSON.stringify([identity, from, to, clubId, teamId, access.load, access.wellness, mode]);
+  const homePhotoDay = mode === "players" && workspace.type === "platform" ? selected : null;
+  const token = JSON.stringify([identity, homePhotoDay, from, to, clubId, teamId, access.load, access.wellness, mode]);
   const current = answer?.token === token ? answer : null;
   const [teams, setTeams] = useState([]);
   const swipe = useRef(null);
@@ -125,7 +124,7 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteI
   useEffect(() => {
     if (!mode) return undefined;
     const abort = new AbortController();
-    const urls = homeCalendarUrls({ from, to, today, clubId, teamId, mode, wellness: access.wellness });
+    const urls = homeCalendarUrls({ from, to, today, clubId, teamId, mode, homePhotoDay, wellness: access.wellness });
     const options = { signal: abort.signal };
     const requests = [api(urls.plan, options), access.load ? api(urls.load, options) : null, urls.wellness ? api(urls.wellness, options) : null];
     Promise.allSettled(requests).then(([plan, load, wellness]) => {

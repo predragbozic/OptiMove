@@ -47,7 +47,7 @@ export function daysInPeriod(a, b) {
 
 // The chooser's local state: `open` is the phone's sheet, `anchor` the first tap of two, `from` / `to` the chosen period.
 export function emptyPeriod() {
-  return { open: false, month: "", anchor: "", from: "", to: "" };
+  return { open: false, month: "", anchor: "", from: "", to: "", mode: "day", expanded: false };
 }
 
 function p(gx = g()) {
@@ -77,14 +77,32 @@ export function dayOff(day, gx = g(), now = new Date(), { anchor = true } = {}) 
 
 // The chosen days, set in one place for every way of choosing them (a tap here, a day from the central calendar).
 function setDays(s, { anchor, from, to }) {
-  Object.assign(s, { anchor, from, to });
+  Object.assign(s, { anchor, from, to, expanded: false });
 }
 
-// A tap (or Enter) on a day: the first picks one day and waits for the second; the second closes the period. A day that
+// Day is the default, including older state snapshots without a mode.
+// An explicit drag uses pickDay directly and switches to Period.
+export function selectImportDay(day, gx = g(), now = new Date()) {
+  return p(gx).mode === "period" ? pickDay(day, gx, now) : chooseDay(day, gx, now);
+}
+
+export function setImportPeriodMode(mode, gx = g()) {
+  if (mode !== "day" && mode !== "period") return false;
+  const s = p(gx);
+  if ((s.mode || "day") === mode) return false;
+  s.mode = mode;
+  s.anchor = "";
+  s.expanded = false;
+  if (mode === "day" && s.to) s.from = s.to;
+  return true;
+}
+
+// In Period mode the first tap picks one day and the second closes the period. A day that
 // is off does nothing.
 export function pickDay(day, gx = g(), now = new Date()) {
   const s = p(gx);
   if (dayOff(day, gx, now)) return false;
+  s.mode = "period";
   if (s.anchor) {
     const [from, to] = [s.anchor, day].sort();
     setDays(s, { anchor: "", from, to });
@@ -112,7 +130,7 @@ export function endDrag(gx = g()) {
 }
 
 export function clearPeriod(gx = g()) {
-  Object.assign(p(gx), { anchor: "", from: "", to: "" });
+  setDays(p(gx), { anchor: "", from: "", to: "" });
 }
 
 // K5-4 (docs/ai/central-calendar-k5-4-contract.md 3.3): the central calendar opens Imports with one day chosen whole.
@@ -122,6 +140,7 @@ export function chooseDay(day, gx = g(), now = new Date()) {
   const s = p(gx);
   if (dayOff(day, gx, now, { anchor: false })) return false;
   setDays(s, { anchor: "", from: day, to: day });
+  s.mode = "day";
   s.month = day.slice(0, 7);
   return true;
 }
@@ -162,7 +181,7 @@ export function periodMonth(gx = g(), now = new Date(), suggestedTo = "") {
 }
 
 export function turnMonth(delta, gx = g(), now = new Date()) {
-  const [y, m] = periodMonth(gx, now).split("-").map(Number);
+  const [y, m] = periodMonth(gx, now, gx.periodSuggested?.to || "").split("-").map(Number);
   const d = new Date(y, m - 1 + delta, 1);
   p(gx).month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }

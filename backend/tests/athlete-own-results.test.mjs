@@ -372,7 +372,7 @@ test("5. the calendar: her sessions without the team's numbers; a coach's calend
   for (const hidden of ["participantCount", "metrics", "withData", "conflictCount", "openSuggestionCount", "origin", "lifecycleState", W.bea.id, W.bea.name, W.actBea, W.actArchivedBea, W.actDual]) assert.ok(!res.text.includes(hidden), hidden);
   const coach = await calendar(W.coachA1);
   const group = coach.body.days.flatMap((d) => d.items).find((i) => i.activityId === W.actG);
-  assert.deepEqual(keys(group), ["activityId", "activityTypeKey", "conflictCount", "kind", "lifecycleState", "metrics", "name", "occurredLocalDate", "openSuggestionCount", "origin", "participantCount", "rpe", "startedAt", "timezoneSnapshot"]);
+  assert.deepEqual(keys(group), ["activityId", "activityTypeKey", "attendance", "conflictCount", "hasGps", "kind", "lifecycleState", "metrics", "name", "occurredLocalDate", "openSuggestionCount", "origin", "participantCount", "rpe", "startedAt", "timezoneSnapshot"]);
   assert.equal(group.participantCount, 2);
   assert.ok(!("recordedBy" in group));
   assert.deepEqual(group.metrics, { total: 2, withData: 2 });

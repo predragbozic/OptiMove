@@ -9,6 +9,8 @@ import { api } from "./api.js";
 import { state } from "./state.js";
 import { escapeAttr, escapeHtml } from "./utils.js";
 import { isEstimateValue } from "./activity-estimate.js";
+import { viewTrainingLoadSections } from "./view-modules.js";
+import { timezoneHeld } from "./gpexe-timezone-data.js";
 
 const g = () => state.trainingLoad.gpexe;
 
@@ -46,7 +48,12 @@ export async function loadEstimateTargets(detail, render) {
         athleteId: String(a.athleteId), name: a.name || "Athlete", estimated: (a.values || []).some(isEstimateValue),
       }))
       : [];
-    detail.estimateTargets = { activityId, date: data?.activity?.occurredLocalDate ?? null, athletes };
+    detail.estimateTargets = {
+      activityId, date: data?.activity?.occurredLocalDate ?? null, athletes,
+      // The roster echoes the requested id and resolves a merged session on the server.
+      canonicalId: data?.activity?.id === activityId ? data?.canonicalActivityId : null,
+      teamId: data?.activity?.ownerTeamId, generation, seq,
+    };
   } catch {
     if (!current()) return;
     detail.estimateTargets = null;
@@ -66,6 +73,28 @@ export function reviewHasWorkInFlight(detail) {
 export function estimateTargetsOf(detail) {
   const t = detail?.estimateTargets;
   return t?.athletes?.length && t.date && importedActivityOf(detail) === t.activityId ? t : null;
+}
+
+// A successful roster read grants the existing activity link independently of estimate rights.
+export function importedActivityTarget(detail) {
+  const load = state.trainingLoad;
+  const gx = g();
+  const t = detail?.estimateTargets;
+  if (!t || gx.detail !== detail || load.section !== "imports" || viewTrainingLoadSections() !== null) return null;
+  if (detail.approving || detail.verifying || gx.undo?.step === "sending" || timezoneHeld(gx)) return null;
+  if (gx.batch?.sending || load.scheduleForm?.fromActivities || load.scheduleDetail?.followUp?.sending) return null;
+  if (!gx.teamId || t.teamId !== gx.teamId || t.generation !== gx.generation || t.seq !== detail.estimateReadSeq) return null;
+  if (importedActivityOf(detail) !== t.activityId || typeof t.canonicalId !== "string" || !t.canonicalId.trim()) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(t.date)) return null;
+  const day = new Date(t.date + "T00:00:00Z");
+  if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== t.date) return null;
+  return { activityId: t.canonicalId, date: t.date };
+}
+
+export function renderImportedActivityLink(detail) {
+  return importedActivityTarget(detail)
+    ? '<button type="button" class="plain-button gpexe-button" data-action="training-load-open-imported-activity">Open activity</button>'
+    : "";
 }
 
 export function renderEstimateTargetsHtml(detail) {

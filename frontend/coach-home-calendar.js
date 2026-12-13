@@ -22,9 +22,10 @@ export function homeCalendarAccess(user) {
   };
 }
 
-export function homeCalendarUrls({ from, to, today, clubId, teamId, mode = "plan", wellness = false }) {
+export function homeCalendarUrls({ from, to, today, clubId, teamId, mode = "plan", wellness = false, homePhotoDay }) {
   const plan = new URLSearchParams(centralCalendarUrl(from, to, today, { kinds: mode === "players" ? "planned" : mode === "load" ? "planned,external" : "event,planned" }).split("?")[1]);
   const includes = [mode === "players" && "athletes"].filter(Boolean);
+  if (mode === "players" && homePhotoDay) plan.set("homePhotoDay", homePhotoDay);
   if (includes.length) plan.set("include", includes.join(","));
   const load = new URLSearchParams({ dateFrom: from, dateTo: to, activityOrganizationOnly: "true" });
   const scope = teamId ? ["teamIds", teamId] : clubId ? ["clubIds", clubId] : null;
@@ -33,6 +34,7 @@ export function homeCalendarUrls({ from, to, today, clubId, teamId, mode = "plan
     load.set(...scope);
   }
   const wellnessParams = new URLSearchParams(plan);
+  wellnessParams.delete("homePhotoDay");
   wellnessParams.set("include", "homeWellness");
   return { plan: `/api/calendar?${plan}`, load: `/api/training-load/calendar?${load}`,
     wellness: wellness ? `/api/calendar?${wellnessParams}` : null };
@@ -61,6 +63,7 @@ export function homeCalendarPlayers(plans) {
         const id = athlete.athleteId;
         if (!id || !athlete.name) continue;
         const player = players.get(id) || { id, name: athlete.name, sessions: new Set() };
+        if (athlete.imageUrl) player.imageUrl = athlete.imageUrl;
         const session = athlete.sessionId || athlete.logicalSessionId || item.key;
         player.sessions.add(session);
         players.set(id, player);

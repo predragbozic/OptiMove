@@ -242,3 +242,26 @@ export const WEEKLY_PLAN_SESSION_FILTER_SQL = `
   and coalesce(p.is_active, true)
   and not coalesce(p.is_edit_draft, false)
 `;
+
+// Shared by Calendar and Activities. The caller scopes the canonical
+// participants (ap) to the activity and, for a player, to that player.
+export const CALENDAR_LINKED_RPE_SQL = `
+  count(*) filter (where sf.id is not null or
+    (s.status = 'active' and asg.status in ('pending','open','in_progress','missed'))
+    or exists (
+      select 1 from plans.plan_sessions ps
+      join plans.plan_days pd on pd.id = ps.plan_day_id
+      join plans.plans p on p.id = pd.plan_id
+      where ps.logical_session_id = l.logical_session_id and p.athlete_id = ap.athlete_id
+        and ${WEEKLY_PLAN_SESSION_FILTER_SQL}
+        and training_load.planned_rpe_actionable(p.id, pd.date, ps.training_load_enabled, ps.rpe_enabled)
+    )) as requested,
+  count(sf.id) as rated
+from training.activity_participants ap
+join training.activity_participant_session_links l on l.activity_participant_id = ap.id and l.link_status = 'confirmed'
+left join training_load.external_assignments asg on asg.id = l.external_assignment_id and asg.athlete_id = ap.athlete_id
+left join training_load.external_schedule_occurrences eo on eo.id = asg.occurrence_id
+left join training_load.external_schedules s on s.id = eo.schedule_id
+left join training_load.session_feedback sf on sf.athlete_id = ap.athlete_id
+  and ((l.logical_session_id is not null and sf.logical_session_id = l.logical_session_id) or (l.external_assignment_id is not null and sf.external_assignment_id = l.external_assignment_id))
+`;

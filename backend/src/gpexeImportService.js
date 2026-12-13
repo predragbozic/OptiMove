@@ -1589,6 +1589,7 @@ function candidateSummary(row, audience = "other") {
     gpexeTeamSessionId: row.gpexe_team_session_id,
     label: row.session_label,
     sessionStartedAt: row.session_started_at,
+    sessionTimezone: row.imported_timezone ?? preview?.session?.timezone ?? null,
     status: row.status,
     previewStatus: preview?.status ?? null,
     // The hash of the stored preview this summary describes (Imports phase
@@ -1634,6 +1635,20 @@ const CANDIDATE_COLUMNS = `id, gpexe_team_session_id, session_label, session_sta
   (select k.status from training_load.gpexe_import_checks k
     where k.id = gpexe_import_candidates.last_seen_check_id and k.owner_team_id = gpexe_import_candidates.owner_team_id) as last_seen_check_status`;
 
+// The list and review only need the event's zone for a confirmed import. Older
+// single-zone previews omitted it. Restrict the lookup to this very candidate,
+// approval and team. Never inspect a raw bundle or infer a zone from the label.
+// The aggregate UTC calendar continues to use only CANDIDATE_COLUMNS.
+const CANDIDATE_WITH_ZONE = `${CANDIDATE_COLUMNS}, case
+  when status = 'imported' and import_undone_at is null then (
+    select e.event_timezone_snapshot
+      from training_load.gpexe_import_approvals a
+      join training_load.metric_events e on e.id = a.metric_event_id
+       and e.owner_scope = 'team' and e.owner_team_id = a.owner_team_id
+     where a.candidate_id = gpexe_import_candidates.id
+       and a.owner_team_id = gpexe_import_candidates.owner_team_id
+  ) end as imported_timezone`;
+
 export const CANDIDATE_LIST_LIMIT = 200;
 export const CANDIDATE_LIST_WINDOW_MAX_DAYS = 31;
 export const CALENDAR_WINDOW_MAX_DAYS = 42;
@@ -1675,7 +1690,7 @@ export function parseDayWindow(from, to, maxDays, { required = false } = {}) {
 // read to know it, and never returned. With a window, only the sessions of its UTC days.
 export async function readCandidateList(teamId, { includeSuperseded = false, audience, window = null } = {}) {
   const rows = (await query(
-    `select ${CANDIDATE_COLUMNS} from training_load.gpexe_import_candidates
+    `select ${CANDIDATE_WITH_ZONE} from training_load.gpexe_import_candidates
      where owner_team_id = $1 and ($2 or (status <> 'superseded' and import_undone_at is null))
        and ($3::timestamptz is null or (session_started_at >= $3::timestamptz and session_started_at < $4::timestamptz))
      order by session_started_at desc nulls last, first_seen_at desc limit $5`,
@@ -1777,7 +1792,7 @@ export async function getApproval(teamId, approvalId) {
 // projected for an audience - and nothing is read from or written to the candidate's stored preview.
 export async function getCandidate(teamId, candidateId, { audience, namesClubVariables = false, previewOverride = undefined } = {}) {
   if (candidateReadFault) await candidateReadFault(candidateId);
-  const row = (await query(`select ${CANDIDATE_COLUMNS} from training_load.gpexe_import_candidates where id = $1 and owner_team_id = $2`, [candidateId, teamId])).rows[0];
+  const row = (await query(`select ${CANDIDATE_WITH_ZONE} from training_load.gpexe_import_candidates where id = $1 and owner_team_id = $2`, [candidateId, teamId])).rows[0];
   if (!row) return null;
   const level = normalizeImportAudience(audience);
   const summary = candidateSummary(row, level);

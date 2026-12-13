@@ -96,7 +96,10 @@ function chipsHtml(items) {
   if (!marked.length) return "";
   const shown = marked.slice(0, CHIPS_SHOWN).map((x) => `<i class="period-chip is-${x.chip.cls}">${x.chip.glyph}</i>`).join("");
   const more = marked.length > CHIPS_SHOWN ? `<i class="period-chip is-more">+${marked.length - CHIPS_SHOWN}</i>` : "";
-  return `<span class="period-chips" aria-hidden="true">${shown}${more}</span>`;
+  const needs = marked.filter((x) => x.chip === CHIP.attention).length;
+  const reminder = needs && marked.length > CHIPS_SHOWN
+    ? `<span class="period-needs-total">! ${needs}</span>` : "";
+  return `<span class="period-chips" aria-hidden="true">${shown}${more}${reminder}</span>`;
 }
 
 function dayLabel(day, items, flags) {
@@ -112,6 +115,7 @@ function gridHtml(gx, byDay, now, range, suggestedTo, monthFacts = "") {
   const days = new Date(y, m, 0).getDate();
   const lead = (new Date(y, m - 1, 1).getDay() + 6) % 7;
   const today = localDay(now);
+  const isPeriod = periodOf(gx).mode === "period";
   const cells = [];
   for (let i = 0; i < lead; i += 1) cells.push(`<span class="period-day is-blank" aria-hidden="true"></span>`);
   for (let d = 1; d <= days; d += 1) {
@@ -125,13 +129,17 @@ function gridHtml(gx, byDay, now, range, suggestedTo, monthFacts = "") {
     cells.push(`<button type="button" class="${cls}" data-action="training-load-gpexe-period-day" data-day="${day}" aria-label="${escapeAttr(dayLabel(day, items, flags))}" aria-pressed="${inRange ? "true" : "false"}"${off ? ' aria-disabled="true"' : ""}><span class="period-num">${d}</span>${chipsHtml(items)}</button>`);
   }
   return `
+    <div class="period-modes" role="group" aria-label="Date selection">
+      <button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-period-mode" data-mode="day" aria-pressed="${!isPeriod}">Day</button>
+      <button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-period-mode" data-mode="period" aria-pressed="${isPeriod}">Period</button>
+    </div>
     <div class="period-nav">
       <button type="button" class="plain-button gpexe-button period-turn" data-action="training-load-gpexe-period-month" data-delta="-1" aria-label="Previous month">&lsaquo;</button>
       <strong class="period-month" aria-live="polite">${escapeHtml(`${MONTH_NAMES[m - 1]} ${y}`)}</strong>
       <button type="button" class="plain-button gpexe-button period-turn" data-action="training-load-gpexe-period-month" data-delta="1" aria-label="Next month">&rsaquo;</button>
     </div>
     ${monthFacts ? `<p class="muted period-month-facts">${escapeHtml(monthFacts)}</p>` : ""}
-    <div class="period-grid" role="group" aria-label="${escapeAttr(`Days of ${MONTH_NAMES[m - 1]} ${y}. Tap the first and the last day to search.`)}">
+    <div class="period-grid" role="group" aria-label="${escapeAttr(`Days of ${MONTH_NAMES[m - 1]} ${y}. ${isPeriod ? "Choose the first and last day." : "Choose one day."}`)}">
       ${WEEKDAYS.map((w) => `<span class="period-weekday" aria-hidden="true">${w}</span>`).join("")}
       ${cells.join("")}
     </div>
@@ -141,7 +149,7 @@ function gridHtml(gx, byDay, now, range, suggestedTo, monthFacts = "") {
 // UX review (MEDIUM): the sessions of the chosen (or suggested) days, grouped by date, each opening its review; at most
 // SESSIONS_LISTED, then how many more. Nothing while no day is chosen.
 const SESSIONS_LISTED = 8;
-function rangeListHtml(range, byDay, nameOf, timeOf, older = null) {
+function rangeListHtml(range, byDay, nameOf, timeOf, older = null, expanded = false) {
   if (!range) return "";
   const days = [...byDay.keys()].filter((d) => d >= range.from && d <= range.to).sort();
   const every = days.flatMap((d) => byDay.get(d).map((x) => ({ ...x, day: d })));
@@ -154,7 +162,7 @@ function rangeListHtml(range, byDay, nameOf, timeOf, older = null) {
     : `${plural(unread, "older session is", "older sessions are")} not listed here.`;
   const unreadNote = unreadText ? `<p class="muted period-daylist-more" role="status">${escapeHtml(unreadText)}</p>` : "";
   if (!all.length) return unreadNote ? `<div class="period-daylist" role="group" aria-label="Sessions already found on these days">${unreadNote}</div>` : "";
-  const shown = all.slice(0, SESSIONS_LISTED);
+  const shown = expanded ? all : all.slice(0, SESSIONS_LISTED);
   const groups = [];
   for (const x of shown) {
     if (!groups.length || groups[groups.length - 1].day !== x.day) groups.push({ day: x.day, items: [] });
@@ -164,12 +172,12 @@ function rangeListHtml(range, byDay, nameOf, timeOf, older = null) {
     <div class="period-daylist" role="group" aria-label="Sessions already found on these days">
       <p class="period-daylist-title">Already found on these days</p>
       ${groups.map((grp) => `
-        <p class="period-daylist-date">${escapeHtml(formatDate(grp.day))}</p>
+        <p class="period-daylist-date">${escapeHtml(formatDate(grp.day))} UTC</p>
         <ul>
-          ${grp.items.map(({ c, chip }) => `<li><button type="button" class="plain-button gpexe-button period-daylist-open" data-action="training-load-gpexe-open" data-candidate-id="${escapeAttr(c.id)}"><span>${escapeHtml(`${nameOf(c)} · ${timeOf(c.sessionStartedAt)}`)}</span><span class="period-chip is-${chip.cls}" aria-hidden="true">${chip.glyph}</span><span class="period-daylist-state${chip.cls === "out" ? " muted" : ""}">${escapeHtml(chip.word)}</span></button></li>`).join("")}
+          ${grp.items.map(({ c, chip }) => `<li><button type="button" class="plain-button gpexe-button period-daylist-open" data-action="training-load-gpexe-open" data-candidate-id="${escapeAttr(c.id)}"><span>${escapeHtml(`${nameOf(c)} · ${timeOf(c.sessionStartedAt, c)}`)}</span><span class="period-chip is-${chip.cls}" aria-hidden="true">${chip.glyph}</span><span class="period-daylist-state${chip.cls === "out" ? " muted" : ""}">${escapeHtml(chip.word)}</span></button></li>`).join("")}
         </ul>`).join("")}
       ${unreadNote}
-      ${all.length > shown.length ? `<p class="muted period-daylist-more">${escapeHtml(`${plural(all.length - shown.length, "more session", "more sessions")} on these days: choose fewer days to see them.`)}</p>` : ""}
+      ${all.length > SESSIONS_LISTED ? `<button type="button" class="plain-button gpexe-button period-expand" data-action="training-load-gpexe-period-expand" aria-expanded="${Boolean(expanded)}">${expanded ? "Show fewer" : "Show all (" + all.length + ")"}</button>` : ""}
     </div>
   `;
 }
@@ -199,20 +207,24 @@ export function renderPeriodHtml(gx, status, { nameOf, timeOf, running = false, 
   // a group's own step leads the screen (`quiet`, code review: one main action per screen).
   const lead = range || quiet ? "plain-button" : "primary-button";
   const days = missing ? `data-from="${escapeAttr(missing.from)}" data-to="${escapeAttr(missing.to)}"` : "";
+  // Without a previous check the server defaults to the last 14 UTC days.
+  const end = now.toISOString().slice(0, 10);
+  const start = new Date(Date.parse(end + "T00:00:00Z") - 13 * 86400000).toISOString().slice(0, 10);
+  const automaticDates = periodText(missing?.from || start, missing?.to || end, now);
   const first = status?.viewer?.canCheck === false ? "" : `<button type="button" class="${lead} gpexe-button period-missing" data-action="training-load-gpexe-check" ${days} aria-describedby="period-missing-days" ${off}>Find new sessions</button>`
-    + `<p class="muted period-days" id="period-missing-days">${escapeHtml(missingText(missing, now))}</p>`
+    + `<p class="muted period-days" id="period-missing-days">${escapeHtml(missingText(missing, now))}</p><span class="muted period-days">${escapeHtml(automaticDates)}</span>`
 ;
   const why = suggestedRange
     ? (suggested.clipped ? "The latest 31 days of the sessions that need finding again; search the earlier ones afterwards." : "These days hold the sessions that need finding again.")
     : "";
-  const search = range && status?.viewer?.canCheck !== false ? `<button type="button" class="${quiet ? "plain-button" : "primary-button"} gpexe-button" data-action="training-load-gpexe-check" data-from="${escapeAttr(range.from)}" data-to="${escapeAttr(range.to)}" ${off}>${escapeHtml(`Find new sessions for ${periodText(range.from, range.to, now)}`)}</button>` : "";
+  const search = range && status?.viewer?.canCheck !== false ? `<button type="button" class="${quiet ? "plain-button" : "primary-button"} gpexe-button" data-action="training-load-gpexe-check" data-from="${escapeAttr(range.from)}" data-to="${escapeAttr(range.to)}" ${off}>${escapeHtml(`${chosen ? "Search selected dates" : "Search suggested dates"} · ${periodText(range.from, range.to, now)}`)}</button>` : "";
   return `
     <section class="gpexe-panel imports-period${s.open ? " is-open" : ""}" id="imports-period" ${s.open ? 'role="dialog" aria-modal="true" aria-labelledby="imports-period-title"' : 'aria-label="Find new sessions"'}>
       <div class="period-head">
         <h3 id="imports-period-title">Find new sessions</h3>
         <button type="button" class="plain-button gpexe-button period-close" data-action="training-load-gpexe-period-toggle" aria-label="Close">×</button>
       </div>
-      <div class="period-first">${first}</div>
+      <div class="period-first">${first}<p class="muted period-days">Search dates use UTC. Session times show their own time zone.</p></div>
       <div class="period-cal">
         ${gridHtml(gx, byDay, now, range, suggestedRange?.to || "", monthFacts)}
         <ul class="period-legend" aria-hidden="true">
@@ -226,14 +238,16 @@ export function renderPeriodHtml(gx, status, { nameOf, timeOf, running = false, 
       <div class="period-side">
         ${s.anchor
           ? `<p class="period-wait" role="status">${escapeHtml(`Find new sessions for ${periodText(s.anchor, s.anchor, now)}, or tap another day to make the period longer (at most ${PERIOD_MAX_DAYS} days).`)}</p>`
-          : `<p class="muted period-note">Tap the first and the last day (at most ${PERIOD_MAX_DAYS} days)<span class="period-fine">, or drag across them</span>.</p>`}
+          : s.mode !== "period"
+            ? `<p class="muted period-note">Choose one day. Switch to Period to select up to 31 days.</p>`
+            : `<p class="muted period-note">Tap the first and the last day (at most ${PERIOD_MAX_DAYS} days)<span class="period-fine">, or drag across them</span>.</p>`}
         ${range ? `
           <div class="period-range" role="group" aria-label="Chosen days">
             ${why ? `<p class="period-range-note">${escapeHtml(why)}</p>` : ""}
             <span class="period-range-text">${escapeHtml(`${periodText(range.from, range.to, now)} · ${plural(range.days, "day", "days")}`)}</span>
             <span class="period-range-actions">${search}${chosen ? `<button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-period-clear">Clear</button>` : ""}</span>
           </div>` : ""}
-        ${rangeListHtml(range, byDay, nameOf, timeOf, gx.older)}
+        ${rangeListHtml(range, byDay, nameOf, timeOf, gx.older, s.expanded)}
       </div>
     </section>
   `;

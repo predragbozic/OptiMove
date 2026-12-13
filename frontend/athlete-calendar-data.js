@@ -129,11 +129,11 @@ const hhmm = (value) => (typeof value === "string" && /^\d{2}:\d{2}/.test(value)
 const id = (value) => (value === null || value === undefined || value === "" ? null : String(value));
 
 // "10:00–11:30", "10:00", or null.
-function timeRange(start, end) {
+function timeRange(start, end, zone) {
   const a = hhmm(start);
   if (!a) return null;
   const b = hhmm(end);
-  return b ? `${a}–${b}` : a;
+  return (b ? `${a}–${b}` : a) + (text(zone) ? " " + text(zone) : "");
 }
 
 function slotWord(slot) {
@@ -192,7 +192,7 @@ export function athleteCalendarCard(item, { questions = [], today = localDateIso
       eventId,
       word,
       title: base.title || word,
-      when: timeRange(item.startTime, item.endTime),
+      when: timeRange(item.startTime, item.endTime, item.timezone),
       eventKind: text(item.eventKind),
       eventTypeIconKey: text(item.eventTypeIconKey),
       eventTypeColorKey: text(item.eventTypeColorKey),
@@ -256,7 +256,7 @@ export function athleteCalendarCard(item, { questions = [], today = localDateIso
   }
 
   if (kind === "activity") {
-    return { ...base, kind: "activity", word: "Recorded session", when: hhmm(item.startTime), title: base.title || "Recorded session" };
+    return { ...base, kind: "activity", word: "Recorded session", when: timeRange(item.startTime, null, item.timezone), title: base.title || "Recorded session" };
   }
   return null;
 }

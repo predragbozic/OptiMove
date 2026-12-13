@@ -102,11 +102,18 @@ router.get("/", async (req, res, next) => {
     const athleteIds = ctx.athleteNames === false ? null : athleteFilter.ids;
     const filters = ctx.type === "athlete" ? {} : { clubIds: clubFilter.ids, teamIds: teamFilter.ids, athleteIds };
 
+    // Players requests photos for one selected day. The existing calendar
+    // query still determines every athlete and applies the club/team filters.
+    const photoDay = req.query?.homePhotoDay;
+    const homePhotoDay = includeAthletes && ctx.type === "coach" && ctx.workspace.type === "platform"
+      && kinds.size === 1 && kinds.has("planned") && canView(req.authz, ctx.workspace, "athletes")
+      && canView(req.authz, ctx.workspace, "programs") && typeof photoDay === "string"
+      && validDate(photoDay) && photoDay >= from && photoDay <= to ? photoDay : null;
     const includeHomeWellness = include.includes("homeWellness") && ctx.type === "coach"
       && ["platform", "club", "team"].includes(ctx.workspace.type)
       && canView(req.authz, ctx.workspace, "load_team") && canView(req.authz, ctx.workspace, "tests")
       && canView(req.authz, ctx.workspace, "tests_results");
-    const result = await readCalendar(ctx, { from, to, today, kinds, filters, includeAthletes, includeHomeWellness });
+    const result = await readCalendar(ctx, { from, to, today, kinds, filters, includeAthletes, includeHomeWellness, homePhotoDay });
     res.json(result);
   } catch (error) {
     next(error);

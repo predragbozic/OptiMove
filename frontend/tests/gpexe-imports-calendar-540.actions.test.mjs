@@ -145,6 +145,7 @@ test("#540 2: a list the server did not cut reads no calendar and no older days,
   installFetchMock(gpexeServer({ candidates: recent(), truncated: false, calendar: () => ({ status: 200, body: { days: [] } }) }));
   await openImports();
   await act("training-load-gpexe-period-month", { delta: "-1" });
+  await act("training-load-gpexe-period-mode", { mode: "period" });
   await act("training-load-gpexe-period-day", { day: D(8) });
   await act("training-load-gpexe-period-day", { day: D(12) });
   await settle();
@@ -186,6 +187,7 @@ test("#540 4: a cut list: older chosen days are read on their own (at most to th
     older: async () => { await held; return { status: 200, body: { candidates: [imported(51, D(10)), needs(52, D(10))], truncated: false } }; } }));
   await openImports();
   gx().period.month = PREV;
+  await act("training-load-gpexe-period-mode", { mode: "period" });
   await act("training-load-gpexe-period-day", { day: D(8) });
   await act("training-load-gpexe-period-day", { day: D(12) });
   await settle();
@@ -236,6 +238,7 @@ test("#540 7 (code review): an older read the server cut keeps the calendar's ma
     older: () => ({ status: 200, body: { candidates: [row(60, D(12))], truncated: true } }) }));
   await openImports();
   gx().period.month = PREV;
+  await act("training-load-gpexe-period-mode", { mode: "period" });
   await act("training-load-gpexe-period-day", { day: D(8) });
   await act("training-load-gpexe-period-day", { day: D(12) });
   await settle();

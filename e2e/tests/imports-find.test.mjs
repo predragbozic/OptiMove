@@ -27,6 +27,7 @@ async function findThroughUi(page) {
   // The fixture's sessions are on 04.11. and 05.11.2026: the chooser is paged to their month and those two days are
   // searched (its "last 14 days" button would miss them once the run date is two weeks later).
   await showPeriodMonth(page, "November 2026");
+  await page.click('.imports-period .period-modes [data-mode="period"]');
   await page.click('.imports-period [data-action="training-load-gpexe-period-day"][data-day="2026-11-04"]');
   await page.click('.imports-period [data-action="training-load-gpexe-period-day"][data-day="2026-11-05"]');
   await page.click('.imports-period .period-range [data-action="training-load-gpexe-check"]');
