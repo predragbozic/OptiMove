@@ -765,6 +765,60 @@ test("10. a GPEXE import is its own card: expects device_data, attendance x/y fr
   assert.equal(detail.status, 200, "D8: the click opens the detail");
 });
 
+test("attendance: one pending set per activity, with separate GPS and manual states for the same team and day", async () => {
+  const team = await gpexeTeam("calendar mixed");
+  const coach = await coachOf(team.teamId, "calendar mixed coach");
+  const absent = await makeAthlete("no device", { clubId: team.clubId, teamId: team.teamId, tz: GPEXE_TZ });
+  await importDirect(team, bundleFor(5915, team.sourceTeamId));
+  const [{ id: imported }] = await q("select id from training.activities where owner_team_id = $1", [team.teamId]);
+  const manual = await makeActivity({ owner: { scope: "team", teamId: team.teamId }, date: GPEXE_DAY });
+  await insertDecision({ activityId: imported, athleteId: absent.athleteId, teamId: team.teamId, userId: coach.id });
+  const reads = [];
+  const original = appPool.query;
+  appPool.query = function observe(sql, params, ...rest) {
+    if (typeof sql === "string" && sql.includes("training.activity_roster_needs_state(")) reads.push({ sql, params });
+    return original.call(this, sql, params, ...rest);
+  };
+  let response;
+  try {
+    response = await calendar(coach.cookie, { from: GPEXE_DAY, to: GPEXE_DAY, extra: "&kinds=activity" });
+  } finally {
+    appPool.query = original;
+  }
+  assert.equal(response.status, 200, response.text);
+  const cards = itemsOn(response, GPEXE_DAY);
+  const get = (id) => cards.find((c) => c.key === `activity:${id}`);
+  assert.deepEqual(get(imported).attendance, { roster: 4, present: 3, needsState: 0 });
+  assert.equal(get(imported).status, "done");
+  assert.deepEqual(get(manual).attendance, { roster: 4, present: 0, needsState: 4 });
+  assert.equal(get(manual).status, "none");
+  assert.equal(reads.length, 1);
+  const [{ sql, params }] = reads;
+  assert.deepEqual(params[1], [manual], "the GPS origin already proves a measured source");
+
+  // Replay the SELECT on the fixture connection with a per-call counter.
+  // Include the absent athlete in the pending set to simulate conflicting
+  // decisions across aliases: the two counts must never overlap.
+  await admin.query("begin");
+  try {
+    await admin.query(`create temp table calls(activity uuid);
+      create function pg_temp.observe_pending(p_activity uuid) returns table (athlete_id uuid) language plpgsql as $$
+      begin
+        insert into pg_temp.calls values (p_activity);
+        return query select ns.athlete_id from training.activity_roster_needs_state(p_activity) ns
+          union select d.athlete_id from training.activity_athlete_decisions d where d.activity_id = p_activity;
+      end $$`);
+    const replay = await admin.query(sql.replaceAll("training.activity_roster_needs_state(", "pg_temp.observe_pending("), params);
+    const conflicted = replay.rows.find((r) => r.id === imported);
+    assert.equal(conflicted.needs_state, 1);
+    assert.equal(conflicted.did_not_participate, 0);
+    const calls = (await admin.query("select activity from pg_temp.calls")).rows;
+    assert.deepEqual(calls.map((c) => c.activity).sort(), [imported, manual].sort());
+  } finally {
+    await admin.query("rollback");
+  }
+});
+
 test("11. a coach-made team activity without measured values: attendance shown, nothing expected, status none; a club-owned activity has no roster", async () => {
   const team = await teamWithBatch("a11", { n: 2 });
   const manual = await makeActivity({ owner: { scope: "team", teamId: team.teamId }, origin: "manual", name: "Video session", date: FUTURE });

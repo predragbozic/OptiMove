@@ -283,7 +283,7 @@ async function readActivityRows(ctx, { from, to, filters }) {
   return result.rows;
 }
 
-// For the activities that are their own card: whether each has a roster
+// For standalone activities and imports linked to events: whether each has a roster
 // (training.activity_has_roster, v44 — the one definition, called, never
 // copied) and, only where it has one (section 2.7), the roster
 // (training.activity_roster), who still needs a state
@@ -292,30 +292,49 @@ async function readActivityRows(ctx, { from, to, filters }) {
 // overlap on a two-states conflict), and whether a measured source exists
 // (an effective api_import / csv_import value, the roster's own definition
 // of "measured"). One statement for the whole window.
-async function readRosterCounts(activityIds) {
+async function readRosterCounts(own, linkedToEvents) {
+  // Imported cards get their measured flag from origin. Event folds use only
+  // imported activities for attendance, and never read the measured flag.
+  const activityIds = own.map((row) => row.id);
+  const checkMeasured = own.filter((row) => !IMPORTED_ORIGINS.has(row.origin)).map((row) => row.id);
+  for (const { row } of linkedToEvents) {
+    if (IMPORTED_ORIGINS.has(row.origin)) activityIds.push(row.id);
+  }
   if (!activityIds.length) return new Map();
+  // Keep the DB's full roster rules (including aliases and manual entries).
+  // Materialize the pending ids once per activity, not once per roster member
+  // when excluding conflicts from the count of absences.
   const result = await query(
-    `with t as (
+    `with target as materialized (
        select a.id, coalesce(training.activity_has_roster(a.id), false) as has_roster
          from training.activities a
         where a.id = any($1::uuid[])
+     ), states as materialized (
+       select t.id, t.has_roster,
+              case when t.has_roster then array(
+                select ns.athlete_id from training.activity_roster_needs_state(t.id) ns
+              ) else '{}'::uuid[] end as pending
+         from target t
      )
-     select t.id, t.has_roster,
-            case when t.has_roster then (select count(*)::int from training.activity_roster(t.id)) else 0 end as roster,
-            case when t.has_roster then (select count(*)::int from training.activity_roster_needs_state(t.id)) else 0 end as needs_state,
-            case when t.has_roster then (
-              select count(*)::int from training.activity_roster(t.id) r
-               where exists (select 1 from training.activity_athlete_decisions d
-                              where d.athlete_id = r.athlete_id and d.superseded_by_decision_id is null and d.decision_kind = 'did_not_participate'
-                                and d.activity_id in (select x.activity_id from training.activity_alias_ids(t.id) x))
-                 and not exists (select 1 from training.activity_roster_needs_state(t.id) ns where ns.athlete_id = r.athlete_id)
-            ) else 0 end as did_not_participate,
-            case when t.has_roster then exists (
-              select 1 from training.canonical_activity_results(t.id) x
+     select s.id, s.has_roster, counts.roster, cardinality(s.pending) as needs_state, counts.did_not_participate,
+            case when s.has_roster and s.id = any($2::uuid[]) then exists (
+              select 1 from training.canonical_activity_results(s.id) x
                where x.fact_kind = 'metric_value' and x.detail ->> 'entryMethod' in ('api_import', 'csv_import')
             ) else false end as measured
-       from t`,
-    [activityIds],
+       from states s
+       cross join lateral (
+         select count(*)::int as roster,
+                count(*) filter (
+                  where not (r.athlete_id = any(s.pending))
+                    and exists (select 1 from training.activity_athlete_decisions d
+                                 where d.athlete_id = r.athlete_id and d.superseded_by_decision_id is null
+                                   and d.decision_kind = 'did_not_participate'
+                                   and d.activity_id in (select x.activity_id from training.activity_alias_ids(s.id) x))
+                )::int as did_not_participate
+           from training.activity_roster(s.id) r
+          where s.has_roster
+       ) counts`,
+    [activityIds, checkMeasured],
   );
   return new Map(result.rows.map((row) => [String(row.id), {
     hasRoster: row.has_roster === true,
@@ -1235,7 +1254,7 @@ export async function readCalendar(ctx, { from, to, today, kinds, filters, inclu
     }
     // The roster (who of the team still needs a state) is the coach's view:
     // the athlete workspace gets no attendance of a team activity.
-    const rosterCounts = ctx.type === "athlete" ? new Map() : await readRosterCounts([...own, ...linkedToEvents.map((x) => x.row)].map((row) => row.id));
+    const rosterCounts = ctx.type === "athlete" ? new Map() : await readRosterCounts(own, linkedToEvents);
     for (const { row, key } of linkedToEvents) {
       const read = rosterCounts.get(String(row.id)) || null;
       foldFor(key).activities.push({ id: row.id, imported: IMPORTED_ORIGINS.has(row.origin), counts: read?.hasRoster ? read : null });
