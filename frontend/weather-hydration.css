@@ -3,7 +3,8 @@
   gap: 12px;
   margin-block: 16px;
   padding: 16px;
-  border: 1px solid currentColor;
+  border: 1px solid var(--line, #e1e5eb);
+  background: var(--surface, #fff);
   border-radius: 12px;
   min-width: 0;
 }
@@ -17,10 +18,37 @@
 .weather-offline, .weather-result { display: grid; gap: 8px; min-width: 0; }
 .weather-offline button { justify-self: start; }
 .weather-hydration .weather-advisory {
-  padding-inline-start: 12px;
-  border-inline-start: 3px solid currentColor;
+  color: var(--muted, #526070);
+  font-size: .875rem;
   line-height: 1.5;
 }
+.weather-source { font-size: .875rem; color: var(--muted, #526070); }
+.weather-source a { color: inherit; }
+.weather-metrics { display: flex; flex-wrap: wrap; gap: 6px; }
+.weather-metrics span, .hydration-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface-soft, #f7f8fa);
+  border-radius: 8px;
+}
+.weather-metrics span { padding: 5px 8px; }
+.hydration-note {
+  align-items: flex-start;
+  margin-block: 4px;
+  padding: 10px 12px;
+  color: var(--text, #20242a);
+}
+.hydration-note > div { flex: 1; min-width: 0; }
+.hydration-note p { margin: 4px 0; }
+.hydration-note form { margin-block: 8px; }
+.weather-line-icon { width: 18px; height: 18px; flex: none; }
+.weather-location-info { font-size: .875rem; color: var(--muted, #526070); }
+.weather-location-info summary { cursor: pointer; padding-block: 6px; width: fit-content; }
+.weather-session-options[open] summary { margin-block-end: 6px; }
+.weather-session-options .weather-hydration-fields { flex: 1 1 240px; }
+.weather-hydration-athlete { gap: 8px; padding: 12px; }
+.weather-hydration-athlete h2 { font-size: 1rem; }
 .weather-hydration label { display: grid; min-width: 0; flex: 1 1 130px; gap: 4px; }
 .weather-hydration input, .weather-hydration select { width: 100%; box-sizing: border-box; font-size: 16px; }
 .weather-hydration :is(input, select, button) { min-height: 44px; }

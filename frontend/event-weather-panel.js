@@ -46,7 +46,7 @@ export function eventWeatherPanelHtml(row, { athlete = false, recovery = false }
   </details>`;
 }
 
-export function bindEventWeatherPanels(content) {
+export function bindEventWeatherPanels(content, currentAthleteId = () => null) {
   content.addEventListener("toggle", async event => {
     const details = event.target;
     if (!details?.matches?.("[data-event-weather]")) return;
@@ -60,7 +60,7 @@ export function bindEventWeatherPanels(content) {
     if (!details.isConnected || !details.open || mounted.has(details)) return;
     const { activity, athlete, recovery } = JSON.parse(details.dataset.eventWeather);
     const target = details.querySelector("[data-event-weather-mount]");
-    mounted.set(details, mountIsland(target, WeatherHydration, { activity, athlete, recovery }, { name: "event_weather" }));
+    mounted.set(details, mountIsland(target, WeatherHydration, { activity, athlete, recovery, athleteId: athlete ? currentAthleteId() : null }, { name: "event_weather" }));
   }, true);
   new MutationObserver(() => {
     for (const [element, island] of mounted) {
