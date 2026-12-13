@@ -80,6 +80,7 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
     };
     const requests = [];
     let fail = false;
+    let testWeather = { temperature: 20, humidity: 60, uv: 0 };
     let zoneGate;
     await page.addInitScript(() => {
       window.positionCalls = 0;
@@ -112,7 +113,7 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
       if (zoneGate) await zoneGate;
       await new Promise(resolve => setTimeout(resolve, 250));
       if (fail) return route.fulfill({ status: 502, json: { error: "weather_unavailable" } });
-      return route.fulfill({ json: { temperature: 20, humidity: 60, uv: 0, location: "Test City",
+      return route.fulfill({ json: { ...testWeather, location: "Test City",
         updatedAt: 3600, validAt: 7200, timezone: "Asia/Jakarta", forecast: Boolean(body.at || body.localAt) } });
     });
     await page.goto("http://127.0.0.1:" + server.address().port + "/weather-preview");
@@ -261,14 +262,16 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
         window.allowTestLocation = false;
       });
       await device.waitFor();
-      await page.getByText("Log a completed session", { exact: true }).click();
       await page.getByText("Estimate water for training", { exact: true }).click();
+      await page.locator(".weather-session-options select").selectOption("high");
+      await page.getByText("Log a completed session", { exact: true }).click();
       await checkControls("measurement");
       await page.getByText("Log a completed session", { exact: true }).click();
+      await page.locator(".weather-session-options select").selectOption("medium");
       await page.getByText("Estimate water for training", { exact: true }).click();
       assert.equal(await page.getByLabel("City or training location").count(), 0);
       assert.equal(await page.locator(".weather-session-options").getByLabel("Duration (minutes)").isVisible(), false);
-      await page.getByText("Weigh yourself before and after training for a personal estimate.").waitFor();
+      assert.equal(await page.getByText("Log a completed session", { exact: true }).count(), 0);
       await page.getByText("Estimate water for training", { exact: true }).click();
       await page.getByRole("button", { name: "Calculate" }).click();
       await page.getByText("Water to bring · about 550 mL", { exact: true }).waitFor();
@@ -324,20 +327,30 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
       await page.getByText("Water to bring · about 413 mL", { exact: true }).waitFor();
       await sessionOptions.getByLabel("Duration (minutes)").fill("60");
       await page.getByText("Water to bring · about 550 mL", { exact: true }).waitFor();
+      assert.equal(await page.getByText(/consider bringing an electrolyte drink/i).count(), 0);
+      assert.equal(await page.getByText("Log a completed session", { exact: true }).count(), 0);
+      await sessionOptions.locator("select").selectOption("high");
+      const noteParagraphs = await page.locator(".hydration-note p:visible").allTextContents();
+      const electrolytes = noteParagraphs.findIndex(text => text.includes("Consider bringing an electrolyte drink"));
+      const measurement = noteParagraphs.findIndex(text => text.includes("For a more precise estimate"));
+      assert.ok(electrolytes >= 0 && electrolytes < measurement);
+      assert.equal(await page.getByLabel("Before (kg)").isVisible(), false);
       await page.getByText("Estimate water for training", { exact: true }).click();
       await page.getByText("Log a completed session", { exact: true }).click();
       await page.getByLabel("Before (kg)").fill("75");
       await page.getByLabel("After (kg)").fill("74.5");
       await page.getByLabel("Drank (L)").fill("0.2");
+      await page.locator(".hydration-measurement select").selectOption("medium");
       await page.getByRole("button", { name: "Save measurement" }).click();
-      await page.getByText("Estimated sweat loss · 700 mL").waitFor();
+      await page.getByText("Estimated sweat loss · 700 mL (700 mL/h)", { exact: true }).waitFor();
+      await page.getByText("Body mass change · 0.7% lower", { exact: true }).waitFor();
       const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("optimove:hydration:athlete-empty")));
       assert.equal(saved[0].rate, 700);
       assert.equal(Object.hasOwn(saved[0], "before"), false);
       await page.getByText("Log a completed session", { exact: true }).click();
       await page.getByText("Estimate water for training", { exact: true }).click();
-      await page.locator(".weather-session-options select").selectOption("high");
-      await page.getByText("Weigh yourself before and after training for a personal estimate.").waitFor();
+      await sessionOptions.locator("select").selectOption("medium");
+      await page.getByText("Estimated sweat loss · 700 mL", { exact: true }).waitFor();
       if (process.env.WEATHER_TEST_SCREENSHOT && width === 360) {
         await page.getByText("Estimate water for training", { exact: true }).click();
         await page.locator(".weather-hydration-athlete").screenshot({ path: process.env.WEATHER_TEST_SCREENSHOT });
@@ -361,6 +374,19 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
         assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 480);
         await closeNotice.tap();
         assert.equal(await notice.count(), 0);
+      }
+    }
+    if (width === 360) {
+      for (const temperature of [27, 34]) {
+        testWeather = { temperature, humidity: 93, uv: 8 };
+        await page.evaluate(() => window.openTestEvent({ timezone: "UTC", place: { address: "Warm venue" } }));
+        await page.getByText(temperature + " °C", { exact: true }).waitFor();
+        await page.getByText("Estimate water for training", { exact: true }).click();
+        await page.getByRole("button", { name: "Calculate" }).click();
+        await page.getByText("Measure sweat loss for a closer estimate", { exact: true }).waitFor();
+        assert.equal(await page.getByText(/Water to bring/).count(), 0);
+        await page.getByText("Log a completed session", { exact: true }).click();
+        assert.equal(await page.getByLabel("Before (kg)").isVisible(), true);
       }
     }
     await page.evaluate(() => window.openTestEvent({}, true, true));
