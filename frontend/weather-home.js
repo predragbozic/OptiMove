@@ -29,7 +29,7 @@ export function updateWeatherActivities(scope, rows) {
 
 function renderWeatherPanel(clubCity) {
   const container = panel;
-  const { rows, athlete, athleteId, locationReady } = options;
+  const { rows, athlete, athleteId, viewerId, locationReady } = options;
   const events = athleteHomeVisibleEventRows(rows).flatMap(row => {
     const coordinates = Number.isFinite(row.place?.latitude) && Number.isFinite(row.place?.longitude)
       ? { latitude: row.place.latitude, longitude: row.place.longitude } : null;
@@ -50,7 +50,7 @@ function renderWeatherPanel(clubCity) {
     (event.at != null ? event.at * 1000 > Date.now() : event.localAt))
     .sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity) || (a.localAt || "").localeCompare(b.localAt || ""))[0] : null;
   void import("./react-build/islands.js").then(({ mountIsland, WeatherHydration }) => {
-    if (container.isConnected && container === panel) island = mountIsland(container, WeatherHydration, { events, clubCity, athlete, athleteId, locationReady, upcoming }, { name: "weather_hydration" });
+    if (container.isConnected && container === panel) island = mountIsland(container, WeatherHydration, { events, clubCity, athlete, athleteId, viewerId, locationReady, upcoming }, { name: "weather_hydration" });
   });
 }
 
