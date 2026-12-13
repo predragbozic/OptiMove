@@ -235,8 +235,13 @@ test("Escape closes the mobile nav drawer without navigating - checked before an
   const marker = 'document.addEventListener("keydown", (event) => {';
   const start = appJsSource.indexOf(marker);
   assert.ok(start >= 0);
-  const block = appJsSource.slice(start, start + 700);
-  assert.match(block, /if \(state\.mobileNavOpen\) closeMobileNav\(\);/);
+  const end = appJsSource.indexOf("\n  });", start);
+  assert.ok(end > start, "Escape keydown listener must have a closing boundary");
+  const block = appJsSource.slice(start + marker.length, end);
+  assert.match(block, /^\s*if \(event\.key !== "Escape"\) return;/);
+  const close = block.indexOf("if (state.mobileNavOpen) closeMobileNav();");
+  assert.ok(close >= 0, "Escape must close an open mobile drawer");
+  assert.doesNotMatch(block.slice(0, close), /state\.activeTab\s*=(?!=)|\bloadActiveTab\s*\(/);
 });
 
 test("closeMobileNav() only toggles state/re-renders - it never sets state.activeTab or calls loadActiveTab (Escape/backdrop must never navigate)", () => {
