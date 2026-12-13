@@ -224,4 +224,38 @@ test("Home weather follows the account, device permission, team venue and club o
     await has("Doboj");
     assert.equal(await reads(), 0);
   }
+  const { page, button, dialog, requests, has } = members.find(row => row.role === "club_admin");
+  // Add a standalone Builder card only to the plan response. The foreground
+  // calendar check reads event only, so it must not remove the forecast slot.
+  await page.route("**/api/calendar?**", async route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("kinds") !== "event,planned" || params.has("include")) return route.fallback();
+    const response = await route.fetch();
+    const json = await response.json();
+    json.days.find(d => d.date === day)?.items.push({ kind: "planned", key: "standalone", date: day,
+      title: "Standalone plan", startTime: "22:00", timezone: "UTC" });
+    await route.fulfill({ response, json });
+  });
+  const modes = page.locator(".home-calendar-segments");
+  await modes.getByText("Players", { exact: true }).click();
+  await page.getByText("No players have a training plan for this day.", { exact: true }).waitFor();
+  await modes.getByText("Training plan", { exact: true }).click();
+  const plan = page.locator('[data-home-forecast="standalone"] .home-forecast-link');
+  await plan.getByText("Forecast · 6°C").waitFor();
+  const renewed = page.waitForResponse(res => res.url().includes("/api/weather/club-location"));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await renewed;
+  await has("Doboj");
+  await plan.getByText("Forecast · 6°C").waitFor();
+  await button.click();
+  await dialog.getByText("Current conditions · Doboj").waitFor();
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.waitForFunction(() => !document.querySelector(".home-weather-dialog").inert);
+  await dialog.getByRole("button", { name: "Training forecast" }).waitFor();
+  const beforeSwitch = requests.length;
+  await page.context().addCookies([{ name: "optimove_session", value: account("other_club_admin").sessionToken, url: world.baseUrl }]);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await dialog.getByText("Your account or workspace changed.", { exact: false }).waitFor();
+  assert.equal(await dialog.getByRole("button", { name: "Training forecast" }).count(), 0);
+  assert.equal(requests.length, beforeSwitch);
 });

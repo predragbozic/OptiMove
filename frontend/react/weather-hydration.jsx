@@ -315,6 +315,11 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, ath
     if (controller.signal.aborted) return;
     setStatus("Loading weather…");
     try {
+      if (homeForecast && verify && !await verify(controller.signal)) {
+        if (!controller.signal.aborted) setStatus("Your workspace changed. Reload Home to continue.");
+        return;
+      }
+      if (controller.signal.aborted || (homeForecast && !visible())) return;
       const data = await api("/api/weather/conditions", {
         method: "POST", body: JSON.stringify(input), signal: controller.signal,
       });

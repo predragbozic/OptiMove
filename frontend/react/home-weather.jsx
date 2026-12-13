@@ -79,18 +79,37 @@ export function HomeWeather({ events: supplied, scope, viewerId, athleteId, athl
   const [selected, select] = useState("");
   const dialog = useRef(null);
   const visit = useRef({});
+  const [invalid, invalidate] = useState(false);
   useEffect(() => {
-    // Keep a partially filled hydration log intact while the dialog is open.
-    const resume = () => {
-      if (!document.hidden && !dialog.current?.open) {
+    let check;
+    const resume = async () => {
+      check?.abort();
+      const sheet = dialog.current;
+      if (!sheet || invalid) return;
+      if (document.hidden) {
+        if (sheet.open) sheet.inert = true;
+        return;
+      }
+      if (sheet.open) {
+        // Keep the draft only for the same account and workspace. Prevent
+        // any interaction with the old location while the check is pending.
+        sheet.inert = true;
+        check = new AbortController();
+        const { signal } = check;
+        const same = await checkSession(scope, signal).catch(() => false);
+        if (signal.aborted) return;
+        if (!same) invalidate(true);
+        sheet.inert = false;
+      } else {
+        sheet.inert = false;
         visit.current = { city: visit.current.city };
         retry(n => n + 1);
       }
     };
     document.addEventListener("visibilitychange", resume);
-    return () => document.removeEventListener("visibilitychange", resume);
-  }, []);
-  const configRead = useLookup(JSON.stringify([scope, clubCity, attempt, teamId, clubId]), async signal => {
+    return () => { check?.abort(); document.removeEventListener("visibilitychange", resume); };
+  }, [scope, invalid]);
+  const configRead = useLookup(!invalid && JSON.stringify([scope, clubCity, attempt, teamId, clubId]), async signal => {
     if (attempt && !await checkSession(scope, signal)) return { enabled: false, changed: true };
     const { configured } = await api("/api/weather/availability", { signal });
     if (!configured) return { enabled: false };
@@ -101,11 +120,15 @@ export function HomeWeather({ events: supplied, scope, viewerId, athleteId, athl
       return { enabled: true, city, schedule };
     } catch { return { enabled: true, failed: true, schedule }; }
   });
-  const config = configRead && { version: attempt, ...(configRead.failed ? { enabled: false } : configRead.data) };
+  const config = invalid ? { enabled: false, changed: true }
+    : configRead && { version: attempt, ...(configRead.failed ? { enabled: false } : configRead.data) };
   const today = localDateIso();
   const now = Date.now() / 1000;
+  // Club refresh reads events only, while the visible Training plan can
+  // also contain independent Builder plans. Keep those authorized rows.
+  const retained = item => item.day > today || (item.planned && !athlete && !privateDay && item.day === today);
   const events = config?.schedule
-    ? [...new Map([...config.schedule, ...supplied.filter(item => item.day > today)].map(item => [item.id, item])).values()]
+    ? [...new Map([...config.schedule, ...supplied.filter(retained)].map(item => [item.id, item])).values()]
     : supplied;
   const sessions = events.filter(item => !item.planned);
   const matches = sessions.filter(item => item.day === today || (item.at != null && localDateIso(new Date(item.at * 1000)) === today));
@@ -121,7 +144,7 @@ export function HomeWeather({ events: supplied, scope, viewerId, athleteId, athl
     select(id);
     if (!dialog.current.open) dialog.current.showModal();
   };
-  const target = current?.weather;
+  const target = !config?.changed && current?.weather;
   const identity = viewerId || athleteId;
   const verify = signal => checkSession(scope, signal);
   const home = { key: nowKey, update: setSummary, ready, enabled: config?.enabled, place, visit, verify,
@@ -147,10 +170,10 @@ export function HomeWeather({ events: supplied, scope, viewerId, athleteId, athl
           <button type="button" aria-pressed={!selectedEvent} onClick={() => select("")}>Now</button>
           <button type="button" aria-pressed={Boolean(selectedEvent)} onClick={() => select(selectedEvent?.id || events.find(item => item.id === next?.id)?.id || events[0].id)}>Training forecast</button>
         </div>}
-        <div hidden={Boolean(selectedEvent)}>
+        {!config?.changed && <div hidden={Boolean(selectedEvent)}>
           <WeatherHydration key={nowKey} home={home} athlete={athlete} viewerId={identity} athleteId={athleteId}
             locationReady={ready} clubCity={config?.city} />
-        </div>
+        </div>}
         {config?.changed && <p role="status">Your account or workspace changed. Reload Home to continue.</p>}
         {selectedEvent && !config?.changed && <>
           <label className="home-weather-select">Planned activity
