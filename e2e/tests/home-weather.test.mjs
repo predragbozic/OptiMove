@@ -227,11 +227,18 @@ test("Home weather follows the account, device permission, team venue and club o
   const { page, button, dialog, requests, has } = members.find(row => row.role === "club_admin");
   // Add a standalone Builder card only to the plan response. The foreground
   // calendar check reads event only, so it must not remove the forecast slot.
+  let override = "";
   await page.route("**/api/calendar?**", async route => {
     const params = new URL(route.request().url()).searchParams;
     if (params.get("kinds") !== "event,planned" || params.has("include")) return route.fallback();
     const response = await route.fetch();
     const json = await response.json();
+    if (override) for (const d of json.days) for (const event of d.items) {
+      if (event.title !== "Overnight training") continue;
+      event.location = override;
+      event.place = { source: "one_off", text: override };
+      event.cancelled = override === "cancelled";
+    }
     json.days.find(d => d.date === day)?.items.push({ kind: "planned", key: "standalone", date: day,
       title: "Standalone plan", startTime: "22:00", timezone: "UTC" });
     await route.fulfill({ response, json });
@@ -247,15 +254,63 @@ test("Home weather follows the account, device permission, team venue and club o
   await renewed;
   await has("Doboj");
   await plan.getByText("Forecast · 6°C").waitFor();
+  for (const [place, expected] of [["Zenica", "Zenica"], ["cancelled", "Prijedor"]]) {
+    override = place;
+    await modes.getByText("Players", { exact: true }).click();
+    await page.getByText("No players have a training plan for this day.", { exact: true }).waitFor();
+    await modes.getByText("Training plan", { exact: true }).click();
+    await has(expected);
+    if (place !== "cancelled") await page.waitForFunction(() => Boolean(document.querySelector(".home-forecast-link")));
+  }
+  assert.ok(requests.some(r => r.city === "Zenica" && r.withForecast));
   await button.click();
-  await dialog.getByText("Current conditions · Doboj").waitFor();
+  await dialog.getByText("Current conditions · Prijedor").waitFor();
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await page.waitForFunction(() => !document.querySelector(".home-weather-dialog").inert);
-  await dialog.getByRole("button", { name: "Training forecast" }).waitFor();
+  await dialog.getByText("Current conditions · Doboj").waitFor();
+  await plan.getByText("Forecast · 6°C").waitFor({ state: "attached" });
   const beforeSwitch = requests.length;
   await page.context().addCookies([{ name: "optimove_session", value: account("other_club_admin").sessionToken, url: world.baseUrl }]);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await dialog.getByText("Your account or workspace changed.", { exact: false }).waitFor();
   assert.equal(await dialog.getByRole("button", { name: "Training forecast" }).count(), 0);
   assert.equal(requests.length, beforeSwitch);
+  const self = members.find(row => row.role === "athlete");
+  for (const open of [false, true]) {
+    if (open) {
+      await self.button.click();
+      await self.dialog.getByText("Current conditions · Doboj").waitFor();
+    }
+    let release;
+    const response = new Promise(resolve => { release = resolve; });
+    const stalled = async route => {
+      await response;
+      if (open) return route.abort("failed");
+      return route.fulfill({ status: 401, json: { error: "Unauthorized" } });
+    };
+    await self.page.route("**/api/auth/me", stalled);
+    const count = self.requests.length;
+    const checking = self.page.waitForRequest(r => r.url().endsWith("/api/auth/me"));
+    await self.page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await checking;
+    assert.ok(await self.button.isDisabled());
+    const sensitive = self.page.locator(".home-forecast-link,.home-weather-dialog .weather-hydration,.home-weather-tabs");
+    assert.equal(await sensitive.count(), 0);
+    assert.doesNotMatch(await self.dialog.textContent(), /Doboj|Prijedor|Team training|mL/);
+    release();
+    await self.has("Reload Home");
+    assert.equal(await sensitive.count(), 0);
+    assert.equal(self.requests.length, count);
+    await self.page.unroute("**/api/auth/me", stalled);
+    await self.page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await self.has("Doboj");
+  }
+  await self.page.route("**/api/weather/availability", r => r.fulfill({json: { configured: false }}));
+  await self.page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await self.has("Unavailable");
+  await self.dialog.locator(".weather-hydration").first().waitFor();
 });

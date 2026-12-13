@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { api } from "../api.js";
 import { localDateIso, addDaysIso } from "../utils.js";
 import { weatherTime } from "../event-weather-panel.js";
@@ -73,61 +73,64 @@ function ForecastLink({ item, config, athlete, open, showTitle }) {
   </button>;
 }
 
-export function HomeWeather({ events: supplied, scope, viewerId, athleteId, athlete, slots, clubCity, locationReady, failed, privateDay, refreshSchedule, teamId, clubId }) {
+export function HomeWeather({ events: supplied, rows, scope, viewerId, athleteId, athlete, slots, clubCity, locationReady, failed, privateDay, refreshSchedule, teamId, clubId }) {
   const [attempt, retry] = useState(0);
   const [summary, setSummary] = useState(null);
   const [selected, select] = useState("");
   const dialog = useRef(null);
   const visit = useRef({});
-  const [invalid, invalidate] = useState(false);
+  const [session, setSession] = useState(() => document.hidden ? "checking" : "active");
+  const locked = session !== "active";
   useEffect(() => {
     let check;
-    const resume = async () => {
+    // Do not leave a hidden dialog's data, location links or measurements
+    // mounted while another tab can replace the active account.
+    const lock = () => {
       check?.abort();
-      const sheet = dialog.current;
-      if (!sheet || invalid) return;
-      if (document.hidden) {
-        if (sheet.open) sheet.inert = true;
-        return;
-      }
-      if (sheet.open) {
-        // Keep the draft only for the same account and workspace. Prevent
-        // any interaction with the old location while the check is pending.
-        sheet.inert = true;
-        check = new AbortController();
-        const { signal } = check;
-        const same = await checkSession(scope, signal).catch(() => false);
-        if (signal.aborted) return;
-        if (!same) invalidate(true);
-        sheet.inert = false;
-      } else {
-        sheet.inert = false;
-        visit.current = { city: visit.current.city };
-        retry(n => n + 1);
-      }
+      flushSync(() => setSession("checking"));
     };
+    const resume = async () => {
+      lock();
+      if (document.hidden) return;
+      check = new AbortController();
+      const { signal } = check;
+      const same = await checkSession(scope, signal).catch(() => null);
+      if (signal.aborted || document.hidden) return;
+      if (!same) return setSession(same === false ? "changed" : "failed");
+      visit.current = { city: visit.current.city };
+      retry(n => n + 1);
+      setSession("active");
+    };
+    const restored = event => { if (event.persisted) void resume(); };
+    window.addEventListener("pagehide", lock);
+    window.addEventListener("pageshow", restored);
     document.addEventListener("visibilitychange", resume);
-    return () => { check?.abort(); document.removeEventListener("visibilitychange", resume); };
-  }, [scope, invalid]);
-  const configRead = useLookup(!invalid && JSON.stringify([scope, clubCity, attempt, teamId, clubId]), async signal => {
-    if (attempt && !await checkSession(scope, signal)) return { enabled: false, changed: true };
+    return () => {
+      check?.abort();
+      window.removeEventListener("pagehide", lock);
+      window.removeEventListener("pageshow", restored);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [scope]);
+  const configRead = useLookup(!locked && JSON.stringify([scope, clubCity, attempt, teamId, clubId]), async signal => {
     const { configured } = await api("/api/weather/availability", { signal });
     if (!configured) return { enabled: false };
     if (!attempt && clubCity) return { enabled: true, city: clubCity };
     const schedule = attempt ? await refreshSchedule(signal) : null;
     try {
       const { city } = await api("/api/weather/club-location", { signal });
-      return { enabled: true, city, schedule };
-    } catch { return { enabled: true, failed: true, schedule }; }
+      return { enabled: true, city, schedule, priorRows: rows };
+    } catch { return { enabled: true, failed: true, schedule, priorRows: rows }; }
   });
-  const config = invalid ? { enabled: false, changed: true }
-    : configRead && { version: attempt, ...(configRead.failed ? { enabled: false } : configRead.data) };
+  const config = configRead && { version: attempt, ...(configRead.failed ? { enabled: false } : configRead.data) };
   const today = localDateIso();
   const now = Date.now() / 1000;
   // Club refresh reads events only, while the visible Training plan can
   // also contain independent Builder plans. Keep those authorized rows.
   const retained = item => item.day > today || (item.planned && !athlete && !privateDay && item.day === today);
-  const events = config?.schedule
+  // A foreground refresh supersedes only the rows it started with. A later
+  // calendar response can move or cancel a session without changing its ID.
+  const events = locked ? [] : config?.schedule && config.priorRows === rows
     ? [...new Map([...config.schedule, ...supplied.filter(retained)].map(item => [item.id, item])).values()]
     : supplied;
   const sessions = events.filter(item => !item.planned);
@@ -141,19 +144,24 @@ export function HomeWeather({ events: supplied, scope, viewerId, athleteId, athl
   const current = summary?.key === nowKey ? summary : null;
   const selectedEvent = events.find(item => item.id === selected);
   const open = id => {
+    if (locked) {
+      if (session !== "checking") window.location.reload();
+      return;
+    }
     select(id);
     if (!dialog.current.open) dialog.current.showModal();
   };
-  const target = !config?.changed && current?.weather;
+  const target = !locked && current?.weather;
   const identity = viewerId || athleteId;
   const verify = signal => checkSession(scope, signal);
   const home = { key: nowKey, update: setSummary, ready, enabled: config?.enabled, place, visit, verify,
     blocked: failed || place?.blocked, preference: identity && "optimove:weather-source:v1:" + scope,
     retry: () => retry(n => n + 1) };
   const sub = target ? [target.location?.split(",")[0], current.source].filter(Boolean).join(" · ")
-    : config?.changed ? "Reload Home" : config?.enabled === false ? "Unavailable" : !ready ? "Checking…" : current?.label || "Choose location";
+    : locked ? (session === "checking" ? "Checking…" : "Reload Home")
+    : config?.enabled === false ? "Unavailable" : !ready ? "Checking…" : current?.label || "Choose location";
   return <>
-    <button type="button" className="home-weather-now" aria-haspopup="dialog" onClick={() => open("")}
+    <button type="button" className="home-weather-now" disabled={session === "checking"} aria-haspopup={!locked && "dialog"} onClick={() => open("")}
       title={"Weather and hydration · " + sub}>
       <HydrationIcon name="cloud" />
       <span><strong>{target ? "Now · " + Math.round(target.temperature) + "°C" : "Weather"}</strong><small>{sub}</small></span>
@@ -166,16 +174,18 @@ export function HomeWeather({ events: supplied, scope, viewerId, athleteId, athl
           <strong>Weather and hydration</strong>
           <button type="button" aria-label="Close weather" onClick={() => dialog.current.close()}>×</button>
         </div>
-        {events.length > 0 && !config?.changed && <div className="home-weather-tabs">
+        {events.length > 0 && <div className="home-weather-tabs">
           <button type="button" aria-pressed={!selectedEvent} onClick={() => select("")}>Now</button>
           <button type="button" aria-pressed={Boolean(selectedEvent)} onClick={() => select(selectedEvent?.id || events.find(item => item.id === next?.id)?.id || events[0].id)}>Training forecast</button>
         </div>}
-        {!config?.changed && <div hidden={Boolean(selectedEvent)}>
+        {!locked && <div hidden={Boolean(selectedEvent)}>
           <WeatherHydration key={nowKey} home={home} athlete={athlete} viewerId={identity} athleteId={athleteId}
             locationReady={ready} clubCity={config?.city} />
         </div>}
-        {config?.changed && <p role="status">Your account or workspace changed. Reload Home to continue.</p>}
-        {selectedEvent && !config?.changed && <>
+        {locked && <p role="status">{session === "checking" ? "Checking workspace…" :
+          session === "changed" ? "Your account or workspace changed." : "Could not verify your workspace."}</p>}
+        {locked && session !== "checking" && <button type="button" onClick={() => window.location.reload()}>Reload Home</button>}
+        {selectedEvent && <>
           <label className="home-weather-select">Planned activity
             <select value={selectedEvent.id} onChange={e => select(e.target.value)}>
               {events.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
@@ -187,7 +197,7 @@ export function HomeWeather({ events: supplied, scope, viewerId, athleteId, athl
         </>}
       </div>
     </dialog>
-    {!config?.changed && slots.map(({ element, id }) => {
+    {!locked && slots.map(({ element, id }) => {
       const items = id ? events.filter(item => item.id === id) : events.filter(item => item.day === privateDay);
       return createPortal(items.map(item => <ForecastLink key={item.id} item={item} showTitle={!id}
         athlete={athlete} config={config} open={open} />), element);
