@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { api } from '../api.js';
 import { athleteDraftPath } from '../athlete-dashboard-drafts.js';
 import { localDateIsoInTimeZone } from '../utils.js';
@@ -244,31 +245,77 @@ function systemPreviewData(today, selection, columns, sampleMetrics, targets,ref
     matches:sessions.filter(session=>session.id==='sample-match')};
 }
 
-export function AthleteTrainingReport({ onBack, onUnassigned }) {
+export function AthleteTrainingReport({ onBack, onUnassigned, initialSelection, initialReportId, backLabel, viewerScope }) {
   const today=localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
-  const [reportId,setReportId]=useState('');
+  const [reportId,setReportId]=useState(initialReportId??'');
   const [page,setPage]=useState('overview');
-  const [selection,setSelection]=useState({day:today});
-  const {data:list,error:listError}=useRead(path+'/self');
+  const [selection,setSelection]=useState(()=>initialReportId&&initialSelection?.day
+    ? {day:initialSelection.day,...(initialSelection.activityId?{activityId:initialSelection.activityId}:{})} : {day:today});
+  // Imports and assignments may change while a player is away. Drop the old
+  // response on hide and re-check self before fetching the selected session.
+  const [session,setSession]=useState(()=>document.hidden?'checking':'active');
+  const verify=useRef(null);
+  const [generation,refresh]=useState(0);
+  useLayoutEffect(()=>{
+    let check;
+    const hide=()=>{
+      check?.abort();
+      flushSync(()=>setSession('checking'));
+    };
+    const resume=async()=>{
+      hide();
+      if(document.hidden)return;
+      check=new AbortController();
+      const {signal}=check;
+      const response=await api('/api/auth/me',{cache:'no-store',signal}).catch(()=>null);
+      if(signal.aborted||document.hidden)return;
+      if(!response)return setSession('failed');
+      const user=response.user, workspace=user?.activeWorkspace;
+      if(!user?.id||workspace?.type!=='athlete'||JSON.stringify(['athlete',user.id,workspace.scopeId])!==viewerScope){
+        setSession('changed');
+        return;
+      }
+      refresh(n=>n+1);
+      setSession('active');
+    };
+    const restored=event=>{if(event.persisted)resume();};
+    verify.current=resume;
+    document.addEventListener('visibilitychange',resume);
+    window.addEventListener('pagehide',hide);
+    window.addEventListener('pageshow',restored);
+    return ()=>{
+      verify.current=null;
+      check?.abort();
+      document.removeEventListener('visibilitychange',resume);
+      window.removeEventListener('pagehide',hide);
+      window.removeEventListener('pageshow',restored);
+    };
+  },[viewerScope]);
+  const {data:list,error:listError}=useRead(session==='active'?path+'/self':null,generation);
   useEffect(()=>{
     if (list?.reports.length===0) onUnassigned?.();
   },[list,onUnassigned]);
-  const id=list?.reports.find(item=>item.id===reportId)?.id??list?.reports[0]?.id;
+  const id=reportId?list?.reports.find(item=>item.id===reportId)?.id:list?.reports[0]?.id;
   const url=id?`${path}/self/${id}?${new URLSearchParams({...selection,today})}`:null;
   const [attempt,retry]=useState(0);
-  const {data,error,loading}=useRead(url,id,attempt);
+  const {data,error,loading}=useRead(url,`${generation}:${id}:${attempt}`);
   const show=row=>{setSelection({day:row.date,...(row.id?{activityId:row.id}:{})});setPage('overview');};
-  if(listError)return <p role="alert">{listError}</p>;
+  const reset=()=>{setReportId('');setSelection({day:today});setPage('overview');refresh(n=>n+1);};
+  if(session==='checking')return <p role="status">Checking workspace…</p>;
+  if(session==='changed')return <p role="status">Your account or workspace changed. <button type="button" className="plain-button" onClick={()=>window.location.reload()}>Reload</button></p>;
+  if(session==='failed')return <p role="alert">Could not verify your workspace. <button type="button" className="plain-button" onClick={()=>verify.current?.()}>Try again</button></p>;
   return <div className="athlete-report-grid">
     <div className="athlete-report-actions">
-      <button type="button" className="plain-button" onClick={onBack}>Back to Home</button>
-      {list?.reports.length>1&&<label>Report <select value={id} onChange={event=>{setReportId(event.target.value);setPage('overview');setSelection({day:today});}}>
+      <button type="button" className="plain-button" onClick={onBack}>{backLabel??(initialReportId?'Back to calendar':'Back to Home')}</button>
+      {id&&list?.reports.length>1&&<label>Report <select value={id} onChange={event=>{setReportId(event.target.value);setPage('overview');setSelection({day:selection.day});}}>
         {list.reports.map(item=><option key={item.id} value={item.id}>{item.teamName} · {item.direct?'Individual':'Team'}</option>)}
       </select></label>}
       {id&&<div className="athlete-report-tabs"><ReportTabs page={page} setPage={setPage} widgets={data?.widgets}/></div>}
     </div>
-    {list&&list.reports.length===0?<p role="status">No training load report has been assigned to you.</p>
-      :error?<p role="alert">{error} <button type="button" className="plain-button" onClick={()=>{setSelection({day:today});retry(n=>n+1);}}>Reload today</button></p>:!data?<p role="status">Loading report…</p>:<>
+    {listError?<p role="alert">{listError} <button type="button" className="plain-button" onClick={()=>refresh(n=>n+1)}>Try again</button></p>
+      :list&&list.reports.length===0?<p role="status">No training load report has been assigned to you.</p>
+      :list&&!id?<p role="status">This report is no longer assigned. <button type="button" className="plain-button" onClick={reset}>Open today's report</button></p>
+      :error?<p role="alert">{error} <button type="button" className="plain-button" onClick={()=>retry(n=>n+1)}>Try again</button> <button type="button" className="plain-button" onClick={reset}>Reload today</button></p>:!data?<p role="status">Loading report…</p>:<>
         {data.reference&&<p className="muted">Reference · {data.reference}</p>}
         {loading&&<p role="status">Updating report…</p>}
         <div className="ar-report-body" aria-busy={!!loading} inert={!!loading}>

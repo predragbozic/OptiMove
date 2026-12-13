@@ -9,6 +9,8 @@ const fake = createFakeSource();
 for (const id of (process.env.E2E_FAKE_VISIBLE_TEAMS || "").split(",").filter(Boolean)) fake.show(id);
 // The Imports scenario: the sessions of GPEXE team 7001 (E2E_FAKE_SESSIONS=imports).
 if (process.env.E2E_FAKE_SESSIONS === "imports") fake.serve("7001", importsBundles(7001));
+const match = /^athlete-gps-(\d{4}-\d{2}-\d{2})$/.exec(process.env.E2E_FAKE_SESSIONS);
+if (match) fake.serve("7001", importsBundles(7001, match[1]));
 // The source fields scenario (G1b-1): the Imports sessions with two names no field covers.
 if (process.env.E2E_FAKE_SESSIONS === "inventory") fake.serve("7001", inventoryBundles(7001));
 // v80 step C: the source fields sessions with a details acceleration events count.

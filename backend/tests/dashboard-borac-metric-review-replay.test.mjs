@@ -91,12 +91,12 @@ async function seedReport(client, snapshot, {actor, club, ownerScope='user', tea
   return {dashboard,widget};
 }
 
-async function seedMatch(client, {club, team, actor, facts, versions}) {
+async function seedMatch(client, {club, team, actor, facts, versions, source='gpexe', method='api_import', derivedOnly=false}) {
   const connection=await one(client,`insert into training_load.metric_source_connections
-    (source_system,owner_scope,owner_team_id) values('gpexe','team',$1) returning id`,[team]);
+    (source_system,owner_scope,owner_team_id) values($2,'team',$1) returning id`,[team,source]);
   const activity=await one(client,`insert into training.activities
     (activity_type_key,name,occurred_local_date,started_at,timezone_snapshot,owner_scope,owner_team_id,origin,lifecycle_state,created_by_user_id)
-    values($6,$1,$2,$3,'Europe/Sarajevo','team',$4,'manual','confirmed',$5) returning id`,
+    values($6,$1,$2,$3,'Europe/Sarajevo','team',$4,'manual','confirmed',$5) returning id,activity_type_key`,
     [matchName,matchDate,factDate,team,actor,(process.env.TRAINING_LOAD_CALENDAR_BROWSER_ARTIFACTS||process.env.CLUB_HOME_CALENDAR_BROWSER_ARTIFACTS||process.env.BORAC_SYSTEM_PREVIEW)?'match':'training_session']);
   const event=await one(client,`insert into training_load.metric_events
     (event_name,occurred_date,occurred_instant,scope_level,owner_scope,owner_team_id,source_connection_id,created_by_user_id)
@@ -122,15 +122,15 @@ async function seedMatch(client, {club, team, actor, facts, versions}) {
         (activity_participant_id,metric_event_participant_id,link_method,link_status) values($1,$2,'manual','confirmed')`,
         [participant.id,eventParticipant.id]);
       const occasion=await one(client,`insert into training_load.metric_measurement_occasions(event_participant_id,entry_method)
-        values($1,'api_import') returning id`,[eventParticipant.id]);
+        values($1,$2) returning id`,[eventParticipant.id,method]);
       people.set(fact.p,{athleteId:athlete.id,occasionId:occasion.id});
     }
     const person=people.get(fact.p);
     await client.query(`insert into training_load.metric_values
-      (occasion_id,metric_definition_id,metric_definition_version_id,value_numeric,unit_at_capture,aggregation_role,coverage)
-      values($1,$2,$3,$4,$5,$6,$7)`,[
+      (occasion_id,metric_definition_id,metric_definition_version_id,value_numeric,unit_at_capture,aggregation_role,coverage,is_derived,computed_by_ref)
+      values($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[
       person.occasionId,fact.metric,versions.get(fact.metric),fact.value,fact.unit,
-      fact.role,'complete',
+      derivedOnly?'derived_rollup':fact.role,'complete',derivedOnly,derivedOnly?{formulaVersionId:versions.get(fact.metric)}:null,
     ]);
   }
   for(const {occasionId} of people.values()) {
@@ -410,6 +410,14 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const athleteCookie=await server.cookieFor(account);
       const self=async()=>await server.api(athleteCookie,base+'/self');
       const today=new Date().toISOString().slice(0,10);
+      const weekPath=base+'/self/gps?'+new URLSearchParams({from:'2026-11-30',to:matchDate,today});
+      const gps=()=>server.api(athleteCookie,weekPath);
+      const recording={day:matchDate,activityId:match.activity.id,reportId:null,activityTypeKey:match.activity.activity_type_key};
+      assert.deepEqual((await gps()).body,{activities:[recording]});
+      assert.deepEqual((await server.api(platformCookie,weekPath)).body,{activities:[]});
+      assert.equal((await server.api(athleteCookie,weekPath.replace('2026-11-30','2026-11-29'))).status,400);
+      assert.equal((await server.api(athleteCookie,weekPath.replace(matchDate,'2026-11-28'))).status,400);
+      assert.equal((await server.api(athleteCookie,weekPath.replace(matchDate,'2026-11-31'))).status,400);
       const systemPath=base+'/system-template';
       const system=async(action,revision,hiddenMetricIds)=>server.api(platformCookie,systemPath,{method:'PUT',
         body:{action,revision,referenceId:systemReference.id,hiddenMetricIds}});
@@ -461,6 +469,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         values($1,$2,$3,'team','active','2026-01-01')`,[athleteId,club,team]);
       const inherited=(await self()).body.reports[0];
       assert.equal(inherited.direct,false);
+      assert.deepEqual((await gps()).body,{activities:[{...recording,reportId:inherited.id}]});
       const otherAthlete=[...match.people.values()][1];
       const withPart=async (people,name,order)=>{
         const component=await one(client,`insert into training.activity_components
@@ -608,6 +617,17 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.equal((await edit(rev+3,allWidgets,'publish')).status,200);
       const expanded=await server.api(athleteCookie,reportPath);
       assert.equal(expanded.status,200,expanded.text);
+      // The player's first visit uses only the day. A calendar shortcut also
+      // specifies the recording, but must load the same private report.
+      const onDay=day=>server.api(athleteCookie,base+'/self/'+inherited.id+'?'+new URLSearchParams({day,today}));
+      const automatic=await onDay(matchDate);
+      assert.equal(automatic.status,200,automatic.text);
+      assert.deepEqual(automatic.body,expanded.body);
+      const restDay=await onDay('2026-12-05');
+      assert.equal(restDay.status,200,restDay.text);
+      assert.deepEqual(restDay.body.parts,[]);
+      assert.deepEqual(restDay.body.matches,expanded.body.matches);
+      assert.equal(restDay.body.selectedActivityId,null);
       assert.equal(expanded.body.widgets[0].tablePresentation.zoneChips,false);
       assert.ok(expanded.body.parts[0].metrics.total_distance.teamAverage?.baseline>0);
       for(const part of expanded.body.parts.filter(item=>item.name.endsWith(' pol'))){
@@ -643,12 +663,14 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const revoked=await write({action:'exclude',athleteIds:[athleteId]});
       assert.equal(revoked.status,200,revoked.text);
       assert.deepEqual((await self()).body.reports,[]);
+      assert.deepEqual((await gps()).body,{activities:[recording]});
       assert.equal((await server.api(athleteCookie,reportPath)).status,404);
       assert.equal((await write({action:'restore',athleteIds:[athleteId]})).status,200);
       assert.equal((await self()).body.reports[0].id,inherited.id);
       const explicit=await write({action:'assign',athleteIds:[athleteId],reference:{id:systemReference.id,kind:'system'}});
       assert.equal(explicit.status,200,explicit.text);
       assert.equal((await self()).body.reports[0].direct,true);
+      assert.equal((await gps()).body.activities[0].reportId,(await self()).body.reports[0].id);
       assert.equal((await write({action:'remove'})).status,200);
       assert.equal((await self()).body.reports[0].direct,true);
       assert.equal((await write({action:'remove',athleteIds:[athleteId]})).status,200);
@@ -1578,6 +1600,32 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.equal(deniedIcons.status, 200, deniedIcons.text);
       assert.equal(Object.hasOwn(deniedIcons.body, 'homeWellnessDates'), false);
       await verifyClubHomeCalendar({...input, cases:[{role:'club_denied',cookie,load:false},{role:'team_denied',cookie:teamCookie,load:false}]});
+    }
+    if(process.env.BORAC_ATHLETE_REPORT) {
+      // The teammates have recorded data, but a participant without a device
+      // must not inherit their marker or their link.
+      const account=await f.user('Untracked participant');
+      const player=await one(client,`insert into public.athletes
+        (athlete_id,first_name,last_name,full_name,display_name,user_id)
+        values(nextval('public.athlete_generated_id_seq')::text,'No','Tracker','No Tracker','No Tracker',$1) returning id`,[account]);
+      await client.query(`insert into public.athlete_memberships(athlete_id,club_id,team_id,membership_type,status,starts_at)
+        values($1,$2,null,'club','active','2026-01-01'),($1,$2,$3,'team','active','2026-01-01')`,[player.id,club,team]);
+      await client.query(`insert into training.activity_participants
+        (activity_id,athlete_id,local_date,timezone_snapshot,participation_status)
+        values($1,$2,$3,'Europe/Sarajevo','participated')`,[match.activity.id,player.id,matchDate]);
+      const range=new URLSearchParams({from:matchDate,to:matchDate,today:new Date().toISOString().slice(0,10)});
+      const own=await server.api(await server.cookieFor(account),'/api/training-load/athlete-reports/self/gps?'+range);
+      assert.equal(own.status,200,own.text);
+      assert.deepEqual(own.body,{activities:[]});
+      const fact=snapshot.facts.find(row=>!row.derived&&versions.has(row.metric));
+      for (const [label,options] of [['CSV',{method:'csv_import'}],['Other API',{source:'other'}],['Calculated only',{derivedOnly:true}]]) {
+        const extra=await seedMatch(client,{club,team,actor,versions,facts:[fact],...options});
+        const viewer=await f.user(label);
+        await client.query('update public.athletes set user_id=$1 where id=$2',[viewer,extra.people.get(fact.p).athleteId]);
+        const response=await server.api(await server.cookieFor(viewer),'/api/training-load/athlete-reports/self/gps?'+range);
+        assert.equal(response.status,200,response.text);
+        assert.deepEqual(response.body,{activities:[]},label);
+      }
     }
     await client.query("update public.user_club_roles set is_active=false where user_id=$1 and club_id=$2", [actor, club]);
     const revoked = await call(path + '/query', 'POST', filter);

@@ -2,22 +2,21 @@
 // over the slice of athlete-calendar-data.js. The head ("12 – 18 Oct" with the arrows and Today), on a phone the strip
 // of the week's seven days, then the days that have something, each with its cards. Nothing here talks to the server.
 import { eventWeatherPanelHtml } from "./event-weather-panel.js";
+import { athleteGpsWeek } from "./athlete-gps-data.js";
+import { athleteDayMarks, athleteMarksHtml, athleteMarksLegend } from "./athlete-calendar-marks.js";
 import { athleteCalendarDayLabel, athleteCalendarDays, athleteCalendarShortWeekday, athleteCalendarWeek, athleteCalendarWeekLabel } from "./athlete-calendar-data.js";
 import { renderCentralCalendarEventPlaceHtml } from "./central-calendar-event-details.js";
-import { centralCalendarItemColorIndex, centralCalendarItemIconKey } from "./central-calendar-view.js";
+import { centralCalendarItemIconKey } from "./central-calendar-view.js";
 import { renderIconSvg } from "./icon-render.js";
 import { escapeAttr, escapeHtml, localDateIso, weekMondayIso } from "./utils.js";
 import { athleteCalendarAnswerFor } from "./athlete-calendar-answers.js";
 import { renderRpeAnswerLineHtml } from "./rpe-answer-change.js";
 
-// An event wears its type's colour (the calendar's palette); her own plan the plan colour.
-function stripeStyle(card) {
-  if (card.kind !== "event") return "";
-  const index = centralCalendarItemColorIndex({ kind: "event", eventTypeColorKey: card.eventTypeColorKey });
-  return index < 0 ? "" : ` style="--ac-stripe: var(--cc-team-${index})"`;
-}
-
 function iconHtml(card) {
+  if (card.recordedType === "match" || card.recordedType === "training_session") {
+    const key = card.recordedType === "match" ? "football" : "cone";
+    return `<span class="ac-card-icon">${renderIconSvg(key, { size: 18 })}</span>`;
+  }
   const key = centralCalendarItemIconKey({ kind: card.kind, eventKind: card.eventKind, eventTypeIconKey: card.eventTypeIconKey });
   return `<span class="ac-card-icon">${renderIconSvg(key, { size: 18 })}</span>`;
 }
@@ -34,6 +33,7 @@ function buttonHtml(button, card) {
     button.questionId ? `data-question-id="${escapeAttr(button.questionId)}"` : "",
     button.sessionId ? `data-session-id="${escapeAttr(button.sessionId)}"` : "",
     button.assignmentId ? `data-assignment-id="${escapeAttr(button.assignmentId)}"` : "",
+    Number.isInteger(button.gpsIndex) ? `data-gps-index="${button.gpsIndex}"` : "",
   ].filter(Boolean).join(" ");
   return `<button type="button" class="plain-button ac-button${button.primary ? " cc-primary ac-button-primary" : ""}" ${data} aria-label="${escapeAttr(`${button.label}: ${card.title}`)}">${escapeHtml(button.label)}</button>`;
 }
@@ -57,10 +57,11 @@ export function renderAthleteCalendarCardHtml(card, { weekStart = "" } = {}) {
     iconHtml(card),
     card.when ? `<span class="ac-card-when">${escapeHtml(card.when)}</span>` : "",
     `<span class="ac-card-word">${escapeHtml(card.word || "")}</span>`,
+    card.gps ? `<span class="athlete-gps-mark">${renderIconSvg("gps", { size: 15, className: "home-calendar-mark is-gps" })}GPS</span>` : "",
     card.cancelled ? `<span class="cc-badge cc-badge-cancelled"><span aria-hidden="true">✕</span> Cancelled</span>` : "",
   ].join("");
   const place = card.place ? renderCentralCalendarEventPlaceHtml({ place: card.place, location: null }) : "";
-  return `<article class="ac-card ac-card-${escapeAttr(card.kind)}${card.cancelled ? " is-cancelled" : ""}" data-key="${escapeAttr(card.key)}"${stripeStyle(card)}>
+  return `<article class="ac-card ac-card-${escapeAttr(card.kind)}${card.cancelled ? " is-cancelled" : ""}" data-key="${escapeAttr(card.key)}">
       <span class="ac-card-stripe" aria-hidden="true"></span>
       <div class="ac-card-body">
         <p class="ac-card-top">${top}</p>
@@ -85,17 +86,20 @@ function headHtml(slice, today) {
     </div>`;
 }
 
-// Phones (contract 2.6, Q5): the seven days, today highlighted, a dot on a day that has something.
-function stripHtml(slice, days, today) {
+// The same seven selectable days and legend on desktop and mobile.
+function stripHtml(slice, days, today, gpsActivities) {
   const week = athleteCalendarWeek(slice.weekStart || today);
   const busy = new Set(days.map((day) => day.date));
+  const byDay = new Map(days.map(day => [day.date, athleteDayMarks(day, gpsActivities.filter(row => row.day === day.date))]));
   return `<div class="ac-strip" role="group" aria-label="Days of the week">${week.days.map((date) => {
     const classes = ["ac-strip-day", date === today ? "is-today" : "", date === slice.selectedDate ? "is-selected" : ""].filter(Boolean).join(" ");
-    const label = `${athleteCalendarDayLabel(date)}${date === today ? ", today" : ""}${busy.has(date) ? "" : ", nothing planned"}`;
+    const marks = byDay.get(date) || [];
+    const label = `${athleteCalendarDayLabel(date)}${date === today ? ", today" : ""}${busy.has(date) ? "" : ", nothing planned"}${marks.map(mark => ", " + mark.label).join("")}`;
     return `<button type="button" class="${classes}" data-action="athlete-calendar-day" data-date="${escapeAttr(date)}" aria-pressed="${date === slice.selectedDate ? "true" : "false"}"${date === today ? ' aria-current="date"' : ""} aria-label="${escapeAttr(label)}">
-        <small>${escapeHtml(athleteCalendarShortWeekday(date))}</small><b>${Number(date.slice(8, 10))}</b><i class="ac-strip-dot${busy.has(date) ? " is-busy" : ""}" aria-hidden="true"></i>
+        <small>${escapeHtml(athleteCalendarShortWeekday(date))}</small><b>${Number(date.slice(8, 10))}</b>
+        <span class="athlete-day-marks ac-strip-dot${busy.has(date) ? " is-busy" : ""}" aria-hidden="true">${athleteMarksHtml(marks)}</span>
       </button>`;
-  }).join("")}</div>`;
+  }).join("")}</div>${athleteMarksLegend(byDay)}`;
 }
 
 const SIGN_IN_BUTTON = `<button type="button" class="plain-button ac-button cc-primary ac-button-primary" data-action="athlete-calendar-sign-in">Sign in</button>`;
@@ -120,12 +124,37 @@ function bodyHtml(slice, days, today) {
     </section>`).join("")}</div>`;
 }
 
+// The RPE form is a sibling of the calendar. A GPS-only change must leave
+// it alone and keep any open weather panel mounted on the same event.
+export function repaintAthleteCalendarGps(root, slice, options) {
+  const current = root.querySelector(".athlete-calendar");
+  if (!current) return;
+  const focused = current.ownerDocument.activeElement;
+  current.insertAdjacentHTML("beforebegin", renderAthleteCalendarHtml(slice, options));
+  const next = current.previousElementSibling;
+  for (const panel of current.querySelectorAll("[data-event-weather][open]")) {
+    const copy = [...next.querySelectorAll("[data-event-weather]:not([open])")].find(node =>
+      node.dataset.eventWeather === panel.dataset.eventWeather &&
+      node.closest(".ac-card").dataset.key === panel.closest(".ac-card").dataset.key);
+    if (!copy) continue;
+    if (copy.parentElement.moveBefore) {
+      copy.parentElement.moveBefore(panel, copy);
+      copy.remove();
+    } else {
+      copy.replaceWith(panel);
+      if (panel.contains(focused)) focused.focus({ preventScroll: true });
+    }
+  }
+  current.remove();
+}
+
 // `questions`: her open question rows; `today`: her local date (tests pass it).
 export function renderAthleteCalendarHtml(slice, { questions = [], today = localDateIso() } = {}) {
-  const days = slice?.status === "ready" ? athleteCalendarDays(slice.data, { from: slice.weekStart, questions, today }) : [];
+  const gpsActivities = slice?.signedOut ? [] : athleteGpsWeek(slice?.weekStart || today);
+  const days = slice?.status === "ready" ? athleteCalendarDays(slice.data, { from: slice.weekStart, questions, today, gpsActivities }) : [];
   return `<section class="athlete-calendar" aria-label="Calendar">
       ${headHtml(slice, today)}
-      ${stripHtml(slice, days, today)}
+      ${stripHtml(slice, days, today, gpsActivities)}
       ${slice?.notice ? (slice.notice === "Your answer was saved." || slice.notice === "Your answer was changed."
         ? `<p class="ac-notice is-saved" role="status"><span aria-hidden="true">✓</span> ${escapeHtml(slice.notice)}</p>`
         : slice.signedOut && slice.status === "ready"

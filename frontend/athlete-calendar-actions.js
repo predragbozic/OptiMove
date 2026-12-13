@@ -2,6 +2,7 @@
 // phone's day strip, Try again, and the cards' buttons. What a button opens is app.js's (the handlers): an event
 // question's form as Home opens it, a planned session's RPE in the Training Load form, a test, and the Weekly plan.
 import { state } from "./state.js";
+import { athleteGpsLocked, athleteGpsWeek, retryAthleteGpsSession } from "./athlete-gps-data.js";
 import { addDaysIso, localDateIso } from "./utils.js";
 import { athleteCalendarState, athleteCalendarWeek, loadAthleteCalendar } from "./athlete-calendar-data.js";
 import { athleteCalendarAnswerFor, athleteCalendarAnswersSettled } from "./athlete-calendar-answers.js";
@@ -39,6 +40,9 @@ export async function handleAthleteCalendarAction(action, handlers = {}) {
   const type = action?.dataset?.action;
   const slice = athleteCalendarState();
   const render = handlers.render;
+  if (athleteGpsLocked() && ["athlete-calendar-day", "athlete-calendar-today", "athlete-calendar-week", "athlete-calendar-retry"].includes(type)) {
+    if (!await retryAthleteGpsSession(handlers.updateGpsNotice) || slice !== athleteCalendarState()) return true;
+  }
   if (type === "athlete-calendar-week") {
     const delta = Number(action.dataset.delta) || 0;
     const from = addDaysIso(athleteCalendarWeek(slice.weekStart || localDateIso()).from, 7 * Math.sign(delta));
@@ -52,16 +56,20 @@ export async function handleAthleteCalendarAction(action, handlers = {}) {
     const today = localDateIso();
     slice.notice = "";
     slice.selectedDate = today;
-    await loadAthleteCalendar({ render, weekStart: today });
+    await loadAthleteCalendar({ render, weekStart: today, forceRefresh: true });
     scrollAthleteCalendarToDay(today);
     return true;
   }
   if (type === "athlete-calendar-day") {
     const date = action.dataset.date || "";
-    if (!date) return true;
+    if (!athleteCalendarWeek(slice.weekStart).days.includes(date)) return true;
     slice.selectedDate = date;
     render?.();
-    scrollAthleteCalendarToDay(date);
+    const scrolled = scrollAthleteCalendarToDay(date);
+    // Imports can arrive while this week is visible. Keep the selected day
+    // and also scroll if the fresh read supplied its very first card.
+    await loadAthleteCalendar({ render, forceRefresh: true });
+    if (!scrolled && slice === athleteCalendarState() && slice.selectedDate === date) scrollAthleteCalendarToDay(date);
     return true;
   }
   // The Weekly plan's Back to calendar: the same step back as the phone's Back (app.js's history).
@@ -91,7 +99,15 @@ export async function handleAthleteCalendarAction(action, handlers = {}) {
   }
   if (type === "athlete-calendar-card") {
     const what = action.dataset.acAction || "";
-    if (what === "rate-question" && action.dataset.questionId) {
+    if (what === "open-gps") {
+      const index = action.dataset.gpsIndex;
+      const row = /^\d+$/.test(index || "") && athleteGpsWeek(slice.weekStart)[index];
+      if (row?.reportId && row.day === action.dataset.date && !slice.signedOut && slice.status === "ready") {
+        slice.selectedDate = row.day;
+        await handlers.openGps?.(row);
+      }
+    }
+    else if (what === "rate-question" && action.dataset.questionId) {
       const answered = await handlers.rateQuestion?.(action.dataset.questionId);
       // The question's own sentence (closed, not opened, unreachable) is written for Home; the Calendar says it too.
       if (answered === false) {

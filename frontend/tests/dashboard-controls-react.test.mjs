@@ -10,6 +10,71 @@ before(async()=>{
 });
 afterEach(()=>{for(const host of hosts.splice(0)){islands.unmountIsland(host);host.remove();}});
 after(()=>dom.window.close());
+test('calendar GPS opens only its assignment and rechecks the player before restoring a report',async()=>{
+  const original=globalThis.fetch, calls=[];
+  const base='/api/training-load/athlete-reports/self';
+  const selection={day:'2026-12-13',activityId:'game-b'};
+  const viewerScope=JSON.stringify(['athlete','a','own']);
+  const user={id:'a',activeWorkspace:{type:'athlete',scopeId:'own'}};
+  const answer=body=>new Response(JSON.stringify(body));
+  const reports=[{id:'first',teamName:'First'},{id:'second',teamName:'Second'}];
+  const waitFor=async check=>{
+    for(let i=0;i<80&&!check();i++)await new Promise(resolve=>setTimeout(resolve,10));
+    assert.ok(check());
+  };
+  let verify,failed=true;
+  globalThis.fetch=async url=>{
+    calls.push(url);
+    if(url==='/api/auth/me')return new Promise(resolve=>{verify=resolve;});
+    if(url===base)return answer({reports});
+    if(failed){failed=false;throw new Error('offline');}
+    return answer({widgets:[],reference:'Own report',day:selection.day});
+  };
+  const hide=()=>window.dispatchEvent(new Event('pagehide'));
+  const resume=async()=>{
+    verify=null;
+    window.dispatchEvent(Object.assign(new Event('pageshow'),{persisted:true}));
+    await waitFor(()=>verify);
+  };
+  try {
+    const host=mount('AthleteTrainingReport',{initialReportId:'second',initialSelection:selection,viewerScope});
+    const retry=()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='Try again');
+    const visible=()=>host.textContent.includes('Own report');
+    const details=()=>calls.filter(url=>url.startsWith(base+'/'));
+    await waitFor(retry);
+    retry().click();
+    await waitFor(visible);
+    assert.equal(host.querySelector('select').value,'second');
+    assert.match(host.textContent,/Back to calendar/);
+    hide();assert.ok(!visible());
+    await resume();
+    assert.ok(!visible());
+    verify(new Response('{}',{status:401}));
+    await waitFor(retry);
+    assert.ok(!visible());
+    verify=null;
+    retry().click();
+    await waitFor(()=>verify);
+    verify(answer({user}));
+    await waitFor(visible);
+    assert.equal(details().length,3);
+    for(const url of details()){
+      const request=new URL(url,'http://localhost');
+      assert.equal(request.pathname,base+'/second');
+      assert.equal(request.searchParams.get('day'),selection.day);
+      assert.equal(request.searchParams.get('activityId'),selection.activityId);
+    }
+    hide();await resume();
+    verify(answer({user:{...user,id:'b'}}));
+    await waitFor(()=>host.textContent.includes('workspace changed'));
+    assert.ok(!visible());
+    reports.pop();
+    hide();await resume();
+    verify(answer({user}));
+    await waitFor(()=>host.textContent.includes('no longer assigned'));
+    assert.equal(details().length,3,'no fallback to a different team or stale data');
+  }finally{globalThis.fetch=original;}
+});
 test('system editor preserves hidden axes at publication and weights preview rates even with colors off',async()=>{
   const fetch=globalThis.fetch;
   const writes=[];

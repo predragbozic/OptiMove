@@ -14,11 +14,12 @@ function athlete(id, sessionId) {
   return a;
 }
 
-export function importsBundles(sourceTeam = 7001) {
+export function importsBundles(sourceTeam = 7001, matchDay = null) {
   const mk = (sessionId, day, ids) => makeBundle({
     sessionId, gpexeTeamId: Number(sourceTeam), start: `${day}T09:08:12`, updatedOn: `${day}T11:18:09.337`,
-    category: "FULL TRAINING", athletes: ids.map((id) => athlete(id, sessionId)), detailsDrills: [0, 1],
+    category: matchDay ? "OFFICIAL MATCH" : "FULL TRAINING", athletes: ids.map((id) => athlete(id, sessionId)), detailsDrills: [0, 1],
   });
+  if (matchDay) return [mk(SESSION_READY, matchDay, [101, 102, 103])];
   return [mk(SESSION_READY, "2026-11-04", [101, 102, 103]), mk(SESSION_NEEDS_LINK, "2026-11-05", [101, 102, 121])];
 }
 
