@@ -121,9 +121,11 @@ for (const width of [1280, 390, 375, 360]) {
       assert.deepEqual(look.small, [], "44 px targets");
       assert.ok(await a.page.$$eval(".athlete-calendar a.cc-maps", (links) => links.every((l) => l.getBoundingClientRect().height >= 43.5)), "Open in maps is a 44 px target");
       assert.equal(look.clipped, 0, "long names wrap, never clip");
+      // The same week and day indicators are available on desktop and phone.
+      assert.equal(look.strip.length, 7);
+      assert.ok(look.strip.some((d) => d.startsWith(TODAY) && d.endsWith("!")), "today marked");
+      assert.equal(await a.page.locator(".athlete-day-legend").count(), 1);
       if (a.phone) {
-        assert.equal(look.strip.length, 7);
-        assert.ok(look.strip.some((d) => d.startsWith(TODAY) && d.endsWith("!")), "today marked");
         // A tap on a day with something scrolls the list to it.
         await a.page.click(`.ac-strip-day[data-date="${OTHER}"]`);
         await a.page.waitForFunction((d) => document.querySelector(`.ac-strip-day[data-date="${d}"]`)?.getAttribute("aria-pressed") === "true", OTHER);
@@ -154,8 +156,6 @@ for (const width of [1280, 390, 375, 360]) {
         // Each card's buttons are full width, the primary first.
         const widths = await a.page.$$eval(".ac-card-actions", (rows) => rows.map((r) => [...r.querySelectorAll("button")].map((b) => Math.round(b.getBoundingClientRect().width - r.getBoundingClientRect().width))));
         assert.ok(widths.flat().every((w) => Math.abs(w) <= 1), `full-width buttons ${JSON.stringify(widths)}`);
-      } else {
-        assert.equal(look.strip, null, "no day strip on a computer (Q5)");
       }
       await a.page.screenshot({ path: `${process.env.E2E_SHOTS || "/tmp"}/k4a-calendar-${width}.png`, fullPage: true }).catch(() => {});
       if (a.phone) {

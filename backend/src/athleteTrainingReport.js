@@ -226,6 +226,45 @@ function athleteHistorySupported(history) {
 
 const dateBefore=(day,days)=>new Date(Date.parse(day)-days*86400000).toISOString().slice(0,10);
 
+// The athlete calendar already exposes personal participations. Mark a day
+// only for a measured GPEXE value as in the club calendar. An assignment
+// is needed for the link, not for the athlete's own calendar entry.
+export async function athleteGpsWeek(run, athleteId, {from,to,today}) {
+  const lower=dateBefore(today,180);
+  if (to<lower || from>today) return [];
+  const {rows}=await run(`
+    with own_sessions as materialized (
+      select distinct a.id, a.owner_team_id, p.local_date, training.effective_activity_type(p.id) as activity_type
+      from training.activity_participants p
+      join training.activities a on a.id=p.activity_id
+      where p.athlete_id=$1 and p.merge_status='canonical'
+        and a.owner_scope='team' and a.lifecycle_state='confirmed'
+        and p.local_date between $2::date and $3::date
+        and ${athleteOwnParticipationSql('p.id')}
+    )
+    select s.id as "activityId", s.local_date::text as day, s.owner_team_id as "teamId", s.activity_type as "activityTypeKey"
+    from own_sessions s
+    where exists (
+      select 1 from training.canonical_activity_results(s.id) f
+      join training_load.metric_measurement_occasions o on o.id=(f.detail->>'occasionId')::uuid
+      left join training_load.metric_source_identities si on si.id=o.source_identity_id
+      left join training_load.metric_source_connections source on source.id=si.source_connection_id
+      left join training_load.metric_event_participants ep on ep.id=o.event_participant_id
+      left join training_load.metric_events ev on ev.id=ep.event_id
+      left join training_load.metric_source_connections event_source on event_source.id=ev.source_connection_id
+      where f.athlete_id=$1 and f.fact_kind='metric_value'
+        and o.entry_method='api_import' and f.detail->>'isDerived'='false'
+        and coalesce(source.source_system,event_source.source_system)='gpexe'
+    )
+    order by s.local_date,s.id`,[athleteId,from<lower?lower:from,to>today?today:to]);
+  if (!rows.length) return [];
+  const assignments=await readAthleteReportAssignments(run,athleteId);
+  return rows.map(({day,activityId,teamId,activityTypeKey})=>({
+    day,activityId,reportId:assignments.find(report=>report.teamId===teamId)?.id??null,
+    ...(['match','training_session'].includes(activityTypeKey)?{activityTypeKey}:{}),
+  }));
+}
+
 // Use the same dimension and aggregation gate for the athlete and cohort.
 // Built-in duration is the denominator and never a plotted intensity axis.
 // Admit stored system rollups only for the published widget format. Both the athlete and
@@ -312,29 +351,42 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
       where a.owner_scope='team' and a.owner_team_id=$2 and a.lifecycle_state='confirmed'
         and p.local_date between $3::date and $4::date and ${athleteOwnParticipationSql('p.id')}
     )
-    select * from eligible where date >= $5 or type='match' or date=$6
-    order by date desc, started_at desc nulls last, id limit 140`,
-    [athleteId,assignment.teamId,dateBefore(today,180),today,dateBefore(today,6),day]);
+    select * from (
+      select * from eligible where date >= $5 or type='match' or date=$6
+      order by (date=$6 and id is not distinct from $7::uuid) desc,
+        date desc, started_at desc nulls last, id limit 140
+    ) recent order by date desc, started_at desc nulls last, id`,
+    [athleteId,assignment.teamId,dateBefore(today,180),today,dateBefore(today,6),day,activityId??null]);
   if (activityId && !activities.some(activity=>activity.id===activityId&&activity.date===day)) return null;
   const selected = activities.find(activity=>activity.id===activityId)??activities.find(activity=>activity.date===day);
   const {rows: facts} = await query(`
+    -- Resolve canonical results once per authorized session, before joining the
+    -- metric catalog and drill labels. Keep duplicates for ambiguity checks.
+    with own_facts as materialized (
+      select chosen.id, (f.detail->>'occasionId')::uuid as occasion_id,
+        (f.detail->>'metricDefinitionId')::uuid as metric_id,
+        (f.detail->>'segmentId')::uuid as segment_id
+      from unnest($1::uuid[]) chosen(id)
+      cross join lateral training.canonical_activity_results(chosen.id) f
+      where f.athlete_id=$2 and f.fact_kind='metric_value'
+        and (chosen.id=$4 or f.detail->>'segmentId' is null)
+    )
     select chosen.id as "activityId",d.id as "metricId",
       case when d.owner_scope='system' then d.key else d.id::text end as key,
       coalesce(nullif(d.short_label,''),d.label) as label,d.label as "fullLabel",d.icon_url as "iconUrl",ver.unit as "definitionUnit",ver.daily_aggregation_method as aggregation,
       v.value_numeric::float8 as value,v.unit_at_capture as unit,ver.calculation as formula,
-      f.detail->>'segmentId' as segment,o.id as "occasionId",c.id as "componentId",coalesce(source_drill.label,c.name_snapshot) as "componentName"
-    from unnest($1::uuid[]) chosen(id)
-    cross join lateral training.canonical_activity_results(chosen.id) f
-    join training_load.metric_values v on v.occasion_id=(f.detail->>'occasionId')::uuid and v.metric_definition_id=(f.detail->>'metricDefinitionId')::uuid
+      chosen.segment_id::text as segment,o.id as "occasionId",c.id as "componentId",coalesce(source_drill.label,c.name_snapshot) as "componentName"
+    from own_facts chosen
+    join training_load.metric_values v on v.occasion_id=chosen.occasion_id and v.metric_definition_id=chosen.metric_id
     join training_load.metric_definitions d on d.id=v.metric_definition_id and d.current_version_id=v.metric_definition_version_id
     join training_load.metric_definition_versions ver on ver.id=v.metric_definition_version_id
     join training_load.metric_measurement_occasions o on o.id=v.occasion_id and o.entry_method in ('manual','api_import','csv_import')
     join public.teams t on t.id=$3
-    left join training_load.metric_event_segments segment on segment.id=(f.detail->>'segmentId')::uuid
+    left join training_load.metric_event_segments segment on segment.id=chosen.segment_id
     left join training.activity_component_metric_segment_links link on link.metric_event_segment_id=segment.id and link.link_status='confirmed'
     left join training.activity_components c on c.id=link.activity_component_id and c.activity_id=chosen.id
     ${confirmedDrillLabelJoin}
-    where f.athlete_id=$2 and f.fact_kind='metric_value' and d.state='active' and ver.value_type='numeric'
+    where d.state='active' and ver.value_type='numeric'
       and v.value_numeric is not null
       and ${reportValueSql}
       and (segment.id is null or (chosen.id=$4 and ${componentMetricSql}))

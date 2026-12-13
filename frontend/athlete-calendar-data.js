@@ -7,6 +7,7 @@
 // never reaches the page. A slower, older answer is dropped by a generation counter and by view-cache.js' context key
 // (account + workspace + the week + her local date). The slice lives here, not in state.js. Nothing here writes.
 import { api } from "./api.js";
+import { loadAthleteGps, resetAthleteGps } from "./athlete-gps-data.js";
 import { currentUserWorkspaceContextParts } from "./access.js";
 import { pickAthleteEventPlace } from "./athlete-home-events-data.js";
 import { athleteOpenQuestionRows } from "./athlete-questions-data.js";
@@ -39,6 +40,7 @@ export function resetAthleteCalendar() {
   slice = emptyAthleteCalendarState();
   returnMarker = null;
   resetAthleteCalendarAnswers();
+  resetAthleteGps();
 }
 
 // K4a (contract 2.4): the Calendar's place for a history step - its week, the selected day and the page's scroll - so
@@ -263,16 +265,44 @@ export function athleteCalendarCard(item, { questions = [], today = localDateIso
 }
 
 // The week by days: only days that have a card, in the week's order; the cards keep the server's order inside a day.
-export function athleteCalendarDays(answer, { from, questions = [], today = localDateIso() } = {}) {
+export function athleteCalendarDays(answer, { from, questions = [], today = localDateIso(), gpsActivities = [] } = {}) {
   const byDate = new Map();
+  const attached = new Set();
+  const numberFor = row => {
+    const recordings = gpsActivities.filter(item => item.day === row.day);
+    return recordings.length > 1 ? " · GPS " + (recordings.indexOf(row) + 1) : "";
+  };
+  function markGps(card, row, index) {
+    attached.add(row.activityId);
+    card.gps = true;
+    if (card.kind === "activity") card.recordedType = row.activityTypeKey;
+    if (row.reportId) card.buttons.push({
+      action: "open-gps", label: "Open Training Load" + numberFor(row), gpsIndex: index, primary: !card.buttons.length,
+    });
+  }
   for (const day of Array.isArray(answer?.days) ? answer.days : []) {
     for (const item of Array.isArray(day?.items) ? day.items : []) {
       const card = athleteCalendarCard(item, { questions, today });
       if (!card) continue;
+      if (!card.cancelled && Array.isArray(item.links?.activityIds)) {
+        gpsActivities.forEach((row, index) => {
+          if (card.date === row.day && item.links.activityIds.includes(row.activityId)
+              && !attached.has(row.activityId)) markGps(card, row, index);
+        });
+      }
       if (!byDate.has(card.date)) byDate.set(card.date, []);
       byDate.get(card.date).push(card);
     }
   }
+  // An athlete's reduced event card deliberately omits folded activity IDs.
+  // Never guess the event by date, team or title. Keep an unmatched recording separate.
+  gpsActivities.forEach((row, index) => {
+    if (attached.has(row.activityId)) return;
+    const card = athleteCalendarCard({ kind: "activity", key: "gps-" + index, date: row.day, title: numberFor(row) ? "Recording" + numberFor(row) : "GPS recording" });
+    markGps(card, row, index);
+    if (!byDate.has(row.day)) byDate.set(row.day, []);
+    byDate.get(row.day).push(card);
+  });
   return athleteCalendarWeek(from).days
     .filter((date) => byDate.get(date)?.length)
     .map((date) => ({ date, label: athleteCalendarDayLabel(date), today: date === today, cards: byDate.get(date) }));
@@ -310,6 +340,7 @@ export async function loadAthleteCalendar({ render, weekStart, forceRefresh = fa
   // hides only that line (athlete-calendar-answers.js). Not awaited here: the calendar's own read finishes (and the
   // scroll comes back) whatever that read does; it paints its line itself. athleteCalendarAnswersSettled() awaits it.
   loadAthleteCalendarAnswers({ weekStart: week.from, render });
+  void loadAthleteGps({ date: week.from, render: () => render?.("gps") });
   const read = loadCachedView({
     namespace: ATHLETE_CALENDAR_NAMESPACE,
     contextKey,

@@ -19,6 +19,14 @@ async function seedReport(db, world) {
     await db.query("select set_config('optimove.reference_assignment_writer',txid_current()::text,true)");
     const { rows } = await db.query(`insert into training_load.dashboard_reference_system_templates
       (name,structure,source_system,catalog_version) values ('Example reference','{}','gpexe',1) returning id`);
+    // The fake provider creates new system variables, outside the four keys
+    // exposed by legacy reports. Publish a widget as in the live team report.
+    const daily = { id: "week", kind: "daily", page: "overview", width: 12, height: 420, title: "Last 7 days",
+      metricIds: null, labels: {}, summaries: [], comparison: "reference", radarStyles: {},
+      tablePresentation: { names: true, units: true, icons: true, info: true, zones: true, freezeColumns: 1, freezeHeader: true, widgetHidden: false } };
+    await db.query(`insert into training_load.athlete_report_system_template
+      (draft_reference_id,published_reference_id,updated_by,draft_widgets,published_widgets) values ($1,$1,$2,$3::jsonb,$3::jsonb)`,
+      [rows[0].id, world.accounts.find(a => a.role === "platform_admin").id, JSON.stringify([daily])]);
     await db.query(`insert into training_load.athlete_report_assignments(team_id,system_reference_id,updated_by)
       values ($1,$2,$3)`, [world.ids.teamA, rows[0].id, world.accounts.find(a => a.role === "platform_admin").id]);
     await db.query("commit");
@@ -29,21 +37,24 @@ async function seedReport(db, world) {
 }
 
 test("GPS alone never opens My training. Training Load follows the team assignment and individual exclusion", async () => {
-  const world = await startWorld({ fakeSource: { visibleTeams: ["7001"], sessions: "imports" } });
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Sarajevo" }).format(new Date());
+  const world = await startWorld({ fakeSource: { visibleTeams: ["7001"], sessions: "athlete-gps-" + today } });
   const db = new pg.Client({ connectionString: world.databaseUrl });
   let browser;
   try {
     await db.connect();
     browser = await launch();
-    const setup = await prepareImports(world);
+    const setup = await prepareImports(world, { from: today, to: today });
     const candidate = setup.candidates.find(x => String(x.gpexeTeamSessionId) === "9101");
     const path = "/api/training-load/gpexe/teams/" + setup.teamId + "/candidates/" + candidate.id;
-    const detail = (await setup.call("platform_admin", "GET", path)).body.candidate;
-    const approved = await setup.call("platform_admin", "POST", path + "/approve", { previewHash: detail.previewHash, acceptChanges: false });
-    assert.equal(approved.status, 200);
+    const preview = await setup.call("platform_admin", "POST", path + "/preview", { activityTypeKey: "match" });
+    assert.equal(preview.status, 200);
+    const { previewHash, subsetHash } = preview.body.subset;
+    const approved = await setup.call("platform_admin", "POST", path + "/approve", { previewHash, subsetHash, activityTypeKey: "match", acceptChanges: false });
+    assert.equal(approved.status, 200, approved.body.error);
     const athlete = world.accounts.find(a => a.role === "athlete");
     for (const width of [390, 1280, 360, 320]) {
-      const context = await browser.newContext({ viewport: { width, height: 800 }, isMobile: width < 800, hasTouch: width < 800 });
+      const context = await browser.newContext({ viewport: { width, height: 800 }, timezoneId: "Europe/Sarajevo", isMobile: width < 800, hasTouch: width < 800 });
       try {
         await context.addCookies([{ name: "optimove_session", value: athlete.sessionToken, url: world.baseUrl }]);
         const page = await context.newPage();
@@ -57,6 +68,17 @@ test("GPS alone never opens My training. Training Load follows the team assignme
           if (url.pathname === reports) requests.push(url.pathname);
         });
         const entry = page.locator(".athlete-report-entry");
+        const gpsDay = page.locator(`.athlete-home-day[data-date="${today}"]`).filter({ has: page.locator(".athlete-gps-mark") });
+        const gpsToday = async () => {
+          const url = world.baseUrl + reports + "/gps?" + new URLSearchParams({ from: today, to: today, today });
+          const response = await context.request.get(url);
+          assert.equal(response.status(), 200);
+          const { activities } = await response.json();
+          assert.equal(activities.length, 1);
+          assert.equal(activities[0].day, today);
+          assert.equal(activities[0].activityTypeKey, "match");
+          return activities[0];
+        };
         const visit = async () => {
           requests.length = 0;
           const read = page.waitForResponse(r => r.url().endsWith(reports));
@@ -72,24 +94,89 @@ test("GPS alone never opens My training. Training Load follows the team assignme
           const gps = await context.request.get(world.baseUrl + "/api/training-activity/self");
           assert.deepEqual(await gps.json(), { hasRecordedSessions: true });
           assert.equal(await visit(), 0);
+          assert.equal((await gpsToday()).reportId, null);
+          await gpsDay.waitFor({ timeout: 5000 });
           assert.equal(await entry.count(), 0);
           assert.equal(await page.locator(nav).getAttribute("hidden") !== null, true);
           await seedReport(db, world);
         }
         assert.equal(await visit(), 1);
+        await gpsDay.waitFor({ timeout: 5000 });
+        await page.waitForFunction(() => {
+          const entries = document.querySelectorAll(".athlete-report-entry");
+          return entries.length === 1 && entries[0].getBoundingClientRect().height >= 44;
+        }, null, { timeout: 5000 });
         await entry.waitFor();
         assert.equal(await entry.count(), 1);
         assert.equal((await entry.innerText()).includes("Training Load"), true);
         assert.equal(await page.locator(nav).getAttribute("hidden"), null);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
-        // The independently loaded week and events can replace the Home DOM.
-        await page.waitForFunction(() => document.querySelector(".athlete-report-entry")?.getBoundingClientRect().height >= 44, null, { timeout: 5000 });
         await entry.scrollIntoViewIfNeeded();
         await shot(page, "training-load-home-" + width);
+        const recording = await gpsToday();
+        assert.ok(recording.reportId);
+        const openRecording = async (target, back) => {
+          await target.waitFor({ timeout: 6000 });
+          const report = page.waitForResponse(r => new URL(r.url()).pathname === reports + "/" + recording.reportId, { timeout: 8000 });
+          const started = performance.now();
+          if (width < 800) await target.tap(); else await target.click();
+          const response = await report;
+          const params = new URL(response.url()).searchParams;
+          assert.equal(params.get("day"), today);
+          assert.equal(params.get("activityId"), recording.activityId);
+          assert.equal(response.status(), 200);
+          const data = await response.json();
+          assert.equal(data.selectedActivityId, recording.activityId);
+          const recorded = data.daily.find(row => row.date === today);
+          assert.equal(recorded.id, recording.activityId);
+          assert.ok(Object.values(recorded.metrics).some(cell => Number.isFinite(cell?.value)), "GPS report contains a measured value");
+          await page.getByText("Reference · Example reference").waitFor({ timeout: 8000 });
+          console.log("GPS to report", today, width, back, Math.round(performance.now() - started), "ms");
+          if (back === "Back to calendar") await shot(page, "gps-report-" + width);
+          await page.getByRole("button", { name: back }).click();
+        };
+        await openRecording(gpsDay, "Back to Home");
+        await entry.waitFor();
+        await navTo(page, '.sidebar [data-athlete-tab="athlete-calendar"]');
+        const openGps = page.locator('[data-ac-action="open-gps"]');
+        await openGps.waitFor({ timeout: 6000 });
+        if (width === 390) {
+          // Returning while offline must not reopen cached measurements.
+          await page.route("**/api/auth/me", route => route.abort("internetdisconnected"), { times: 1 });
+          await page.evaluate(() => {
+            window.dispatchEvent(new Event("pagehide"));
+            window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+          });
+          const retry = page.locator("[data-gps-notice] button");
+          await retry.waitFor({ timeout: 5000 });
+          assert.equal(await retry.textContent(), "Retry");
+          assert.equal(await openGps.count(), 0);
+          await retry.tap();
+          await openGps.waitFor({ timeout: 6000 });
+          assert.equal(await retry.count(), 0);
+        }
+        await openGps.scrollIntoViewIfNeeded();
+        assert.equal(await page.locator(".athlete-day-legend .is-gps").count(), 1);
+        assert.equal(await page.locator(".athlete-day-legend .is-match").count(), 1);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+        await shot(page, "gps-calendar-" + width);
+        await openRecording(openGps, "Back to calendar");
+        await openGps.waitFor({ timeout: 6000 });
+        await visit();
+        await entry.waitFor();
         if (width < 800) await entry.tap(); else await entry.click();
         await page.getByText("Reference · Example reference").waitFor({ timeout: 12000 });
         assert.equal(await page.locator("#screenTitle").innerText(), "Training Load");
         assert.equal(await page.getByText("My training", { exact: true }).count(), 0);
+        if (width === 390) {
+          const reference = page.getByText("Reference · Example reference");
+          await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+          assert.equal(await reference.count(), 0);
+          const resume = page.waitForResponse(r => r.url().endsWith(reports), { timeout: 6000 });
+          await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+          await resume;
+          await reference.waitFor({ timeout: 6000 });
+        }
         await page.getByRole("button", { name: "Back to Home" }).click();
         await entry.waitFor();
         await navTo(page, nav);
@@ -106,6 +193,8 @@ test("GPS alone never opens My training. Training Load follows the team assignme
           await page.getByText("No training load report has been assigned to you.").waitFor({ timeout: 10000 });
           await page.locator(nav + "[hidden]").waitFor({ state: "attached" });
           assert.equal(await visit(), 0);
+          assert.equal((await gpsToday()).reportId, null);
+          await gpsDay.waitFor({ timeout: 5000 });
           assert.equal(await entry.count(), 0);
           assert.equal(await page.locator(nav).getAttribute("hidden") !== null, true);
           const gps = await context.request.get(world.baseUrl + "/api/training-activity/self");

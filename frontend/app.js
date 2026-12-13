@@ -123,13 +123,14 @@ import { coachHomeViewRoster, invalidateCoachHomeCache, loadCoachHome as loadCoa
 import { bindEventWeatherPanels, eventWeatherPanelHtml } from "./event-weather-panel.js";
 import { mountWeatherHome, observeWeatherHome, updateWeatherActivities } from "./weather-home.js";
 import { coachHomeSelectedDate } from "./coach-home-data.js";
-import { renderAthleteHomeHtml } from "./athlete-home.js";
+import { renderAthleteHomeHtml, repaintAthleteHomeGps } from "./athlete-home.js";
+import { athleteGpsLocked, athleteGpsRecovery, athleteGpsWeek, homeGpsDate, loadAthleteGps, retryAthleteGpsSession, verifyAthleteGpsSession } from "./athlete-gps-data.js";
 import { athleteHomeContextKey, invalidateAthleteHomeCache, loadAthleteHome as loadAthleteHomeData } from "./athlete-home-data.js";
 import { loadAthleteHomeEvents, resetAthleteHomeEvents } from "./athlete-home-events-data.js";
 import { handleAthleteHomeEventsAction } from "./athlete-home-events-actions.js";
-import { athleteCalendarDayLabel, athleteCalendarPlace, athleteCalendarReturnFor, athleteCalendarState, claimAthleteCalendarReturn, resetAthleteCalendar, restoreAthleteCalendarPlace, setAthleteCalendarReturn } from "./athlete-calendar-data.js";
-import { athleteCalendarAnswered, enterAthleteCalendar, handleAthleteCalendarAction } from "./athlete-calendar-actions.js";
-import { renderAthleteCalendarBackBarHtml, renderAthleteCalendarHtml } from "./athlete-calendar-view.js";
+import { athleteCalendarDayLabel, athleteCalendarPlace, athleteCalendarReturnFor, athleteCalendarState, claimAthleteCalendarReturn, loadAthleteCalendar, resetAthleteCalendar, restoreAthleteCalendarPlace, setAthleteCalendarReturn } from "./athlete-calendar-data.js";
+import { athleteCalendarAnswered, enterAthleteCalendar, handleAthleteCalendarAction, scrollAthleteCalendarToDay } from "./athlete-calendar-actions.js";
+import { repaintAthleteCalendarGps, renderAthleteCalendarBackBarHtml, renderAthleteCalendarHtml } from "./athlete-calendar-view.js";
 import { loadAthleteQuestions, resetAthleteQuestions } from "./athlete-questions-data.js";
 import { answerAthleteQuestion, athleteQuestionsBack, beginAthleteHomeLoad, closeAthleteQuestionsPrompt, setAthleteQuestionsPromptHandlers, handleAthleteQuestionsAction, handleAthleteQuestionsKeydown, maybeShowAthleteQuestionsPrompt, openCalendarQuestion } from "./athlete-questions-actions.js";
 import { clearPendingIdentityLoads, importSettingsToggled, importsChooseToggled } from "./gpexe-import-data.js";
@@ -837,6 +838,11 @@ function bindEvents() {
   // Imports P4: the open period sheet is modal too.
   document.addEventListener("keydown", (event) => { trapPeriodSheetTab(event); });
   window.addEventListener("popstate", handleBrowserBack);
+  document.addEventListener("visibilitychange", () => detached(refreshAthleteGpsOnReturn(document.hidden), "athlete-gps-return"));
+  window.addEventListener("pagehide", () => detached(refreshAthleteGpsOnReturn(true), "athlete-gps-hide"));
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) detached(refreshAthleteGpsOnReturn(document.hidden), "athlete-gps-return");
+  });
   // Imports (phase 4b): a running batch import or an unconfirmed outcome
   // asks (the browser's own dialog) before a reload or close.
   window.addEventListener("beforeunload", handleTrainingLoadBeforeUnload);
@@ -3179,10 +3185,16 @@ async function loadAthleteCalendarTab({ weekStart = "" } = {}) {
 const athleteCalendarOpenedForms = new WeakSet();
 const athleteCalendarSavedForms = new WeakSet();
 let athleteCalendarLastForm = null; // the Calendar-opened form drawn last (K4b: an unconfirmed change closed)
-function renderAthleteCalendar() {
+function renderAthleteCalendar(change) {
   if (state.activeTab !== "athlete-calendar") return;
+  if (change === "gps") {
+    repaintAthleteCalendarGps(els.content, athleteCalendarState(), { questions: state.athleteQuestions?.rows || [] });
+    updateAthleteGpsNotice();
+    return;
+  }
   const form = state.trainingLoad.rpeForm;
   els.content.innerHTML = `${renderAthleteCalendarHtml(athleteCalendarState(), { questions: state.athleteQuestions?.rows || [] })}${renderTrainingLoadAthleteOverlaysHtml()}`;
+  updateAthleteGpsNotice();
   if (form?.savedFeedback && athleteCalendarOpenedForms.has(form) && !athleteCalendarSavedForms.has(form)) {
     athleteCalendarSavedForms.add(form);
     const notice = form.mode === "change" ? "Your answer was changed." : "Your answer was saved.";
@@ -3226,6 +3238,8 @@ function athleteCalendarHandlers() {
       return answered;
     },
     rateSession: rateById,
+    openGps: row => openAthleteGpsReport(row, "athlete-calendar"),
+    updateGpsNotice: updateAthleteGpsNotice,
     rateAssignment: rateById,
     // K4b: Change on her own RPE request card opens the change form from her own weekly row (athlete-calendar-actions.js).
     changeAnswer: (row, { date, title } = {}) => {
@@ -3247,6 +3261,58 @@ function athleteCalendarHandlers() {
       else handleAppBack();
     },
   };
+}
+
+function updateAthleteGpsNotice() {
+  const header = els.content.querySelector(".athlete-home-week-head, .athlete-calendar .ac-head");
+  if (!header) return;
+  header.parentElement.querySelector("[data-gps-notice]")?.remove();
+  const recovery = athleteGpsRecovery();
+  if (!recovery) return;
+  const reload = recovery === "reload";
+  header.insertAdjacentHTML("afterend", `<p data-gps-notice role="status">
+    ${reload ? "Your session changed. Reload to check your account." : "Unable to verify your account. Check your connection."}
+    <button type="button" class="plain-button compact-button" data-action="athlete-gps-recover">${reload ? "Reload" : "Retry"}</button></p>`);
+}
+
+async function loadAthleteHomeGps(date) {
+  const rows = await loadAthleteGps({ date });
+  if (rows && state.activeTab === "athlete-home") repaintAthleteHomeGps(els.content, state.lastAthleteHomeData?.week, rows);
+  return rows;
+}
+
+async function refreshAthleteGpsOnReturn(hidden) {
+  if (!isAthleteMode() || state.currentUser?.activeWorkspace?.type !== "athlete") return;
+  const verified = verifyAthleteGpsSession(hidden);
+  if (state.activeTab === "athlete-home") repaintAthleteHomeGps(els.content, state.lastAthleteHomeData?.week);
+  if (state.activeTab === "athlete-calendar" && els.content.querySelector(".athlete-gps-mark")) {
+    renderAthleteCalendar("gps");
+  }
+  const confirmed = await verified;
+  updateAthleteGpsNotice();
+  if (!confirmed || document.hidden || athleteGpsLocked()) return;
+  if (state.activeTab === "athlete-calendar") {
+    if (state.trainingLoad.rpeForm || els.content.querySelector(".athlete-calendar [data-event-weather][open]")) {
+      return loadAthleteGps({ date: athleteCalendarState().weekStart, render: () => renderAthleteCalendar("gps") });
+    }
+    return loadAthleteCalendar({ render: renderAthleteCalendar, forceRefresh: true });
+  }
+  if (state.activeTab === "athlete-home") return loadAthleteHomeGps(homeGpsDate(state.lastAthleteHomeData));
+}
+
+async function openAthleteGpsReport(row, source) {
+  if (state.activeTab !== source || !isAthleteMode() || !row?.reportId || !athleteGpsWeek(row.day).includes(row)) return;
+  pushAppHistory();
+  state.activeTab = "athlete-training-report";
+  state.navStack = [];
+  disposeAthleteReportIsland();
+  renderTabs();
+  renderLibraryNav();
+  return renderAthleteReportSurface(false, false, {
+    initialSelection: { day: row.day, activityId: row.activityId },
+    initialReportId: row.reportId,
+    backLabel: source === "athlete-home" ? "Back to Home" : "Back to calendar",
+  });
 }
 
 // Home, the rail and More share one assignment check, even as Home repaints.
@@ -3292,7 +3358,7 @@ function openAthleteEditor(entry={}) {
   state.activeTab = 'athlete-system-template';
   return loadActiveTab();
 }
-function renderAthleteReportSurface(manage,system=false) {
+function renderAthleteReportSurface(manage,system=false,gpsEntry=null) {
   if (!manage) ++reportEntryGeneration;
   const analysis=state.trainingLoad.analysis;
   const editor=system?athleteEditorProps(analysis):null;
@@ -3303,6 +3369,8 @@ function renderAthleteReportSurface(manage,system=false) {
   return mountAthleteReportIsland(els.content.querySelector('[data-athlete-report]'),
     system?'AthleteSystemTemplate':manage?'AthleteReportManager':'AthleteTrainingReport',{
       ...editor,
+      ...gpsEntry,
+      viewerScope: JSON.stringify(["athlete", state.currentUser?.id, state.currentUser?.activeWorkspace?.scopeId]),
       onUnassigned:()=>{
         if (!manage && state.activeTab === "athlete-training-report") {
           state.athleteReportAvailable = false;
@@ -3310,6 +3378,7 @@ function renderAthleteReportSurface(manage,system=false) {
         }
       },
       onBack:()=>{
+        if (gpsEntry && state.appHistoryDepth > 0) return window.history.back();
         if (system && !returnFromAthleteEditor(analysis,editor.entry)) return;
         state.activeTab=manage?'training-load':'athlete-home';
         detached(loadActiveTab(), "open-tab");
@@ -3322,7 +3391,9 @@ function renderAthleteHome({ data, error }) {
   // Kept for the repaints that follow (the week's count, Training Load): a failed Home read stays said, never replaced by
   // "Loading your home..." (code review of #583).
   state.lastAthleteHomeError = data ? "" : error || "";
-  els.content.innerHTML = renderAthleteHomeHtml({ data, error });
+  if (data) void loadAthleteHomeGps(homeGpsDate(data));
+  els.content.innerHTML = renderAthleteHomeHtml({ data, error, gpsActivities: athleteGpsWeek(homeGpsDate(data)) });
+  updateAthleteGpsNotice();
   void mountAthleteReportEntry();
   const home = els.content.querySelector(".athlete-home");
   mountWeatherHome(home, { scope: JSON.stringify(["athlete", state.currentUser?.id, state.currentUser?.activeWorkspace?.scopeId]),
@@ -3333,7 +3404,8 @@ function renderAthleteHome({ data, error }) {
 function renderAthleteHomeFromCache() {
   if (state.activeTab !== "athlete-home") return;
   const data = state.lastAthleteHomeData;
-  els.content.innerHTML = renderAthleteHomeHtml({ data, error: data ? "" : state.lastAthleteHomeError || "" });
+  els.content.innerHTML = renderAthleteHomeHtml({ data, error: data ? "" : state.lastAthleteHomeError || "", gpsActivities: athleteGpsWeek(homeGpsDate(data)) });
+  updateAthleteGpsNotice();
   void mountAthleteReportEntry();
   const home = els.content.querySelector(".athlete-home");
   mountWeatherHome(home, { scope: JSON.stringify(["athlete", state.currentUser?.id, state.currentUser?.activeWorkspace?.scopeId]),
@@ -3943,6 +4015,34 @@ async function handleContentClick(event) {
     return;
   }
   if (handleCoachHomeAction(action, { root: els.content, onChange: refreshCoachHomeSection })) return;
+  if (type === "athlete-gps-recover" && isAthleteMode()) {
+    if (athleteGpsRecovery() === "reload") return window.location.reload();
+    if (athleteGpsRecovery() === "retry" && !document.hidden) return refreshAthleteGpsOnReturn(false);
+    return;
+  }
+  if (type === "athlete-home-open-day" && state.activeTab === "athlete-home" && isAthleteMode()) {
+    if (athleteGpsLocked() && !await retryAthleteGpsSession(updateAthleteGpsNotice)) return;
+    const date = action.dataset.date;
+    const day = state.lastAthleteHomeData?.week?.days?.find(item => item.date === date);
+    if (!day) return;
+    const rows = await loadAthleteHomeGps(date);
+    if (!rows || state.activeTab !== "athlete-home") return;
+    const recordings = rows.filter(row => row.day === date);
+    if (recordings.length === 1 && recordings[0].reportId && !day.hasTraining) {
+      return openAthleteGpsReport(recordings[0], "athlete-home");
+    }
+    // Keep both choices when training plans or multiple recordings share a day.
+    if (recordings.length) {
+      pushAppHistory();
+      state.activeTab = "athlete-calendar";
+      athleteCalendarState().selectedDate = date;
+      renderTabs();
+      renderLibraryNav();
+      await loadAthleteCalendarTab({ weekStart: date });
+      if (state.activeTab === "athlete-calendar" && athleteCalendarState().selectedDate === date) scrollAthleteCalendarToDay(date);
+      return;
+    }
+  }
   if (type === "athlete-home-open-today" || type === "athlete-home-open-day") {
     await openWeeklyPlanOnDate(action.dataset.date || localDateIso());
     return;

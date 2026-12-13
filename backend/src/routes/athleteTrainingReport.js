@@ -7,7 +7,7 @@ import { can } from '../permissions.js';
 import { isPlatformAdministrator } from '../authz.js';
 import { dashboardManageOffered, dashboardManageRightsStillHold, lockDashboardActor, lockDashboardManageCeilings, loadDashboardWriteActor } from '../dashboardManageAccess.js';
 import { validAthleteWidgets,applyAthleteWidgets } from '../athleteReportWidgets.js';
-import { systemPreviewTargets,athleteReferenceChoices, athleteTrainingReport, athleteReportSystemMetricColumns, loadAthleteReport, readAthleteReportAssignments } from '../athleteTrainingReport.js';
+import { systemPreviewTargets,athleteReferenceChoices, athleteTrainingReport, athleteReportSystemMetricColumns, loadAthleteReport, readAthleteReportAssignments, athleteGpsWeek } from '../athleteTrainingReport.js';
 
 const router = Router();
 const failure = (status,message) => Object.assign(new Error(message),{status});
@@ -210,6 +210,18 @@ function reportPeriod({day,today,activityId}) {
     || Date.parse(today)-Date.parse(day)>180*86400000 || (activityId!==undefined&&!isUuid(activityId))) throw badRequest();
   return {day,today,activityId};
 }
+
+router.get('/self/gps',wrap(async (req,res)=>{
+  const {from,to,today}=req.query;
+  reportPeriod({day:today,today});
+  if(!safeDay(from)||!safeDay(to)||from>to||Date.parse(to)-Date.parse(from)>6*86400000)throw badRequest();
+  const activities=await transaction(async run=>{
+    await run('set transaction isolation level repeatable read read only');
+    const athleteId=await ownId(req,run);
+    return athleteId?athleteGpsWeek(run,athleteId,{from,to,today}):[];
+  });
+  res.json({activities});
+}));
 
 router.get('/self/:id',wrap(async (req,res)=>{
   const {day,today,activityId}=reportPeriod(req.query);

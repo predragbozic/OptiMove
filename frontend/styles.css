@@ -11099,12 +11099,12 @@ body:not(.athlete-mode):not(.login-mode) .athlete-hero-compact .athlete-hero-fal
 }
 
 .athlete-home-day.is-today {
-  border-color: var(--accent, #1f7a6f);
+  border-color: #676d76;
   border-width: 2px;
 }
 
 .athlete-home-day.has-training {
-  background: color-mix(in srgb, var(--accent, #1f7a6f) 6%, white);
+  background: #f8f9fa;
 }
 
 .athlete-home-day-name {
@@ -11119,12 +11119,27 @@ body:not(.athlete-mode):not(.login-mode) .athlete-hero-compact .athlete-hero-fal
   font-weight: 900;
 }
 
-.athlete-home-day-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--accent, #1f7a6f);
+.athlete-day-marks {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 1px;
+  width: 32px;
+  min-height: 15px;
 }
+.athlete-gps-mark { display: inline-flex; align-items: center; gap: 3px; }
+.ac-card-top .athlete-gps-mark {
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #f4f5f6;
+  box-shadow: inset 0 0 0 1px #d3d6da;
+  color: #2c3138;
+  font: 800 12px/15px system-ui, sans-serif;
+  letter-spacing: 0;
+}
+.athlete-home-week .training-load-week-button { color: #393f47; }
+.athlete-home-week .training-load-week-button.is-waiting { background: #fff; border: 1px solid #babfc6; }
 
 /* K2b-1e: the athlete's Upcoming events (athlete-home-events-view.js). One
    column at every width; every line wraps, so a long unbroken word stays
@@ -16039,7 +16054,7 @@ button.tests-assignment-card {
   text-align: start;
   cursor: pointer;
 }
-.athlete-report-entry:hover { border-color: var(--accent, #216e66); }
+.athlete-report-entry:hover { border-color: #969ba3; }
 .athlete-report-entry-icon {
   display: grid;
   place-items: center;
@@ -16047,8 +16062,8 @@ button.tests-assignment-card {
   height: 36px;
   flex: 0 0 36px;
   border-radius: 9px;
-  background: #e7f2ef;
-  color: #216e66;
+  background: #f4f5f6;
+  color: #393f47;
 }
 .athlete-report-entry-arrow { margin-inline-start: auto; color: #52636c; font-size: 1.3rem; }
 
@@ -31057,23 +31072,29 @@ body.athlete-questions-prompt-open {
 }
 
 /* ===== The athlete's Calendar (K4a, docs/ai/central-calendar-k4a-contract.md section 2, mockup 04) ===== */
-.athlete-calendar { display: grid; gap: 12px; max-width: 760px; }
+.athlete-calendar { --accent: #414751; --accent-soft: #f5f6f7; display: grid; gap: 12px; max-width: 760px; }
 .ac-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ac-period { margin: 0 4px; font-size: 17px; font-weight: 800; min-width: 0; }
 .ac-nav-arrow { min-width: 44px; min-height: 44px; font-size: 22px; line-height: 1; }
 .ac-today { min-height: 44px; }
 .ac-today[aria-disabled="true"] { opacity: .55; }
-.ac-strip { display: none; }
+.ac-strip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.ac-strip-day { min-height: 56px; min-width: 0; display: grid; place-items: center; gap: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); font: inherit; padding: 4px 0; color: var(--text); }
+.ac-strip-day small { font-size: 11px; color: var(--muted); font-weight: 800; text-transform: uppercase; }
+.ac-strip-day b { font-size: 17px; }
+.ac-strip-day.is-today { background: #f5f6f7; border-color: #a4a9af; }
+.ac-strip-day.is-today small { color: #30353b; }
+.ac-strip-day.is-selected { border-color: #676d76; box-shadow: inset 0 0 0 1px #676d76; }
+.athlete-calendar .athlete-day-legend { padding-block-start: 0; }
 .ac-days { display: grid; gap: 16px; }
 .ac-day { display: grid; gap: 8px; scroll-margin-top: 92px; }
 .ac-day-label { margin: 0; font-size: 13px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
 .ac-day-label b { color: var(--text); }
-.ac-card { --ac-stripe: var(--accent); display: grid; grid-template-columns: 5px minmax(0, 1fr); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
-.ac-card-planned { --ac-stripe: var(--cc-team-3, #8a4c8f); }
-.ac-card-stripe { background: var(--ac-stripe); }
+.ac-card { display: grid; grid-template-columns: 5px minmax(0, 1fr); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.ac-card-stripe { background: #eceef0; }
 .ac-card-body { display: grid; gap: 6px; padding: 12px 14px; min-width: 0; }
 .ac-card-top { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; color: var(--muted); }
-.ac-card-icon { display: inline-flex; color: var(--ac-stripe); }
+.ac-card-icon { display: inline-flex; color: #4b5159; }
 .ac-card-when { color: var(--text); font-weight: 800; font-variant-numeric: tabular-nums; }
 .ac-card-title { margin: 0; font-weight: 800; font-size: 16px; overflow-wrap: anywhere; }
 .ac-card .cc-panel-place { margin: 0; }
@@ -31082,7 +31103,7 @@ body.athlete-questions-prompt-open {
 .ac-session-slot { padding: 2px 8px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 800; white-space: nowrap; }
 .ac-session-text { min-width: 0; overflow-wrap: anywhere; }
 .ac-muted { color: var(--muted); }
-.ac-answer { display: flex; align-items: center; gap: 6px; margin: 0; padding: 8px 10px; border-radius: var(--radius); background: #e4f3e6; color: #1f5a28; font-weight: 800; font-size: 14px; }
+.ac-answer { display: flex; align-items: center; gap: 6px; margin: 0; padding: 8px 10px; border-radius: var(--radius); background: #f5f6f7; color: #393f47; font-weight: 800; font-size: 14px; }
 .ac-answer[hidden] { display: none; }
 /* K4b: "Your RPE: 7 · Change" with its deadline inside the answer block (the shared line of rpe-answer-change.js). */
 .ac-answer-rpe { display: block; }
@@ -31091,6 +31112,9 @@ body.athlete-questions-prompt-open {
 .ac-answer-rpe .training-load-rpe-change { background: var(--surface); }
 .ac-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
 .ac-button { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.athlete-calendar .ac-button-primary { background: #fafafa; border: 1px solid #bfc3c9; color: #242930; font-weight: 750; }
+.athlete-calendar .ac-button-primary:hover { background: #f2f3f5; border-color: #737981; }
+.athlete-calendar [data-ac-action="open-gps"]::after { content: "›"; font-size: 18px; }
 .ac-card.is-cancelled .ac-card-title { color: var(--muted); text-decoration: line-through; }
 .ac-card.is-cancelled .ac-card-stripe { background: var(--line-strong); }
 .ac-state { display: grid; gap: 8px; justify-items: start; padding: 16px; border: 1px dashed var(--line); border-radius: var(--radius); }
@@ -31098,30 +31122,21 @@ body.athlete-questions-prompt-open {
 .ac-notice { margin: 0; padding: 8px 12px; border-radius: var(--radius); background: var(--surface-soft); font-size: 14px; }
 .ac-backbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; }
 .ac-backbar-where { font-size: 14px; overflow-wrap: anywhere; }
-.ac-notice.is-saved { background: #e4f3e6; color: #1f5a28; font-weight: 800; }
+.ac-notice.is-saved { background: #f5f6f7; color: #393f47; font-weight: 800; }
 /* Signed out over a loaded week: the notice and its Sign in, one under the other. */
 .ac-notice-signed-out { display: grid; gap: 8px; justify-items: start; }
 .ac-notice-signed-out p { margin: 0; }
 
 @media (max-width: 760px) {
   /* Under the athlete's sticky topbar (the Weekly plan's .week-nav-panel offset), then the head, then the strip. */
-  .athlete-calendar { --ac-under-topbar: calc(var(--athlete-topbar-height, 61px) + env(safe-area-inset-top, 0px)); --ac-head-height: 56px; --ac-strip-height: 62px; }
+  .athlete-calendar { --ac-under-topbar: calc(var(--athlete-topbar-height, 61px) + env(safe-area-inset-top, 0px)); --ac-head-height: 56px; --ac-strip-height: 68px; }
   .ac-head { position: sticky; top: var(--ac-under-topbar); z-index: 30; min-height: var(--ac-head-height); box-sizing: border-box; padding: 6px 0; background: var(--bg, #eef1f4); }
   /* One row whatever the week's label: a long one ("28 Dec 2026 – 3 Jan 2027") wraps inside its own cell, two lines
      of 15 px fit the 44 px row, so the head stays --ac-head-height and the strip under it never covers it. */
   .ac-head { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px auto; align-items: center; height: var(--ac-head-height); }
   .ac-period { margin: 0; min-width: 0; font-size: 15px; line-height: 1.2; text-align: center; overflow-wrap: anywhere; }
-  .ac-strip { position: sticky; top: calc(var(--ac-under-topbar) + var(--ac-head-height)); z-index: 30; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; padding-bottom: 6px; background: var(--bg, #eef1f4); }
-  .ac-strip-day { min-height: 56px; min-width: 0; display: grid; place-items: center; gap: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); font: inherit; padding: 4px 0; color: var(--text); }
-  .ac-strip-day small { font-size: 11px; color: var(--muted); font-weight: 800; text-transform: uppercase; }
-  .ac-strip-day b { font-size: 17px; }
-  .ac-strip-dot { width: 6px; height: 6px; border-radius: 50%; }
-  .ac-strip-dot.is-busy { background: var(--accent); }
-  /* Today is the strongest state (filled); a tapped day is only outlined (the tap scrolls the list). */
-  .ac-strip-day.is-selected { border-color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent); }
-  .ac-strip-day.is-today { background: var(--accent); color: #fff; border-color: var(--accent); }
-  .ac-strip-day.is-today small { color: #fff; }
-  .ac-strip-day.is-today .ac-strip-dot.is-busy { background: #fff; }
+  .ac-strip { position: sticky; top: calc(var(--ac-under-topbar) + var(--ac-head-height)); z-index: 30; gap: 2px; padding-bottom: 6px; background: var(--bg, #eef1f4); }
+  .athlete-calendar:has(.ac-strip-dot > :nth-child(3)) { --ac-strip-height: 84px; }
   .ac-day { scroll-margin-top: calc(var(--ac-under-topbar) + var(--ac-head-height) + var(--ac-strip-height) + 8px); }
   .ac-card-actions { flex-direction: column; }
   .ac-card-actions .ac-button { width: 100%; }
