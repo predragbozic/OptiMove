@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api.js";
 import { estimateHydration } from "../weather-hydration.js";
 import { weatherTime } from "../event-weather-panel.js";
@@ -18,6 +18,89 @@ const formatClock = (value, timeZone = "UTC") => {
 };
 
 const activityKey = item => String(item?.id ?? item?.eventId ?? "");
+
+function WeatherSource({ weather, athlete, athleteId }) {
+  const noticeId = useId();
+  const trigger = useRef(null);
+  const panel = useRef(null);
+  const preference = athlete && athleteId ? "optimove:weather-notice:v1:" + athleteId : null;
+  const [expanded, setExpanded] = useState(() => {
+    try { return !preference || localStorage.getItem(preference) !== "dismissed"; }
+    catch { return true; }
+  });
+  const timestamp = weather.forecast ? weather.fetchedAt : weather.updatedAt;
+
+  function closeNotice() {
+    if (preference) {
+      try { localStorage.setItem(preference, "dismissed"); }
+      catch { /* Keep the toggle usable when storage is blocked. */ }
+    }
+    setExpanded(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
+
+  useEffect(() => {
+    if (!athlete || !expanded) return;
+    const button = trigger.current;
+    const notice = panel.current;
+    const card = button.closest(".weather-hydration");
+    // Leave the readings and the water estimate clear when either side of the card fits.
+    function positionNotice() {
+      if (notice.hidden) return;
+      const anchor = button.getBoundingClientRect();
+      const bounds = card.getBoundingClientRect();
+      const { clientWidth, clientHeight } = document.documentElement;
+      const { offsetHeight: height, offsetWidth: width } = notice;
+      const top = bounds.bottom + 8 + height <= clientHeight - 80 ? bounds.bottom + 8
+        : bounds.top - 8 - height >= 80 ? bounds.top - 8 - height
+        : anchor.top < clientHeight / 2 ? anchor.bottom + 4 : anchor.top - height - 4;
+      notice.style.top = Math.max(8, Math.min(top, clientHeight - height - 8)) + "px";
+      notice.style.left = Math.max(8, Math.min(anchor.right - width, clientWidth - width - 8)) + "px";
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      notice.hidden = !entry.isIntersecting;
+      positionNotice();
+    });
+    observer.observe(button);
+    const resize = new ResizeObserver(positionNotice);
+    resize.observe(card);
+    window.addEventListener("resize", positionNotice);
+    window.addEventListener("scroll", positionNotice, true);
+    return () => {
+      observer.disconnect();
+      resize.disconnect();
+      window.removeEventListener("resize", positionNotice);
+      window.removeEventListener("scroll", positionNotice, true);
+    };
+  }, [athlete, expanded]);
+
+  const message = "For guidance only. Estimates may be inaccurate for your place or time. For safety, flights, marine navigation or emergencies, always check official weather services and authorities.";
+  return <>
+    <div className="weather-source">
+      <span>
+        <span title={formatTime(timestamp, weather.timezone)}>
+          {weather.forecast ? "Fetched" : "Updated"} {formatClock(timestamp, weather.timezone)}
+        </span>{" · "}<a href="https://www.weatherapi.com/" target="_blank" rel="noopener noreferrer">WeatherAPI.com</a>
+      </span>
+      {athlete && <button type="button" className="weather-notice-toggle" ref={trigger}
+        aria-label="Weather notice" aria-expanded={expanded}
+        aria-controls={expanded ? noticeId : undefined}
+        onKeyDown={event => { if (expanded && event.key === "Escape") { event.stopPropagation(); closeNotice(); } }}
+        onClick={() => expanded ? closeNotice() : setExpanded(true)}>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 7.5v.5" />
+        </svg>
+      </button>}
+    </div>
+    {!athlete && <p className="weather-advisory">{message}</p>}
+    {athlete && expanded && <aside className="weather-notice" id={noticeId} ref={panel} hidden
+      onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); closeNotice(); } }}>
+      <p className="weather-advisory">{message}</p>
+      <button type="button" aria-label="Close weather notice" onClick={closeNotice}>×</button>
+    </aside>}
+  </>;
+}
 
 export function WeatherHydration(props) {
   // Keep the choice across a keyed form reset. A planned row can have an id but no calendar eventId.
@@ -373,12 +456,7 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, ath
         <span><HydrationIcon name="sun" />UV {conditions.uv || "unavailable"}</span>
       </div>
       {weather.forecast && <p>Forecast hour {weather.timezone ? formatTime(weather.validAt, weather.timezone) : weather.localTime ? weather.localTime + " · local time at venue" : formatTime(weather.validAt)}</p>}
-      <p className="weather-source">
-        <span title={formatTime(weather.forecast ? weather.fetchedAt : weather.updatedAt, weather.timezone)}>
-          {weather.forecast ? "Fetched" : "Updated"} {formatClock(weather.forecast ? weather.fetchedAt : weather.updatedAt, weather.timezone)}
-        </span>{" · "}<a href="https://www.weatherapi.com/" target="_blank" rel="noopener noreferrer">WeatherAPI.com</a>
-      </p>
-      <p className="weather-advisory">General weather information may be inaccurate for your place or time. Never rely on it alone for safety, flights, marine navigation or emergencies. Check official weather services and authorities.</p>
+      <WeatherSource key={athleteId} weather={weather} athlete={athlete} athleteId={athleteId} />
     </div>}
     {manual && !athlete && <div className="weather-hydration-fields">
       {[["temperature", "Temperature (°C)", -90, 65], ["humidity", "Humidity (%)", 0, 100], ["uv", "UV index (optional)", 0, 30]]

@@ -9,6 +9,23 @@ import assert from "node:assert/strict";
 // progress/calories/completion fields exist anywhere in this render).
 
 const { renderAthleteHomeHtml } = await import("../athlete-home.js");
+const { state } = await import("../state.js");
+
+test("Home only offers the assigned Training Load report even with a recorded GPS session", () => {
+  const previous = { myTraining: state.myTraining, athleteReportAvailable: state.athleteReportAvailable };
+  try {
+    state.myTraining = { available: true, list: { rows: [{ name: "Legacy GPS title" }] } };
+    for (const assigned of [false, true, false]) {
+      state.athleteReportAvailable = assigned;
+      const html = renderAthleteHomeHtml({ data: { athlete: {}, today: {}, week: emptyWeek() } });
+      assert.doesNotMatch(html, /my-training|My training|Legacy GPS title/);
+      assert.equal((html.match(/data-athlete-report-entry/g) || []).length, assigned ? 1 : 0);
+      if (assigned) assert.ok(html.indexOf("data-athlete-report-entry") < html.indexOf("athlete-home-quick-actions"));
+    }
+  } finally {
+    Object.assign(state, previous);
+  }
+});
 
 function emptyWeek() {
   return {

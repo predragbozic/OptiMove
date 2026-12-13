@@ -5,7 +5,6 @@ import { renderImage } from "./media.js";
 import { state } from "./state.js";
 import { renderRpeAnswerChangeHomeHtml } from "./rpe-answer-change.js";
 import { renderTrainingLoadAthleteOverlaysHtml, renderTrainingLoadHomeCardHtml, renderTrainingLoadWeekButtonHtml } from "./training-load-view.js";
-import { renderMyTrainingHomeEntryHtml } from "./my-training-view.js";
 import { escapeAttr, escapeHtml, formatDate, formatWeekday, programInitials } from "./utils.js";
 
 // Same small local formatter tests-view.js already keeps for itself (not
@@ -72,8 +71,7 @@ export function renderAthleteHomeHtml({ data, error }) {
       ${renderTodayCard(today)}
       ${renderWeekStrip(week)}
       ${renderAthleteHomeEventsHtml(state.athleteHomeEvents)}
-      ${renderMyTrainingHomeEntryHtml()}
-      <div data-athlete-report-entry></div>
+      ${state.athleteReportAvailable ? "<div data-athlete-report-entry></div>" : ""}
       ${renderQuickActions()}
     </section>
     ${renderTrainingLoadAthleteOverlaysHtml()}

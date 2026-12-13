@@ -42,11 +42,10 @@ function ReportIcon({kind,className='athlete-report-icon'}) {
 }
 
 export function AthleteReportEntry({ onOpen }) {
-  const {data}=useRead(path+'/self');
-  return data?.reports.length>0?<button type="button" className="athlete-report-entry" onClick={onOpen}>
+  return <button type="button" className="athlete-report-entry" onClick={onOpen}>
     <span className="athlete-report-entry-icon"><ReportIcon kind="load"/></span>
     <span>Training Load</span><span className="athlete-report-entry-arrow" aria-hidden="true">›</span>
-  </button>:null;
+  </button>;
 }
 
 function SessionRadar({session,parts,reference,teamAverageEnabled,widget}) {
@@ -245,12 +244,15 @@ function systemPreviewData(today, selection, columns, sampleMetrics, targets,ref
     matches:sessions.filter(session=>session.id==='sample-match')};
 }
 
-export function AthleteTrainingReport({ onBack }) {
+export function AthleteTrainingReport({ onBack, onUnassigned }) {
   const today=localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
   const [reportId,setReportId]=useState('');
   const [page,setPage]=useState('overview');
   const [selection,setSelection]=useState({day:today});
   const {data:list,error:listError}=useRead(path+'/self');
+  useEffect(()=>{
+    if (list?.reports.length===0) onUnassigned?.();
+  },[list,onUnassigned]);
   const id=list?.reports.find(item=>item.id===reportId)?.id??list?.reports[0]?.id;
   const url=id?`${path}/self/${id}?${new URLSearchParams({...selection,today})}`:null;
   const [attempt,retry]=useState(0);

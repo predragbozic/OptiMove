@@ -124,10 +124,7 @@ import { bindEventWeatherPanels, eventWeatherPanelHtml } from "./event-weather-p
 import { mountWeatherHome, observeWeatherHome, updateWeatherActivities } from "./weather-home.js";
 import { weatherActivityRows } from "./athlete-home-events-data.js";
 import { renderAthleteHomeHtml } from "./athlete-home.js";
-import { enterMyTraining, handleMyTrainingAction, handleMyTrainingBack, refreshMyTrainingEntry } from "./my-training-actions.js";
-import { resetMyTraining } from "./my-training-data.js";
-import { renderMyTrainingHtml } from "./my-training-view.js";
-import { invalidateAthleteHomeCache, loadAthleteHome as loadAthleteHomeData } from "./athlete-home-data.js";
+import { athleteHomeContextKey, invalidateAthleteHomeCache, loadAthleteHome as loadAthleteHomeData } from "./athlete-home-data.js";
 import { loadAthleteHomeEvents, resetAthleteHomeEvents } from "./athlete-home-events-data.js";
 import { handleAthleteHomeEventsAction } from "./athlete-home-events-actions.js";
 import { athleteCalendarDayLabel, athleteCalendarPlace, athleteCalendarReturnFor, athleteCalendarState, claimAthleteCalendarReturn, resetAthleteCalendar, restoreAthleteCalendarPlace, setAthleteCalendarReturn } from "./athlete-calendar-data.js";
@@ -380,6 +377,7 @@ let exerciseHeaderReveal = null;
 let coachHomeRows = [];
 let coachHomePicker = { mode: "", query: "" };
 let workspaceRosterGeneration = 0;
+let reportEntryGeneration = 0;
 let libraryNavigationGeneration = 0;
 // True until a roster has been read for the current workspace (the first load, a workspace
 // switch in flight, a failed read): the athlete list then stays blank and never says
@@ -2498,9 +2496,6 @@ function handleAppBack() {
   // at the overlay's own root day/block list.
   if (closeSpecificProgramOverlay()) return true;
 
-  // My training: an open session closes back to her list.
-  if (state.activeTab === "my-training" && handleMyTrainingBack(renderMyTraining)) return true;
-
   // Imports P4: the phone's period sheet closes before anything else of the screen (a hidden athlete list included).
   // P5: the help closes first, and the focus goes back to "How importing works".
   const backHelp = Boolean(state.trainingLoad?.gpexe?.helpOpen);
@@ -2713,7 +2708,6 @@ async function loadActiveTab() {
     state.activeTab = isAthleteMode() ? "athlete-home" : "coach-home";
     return loadActiveTab();
   }
-  if (state.activeTab === "my-training") return loadMyTraining();
   if (state.activeTab === "athlete-calendar") return loadAthleteCalendarTab();
   if (state.activeTab === "weekly") return loadWeekly();
   if (state.activeTab === "programs") return loadPrograms();
@@ -3088,8 +3082,7 @@ async function loadAthleteHome({ forceRefresh = false, deepLink = false } = {}) 
     loadTrainingLoadAthleteToday().then(renderAthleteHomeFromCache),
     // Owner, 2026-11-16 (item 2): the "This week" row counts the sessions waiting for her rating.
     loadTrainingLoadAthleteHomeWeek(renderAthleteHomeFromCache),
-    // "My training" (owner, 2026-11-16): the entry shows only once the server says she has a recorded session.
-    refreshMyTrainingEntry({ render: () => { renderLibraryNav(); renderAthleteHomeFromCache(); } }),
+    refreshAthleteReportEntry(),
     // Her events of the next 14 days (K2b-1e, D28): her own GET /api/calendar, painted into Home's section.
     loadAthleteHomeEvents({ render: renderAthleteHomeFromCache, forceRefresh }),
     // Her open questions of events (K2b-2a-3): the card at the top of Home, and the soft prompt once the reads settled.
@@ -3247,18 +3240,17 @@ function athleteCalendarHandlers() {
   };
 }
 
-// The athlete's own recorded sessions and values (owner, 2026-11-16), read-only.
-async function loadMyTraining() {
-  state.navStack = [];
-  els.context.textContent = "Your sessions";
-  els.title.textContent = "My training";
-  els.toolbar.innerHTML = "";
-  return enterMyTraining({ render: renderMyTraining, renderNav: renderLibraryNav });
-}
-
-function renderMyTraining() {
-  if (state.activeTab !== "my-training") return;
-  els.content.innerHTML = renderMyTrainingHtml();
+// Home, the rail and More share one assignment check, even as Home repaints.
+async function refreshAthleteReportEntry() {
+  const generation = ++reportEntryGeneration;
+  const context = athleteHomeContextKey();
+  const result = await api("/api/training-load/athlete-reports/self").catch(() => null);
+  if (generation !== reportEntryGeneration || !isAthleteMode() || context !== athleteHomeContextKey()) return;
+  const available = Array.isArray(result?.reports) && result.reports.length > 0;
+  if (available === state.athleteReportAvailable) return;
+  state.athleteReportAvailable = available;
+  renderLibraryNav();
+  renderAthleteHomeFromCache();
 }
 
 // state.lastAthleteHomeData is the only way a training-load athlete action
@@ -3280,8 +3272,9 @@ async function mountAthleteReportIsland(host, name, props) {
   athleteReportIsland={host,islands};
 }
 function mountAthleteReportEntry() {
+  if (!state.athleteReportAvailable) return;
   return mountAthleteReportIsland(els.content.querySelector('[data-athlete-report-entry]'),'AthleteReportEntry',{
-    onOpen:()=>{pushAppHistory();state.activeTab='athlete-training-report';void loadActiveTab();},
+    onOpen:()=>document.querySelector('[data-athlete-tab="athlete-training-report"]:not([hidden])')?.click(),
   });
 }
 function openAthleteEditor(entry={}) {
@@ -3291,26 +3284,33 @@ function openAthleteEditor(entry={}) {
   return loadActiveTab();
 }
 function renderAthleteReportSurface(manage,system=false) {
+  if (!manage) ++reportEntryGeneration;
   const analysis=state.trainingLoad.analysis;
   const editor=system?athleteEditorProps(analysis):null;
-  els.context.textContent=manage?'Training load':'My training';
-  els.title.textContent=system?'Dashboards':manage?'Athlete dashboards':'My Training Load';
+  els.context.textContent=manage?'Training load':'';
+  els.title.textContent=system?'Dashboards':manage?'Athlete dashboards':'Training Load';
   els.toolbar.innerHTML='';
   els.content.innerHTML='<div data-athlete-report></div>';
   return mountAthleteReportIsland(els.content.querySelector('[data-athlete-report]'),
     system?'AthleteSystemTemplate':manage?'AthleteReportManager':'AthleteTrainingReport',{
       ...editor,
+      onUnassigned:()=>{
+        if (!manage && state.activeTab === "athlete-training-report") {
+          state.athleteReportAvailable = false;
+          renderLibraryNav();
+        }
+      },
       onBack:()=>{
         if (system && !returnFromAthleteEditor(analysis,editor.entry)) return;
         state.activeTab=manage?'training-load':'athlete-home';
-        void loadActiveTab();
+        detached(loadActiveTab(), "open-tab");
       },
     });
 }
 
 function renderAthleteHome({ data, error }) {
   if (data) state.lastAthleteHomeData = data;
-  // Kept for the repaints that follow (the week's count, My training): a failed Home read stays said, never replaced by
+  // Kept for the repaints that follow (the week's count, Training Load): a failed Home read stays said, never replaced by
   // "Loading your home..." (code review of #583).
   state.lastAthleteHomeError = data ? "" : error || "";
   els.content.innerHTML = renderAthleteHomeHtml({ data, error });
@@ -3723,10 +3723,6 @@ async function handleContentClick(event) {
   if(type==='open-athlete-system-template')return openAthleteEditor({draftId:action.dataset.athleteDraftId});
   // Opening a native list must not repaint the review before its change event.
   if (action.matches("select") && action.closest(".tl-metric-panel, .tl-analysis-editor, .gpexe-session-review")) return;
-  if (type?.startsWith("my-training-")) {
-    await handleMyTrainingAction(action, { render: renderMyTraining, pushHistory: pushAppHistory });
-    return;
-  }
   if (type?.startsWith('training-load-simple-') && action.matches('input, select, textarea')) return;
   // 3B3 UX slice: clicking anywhere in the Analysis From/To field (not just
   // the tiny native calendar-icon glyph) opens the date picker. The label
@@ -4187,7 +4183,6 @@ function renderCurrentNode() {
   if (state.activeTab === "coach-account") return renderCoachAccount();
   if (state.activeTab === "athlete-library") return renderAthleteLibrary();
   if (state.activeTab === "tests") return renderTests();
-  if (state.activeTab === "my-training") return renderMyTraining();
   if (state.activeTab === "athlete-calendar") return renderAthleteCalendar();
 }
 
@@ -4546,8 +4541,8 @@ async function onWorkspaceChanged() {
   // before its own fresh fetch lands).
   resetTrainingLoadForWorkspaceChange();
   if (state.activeTab === 'athlete-system-template') state.activeTab = isAthleteMode() ? 'athlete-home' : 'coach-home';
-  // My training is the athlete workspace's own: nothing of another workspace's answer is kept.
-  resetMyTraining();
+  ++reportEntryGeneration;
+  state.athleteReportAvailable = false;
   // So are Home's Upcoming events (K2b-1e): the list and an answer on its way are dropped.
   resetAthleteHomeEvents();
   // And her Calendar (K4a): the week shown and an answer on its way.
@@ -4555,7 +4550,7 @@ async function onWorkspaceChanged() {
   // And her open questions (K2b-2a-3): the prompt closes, the list and the app session's prompt memory are dropped.
   closeAthleteQuestionsPrompt();
   resetAthleteQuestions();
-  if (state.activeTab === "my-training" || state.activeTab === "athlete-calendar") state.activeTab = isAthleteMode() ? "athlete-home" : "coach-home";
+  if (state.activeTab === "athlete-training-report" || state.activeTab === "athlete-calendar") state.activeTab = isAthleteMode() ? "athlete-home" : "coach-home";
   renderTabs();
   renderLibraryNav();
   if (["organization", "coach-home", "central-calendar", "coaches", "templates", "exercises", "tests", "training-load"].includes(state.activeTab)) setLoading("Loading workspace...");

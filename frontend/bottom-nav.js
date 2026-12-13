@@ -204,7 +204,7 @@ export function syncBottomNav({ doc = globalThis.document, win = globalThis.wind
     phoneQuery = win.matchMedia(PHONE_QUERY);
     phoneQuery.addEventListener?.("change", scheduleSync);
   }
-  // A menu item shown or hidden outside renderLibraryNav (e.g. "My training" once a recorded session exists).
+  // Follow menu items shown or hidden outside renderLibraryNav as well.
   if (watchedSidebar !== sidebar && typeof win.MutationObserver === "function") {
     observer?.disconnect();
     observer = new win.MutationObserver(scheduleSync);

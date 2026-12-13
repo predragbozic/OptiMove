@@ -315,7 +315,7 @@ test("app.js: the coach chip toolbar also opens the overlay on click (openSpecif
 test("app.js: handleAppBack() steps up one navStack level (staying inside an open Specific Program overlay) before ever closing the overlay itself", () => {
   const start = appJsSource.indexOf("function handleAppBack()");
   assert.ok(start >= 0);
-  const block = appJsSource.slice(start, start + 2200);
+  const block = appJsSource.slice(start, appJsSource.indexOf("\n}", start));
   assert.match(block, /if \(closeSpecificProgramOverlay\(\)\) return true;/);
   const navStackPopIndex = block.search(/if \(state\.navStack\.length\) \{\s*state\.navStack\.pop\(\);/);
   const closeOverlayIndex = block.indexOf("if (closeSpecificProgramOverlay()) return true;");
@@ -335,7 +335,9 @@ test("app.js: handleAppBack() steps up one navStack level (staying inside an ope
 // state.specificProgramOverlayOpen is true, and only fall back to the bare
 // markup otherwise.
 test("app.js: renderNode() keeps the Specific Program overlay's own chrome when drilling into a node, falling back to bare markup only outside the overlay", () => {
-  const body = sliceFunction(appJsSource, "renderNode", 1400);
+  const start = appJsSource.indexOf("function renderNode(");
+  assert.ok(start >= 0);
+  const body = appJsSource.slice(start, appJsSource.indexOf("\n}", start));
   assert.match(body, /state\.specificProgramOverlayOpen/, "renderNode must branch on whether the overlay is open");
   assert.match(body, /renderProgramNodeOverlayHtml\(/, "must render through the shared overlay-chrome helper when the overlay is open");
   const bareAssignIndex = body.search(/els\.content\.innerHTML = detailHtml;/);

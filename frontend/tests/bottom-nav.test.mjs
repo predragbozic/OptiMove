@@ -102,11 +102,12 @@ test("athlete shell: Home, Calendar, Tests and Messages by default; Weekly plan 
   doc.body.classList.remove("messages-open");
   model = buildBottomNavModel(doc, { activeTab: "athlete-home" }, null);
   assert.equal(model.items[0].active, true);
-  assert.ok(!ids(model.more).includes("my-training"), "hidden in the page");
+  assert.equal(doc.querySelector('[data-athlete-tab="my-training"]'), null);
+  assert.ok(!ids(model.more).includes("athlete-training-report"), "no assigned report yet");
   assert.ok(!ids(model.more).includes("exercises"), "hidden in the page");
-  doc.querySelector('[data-athlete-tab="my-training"]').hidden = false;
+  doc.querySelector('[data-athlete-tab="athlete-training-report"]').hidden = false;
   model = buildBottomNavModel(doc, {}, null);
-  assert.ok(ids(model.more).includes("my-training"));
+  assert.deepEqual(model.more.filter(item => item.id === "athlete-training-report").map(item => item.label), ["Training Load"]);
   // The athlete's logo opens her Home (data-action="home").
   assert.equal(model.targets.get("home").dataset.action, "home");
 });
