@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { estimateHydration } from "../weather-hydration.js";
+import { makeHydrationMeasurement, similarHydrationMeasurement } from "../hydration-measurement.js";
 
 const estimate = changes => estimateHydration({ temperature: 20, humidity: 60, uv: null, minutes: 59, intensity: "medium", ...changes });
 
@@ -32,4 +33,16 @@ test("rejects invalid numbers and supports optional UV", () => {
   for (const changes of [{ minutes: 14 }, { minutes: 181 }, { minutes: 60.1 }, { temperature: null },
     { humidity: 101 }, { uv: -1 }, { intensity: "constructor" }]) assert.equal(estimate(changes), null);
   assert.deepEqual(estimate({ uv: null }), estimate({ uv: 0 }));
+});
+
+test("uses the latest recent measurement with matching intensity and similar duration", () => {
+  const now = Date.UTC(2026, 11, 13);
+  const input = { before: 75, after: 74.4, drank: 0.3, urine: 0.2, minutes: 60, intensity: "medium" };
+  const sample = makeHydrationMeasurement(input, now);
+  assert.deepEqual(sample, { rate: 700, minutes: 60, intensity: "medium", recordedAt: now });
+  assert.equal(similarHydrationMeasurement([sample], 75, "medium", now), sample);
+  assert.equal(similarHydrationMeasurement([sample], 76, "medium", now), null);
+  assert.equal(similarHydrationMeasurement([sample], 60, "high", now), null);
+  assert.equal(similarHydrationMeasurement([sample], 60, "medium", now + 31 * 86_400_000), null);
+  assert.equal(makeHydrationMeasurement({ ...input, after: 77 }, now), null);
 });

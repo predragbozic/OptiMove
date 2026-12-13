@@ -593,7 +593,7 @@ function bindEvents() {
   });
 
   observeWeatherHome(els.content);
-  bindEventWeatherPanels(els.content);
+  bindEventWeatherPanels(els.content, () => state.currentUser?.id);
   els.content.addEventListener("click", guardHandler(handleContentClick));
   // Builder section editor on phones: a name cut to two lines unfolds on tap.
   els.content.addEventListener("click", (event) => { toggleClampedTitle(event.target); });
@@ -3317,7 +3317,7 @@ function renderAthleteHome({ data, error }) {
   void mountAthleteReportEntry();
   const home = els.content.querySelector(".athlete-home");
   mountWeatherHome(home, { scope: JSON.stringify(["athlete", state.currentUser?.id, state.currentUser?.activeWorkspace?.scopeId]),
-    rows: state.athleteHomeEvents.weatherRows, athlete: true, locationReady: state.athleteHomeEvents.status === "ready" });
+    rows: state.athleteHomeEvents.weatherRows, athlete: true, athleteId: state.currentUser?.id, locationReady: state.athleteHomeEvents.status === "ready" });
   void renderHomeInstallReminder(home);
 }
 
@@ -3328,7 +3328,7 @@ function renderAthleteHomeFromCache() {
   void mountAthleteReportEntry();
   const home = els.content.querySelector(".athlete-home");
   mountWeatherHome(home, { scope: JSON.stringify(["athlete", state.currentUser?.id, state.currentUser?.activeWorkspace?.scopeId]),
-    rows: state.athleteHomeEvents.weatherRows, athlete: true, locationReady: state.athleteHomeEvents.status === "ready" });
+    rows: state.athleteHomeEvents.weatherRows, athlete: true, athleteId: state.currentUser?.id, locationReady: state.athleteHomeEvents.status === "ready" });
   void renderHomeInstallReminder(home);
 }
 

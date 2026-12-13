@@ -1,0 +1,93 @@
+import { useEffect, useState } from "react";
+import { makeHydrationMeasurement, similarHydrationMeasurement } from "../hydration-measurement.js";
+
+const paths = {
+  glass: "M5 4h14l-2 16H7L5 4Zm1 7c2-2 4 2 6 0s4 2 6 0",
+  temperature: "M9 14.8V6a3 3 0 1 1 6 0v8.8a5 5 0 1 1-6 0ZM12 10v8",
+  drop: "M12 3c3 4 6 7.6 6 11a6 6 0 0 1-12 0c0-3.4 3-7 6-11Z",
+  sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19",
+};
+
+export function HydrationIcon({ name }) {
+  return <svg className="weather-line-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+    <path d={paths[name]} />
+  </svg>;
+}
+
+const measurementEvent = "optimove:hydration-measurement";
+function readMeasurements(key) {
+  try {
+    const records = key && JSON.parse(localStorage.getItem(key));
+    return Array.isArray(records) ? records : [];
+  } catch { return []; }
+}
+
+export function AthleteHydration({ athleteId, minutes, intensity, preparation, hasWeather, recovery = false }) {
+  const key = athleteId ? "optimove:hydration:" + athleteId : null;
+  const [, refresh] = useState(0);
+  const [status, setStatus] = useState("");
+  const sample = similarHydrationMeasurement(readMeasurements(key), Number(minutes), intensity);
+
+  useEffect(() => {
+    const update = () => refresh(value => value + 1);
+    window.addEventListener(measurementEvent, update);
+    window.addEventListener("storage", update);
+    return () => {
+      window.removeEventListener(measurementEvent, update);
+      window.removeEventListener("storage", update);
+    };
+  }, []);
+
+  function save(event) {
+    event.preventDefault();
+    if (!key) return;
+    const fields = new FormData(event.currentTarget);
+    const sample = makeHydrationMeasurement({
+      before: Number(fields.get("before")), after: Number(fields.get("after")),
+      drank: Number(fields.get("drank")), urine: Number(fields.get("urine")),
+      minutes: Number(fields.get("minutes")), intensity: fields.get("intensity"),
+    });
+    if (!sample) return setStatus("Check the measurements. They did not show a usable sweat loss.");
+    try {
+      localStorage.setItem(key, JSON.stringify([sample, ...readMeasurements(key)].slice(0, 20)));
+    } catch {
+      return setStatus("This browser could not save the measurement.");
+    }
+    event.currentTarget.reset();
+    setStatus("Measurement saved on this device.");
+    window.dispatchEvent(new Event(measurementEvent));
+  }
+
+  return <div className="hydration-note">
+    <HydrationIcon name="glass" />
+    <div>
+      <div aria-live="polite">
+        {recovery ? <strong>Make your next estimate more personal</strong> : sample
+          ? <><strong>Estimated sweat loss · {Math.round(sample.rate * Number(minutes) / 60)} mL</strong>
+            <p>Based on your {sample.minutes}-minute {sample.intensity}-intensity session ({sample.rate} mL/h).</p>
+            {Number(minutes) >= 90 && <p>Consider electrolytes if sweating heavily.</p>}</>
+          : preparation != null ? <><strong>Water to bring · about {preparation} mL</strong>
+            {!hasWeather && <p>Based on duration and intensity only.</p>}
+            <p>Weigh yourself before and after training for a personal estimate.</p></>
+          : <strong>Weigh yourself before and after training for a personal estimate.</strong>}
+      </div>
+      {key && <details className="weather-location-info">
+        <summary>Log a completed session</summary>
+        <p>Use the same scale and similar dry clothing. Only the calculated measurement is saved on this device.</p>
+        <form onSubmit={save}>
+          <label>Before (kg)<input name="before" type="number" min="1" step="any" required /></label>
+          <label>After (kg)<input name="after" type="number" min="1" step="any" required /></label>
+          <label>Drank (L)<input name="drank" type="number" min="0" step="any" required /></label>
+          <label>Urine during session (L)<input name="urine" type="number" min="0" step="any" placeholder="0 if none" /></label>
+          <label>Duration (minutes)<input name="minutes" type="number" min="15" max="180" defaultValue={minutes} required /></label>
+          <label>Intensity<select name="intensity" defaultValue={intensity}>
+            <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+          </select></label>
+          <button type="submit" className="plain-button compact-button">Save measurement</button>
+        </form>
+        <p role="status">{status}</p>
+      </details>}
+    </div>
+  </div>;
+}
