@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { estimateHydration } from "../weather-hydration.js";
+import { estimateHydration, hydrationGuidance } from "../weather-hydration.js";
 import { makeHydrationMeasurement, similarHydrationMeasurement } from "../hydration-measurement.js";
 
 const estimate = changes => estimateHydration({ temperature: 20, humidity: 60, uv: null, minutes: 59, intensity: "medium", ...changes });
@@ -15,7 +15,7 @@ test("rounds after heat, humidity and UV adjustments, then caps the model", () =
   assert.equal(estimate({ intensity: "low", minutes: 15 }).total, 100);
 });
 
-test("classifies boundaries in order and applies either electrolyte trigger", () => {
+test("classifies conditions at temperature, humidity and UV boundaries", () => {
   assert.equal(estimate({ temperature: 21.99 }).conditions, "neutral");
   assert.equal(estimate({ temperature: 22 }).conditions, "moderate");
   assert.equal(estimate({ temperature: 28 }).conditions, "moderate");
@@ -24,9 +24,18 @@ test("classifies boundaries in order and applies either electrolyte trigger", ()
   assert.equal(estimate({ humidity: 70.01, uv: 7.99 }).conditions, "moderate");
   assert.equal(estimate({ humidity: 70.01, uv: 8 }).conditions, "high");
   assert.equal(estimate({ humidity: 70.01 }).conditions, "moderate");
-  assert.equal(estimate().electrolytes, false);
-  assert.equal(estimate({ minutes: 60 }).electrolytes, true);
-  assert.equal(estimate({ intensity: "high" }).electrolytes, true);
+});
+
+test("shows additional guidance for warmer or more demanding sessions", () => {
+  const cool = { temperature: 3.1, humidity: 74, minutes: 60, intensity: "medium" };
+  assert.equal(estimate(cool).total, 627);
+  assert.equal(hydrationGuidance(cool), null);
+  assert.equal(hydrationGuidance({ ...cool, intensity: "low" }), null);
+  assert.equal(hydrationGuidance({ ...cool, temperature: 28, intensity: "low" }), "warm");
+  assert.equal(hydrationGuidance({ ...cool, intensity: "high" }), "demanding");
+  assert.equal(hydrationGuidance({ ...cool, temperature: 28, intensity: "high" }), "warmAndDemanding");
+  assert.equal(hydrationGuidance({ ...cool, temperature: null, minutes: 90 }), "demanding");
+  assert.equal(hydrationGuidance({ ...cool, temperature: null }), null);
 });
 
 test("rejects invalid numbers and supports optional UV", () => {

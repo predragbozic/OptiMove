@@ -20,6 +20,19 @@ export function HydrationIcon({ name }) {
 }
 
 const measurementEvent = "optimove:hydration-measurement";
+const sessionNotes = {
+  warm: "Warm conditions. Keep water nearby and use drink breaks.",
+  demanding: "Demanding session. Plan when you can take drink breaks.",
+  warmAndDemanding: "Warm, demanding session. Plan drink breaks in advance.",
+};
+
+export function HydrationPreparationNotes({ guidance }) {
+  if (!guidance) return null;
+  return <>
+    <p>{sessionNotes[guidance]}</p>
+    <p>Consider bringing an electrolyte drink, especially if you usually sweat heavily.</p>
+  </>;
+}
 function readMeasurements(key) {
   try {
     const records = key && JSON.parse(localStorage.getItem(key));
@@ -27,10 +40,11 @@ function readMeasurements(key) {
   } catch { return []; }
 }
 
-export function AthleteHydration({ athleteId, minutes, intensity, preparation, hasWeather, recovery = false }) {
+export function AthleteHydration({ athleteId, minutes, intensity, preparation, hasWeather, guidance, recovery = false }) {
   const key = athleteId ? "optimove:hydration:" + athleteId : null;
   const [, refresh] = useState(0);
   const [status, setStatus] = useState("");
+  const [completed, setCompleted] = useState(null);
   const sample = similarHydrationMeasurement(readMeasurements(key), Number(minutes), intensity);
 
   useEffect(() => {
@@ -46,9 +60,12 @@ export function AthleteHydration({ athleteId, minutes, intensity, preparation, h
   function save(event) {
     event.preventDefault();
     if (!key) return;
+    setCompleted(null);
     const fields = new FormData(event.currentTarget);
+    const before = Number(fields.get("before"));
+    const after = Number(fields.get("after"));
     const sample = makeHydrationMeasurement({
-      before: Number(fields.get("before")), after: Number(fields.get("after")),
+      before, after,
       drank: Number(fields.get("drank")), urine: Number(fields.get("urine")),
       minutes: Number(fields.get("minutes")), intensity: fields.get("intensity"),
     });
@@ -60,24 +77,32 @@ export function AthleteHydration({ athleteId, minutes, intensity, preparation, h
     }
     event.currentTarget.reset();
     setStatus("Measurement saved on this device.");
+    setCompleted({
+      sweatLoss: Math.round(sample.rate * sample.minutes / 60),
+      rate: sample.rate,
+      massChangePercent: (after - before) / before * 100,
+    });
     window.dispatchEvent(new Event(measurementEvent));
   }
 
+  if (!recovery && !sample && preparation == null && !guidance) return null;
+  const canLog = key && (recovery || guidance);
   return <div className="hydration-note">
     <HydrationIcon name="glass" />
     <div>
       <div aria-live="polite">
-        {recovery ? <strong>Make your next estimate more personal</strong> : sample
+        {recovery ? <strong>Review your fluid loss after training</strong> : sample
           ? <><strong>Estimated sweat loss · {Math.round(sample.rate * Number(minutes) / 60)} mL</strong>
-            <p>Based on your {sample.minutes}-minute {sample.intensity}-intensity session ({sample.rate} mL/h).</p>
-            {Number(minutes) >= 90 && <p>Consider electrolytes if sweating heavily.</p>}</>
+            <p>Based on your {sample.minutes}-minute {sample.intensity}-intensity session ({sample.rate} mL/h).</p></>
           : preparation != null ? <><strong>Water to bring · about {preparation} mL</strong>
-            {!hasWeather && <p>Based on duration and intensity only.</p>}
-            <p>Weigh yourself before and after training for a personal estimate.</p></>
-          : <strong>Weigh yourself before and after training for a personal estimate.</strong>}
+            {!hasWeather && <p>Based on duration and intensity only.</p>}</>
+          : <strong>Training hydration</strong>}
+        {!recovery && <HydrationPreparationNotes guidance={guidance} />}
+        {canLog && !recovery && <p>For a more precise estimate, weigh yourself before and after training and log what you drank.</p>}
       </div>
-      {key && <details className="weather-location-info">
+      {canLog && <details className="weather-location-info">
         <summary>Log a completed session</summary>
+        <p>See your estimated sweat loss, sweat rate and body mass change after logging the session.</p>
         <p>Use the same scale and similar dry clothing. Only the calculated measurement is saved on this device.</p>
         <form className="hydration-measurement" onSubmit={save}>
           <label>Before (kg)<input name="before" type="number" min="1" step="any" required /></label>
@@ -90,7 +115,14 @@ export function AthleteHydration({ athleteId, minutes, intensity, preparation, h
           </select></label>
           <button type="submit" className="plain-button compact-button">Save measurement</button>
         </form>
-        <p role="status">{status}</p>
+        <div role="status">
+          <p>{status}</p>
+          {completed && <>
+            <p>Estimated sweat loss · {completed.sweatLoss} mL ({completed.rate} mL/h)</p>
+            <p>Body mass change · {Math.abs(completed.massChangePercent).toFixed(1)}% {completed.massChangePercent < 0 ? "lower" : completed.massChangePercent > 0 ? "higher" : "(unchanged)"}</p>
+            <p>OptiMove can use this measurement to estimate sweat loss for a similar session.</p>
+          </>}
+        </div>
       </details>}
     </div>
   </div>;
