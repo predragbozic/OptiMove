@@ -94,7 +94,7 @@ function Agenda({ selected, day, players, athleteImages, mode, dashboard, onPlan
   </section>;
 }
 
-export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteImages, onPlan, onPlayer, onReports, onCreate }) {
+export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteImages, onPlan, onPlayer, onReports, onCreate, onWeatherActivities }) {
   const modes = [
     ...(access.players ? [["players", "Players"]] : []),
     ...(access.plan ? [["plan", "Training plan"]] : []),
@@ -130,6 +130,7 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteI
     Promise.allSettled(requests).then(([plan, load, wellness]) => {
       if (abort.signal.aborted) return;
       if (plan.status === "fulfilled") setTeams(plan.value.teams || []);
+      onWeatherActivities?.(plan.value);
       setAnswer({
         token,
         days: homeCalendarDays(plan.value, load.value),

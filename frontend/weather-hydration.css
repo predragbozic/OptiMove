@@ -1,0 +1,23 @@
+.weather-hydration {
+  display: grid;
+  gap: 12px;
+  margin-block: 16px;
+  padding: 16px;
+  border: 1px solid currentColor;
+  border-radius: 12px;
+  min-width: 0;
+}
+.weather-hydration h2, .weather-hydration p { margin: 0; }
+.weather-hydration form, .weather-hydration-fields, .weather-hydration-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+.weather-hydration label { display: grid; min-width: 0; flex: 1 1 130px; gap: 4px; }
+.weather-hydration input, .weather-hydration select { width: 100%; box-sizing: border-box; font-size: 16px; }
+.weather-hydration :is(input, select, button) { min-height: 44px; }
+.weather-hydration [role="status"]:empty { position: absolute; }
+.weather-hydration p { overflow-wrap: anywhere; }
+.cs-map-image { display: block; max-width: 100%; padding: 0; } .cs-map-image img { display: block; width: 100%; height: auto; }
+.cs-map-image { position: relative; } .cs-map-pin { position: absolute; width: 12px; height: 12px; border: 2px solid white; border-radius: 50%; background: #20242a; transform: translate(-50%, -50%); pointer-events: none; } .event-weather-disclosure { margin-block: 8px; } .event-weather-disclosure summary { min-height: 44px; padding-block: 8px; }

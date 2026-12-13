@@ -147,7 +147,7 @@ try {
     Assert-OmNotTransactionPooler -HostName 'localhost' -Port 6543
   }
 
-  Test-Case 'schemas: the two lists are the lists of backend/scripts/gpexe-backup-verify.mjs' {
+  Test-Case 'schemas: the schema lists are the lists of backend/scripts/gpexe-backup-verify.mjs' {
     $source = Get-Content -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $backupDir)) 'backend/scripts/gpexe-backup-verify.mjs') -Raw
     $read = {
       param($constant)
@@ -155,6 +155,7 @@ try {
       return (@([regex]::Matches($Matches[1], '"([a-z_]+)"') | ForEach-Object { $_.Groups[1].Value }) -join ',')
     }
     Assert-Equal ((Get-OmAppSchemas) -join ',') (& $read 'APP_SCHEMAS') 'APP_SCHEMAS:'
+    Assert-Equal ((Get-OmMigratedAppSchemas) -join ',') (& $read 'MIGRATED_APP_SCHEMAS') 'MIGRATED_APP_SCHEMAS:'
     Assert-Equal ((Get-OmHostingSchemas) -join ',') (& $read 'HOSTING_SCHEMAS') 'HOSTING_SCHEMAS:'
   }
   Test-Case 'schemas: an unknown schema stops the run; a hosting or skipped one does not; a missing application schema stops it' {
@@ -163,6 +164,21 @@ try {
     Assert-Throws { Test-OmSchemaList -ServerSchemas ($app + @('auth', 'new_module')) } 'has schema new_module'
     Test-OmSchemaList -ServerSchemas ($app + @('new_module')) -SkipSchemas @('new_module')
     Assert-Throws { Test-OmSchemaList -ServerSchemas @($app | Where-Object { $_ -ne 'training' }) } 'has no schema training'
+  }
+
+  Test-Case 'schemas: pre-upgrade and upgraded dumps include all existing application schemas' {
+    $server = @('calendar', 'library', 'media', 'plans', 'public', 'tests', 'training', 'training_load')
+    foreach ($name in @('', 'messages_staff', 'program_push_private', 'calendar_weather_private')) {
+      if ($name) { $server += $name }
+      Test-OmSchemaList -ServerSchemas ($server + @('auth'))
+      $dump = Get-OmPgDumpArgs -ServerSchemas ($server + @('auth')) -HostName 'localhost' -Port 5432 -User 'postgres' -Database 'postgres' -DumpPath 'copy.dump'
+      $argsSchemas = @($dump | Where-Object { $_ -like '--schema=*' } | ForEach-Object { $_.Substring(9) })
+      Assert-Equal (($argsSchemas | Sort-Object) -join ',') (($server | Sort-Object) -join ',')
+      if ($name) {
+        Assert-Throws { Test-OmSchemaList -ServerSchemas $server -SkipSchemas @($name) } 'application schema'
+        Assert-Throws { Read-OmBackupConfig -Path (New-ConfigFile "$name.conf" ($validLines + "skip_schemas = $name")) } 'application schema'
+      }
+    }
   }
 
   Test-Case 'pgpass: a matching line is found, with wildcards and escapes; the password is never returned' {
@@ -268,11 +284,11 @@ try {
     }
   }
 
-  Test-Case 'command lines: pg_dump and pg_restore carry the agreed switches, the eight schemas, and no password' {
-    $dump = Get-OmPgDumpArgs -HostName 'db.example.test' -Port 5432 -User 'postgres.abcdefgh' -Database 'postgres' -DumpPath 'C:\Backups\optimove-2026-11-19-0200.dump'
+  Test-Case 'command lines: pg_dump and pg_restore carry the agreed switches, all present application schemas, and no password' {
+    $dump = Get-OmPgDumpArgs -ServerSchemas (Get-OmAppSchemas) -HostName 'db.example.test' -Port 5432 -User 'postgres.abcdefgh' -Database 'postgres' -DumpPath 'C:\Backups\optimove-2026-11-19-0200.dump'
     foreach ($switch in @('--format=custom', '--no-owner', '--no-privileges', '--strict-names', '--no-password', '--lock-wait-timeout=60000')) { Assert-True ($dump -contains $switch) "pg_dump lacks $switch" }
     foreach ($schema in (Get-OmAppSchemas)) { Assert-True ($dump -contains "--schema=$schema") "pg_dump lacks --schema=$schema" }
-    Assert-Equal (@($dump | Where-Object { $_ -like '--schema=*' }).Count) 8
+    Assert-Equal (@($dump | Where-Object { $_ -like '--schema=*' }).Count) 11
     Assert-Equal ($dump[-9..-1] -join ' ') '--no-password --host db.example.test --port 5432 --username postgres.abcdefgh --dbname postgres'
     $restore = Get-OmPgRestoreArgs -HostName 'localhost' -Port 5433 -User 'postgres' -Database 'optimove_restore_test_20261119_020509' -DumpPath 'C:\Backups\a b.dump'
     Assert-Equal ($restore -join ' ') '--exit-on-error --no-owner --no-privileges --no-password --host localhost --port 5433 --username postgres --dbname optimove_restore_test_20261119_020509 C:\Backups\a b.dump'
@@ -343,6 +359,8 @@ try {
         'pg_dump: error: could not open output file <hidden>: Permission denied'),
       @('pg_dump: error: could not open output file C:\Users\Jane Doe\OptiMove backups\x.dump: Permission denied', 'pg_dump: error: could not open output file <hidden>: Permission denied'),
       @('psql: error: connection to server at aws-0-eu-west-1.pooler.supabase.com (2a05:d018:135e:16::1), port 5432 failed: timeout expired', 'psql: error: connection to server at <hidden> (<hidden>), port 5432 failed: timeout expired'),
+      @('psql: error: connection to server at "localhost" (::1), port 5432 failed: timeout expired', 'psql: error: connection to server at <hidden> (<hidden>), port 5432 failed: timeout expired'),
+      @('psql: error: connection to server at "127.0.0.1", port 5432 failed: timeout expired', 'psql: error: connection to server at <hidden>, port 5432 failed: timeout expired'),
       @('psql: error: could not translate host name db.other-project.supabase.co to address: Name or service not known', 'psql: error: could not translate host name <hidden> to address: Name or service not known'),
       @('error: invalid connection option host=evil.example.test password=hunter2 user=someone PGPASSWORD=hunter3', 'error: invalid connection option <hidden>'),
       @('error: postgresql://postgres.abcdefghijklmnop:hunter2@aws-0-eu-west-1.pooler.supabase.com:5432/postgres refused', 'error: <hidden> refused'),
@@ -549,8 +567,8 @@ try {
         Assert-True ($run.Output -notmatch 'certainly-not-the-password-4711') 'the password is printed'
         Assert-Equal ((Get-BackupFiles) -join '|') 'optimove-2020-01-01-0200.dump|optimove-backup.log'
         $log = @(Get-Content -LiteralPath (Join-Path $backups 'optimove-backup.log'))
-        Assert-True ($log[-1] -match '\| FAILED \| - \| 0 bytes \| 0 tables \| while connecting to the database: psql: error: connection to server at <hidden> \(<hidden>\), port \d+ failed: FATAL: password authentication failed for user <hidden>$') "log line: $($log[-1])"
-        Assert-True ($log[-1] -notmatch [regex]::Escape($PgUser) -and $log[-1] -notmatch 'localhost|127\.0\.0\.1|certainly-not') "the log line names the server or the user: $($log[-1])"
+        Assert-True ($log[-1] -match '\| FAILED \| - \| 0 bytes \| 0 tables \| while connecting to the database: psql: error: connection to server at <hidden>(?: \(<hidden>\))?, port \d+ failed: FATAL: password authentication failed for user <hidden>$') "log line: $($log[-1])"
+        Assert-True ($log[-1] -notmatch [regex]::Escape($PgUser) -and $log[-1] -notmatch 'localhost|127\.0\.0\.1|::1|certainly-not') "the log line names the server or the user: $($log[-1])"
       }
       Test-Case 'backup: without a pgpass line -NoPrompt fails instead of waiting for a password' {
         Clear-Backups

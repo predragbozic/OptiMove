@@ -1,3 +1,4 @@
+import { eventEndFromDuration, moveEventWallTimes, validEventZone } from "./event-timezone.js";
 import { CENTRAL_CALENDAR_EVENT_EXPECTS, centralCalendarTeamLabel } from "./central-calendar-data.js";
 import {
   applyCentralCalendarTeamPlace,
@@ -65,7 +66,7 @@ function blankDraft() {
   // K2b-1d: `placeChoice` is a library place's id, "other" (the one-off text
   // in `location`) or "" (none); `fieldIds` the details in order; `values`
   // the "values" mode's inputs by detail.
-  return { eventTypeId: "", title: "", day: "", endDay: "", startTime: "", endTime: "", location: "", placeChoice: "", fieldIds: [], values: {}, notes: "", expects: [], targets: [], reason: "" };
+  return { eventTypeId: "", title: "", day: "", endDay: "", startTime: "", endTime: "", timezone: "", timezoneMode: "", duration: "", location: "", placeChoice: "", fieldIds: [], values: {}, notes: "", expects: [], targets: [], reason: "" };
 }
 
 function baseForm(mode, extra = {}) {
@@ -80,7 +81,7 @@ function baseForm(mode, extra = {}) {
     readOnlyType: false, readOnlyTargets: false,
     draft: blankDraft(), original: null, revision: 0,
     expectsTouched: false, titleAuto: true,
-    placeTouched: false, placeFromTeam: false, fieldsTouched: false, addFieldId: "", eventPlace: null, eventFields: [], fields: [],
+    placeTouched: false, placeFromTeam: false, timezoneTouched: false, fieldsTouched: false, addFieldId: "", eventPlace: null, eventFields: [], fields: [],
     athleteQuery: "", athletesOpen: false,
     errors: {}, error: "",
     busy: false, unconfirmed: false, checkNote: "", requestKey: "", sentBody: null, dirty: false,
@@ -158,6 +159,7 @@ export function centralCalendarEditFormFromEvent(form, event, { types, readOnly 
     endDay: event.endDay || "",
     startTime: event.startTime || "",
     endTime: event.endTime || "",
+    timezone: event.timezone || "",
     location: event.location || "",
     notes: event.notes || "",
     expects: CENTRAL_CALENDAR_EVENT_EXPECTS.filter((expect) => (event.expects || []).includes(expect)),
@@ -171,6 +173,9 @@ export function centralCalendarEditFormFromEvent(form, event, { types, readOnly 
   form.revision = event.revision;
   form.draft = { ...blankDraft(), ...draft };
   initCentralCalendarEditDetails(form, event);
+  form.timezoneTouched = false;
+  // UTC is also the API placeholder for a date-only event. Ask for a zone when it gets a start.
+  if (!draft.startTime && draft.timezone === "UTC" && !event.place?.timezone) form.draft.timezone = "";
   form.original = { ...form.draft, targets: form.draft.targets.map((target) => ({ ...target })), expects: [...form.draft.expects], fieldIds: [...form.draft.fieldIds] };
   form.expectsTouched = true;
   form.titleAuto = false;
@@ -242,7 +247,7 @@ function daysBetween(from, to) {
 // The body of the form (without its requestKey, added when it is sent) and
 // its field errors; `body` is null while a field is wrong, `unchanged` when
 // an edit changes nothing.
-export function buildCentralCalendarEventRequest(form, { timezone = "UTC" } = {}) {
+export function buildCentralCalendarEventRequest(form) {
   const errors = {};
   if (form.mode === "cancel") {
     const reason = multiLine(form.draft.reason);
@@ -255,10 +260,25 @@ export function buildCentralCalendarEventRequest(form, { timezone = "UTC" } = {}
   const d = form.draft;
   const title = oneLine(d.title);
   const notes = multiLine(d.notes);
-  const day = String(d.day || "");
-  const endDay = String(d.endDay || "");
-  const startTime = String(d.startTime || "");
-  const endTime = String(d.endTime || "");
+  let { day, endDay, startTime, endTime } = d;
+  // The API requires a non-null zone even for a calendar date with no clock.
+  const zone = d.timezone.trim() || (startTime ? "" : "UTC");
+  const originalZone = form.original?.timezone;
+  const zoneChanged = form.mode === "edit" && originalZone && zone !== originalZone;
+  if (!validEventZone(zone)) errors.timezone = "Enter a valid time zone, e.g. Asia/Jakarta.";
+  else if (zoneChanged && startTime && form.original.startTime) {
+    if (!["instant", "wall"].includes(d.timezoneMode)) errors.timezoneMode = "Choose how to handle the time-zone change.";
+    if (d.timezoneMode === "instant") {
+      const shifted = moveEventWallTimes(d, originalZone, zone);
+      if (shifted) ({ day, endDay, startTime, endTime } = shifted);
+      else errors.timezone = "The original time could not be converted.";
+    }
+  }
+  if (d.duration && !errors.timezone) {
+    const finish = eventEndFromDuration(day, startTime, zone, Number(d.duration));
+    if (!finish) errors.duration = "Enter a start and a duration from 1 to 1440 minutes.";
+    else { endTime = finish.time; endDay = finish.day === day ? "" : finish.day; }
+  }
   if (!d.eventTypeId && form.mode === "create") errors.eventTypeId = "Choose a type.";
   const titleError = lengthError(title, CENTRAL_CALENDAR_EVENT_LIMITS.title, { required: true, requiredText: "Give the event a title." });
   if (titleError) errors.title = titleError;
@@ -285,7 +305,7 @@ export function buildCentralCalendarEventRequest(form, { timezone = "UTC" } = {}
   if (Object.keys(errors).length) return { errors, body: null, unchanged: false };
 
   if (form.mode === "create") {
-    const body = { eventTypeId: d.eventTypeId, title, day, timezone, expects, targets };
+    const body = { eventTypeId: d.eventTypeId, title, day, timezone: zone, expects, targets };
     if (endDay && endDay !== day) body.endDay = endDay;
     if (startTime) body.startTime = startTime;
     if (endTime) body.endTime = endTime;
@@ -302,6 +322,7 @@ export function buildCentralCalendarEventRequest(form, { timezone = "UTC" } = {}
   if (!form.readOnlyType && d.eventTypeId && d.eventTypeId !== o.eventTypeId) body.eventTypeId = d.eventTypeId;
   if (title !== oneLine(o.title)) body.title = title;
   if (day !== o.day) body.day = day;
+  if (zone !== (o.timezone || "UTC") || (!o.timezone && d.timezone.trim())) body.timezone = zone;
   const nextEnd = endDay && endDay !== day ? endDay : "";
   const prevEnd = o.endDay && o.endDay !== o.day ? o.endDay : "";
   if (nextEnd !== prevEnd || (o.endDay && !prevEnd && day !== o.day)) body.endDay = orNull(nextEnd);
@@ -382,10 +403,24 @@ export function setCentralCalendarFormField(form, field, value, { types, catalog
   }
   if (field === "title") form.titleAuto = false;
   if (field === "location") {
+    const previousZone = form.draft.timezone;
     setCentralCalendarPlaceText(form, value);
-    return false;
+    return previousZone !== form.draft.timezone;
   }
   form.draft[field] = value;
+  if (field === "timezone") {
+    form.timezoneTouched = Boolean(value.trim());
+    form.draft.timezoneMode = "";
+    delete form.errors.timezone;
+    delete form.errors.timezoneMode;
+    return true;
+  }
+  if (field === "timezoneMode") { delete form.errors.timezoneMode; return true; }
+  if (["day", "startTime", "endDay", "endTime", "duration"].includes(field)) {
+    form.draft.timezoneMode = "";
+    delete form.errors.timezoneMode;
+    return Boolean(form.original?.startTime && form.original.timezone !== form.draft.timezone.trim());
+  }
   return false;
 }
 
@@ -436,6 +471,23 @@ function textFieldHtml(form, name, label, { type = "text", max = 0, hint = "", r
       ${hint ? `<span class="cc-field-hint">${escapeHtml(hint)}</span>` : ""}
       ${errorHtml(form, name)}
     </label>`;
+}
+
+function eventZoneConfirmationHtml(form) {
+  const { draft, original } = form;
+  const zone = draft.timezone.trim();
+  if (!original?.timezone || !original.startTime || !draft.startTime || zone === original.timezone || !validEventZone(zone)) return "";
+  const converted = moveEventWallTimes(draft, original.timezone, zone);
+  const current = [original.day, original.startTime, original.timezone].join(" · ");
+  const sameInstant = converted ? [converted.day, converted.startTime, zone].join(" · ") : "";
+  const sameClock = [draft.day, draft.startTime, zone].join(" · ");
+  return `<label class="cc-field" for="${fieldId("timezoneMode")}"><span class="cc-field-label">Confirm time zone change</span>
+    <span class="cc-field-hint">Before: ${escapeHtml(current)}</span>
+    <select id="${fieldId("timezoneMode")}" data-cc-event-field="timezoneMode" data-cc-focus="field:timezoneMode"${invalidAttrs(form, "timezoneMode")}>
+      <option value="">Choose how to keep the time</option>
+      <option value="instant"${draft.timezoneMode === "instant" ? " selected" : ""}>Same instant · ${escapeHtml(sameInstant)}</option>
+      <option value="wall"${draft.timezoneMode === "wall" ? " selected" : ""}>Same local clock · ${escapeHtml(sameClock)}</option>
+    </select>${errorHtml(form, "timezoneMode")}</label>`;
 }
 
 function checkHtml({ checked, attrs, label, focus, note = "" }) {
@@ -727,6 +779,9 @@ export function renderCentralCalendarEventFormHtml(form, ctx = {}) {
           ${textFieldHtml(form, "endDay", "Last day", { type: "date", hint: "For a camp, a trip or days off." })}
           ${textFieldHtml(form, "startTime", "Starts", { type: "time" })}
           ${textFieldHtml(form, "endTime", "Ends", { type: "time" })}
+          ${textFieldHtml(form, "duration", "Duration (minutes)", { type: "number", hint: "When entered, duration sets the end time." })}
+          ${textFieldHtml(form, "timezone", "Training location time zone", { max: 64, required: true, hint: "Use the local time zone of the event, e.g. Europe/Belgrade or Asia/Jakarta. Required with a start time." })}
+          ${eventZoneConfirmationHtml(form)}
         </div>
         ${targetsHtml(form, ctx)}
         ${renderCentralCalendarPlaceFieldHtml(form, catalog, helpers)}

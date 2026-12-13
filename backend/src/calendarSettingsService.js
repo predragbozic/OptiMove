@@ -296,13 +296,37 @@ export function validateFieldUpdate(body) {
   return { requestKey, canonical: { operation: "field_update", expectedRevision, fields } };
 }
 
+function locationCoordinates(body) {
+  const values = {};
+  if ("latitude" in body || "longitude" in body) {
+    const { latitude, longitude } = body;
+    if (!(latitude === null && longitude === null) && !(Number.isFinite(latitude) && Math.abs(latitude) <= 90 && Number.isFinite(longitude) && Math.abs(longitude) <= 180)) {
+      throw bad("invalid_coordinates", "Set both valid coordinates or clear both.");
+    }
+    Object.assign(values, { latitude, longitude });
+  }
+  if ("timezone" in body) {
+    const zone = body.timezone;
+    if (zone !== null) {
+      if (typeof zone !== "string" || !zone || zone.length > 80 || /^[+-]/.test(zone)) throw bad("invalid_timezone", "Use an IANA time zone.");
+      try { new Intl.DateTimeFormat("en", { timeZone: zone }); }
+      catch { throw bad("invalid_timezone", "Use an IANA time zone."); }
+    }
+    values.timezone = zone;
+  }
+  return values;
+}
+
+const placeCoordinates = row => ({ ...(row.latitude != null ? { latitude: row.latitude, longitude: row.longitude } : {}), ...(row.timezone ? { timezone: row.timezone } : {}) });
+
 export function validateLocationCreate(body) {
   plainObject(body);
-  only(body, ["requestKey", "name", "address", "note"]);
+  only(body, ["requestKey", "name", "address", "note", "latitude", "longitude", "timezone"]);
   return {
     requestKey: requestKeyOf(body),
     canonical: {
       operation: "location_create",
+      ...locationCoordinates(body),
       name: textField(body, "name", LIMITS.locationName, "invalid_name", { required: true }),
       address: textField(body, "address", LIMITS.address, "invalid_address") ?? null,
       note: textField(body, "note", LIMITS.note, "invalid_note", { multiline: true }) ?? null,
@@ -312,7 +336,7 @@ export function validateLocationCreate(body) {
 
 export function validateLocationUpdate(body) {
   plainObject(body);
-  only(body, ["requestKey", "expectedRevision", "name", "address", "note"]);
+  only(body, ["requestKey", "expectedRevision", "name", "address", "note", "latitude", "longitude", "timezone"]);
   const requestKey = requestKeyOf(body);
   const expectedRevision = revisionField(body);
   const fields = {};
@@ -321,6 +345,7 @@ export function validateLocationUpdate(body) {
   if ("name" in fields && fields.name === null) throw bad("invalid_name", "name cannot be empty.");
   put("address", textField(body, "address", LIMITS.address, "invalid_address"));
   put("note", textField(body, "note", LIMITS.note, "invalid_note", { multiline: true }));
+  Object.assign(fields, locationCoordinates(body));
   if (!Object.keys(fields).length) throw bad("nothing_to_change", "Send at least one field to change.");
   return { requestKey, canonical: { operation: "location_update", expectedRevision, fields } };
 }
@@ -396,7 +421,7 @@ function fieldView(r) {
 }
 
 const LOCATION_VIEW_SQL = `
-  select l.id, l.name, l.address, l.note, l.archived_at, l.revision,
+  select l.id, l.name, l.address, l.note, l.latitude, l.longitude, l.timezone, l.archived_at, l.revision,
          (select count(*)::int from calendar.events e where e.location_id = l.id and ${CLUB_EVENT_SQL}) as event_count,
          (select coalesce(array_agg(s.team_id order by s.team_id), '{}') from calendar.team_settings s
             join public.teams st on st.id = s.team_id and st.club_id = l.owner_club_id
@@ -407,7 +432,7 @@ const LOCATION_VIEW_SQL = `
 function locationView(r) {
   return {
     id: r.id, name: r.name, address: r.address, note: r.note, archived: r.archived_at !== null, revision: r.revision,
-    eventCount: r.event_count, defaultOfTeamIds: (r.default_of_team_ids || []).map(String), canEdit: true,
+    ...placeCoordinates(r), eventCount: r.event_count, defaultOfTeamIds: (r.default_of_team_ids || []).map(String), canEdit: true,
   };
 }
 
@@ -872,8 +897,8 @@ export async function createLocation(ctx, body) {
   const { requestKey, canonical: c } = validateLocationCreate(body);
   return runSettingsCommand(ctx, { requestKey, canonical: c, subject: null }, async ({ client, clubId }) => {
     const id = (await client.query(
-      `insert into calendar.locations (owner_club_id, name, address, note, created_by_user_id) values ($1, $2, $3, $4, $5) returning id`,
-      [clubId, c.name, c.address, c.note, ctx.userId],
+      `insert into calendar.locations (owner_club_id, name, address, note, created_by_user_id, latitude, longitude, timezone) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+      [clubId, c.name, c.address, c.note, ctx.userId, c.latitude ?? null, c.longitude ?? null, c.timezone ?? null],
     )).rows[0].id;
     return {
       httpStatus: 201, body: await subjectView(client, clubId, "location", id), subjectKind: "location", subjectId: id,
@@ -892,14 +917,18 @@ export async function updateLocation(ctx, locationId, body) {
     const before = (await subjectView(client, clubId, "location", id)).location;
     if (row.archived_at) throw conflict("location_archived", "This place is archived. Restore it first.", { current: before });
     await client.query(
-      `update calendar.locations set name = $2, address = $3, note = $4, revision = revision + 1 where id = $1`,
-      [id, f.name ?? before.name, "address" in f ? f.address : before.address, "note" in f ? f.note : before.note],
+      `update calendar.locations set name = $2, address = $3, note = $4, latitude = $5, longitude = $6, timezone = $7, revision = revision + 1 where id = $1`,
+      [id, f.name ?? before.name, "address" in f ? f.address : before.address, "note" in f ? f.note : before.note,
+        "latitude" in f ? f.latitude : before.latitude ?? null, "longitude" in f ? f.longitude : before.longitude ?? null,
+        "timezone" in f ? f.timezone : before.timezone ?? null],
     );
     const after = (await subjectView(client, clubId, "location", id)).location;
     const details = {};
     if (after.name !== before.name) details.nameChanged = true;
     if (after.address !== before.address) details.addressChanged = true;
     if (after.note !== before.note) details.noteChanged = true;
+    if (after.latitude !== before.latitude || after.longitude !== before.longitude) details.coordinatesChanged = true;
+    if (after.timezone !== before.timezone) details.timezoneChanged = true;
     return { httpStatus: 200, body: { location: after }, subjectKind: "location", subjectId: id, changes: [{ kind: "location", id, details }] };
   });
 }
@@ -973,9 +1002,9 @@ export async function formCatalog(queryable, { club, teamIds = [] }) {
   }));
   if (!club) return { fields, locations: [], teamDefaults: {} };
   const locations = (await queryable.query(
-    `select l.id, l.name, l.address, l.note from calendar.locations l where l.owner_club_id = $1 and l.archived_at is null order by l.name, l.id`,
+    `select l.id, l.name, l.address, l.note, l.latitude, l.longitude, l.timezone from calendar.locations l where l.owner_club_id = $1 and l.archived_at is null order by l.name, l.id`,
     [club],
-  )).rows.map((r) => ({ id: r.id, name: r.name, address: r.address, note: r.note }));
+  )).rows.map((r) => ({ id: r.id, name: r.name, address: r.address, note: r.note, ...placeCoordinates(r) }));
   const teamDefaults = {};
   if (teamIds.length) {
     const rows = (await queryable.query(

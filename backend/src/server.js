@@ -15,6 +15,8 @@ import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import athletesRouter from "./routes/athletes.js";
+import { weatherClubLocation } from "./weatherClubLocation.js";
+import { createWeatherRouter } from "./routes/weather.js";
 import athleteHomeRouter from "./routes/athleteHome.js";
 import athleteProfileRouter from "./routes/athleteProfile.js";
 import authRouter from "./routes/auth.js";
@@ -160,6 +162,7 @@ app.use("/api/app-errors", requireAuth, appErrorsRouter);
 app.use("/api/auth", authRouter);
 app.use("/api/athletes", requireAuth, athletesRouter);
 app.use("/api/athlete-home", requireAuth, athleteHomeRouter);
+app.use("/api/weather", requireAuth, createWeatherRouter({ clubLocation: weatherClubLocation }));
 app.use("/api/athlete-profile", requireAuth, athleteProfileRouter);
 app.use("/api/admin/athletes", requireAuth, athletesRouter);
 app.use("/api/plans", requireAuth, plansRouter);

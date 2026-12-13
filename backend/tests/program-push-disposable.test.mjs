@@ -94,6 +94,11 @@ test("program push is queued for active recipient devices only and sent with a m
     assert.equal((await server.api(cookie, root + "/" + id)).status, 200);
     assert.equal((await server.api(cookie, root, { method: "PUT", body: binding })).status, 200);
 
+    // All checks above run against the original push schema. The current
+    // Builder requires its later weekly-session tables. Verify the same
+    // notification again with the calendar extension installed.
+    await db.applyThrough("202701151249");
+    assert.equal((await server.api(cookie, root + "/" + id)).status, 200);
     await db.client.query(`insert into public.user_global_roles (user_id, role, is_active)
       values ($1, 'independent_coach', true)`, [other]);
     const { rows: [athlete] } = await db.client.query(`insert into public.athletes

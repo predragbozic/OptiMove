@@ -275,6 +275,42 @@ test("D1. a club's places: the select names each with its address; a library pla
   assert.equal("locationId" in body, false);
 });
 
+test("A changing team or location clears the old suggested zone and respects an explicit correction", async () => {
+  const locations = LOCATIONS.map(p => p.id === L_HALL ? { ...p, timezone: "Asia/Jakarta" } : p);
+  await openCreate({ catalog: { ...CATALOG, locations } });
+  const { draft } = state.centralCalendar.form;
+  input({ ccEventTarget: "team", targetId: U19, targetName: "U19" }, { checked: true });
+  assert.equal(draft.timezone, "Asia/Jakarta");
+  input({ ccEventTarget: "team", targetId: U17, targetName: "U17" }, { checked: true });
+  assert.equal(draft.timezone, "");
+  input({ ccEventTarget: "team", targetId: U17, targetName: "U17" }, { checked: false });
+  assert.equal(draft.timezone, "Asia/Jakarta");
+  input({ ccEventPlace: "" }, { value: L_STADIUM });
+  assert.equal(draft.timezone, "");
+  input({ ccEventPlace: "" }, { value: L_HALL });
+  input({ ccEventPlace: "" }, { value: "other" });
+  assert.equal(draft.timezone, "");
+  input({ ccEventField: "timezone" }, { value: "Europe/Paris" });
+  input({ ccEventPlace: "" }, { value: L_STADIUM });
+  assert.equal(draft.timezone, "Europe/Paris");
+});
+
+test("A new venue on an existing timed event exposes both zone choices before a PATCH", async () => {
+  const locations = LOCATIONS.map(p => p.id === L_HALL ? { ...p, timezone: "Asia/Jakarta" } : p);
+  const calls = await openPanel({ catalog: { ...CATALOG, locations } });
+  await act({ action: "central-calendar-edit-event", key: "event:" + E_MATCH + ":" + DAY(1), date: DAY(1) });
+  input({ ccEventPlace: "" }, { value: L_HALL });
+  await submitCentralCalendarEventForm({ render });
+  assert.equal(writesOf(calls).length, 0);
+  const mode = dom().querySelector("#ccEvent-timezoneMode");
+  assert.match(mode.closest("label").textContent, /15:00 · Europe\/Belgrade/);
+  assert.match(mode.options[1].textContent, /Same instant.*Asia\/Jakarta/);
+  assert.match(mode.options[2].textContent, /Same local clock.*15:00 · Asia\/Jakarta/);
+  input({ ccEventField: "timezoneMode" }, { value: "wall" });
+  const { body } = await submitBody(calls);
+  assert.deepEqual(body, { expectedRevision: 2, locationId: L_HALL, timezone: "Asia/Jakarta" });
+});
+
 test("D2. a new event starts at its team's default place until the place is touched; the hint says where it came from", async () => {
   // A club event for exactly one team: that team's default place.
   await openCreate();
@@ -388,6 +424,8 @@ test("D6. Edit: the event's place and details as they are; an archived place and
   for (const [choice, text, expected] of [["", "", { locationId: null }], [L_HALL, "", { locationId: L_HALL }], ["other", "Away ground", { location: "Away ground" }]]) {
     await act({ action: "central-calendar-edit-event", key: `event:${E_MATCH}:${DAY(1)}`, date: DAY(1) });
     input({ ccEventPlace: "" }, { value: choice });
+    assert.equal(state.centralCalendar.form.draft.timezone, "");
+    input({ ccEventField: "timezone" }, { value: "Europe/Belgrade" });
     if (text) input({ ccEventField: "location" }, { value: text });
     ({ body } = await submitBody(calls));
     const { expectedRevision, ...rest } = body;

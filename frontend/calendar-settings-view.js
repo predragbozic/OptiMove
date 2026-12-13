@@ -635,9 +635,19 @@ function placeFormHtml(form, d) {
   return formShell(form, d, create ? "New place" : `Edit “${subjectTitle("location", place)}”`, `
       ${textInput(form, "name", "Name", { max: LIMITS.locationName, required: true, first: true })}
       ${textInput(form, "address", "Address", { max: LIMITS.address, hint: "Street, number and town, as a map would find it." })}
+      <button type="button" class="plain-button compact-button" data-action="calendar-settings-map-search">Find address</button>
+      <button type="button" class="plain-button compact-button" data-action="calendar-settings-map-open">Open map</button>
+      <p role="status" class="muted">${escapeHtml(form.mapStatus || "")}</p>
+      ${(form.mapPlaces || []).map((result, index) => `<button type="button" class="plain-button" data-action="calendar-settings-map-result" data-index="${index}">${escapeHtml(result.address)}</button>`).join("")}
+      ${form.mapCenter ? `<div class="cs-location-map"><button type="button" class="plain-button cs-map-image" data-action="calendar-settings-map-pin" aria-label="Choose a pin on the map"><img alt="Map of the training location" width="420" height="270" src="/api/calendar/settings/locations/map?lat=${escapeHtml(String(form.mapCenter.latitude))}&amp;lon=${escapeHtml(String(form.mapCenter.longitude))}"><span aria-hidden="true" class="cs-map-pin" style="left:${form.mapPin?.x ?? 50}%;top:${form.mapPin?.y ?? 50}%"></span></button><p class="muted">Click the map to move the pin, or enter coordinates. <a href="https://www.geoapify.com/">Geoapify</a> · <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></p></div>` : ""}
+      <div class="cs-form-grid">
+        ${textInput(form, "latitude", "Latitude", { max: 20 })}
+        ${textInput(form, "longitude", "Longitude", { max: 20 })}
+        ${textInput(form, "timezone", "Time zone", { max: 80, hint: "IANA zone, e.g. Asia/Jakarta." })}
+      </div>
       <p class="cs-maps-preview" data-cs-maps-preview${address ? "" : " hidden"}>${mapsLink(address || " ", "", "Open in maps: the address typed above (opens a new tab)")} <span class="muted">to check the address.</span></p>
       ${textInput(form, "note", "Note", { max: LIMITS.note, hint: "For example the entrance, parking or the changing room. Coaches and athletes can see it on the event, so write nothing about a person here.", textarea: true })}
-      ${!create && (place?.eventCount || 0) ? `<p class="cs-field-hint">${escapeHtml(`A change shows on every event at this place (${plural(place.eventCount, "event", "events")}), past ones included.`)}</p>` : ""}
+      ${!create && (place?.eventCount || 0) ? `<p class="cs-field-hint">${escapeHtml(`Updates apply to future selections. Older events without saved place details may still show this address.`)}</p>` : ""}
     `);
 }
 

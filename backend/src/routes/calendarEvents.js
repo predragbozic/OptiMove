@@ -6,6 +6,9 @@
 // (ADR-006), every write takes a requestKey (calendarEventService.js). Stable
 // codes only — a database message is logged, never sent.
 import { Router } from "express";
+import { pool } from "../db.js";
+import { confirmWeatherPlace, readAthleteWeatherEvent, validWeatherPlace } from "../calendarWeatherReminders.js";
+import { isUuid } from "../calendarEventService.js";
 import {
   alignSessions, askQuestion, attachActivity, attachSessions, cancelEvent, createEvent, deleteEvent, detachActivity, detachSessions, getEvent, moveQuestion,
   removeQuestion, setEventFields, updateEvent,
@@ -44,6 +47,34 @@ router.get("/:eventId/questions", async (req, res) => {
   }
 });
 
+router.get("/:eventId/my-weather-place", async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "no-store");
+    const ctx = await calendarContextOf(req);
+    if (ctx.type !== "athlete" || !isUuid(req.params.eventId)) return res.sendStatus(404);
+    const purpose = req.query.purpose ?? "hydration";
+    if (purpose !== "hydration" && purpose !== "recovery") return res.status(400).json({ error: "invalid_weather_purpose" });
+    const event = await readAthleteWeatherEvent(pool, {
+      eventId: req.params.eventId, athleteId: ctx.athleteId, userId: ctx.userId, recovery: purpose === "recovery",
+    });
+    return event ? res.json({ event }) : res.sendStatus(404);
+  } catch (error) { next(error); }
+});
+router.put("/:eventId/my-weather-place", async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "no-store");
+    if (req.get("sec-fetch-site") === "cross-site") return res.sendStatus(403);
+    if (!req.is("application/json")) return res.sendStatus(415);
+    const athleteId = req.authz?.athleteId;
+    if (!athleteId || !isUuid(req.params.eventId)) return res.sendStatus(404);
+    const ctx = await calendarContextOf(req);
+    if (ctx.type !== "athlete") return res.sendStatus(404);
+    if (!validWeatherPlace(req.body ?? {}) || !Number.isSafeInteger(req.body?.eventRevision) || req.body.eventRevision < 1 || req.body.eventRevision > 2147483647) return res.status(400).json({ error: "invalid_weather_place" });
+    const { latitude, longitude, timezone } = req.body;
+    const place = await confirmWeatherPlace(pool, { eventId: req.params.eventId, athleteId, userId: req.user.id, latitude, longitude, timezone, eventRevision: req.body.eventRevision });
+    return place ? res.json({ place }) : res.sendStatus(404);
+  } catch (error) { next(error); }
+});
 router.get("/:eventId", async (req, res) => {
   try {
     const ctx = await calendarContextOf(req);

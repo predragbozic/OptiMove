@@ -15,6 +15,7 @@
 // scope for this phase (see the README).
 import pg from "pg";
 import { pathToFileURL } from "node:url";
+import { processWeatherReminders } from "./calendarWeatherReminders.js";
 import { processTestNotificationCycle } from "./testsNotificationWorker.js";
 
 // A distinct key from migrate.js's own MIGRATION_LOCK_KEY (822026n) - two
@@ -48,7 +49,8 @@ export async function runTestsNotificationWorkerOnce({ now = new Date(), databas
     }
     try {
       const summary = await processTestNotificationCycle({ now, pool });
-      return { ok: true, skipped: false, ...summary };
+      const weatherReminders = await processWeatherReminders({ now, pool });
+      return { ok: true, skipped: false, ...summary, weatherReminders };
     } finally {
       await lockClient.query("select pg_advisory_unlock($1)", [WORKER_LOCK_KEY]).catch(() => {});
     }

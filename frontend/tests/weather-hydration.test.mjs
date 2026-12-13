@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { estimateHydration } from "../weather-hydration.js";
+
+const estimate = changes => estimateHydration({ temperature: 20, humidity: 60, uv: null, minutes: 59, intensity: "medium", ...changes });
+
+test("rounds after heat, humidity and UV adjustments, then caps the model", () => {
+  assert.equal(estimate().rate, 550);
+  assert.equal(estimate({ temperature: 21, humidity: 61, uv: 5.99 }).rate, 591);
+  assert.equal(estimate({ temperature: 21, humidity: 61, uv: 6 }).rate, 691);
+  assert.equal(estimate({ temperature: 21, humidity: 61, uv: 7.99 }).rate, 691);
+  assert.equal(estimate({ temperature: 21, humidity: 61, uv: 8 }).rate, 741);
+  assert.equal(estimate({ temperature: 45, humidity: 100, minutes: 180 }).total, 3600);
+  assert.equal(estimate({ intensity: "low", minutes: 15 }).total, 100);
+});
+
+test("classifies boundaries in order and applies either electrolyte trigger", () => {
+  assert.equal(estimate({ temperature: 21.99 }).conditions, "neutral");
+  assert.equal(estimate({ temperature: 22 }).conditions, "moderate");
+  assert.equal(estimate({ temperature: 28 }).conditions, "moderate");
+  assert.equal(estimate({ temperature: 28.01 }).conditions, "high");
+  assert.equal(estimate({ humidity: 70, uv: 8 }).conditions, "moderate");
+  assert.equal(estimate({ humidity: 70.01, uv: 7.99 }).conditions, "moderate");
+  assert.equal(estimate({ humidity: 70.01, uv: 8 }).conditions, "high");
+  assert.equal(estimate({ humidity: 70.01 }).conditions, "moderate");
+  assert.equal(estimate().electrolytes, false);
+  assert.equal(estimate({ minutes: 60 }).electrolytes, true);
+  assert.equal(estimate({ intensity: "high" }).electrolytes, true);
+});
+
+test("rejects invalid numbers and supports optional UV", () => {
+  for (const changes of [{ minutes: 14 }, { minutes: 181 }, { minutes: 60.1 }, { temperature: null },
+    { humidity: 101 }, { uv: -1 }, { intensity: "constructor" }]) assert.equal(estimate(changes), null);
+  assert.deepEqual(estimate({ uv: null }), estimate({ uv: 0 }));
+});

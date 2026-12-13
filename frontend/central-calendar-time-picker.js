@@ -3,7 +3,11 @@ const FIELD_LABELS = ["Starts", "Ends"];
 const pad = (value) => String(value).padStart(2, "0");
 const wrap = (value, limit) => (value % limit + limit) % limit;
 
-export function bindCentralCalendarTimePicker(calendar) {
+// Loading a roster or a catalog replaces the form's DOM. Hold the uncommitted
+// wheels only for that same open form, independently of the saved times.
+const openPickers = new WeakMap();
+
+export function bindCentralCalendarTimePicker(calendar, form) {
   if (!calendar?.classList.contains("cc-layout-phone")) return;
   const inputs = FIELD_NAMES.map((name) => calendar.querySelector(`[data-cc-event-field="${name}"]`));
   if (inputs.some((input) => !input || input.matches(":disabled"))) return;
@@ -64,6 +68,7 @@ export function bindCentralCalendarTimePicker(calendar) {
       ? (startHour === 23 ? "23:59" : `${pad(startHour + 1)}:${pad(startMinute)}`)
       : "09:00";
     values = (inputs[index].value || fallback).split(":").map(Number);
+    if (form) openPickers.set(form, { active, values });
     fields.forEach((field) => field.setAttribute("aria-pressed", String(field === button)));
     strips.forEach(renderStrip);
     wheels.hidden = false;
@@ -93,6 +98,7 @@ export function bindCentralCalendarTimePicker(calendar) {
     }, { passive: false });
   });
   controls.querySelector(".cc-time-picker-apply").addEventListener("click", () => {
+    openPickers.delete(form);
     write(inputs[active], values.map(pad).join(":"));
     wheels.hidden = true;
     fields[active].setAttribute("aria-pressed", "false");
@@ -100,6 +106,7 @@ export function bindCentralCalendarTimePicker(calendar) {
     fields[active].focus();
   });
   clear.addEventListener("click", () => {
+    openPickers.delete(form);
     inputs.forEach((input) => write(input, ""));
     wheels.hidden = true;
     fields.forEach((field) => field.setAttribute("aria-pressed", "false"));
@@ -119,4 +126,12 @@ export function bindCentralCalendarTimePicker(calendar) {
     }
   });
   updateTimes();
+  const opened = openPickers.get(form);
+  if (opened) {
+    active = opened.active;
+    values = opened.values;
+    fields[active].setAttribute("aria-pressed", "true");
+    strips.forEach(renderStrip);
+    wheels.hidden = false;
+  }
 }

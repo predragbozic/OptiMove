@@ -1,4 +1,5 @@
 import { localSlot } from "./calendar-clock.js";
+import { eventWeatherPanelHtml } from "./event-weather-panel.js";
 import { canManageExternalSchedules } from "./permission-nav.js";
 import { calendarColorIndex, calendarTeamColorIndexes } from "./calendar-colors.js";
 import { CENTRAL_CALENDAR_EVENT_KINDS, CENTRAL_CALENDAR_SHOW_ONLY, centralCalendarShownData, centralCalendarTeamLabel } from "./central-calendar-data.js";
@@ -1312,6 +1313,7 @@ function renderEventFactsHtml(item, { askRpe = false } = {}) {
   const multiDay = item.span?.from && item.span?.to && item.span.to !== item.span.from;
   return `${multiDay ? `<p class="cc-panel-note">${escapeHtml(`${eventDatesText(item)} (${centralCalendarSpanLabel(item).toLowerCase()})`)}</p>` : ""}
       ${renderCentralCalendarEventPlaceHtml(item)}
+      ${eventWeatherPanelHtml(item)}
       ${expects.length ? `<p class="cc-panel-note">${escapeHtml(`Collects: ${expects.map((expect) => CENTRAL_CALENDAR_EXPECT_SHORT[expect] || expect).join(", ")}.`)}</p>` : ""}
       ${gaps.map((note) => `<p class="cc-panel-note cc-panel-gap">${escapeHtml(note)}</p>`).join("")}
       ${item.notes ? `<div class="cc-panel-notes"><h4 class="cc-panel-subtitle">Notes <span class="cc-field-optional">(coaches only)</span></h4><p class="cc-panel-notes-text">${escapeHtml(item.notes)}</p></div>` : ""}`;

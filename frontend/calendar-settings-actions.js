@@ -8,6 +8,8 @@
 // says "Nothing was saved" and keeps the form with its values. The section,
 // the open form and an unconfirmed write survive a switch to another section
 // or menu; a workspace switch, a sign-out and a reload ask first.
+import { api } from "./api.js";
+import { calendarMapPin, calendarPlaceCoordinates } from "./calendar-place-map.js";
 import { isCalendarColorKey } from "./calendar-colors.js";
 import {
   CALENDAR_SETTINGS_LIMITS as LIMITS,
@@ -86,7 +88,7 @@ function fieldDraft(field) {
   };
 }
 
-const locationDraft = (place) => ({ name: place?.name || "", address: place?.address || "", note: place?.note || "" });
+const locationDraft = (place) => ({ name: place?.name || "", address: place?.address || "", note: place?.note || "", latitude: String(place?.latitude ?? ""), longitude: String(place?.longitude ?? ""), timezone: place?.timezone || "" });
 const teamDraft = (team) => ({ colorKey: team?.colorKey || "", defaultLocationId: team?.defaultLocationId ? String(team.defaultLocationId) : "" });
 
 const DRAFTS = { type: typeDraft, field: fieldDraft, location: locationDraft, team: teamDraft };
@@ -287,17 +289,22 @@ function buildLocation(form) {
   if (nameError) errors.name = nameError;
   const addressError = textError(address, LIMITS.address);
   if (addressError) errors.address = addressError;
+  const coords = calendarPlaceCoordinates(d);
+  if (!coords) errors.latitude = "Enter both valid coordinates, or clear both.";
+  const timezone = d.timezone.trim();
   const noteError = textError(note, LIMITS.note, { line: false });
   if (noteError) errors.note = noteError;
   if (Object.keys(errors).length) return { errors };
   if (form.mode === "create") {
-    return { body: { name, ...(address ? { address } : {}), ...(note ? { note } : {}) } };
+    return { body: { name, ...(address ? { address } : {}), ...(note ? { note } : {}), ...(coords.latitude != null ? coords : {}), ...(timezone ? { timezone } : {}) } };
   }
   const b = form.base;
   const body = {};
   if (name !== oneLine(b.name)) body.name = name;
   if (address !== oneLine(b.address)) body.address = address || null;
   if (note !== multiLine(b.note)) body.note = note || null;
+  if (d.latitude !== b.latitude || d.longitude !== b.longitude) Object.assign(body, coords);
+  if (timezone !== b.timezone) body.timezone = timezone || null;
   if (!Object.keys(body).length) return { unchanged: true };
   return { body: { expectedRevision: form.revision, ...body } };
 }
@@ -667,7 +674,7 @@ async function questionsSwitchAction(type, render) {
   return true;
 }
 
-export async function handleCalendarSettingsAction(action, { render } = {}) {
+export async function handleCalendarSettingsAction(action, { render, event } = {}) {
   const type = action?.dataset?.action || "";
   if (type.startsWith("icon-picker-")) {
     if (!iconPickerOpenFor(CALENDAR_SETTINGS_ICON_HOST)) return false;
@@ -730,6 +737,57 @@ export async function handleCalendarSettingsAction(action, { render } = {}) {
   if (locked) return true;
   if (type === "calendar-settings-questions-request" || type === "calendar-settings-questions-confirm" || type === "calendar-settings-questions-cancel") {
     return questionsSwitchAction(type, render);
+  }
+  if (type.startsWith("calendar-settings-map-")) {
+    const form = d.form;
+    if (form?.kind !== "location") return true;
+    if (type === "calendar-settings-map-search") {
+      const text = form.draft.address.trim();
+      if (text.length < 3) { form.mapStatus = "Enter the address first."; render?.(); return true; }
+      const token = {};
+      form.mapSearchToken = token;
+      form.mapPlaces = [];
+      form.mapStatus = "Searching…";
+      render?.();
+      try {
+        const { places } = await api("/api/calendar/settings/locations/geocode?" + new URLSearchParams({ text }));
+        if (cs().form !== form || form.mapSearchToken !== token) return true;
+        form.mapPlaces = places;
+        form.mapStatus = places.length ? "" : "No matching address. You can enter a pin manually.";
+      } catch {
+        if (cs().form !== form || form.mapSearchToken !== token) return true;
+        form.mapStatus = "Address search unavailable. You can enter a pin manually.";
+      }
+    } else if (type === "calendar-settings-map-result") {
+      const place = form.mapPlaces?.[Number(action.dataset.index)];
+      if (place) {
+        form.mapStatus = "";
+        form.draft.address = [...place.address].slice(0, LIMITS.address).join("");
+        for (const key of ["latitude", "longitude", "timezone"]) form.draft[key] = String(place[key] ?? "");
+        form.mapCenter = calendarPlaceCoordinates(form.draft);
+        form.mapPin = { x: 50, y: 50 };
+      }
+      form.mapPlaces = [];
+    } else if (type === "calendar-settings-map-open") {
+      const position = calendarPlaceCoordinates(form.draft);
+      form.mapCenter = position?.latitude != null ? position : null;
+      form.mapPin = { x: 50, y: 50 };
+      form.mapStatus = form.mapCenter ? "" : "Search for an address or enter coordinates first.";
+    } else if (type === "calendar-settings-map-pin") {
+      const image = action.querySelector("img");
+      const rect = image?.getBoundingClientRect();
+      if (event?.detail && rect?.width && rect.height && image.naturalWidth) {
+        const x = (event.clientX - rect.left) / rect.width;
+        const y = (event.clientY - rect.top) / rect.height;
+        const pin = calendarMapPin(form.mapCenter, x, y);
+        if (pin) {
+          Object.assign(form.draft, { latitude: String(pin.latitude), longitude: String(pin.longitude) });
+          form.mapPin = { x: Math.round(x * 100), y: Math.round(y * 100) };
+        }
+      } else form.mapStatus = "Use the latitude and longitude fields to position the pin with a keyboard.";
+    }
+    render?.();
+    return true;
   }
   if (type === "calendar-settings-new" || type === "calendar-settings-edit") {
     const kind = action.dataset.kind || "";
@@ -870,7 +928,7 @@ export async function handleCalendarSettingsAction(action, { render } = {}) {
 // ---------------------------------------------------------------------------
 // Typing and choosing (app.js routes "input" and "change" here)
 // ---------------------------------------------------------------------------
-const DRAFT_FIELDS = new Set(["label", "name", "address", "note", "description", "unit", "minValue", "maxValue", "kind", "valueKind", "colorKey", "defaultLocationId"]);
+const DRAFT_FIELDS = new Set(["label", "name", "address", "note", "latitude", "longitude", "timezone", "description", "unit", "minValue", "maxValue", "kind", "valueKind", "colorKey", "defaultLocationId"]);
 
 export function handleCalendarSettingsInput(target, { render } = {}) {
   const reasonEl = target?.closest?.("[data-cs-questions-reason]");
@@ -933,7 +991,10 @@ export function handleCalendarSettingsInput(target, { render } = {}) {
   if ((field === "kind" || field === "valueKind") && form.mode !== "create") return true;
   const changed = form.draft[field] !== value;
   form.draft[field] = value;
-  if (field === "address") showMapsPreview(form);
+  if (field === "address") {
+    if (changed && form.kind === "location") clearPreviousPlace(form, el);
+    showMapsPreview(form);
+  }
   if (form.errors?.[field]) {
     form.errors = { ...form.errors };
     delete form.errors[field];
@@ -948,6 +1009,27 @@ export function handleCalendarSettingsInput(target, { render } = {}) {
     focusSoon(`#cs-${form.kind}-${field}`);
   }
   return true;
+}
+
+// Clear both the draft and the inputs that submit re-reads for autofill. Keep the address focused.
+function clearPreviousPlace(form, input) {
+  const fields = input.closest("[data-calendar-settings-form]");
+  const names = ["latitude", "longitude", "timezone"];
+  const hadPosition = names.some(name => form.draft[name]);
+  form.mapSearchToken = null;
+  form.mapPlaces = [];
+  form.mapCenter = form.mapPin = null;
+  for (const name of names) {
+    form.draft[name] = "";
+    const field = fields.querySelector("#cs-location-" + name);
+    if (field) field.value = "";
+    if (form.errors) delete form.errors[name];
+  }
+  fields.querySelectorAll('.cs-location-map, [data-action="calendar-settings-map-result"]').forEach(node => node.remove());
+  const message = "Address changed. Find the address again or enter the coordinates and time zone.";
+  form.mapStatus = hadPosition || form.mapStatus === message ? message : "";
+  const status = fields.querySelector('[data-action="calendar-settings-map-open"] + [role="status"]');
+  if (status) status.textContent = form.mapStatus;
 }
 
 // The place form's "Open in maps" follows the address as it is typed, in

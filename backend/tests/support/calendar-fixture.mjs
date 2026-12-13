@@ -63,6 +63,8 @@ export function calendarManageMigrations(migrations) {
     ...migrations, ...ROLE_READ_MIGRATIONS, ...CALENDAR_EXTRA_TRAINING_LOAD_MIGRATIONS,
     "202611041100_training_load_v54_rights_locks_users_first.sql", ...CALENDAR_QUESTIONS_MIGRATIONS,
     ...CALENDAR_DELETE_MIGRATIONS, CALENDAR_MANAGE_MIGRATION,
+    "202701151225_builder_pending_batch_exercises.sql", "202701151227_builder_pending_weekly_sessions.sql",
+    "202701151248_calendar_weather_places.sql", "202701151249_calendar_weather_reminders.sql",
   ])];
 }
 

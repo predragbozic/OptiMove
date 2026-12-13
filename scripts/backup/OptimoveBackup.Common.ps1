@@ -6,7 +6,9 @@ Set-StrictMode -Version 2.0
 
 # The application's schemas: the same list as APP_SCHEMAS in backend/scripts/gpexe-backup-verify.mjs
 # (the test of this folder compares the two). Only these are dumped.
-$script:OmAppSchemas = @('calendar', 'library', 'media', 'plans', 'public', 'tests', 'training', 'training_load')
+$script:OmAppSchemas = @('calendar', 'calendar_weather_private', 'library', 'media', 'messages_staff', 'plans', 'program_push_private', 'public', 'tests', 'training', 'training_load')
+# These were introduced after the original eight. Dump each when present, never skip one.
+$script:OmMigratedAppSchemas = @('calendar_weather_private', 'messages_staff', 'program_push_private')
 
 # Schemas the hosting provider (Supabase) keeps for itself: the same list as HOSTING_SCHEMAS there.
 # They are not the application's, and a plain PostgreSQL could not restore them.
@@ -23,6 +25,7 @@ $script:OmLockFileName = 'optimove-backup.lock'
 $script:OmRestoreDbPattern = '^optimove_restore_test_\d{8}_\d{6}$'
 
 function Get-OmAppSchemas { return $script:OmAppSchemas }
+function Get-OmMigratedAppSchemas { return $script:OmMigratedAppSchemas }
 function Get-OmHostingSchemas { return $script:OmHostingSchemas }
 
 function Get-OmDefaultConfigPath {
@@ -154,16 +157,19 @@ function Assert-OmNotTransactionPooler {
 }
 
 # Stops the run when the server has a schema nobody has looked at: neither the application's,
-# nor the hosting provider's, nor named in skip_schemas. Returns the application schemas the server lacks.
+# nor the hosting provider's, nor named in skip_schemas. Require the original schemas.
 function Test-OmSchemaList {
   param([string[]]$ServerSchemas, [string[]]$SkipSchemas = @())
+  foreach ($name in $SkipSchemas) {
+    if ($script:OmAppSchemas -contains $name) { throw "refusing: skip_schemas names an application schema ($name)" }
+  }
   $unknown = @($ServerSchemas | Where-Object {
       $_ -and ($script:OmAppSchemas -notcontains $_) -and ($script:OmHostingSchemas -notcontains $_) -and ($SkipSchemas -notcontains $_)
     })
   if ($unknown.Count -gt 0) {
     throw ("refusing: the database has schema " + ($unknown -join ', ') + ", which this backup does not know. Nothing was dumped. Report the schema's name; a backup never silently leaves out a schema nobody has looked at.")
   }
-  $missing = @($script:OmAppSchemas | Where-Object { $ServerSchemas -notcontains $_ })
+  $missing = @($script:OmAppSchemas | Where-Object { $script:OmMigratedAppSchemas -notcontains $_ -and $ServerSchemas -notcontains $_ })
   if ($missing.Count -gt 0) {
     throw ("refusing: the database has no schema " + ($missing -join ', ') + ". Nothing was dumped. Is this the right database?")
   }
@@ -271,6 +277,8 @@ function Get-OmSafeReason {
   $line = [regex]::Replace($line, '(?i)\b(pg)?(password|passwd|pwd|passfile|user|username|host|hostaddr|dbname|options|service)\s*=\s*\S+', '<hidden>')
   $line = [regex]::Replace($line, '(?i)\b[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|co|net|org|io|dev|app|cloud|internal|local|test|invalid)\b', '<hidden>')
   $line = [regex]::Replace($line, '\b\d{1,3}(\.\d{1,3}){3}\b', '<hidden>')
+  # libpq shows the resolved address in parentheses, including compressed IPv6 such as (::1).
+  $line = [regex]::Replace($line, '(?i)\([0-9a-f:]*::[0-9a-f:]*(?:%[\w.-]+)?\)', '(<hidden>)')
   # A Supabase project reference on its own: 20 lower-case letters.
   $line = [regex]::Replace($line, '\b[a-z]{20}\b', '<hidden>')
   $line = [regex]::Replace($line, '(?i)\b[0-9a-f]{0,4}(:[0-9a-f]{0,4}){3,7}\b', '<hidden>')
@@ -456,9 +464,14 @@ function Get-OmConnectionArgs {
 
 # The pg_dump command line of a backup.
 function Get-OmPgDumpArgs {
-  param([string]$HostName, [int]$Port, [string]$User, [string]$Database, [string]$DumpPath)
+  param([string]$HostName, [int]$Port, [string]$User, [string]$Database, [string]$DumpPath,
+    [Parameter(Mandatory = $true)][string[]]$ServerSchemas)
   $arguments = @('--format=custom', '--no-owner', '--no-privileges', '--strict-names', '--lock-wait-timeout=60000')
-  foreach ($schema in $script:OmAppSchemas) { $arguments += "--schema=$schema" }
+  foreach ($schema in $script:OmAppSchemas) {
+    if ($script:OmMigratedAppSchemas -notcontains $schema -or $ServerSchemas -contains $schema) {
+      $arguments += "--schema=$schema"
+    }
+  }
   $arguments += "--file=$DumpPath"
   $arguments += (Get-OmConnectionArgs -HostName $HostName -Port $Port -User $User -Database $Database)
   return $arguments

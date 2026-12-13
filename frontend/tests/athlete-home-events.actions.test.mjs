@@ -94,13 +94,13 @@ beforeEach(() => {
 
 const load = (opts = {}) => loadAthleteHomeEvents({ render, today: TODAY, ...opts });
 
-test("E1. one GET /api/calendar for today and the 13 days after it, kinds=event, her date as today; nothing else is read", async () => {
+test("E1. one GET /api/calendar for yesterday, today and the 13 days after it, kinds=event,planned, her date as today; nothing else is read", async () => {
   const calls = calendarServer(() => ({ status: 200, body: answer([]) }));
   await load();
   assert.equal(calls.length, 1);
   const url = new URL(calls[0].url, "http://x");
   assert.equal(url.pathname, "/api/calendar");
-  assert.deepEqual(Object.fromEntries(url.searchParams), { from: TODAY, to: "2026-12-01", today: TODAY, kinds: "event" });
+  assert.deepEqual(Object.fromEntries(url.searchParams), { from: "2026-11-17", to: "2026-12-01", today: TODAY, kinds: "event,planned" });
   assert.equal(calls[0].method, "GET");
 });
 
@@ -158,8 +158,8 @@ test("E4. the words: Today, Tomorrow, a weekday and a date; a time, a start only
   ]) }));
   await load();
   const texts = rowTexts();
-  assert.match(texts[0], /^Cup match Today · 18:00–19:30 · Match$/);
-  assert.match(texts[1], /^Match Tomorrow · 10:00$/, "the title is the type word: the word is not repeated");
+  assert.match(texts[0], /^Cup match Today · 18:00–19:30 · Match Weather and hydration$/);
+  assert.match(texts[1], /^Match Tomorrow · 10:00 Weather and hydration$/, "the title is the type word: the word is not repeated");
   assert.match(texts[2], /^Team meeting Wed 25 Nov · Time not set · Meeting$/, "a moved team's event has no label: the kind's word");
   assert.equal(dom.window.document.body.innerHTML.includes("All day"), false, "never All day (the manager's Q2)");
   // The kind's icon (her card names no type).
@@ -377,7 +377,7 @@ test("E9. the cache and late answers: a re-entry inside the TTL reads nothing; a
   await load();
   await loadAthleteHomeEvents({ render, today: addDays(TODAY, 1) });
   assert.equal(calls.length, 2);
-  assert.equal(new URL(calls[1].url, "http://x").searchParams.get("from"), addDays(TODAY, 1));
+  assert.equal(new URL(calls[1].url, "http://x").searchParams.get("from"), TODAY);
   assert.equal(new URL(calls[1].url, "http://x").searchParams.get("to"), addDays(TODAY, 14));
 });
 
@@ -460,7 +460,7 @@ test("E12 (F1). without a `today`, the read takes the DEVICE's local date: Europ
     assert.equal(calls.length, 1);
     const url = new URL(calls[0].url, "http://x");
     assert.equal(url.searchParams.get("today"), "2026-11-18");
-    assert.equal(url.searchParams.get("from"), "2026-11-18");
+    assert.equal(url.searchParams.get("from"), "2026-11-17");
     assert.equal(url.searchParams.get("to"), "2026-12-01");
   } finally {
     globalThis.Date = RealDate;
@@ -523,8 +523,8 @@ test("E13. the row's icon: the type's icon tinted with its colour; null keys (D4
   }
   assert.equal(iconOf(gone).innerHTML, pathsOf("flag"), "a cancelled event keeps its type's icon (muted by the stylesheet)");
   const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8").replaceAll("\r\n", "\n");
-  assert.match(css, /\.athlete-home-events \{\n  --cc-team-0/, "the palette's tokens reach Home's section");
-  assert.match(css, /\.athlete-home-event-icon\.has-type-color \{\n  color: var\(--cc-type-color\);/);
+  assert.match(css, /\.athlete-home-events \{\r?\n  --cc-team-0/, "the palette's tokens reach Home's section");
+  assert.match(css, /\.athlete-home-event-icon\.has-type-color \{\r?\n  color: var\(--cc-type-color\);/);
 });
 
 // The device zone of the next tests: Europe/Belgrade (UTC+1 in November). `at` is an instant in UTC.
@@ -859,4 +859,25 @@ test("E19b (LOW-C). a focused Open in maps of a row that stays keeps the focus w
     stopAthleteHomeEventsTick();
     state.activeTab = undefined;
   }
+});
+
+test("Recovery appears in an open Home after the event and survives after midnight until four hours have elapsed", async () => {
+  const planned = card({ id: "late-training", date: "2026-11-17", title: "Late practice", eventKind: "training",
+    startTime: "22:00:00", endTime: "23:45:00", timezone: "Europe/Belgrade" });
+  let now = Date.parse("2026-11-17T22:44:00Z");
+  setAthleteHomeEventsClock(() => now);
+  state.activeTab = "athlete-home";
+  try {
+    const calls = calendarServer(() => ({ status: 200, body: answer([planned], "2026-11-17") }));
+    await load();
+    assert.equal($("[data-athlete-recovery]"), null);
+    now = Date.parse("2026-11-17T23:05:00Z");
+    assert.equal(athleteHomeEventsTick(), true);
+    assert.match($("[data-athlete-recovery] summary").textContent, /Late practice/);
+    assert.equal($$(".athlete-home-event").length, 0);
+    now = Date.parse("2026-11-18T02:45:00Z");
+    assert.equal(athleteHomeEventsTick(), true);
+    assert.equal($("[data-athlete-recovery]"), null);
+    assert.equal(calls.length, 1);
+  } finally { stopAthleteHomeEventsTick(); state.activeTab = undefined; }
 });

@@ -52,7 +52,7 @@ const EXTRA_TRAINING_LOAD_MIGRATIONS = [
 ];
 const MIGRATIONS = [...TESTS_MIGRATIONS, ...GPEXE_TEST_MIGRATIONS, ...EXTRA_TRAINING_LOAD_MIGRATIONS,
   "202701151238_training_load_activity_injury_annotations.sql", "202701151239_activity_attendance_optional_reason.sql",
-].sort();
+  "202701151248_calendar_weather_places.sql"].sort();
 const WELLNESS_TEST_VERSION_ID = "7a386bd1-d25e-4651-9012-e76d9dc32559";
 
 function addDays(iso, days) {

@@ -28,6 +28,29 @@ test("phone wheel preserves exact minutes and removing time keeps the event date
   assert.ok(calendar.querySelector('[type="time"]').closest("label").hidden);
 });
 
+test("a roster refresh keeps an uncommitted mobile wheel only for the same form", () => {
+  const { document } = new JSDOM('<section class="cc-layout-phone"></section>').window;
+  const calendar = document.querySelector("section");
+  const render = form => {
+    calendar.innerHTML = '<label><input type="time" data-cc-event-field="startTime"></label><label><input type="time" data-cc-event-field="endTime"></label>';
+    bindCentralCalendarTimePicker(calendar, form);
+  };
+  const form = {};
+  render(form);
+  calendar.querySelector('[data-time-field="0"]').click();
+  calendar.querySelector('[data-time-wheel="0"] [data-tick="1"]').click();
+  render({});
+  assert.equal(calendar.querySelector(".cc-time-picker-wheels").hidden, true);
+  render(form);
+  assert.equal(calendar.querySelector(".cc-time-picker-wheels").hidden, false);
+  assert.equal(calendar.querySelector('[data-time-wheel="0"] output').textContent, "10");
+  assert.equal(calendar.querySelector('[type="time"]').value, "");
+  calendar.querySelector(".cc-time-picker-apply").click();
+  assert.equal(calendar.querySelector('[type="time"]').value, "10:00");
+  render(form);
+  assert.equal(calendar.querySelector(".cc-time-picker-wheels").hidden, true);
+});
+
 test("the picker is unavailable for disabled event fields", () => {
   const { document } = new JSDOM(`<section class="cc-layout-phone"><fieldset disabled>
     <label><input type="time" data-cc-event-field="startTime"></label>
@@ -41,7 +64,7 @@ test("the existing event request accepts a midnight crossing with a later end da
   const form = newCentralCalendarCreateForm({ day: "2026-11-26", types: [] });
   Object.assign(form.draft, {
     eventTypeId: "training",
-    title: "Late training",
+    title: "Late training", timezone: "Europe/Belgrade",
     startTime: "23:45",
     endTime: "00:15",
     targets: [{ kind: "team", id: "team-1" }],

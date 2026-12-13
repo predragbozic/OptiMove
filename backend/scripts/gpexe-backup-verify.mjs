@@ -91,7 +91,18 @@ const USER_SCHEMA_FILTER = `n.nspname not in ('pg_catalog', 'information_schema'
 // schema_migrations). The remote mode dumps and compares only these: a
 // hosted database (Supabase) carries schemas, extensions and roles of its own
 // that a plain local Postgres cannot restore and the application never owns.
-export const APP_SCHEMAS = Object.freeze(["calendar", "library", "media", "plans", "public", "tests", "training", "training_load"]);
+export const APP_SCHEMAS = Object.freeze(["calendar", "calendar_weather_private", "library", "media", "messages_staff", "plans", "program_push_private", "public", "tests", "training", "training_load"]);
+// Older deployments lack one or more of these. When present they are always
+// included, even if an operator supplies the previous explicit schema list.
+export const MIGRATED_APP_SCHEMAS = Object.freeze(["calendar_weather_private", "messages_staff", "program_push_private"]);
+const BASE_APP_SCHEMAS = Object.freeze(APP_SCHEMAS.filter(name => !MIGRATED_APP_SCHEMAS.includes(name)));
+
+export function resolveBackupSchemas(present, requested = BASE_APP_SCHEMAS) {
+  const required = checkSchemaList(requested);
+  const missing = required.filter(name => !present.includes(name));
+  if (missing.length) throw new Error(`refusing: the source has no schema ${missing.join(", ")}`);
+  return [...new Set([...required, ...MIGRATED_APP_SCHEMAS.filter(name => present.includes(name))])].sort();
+}
 
 // Schemas a hosted database (Supabase) keeps for itself. Any other schema the
 // source has but the run does not dump stops the run before anything is
@@ -682,7 +693,7 @@ function clientConfig(url, database, password, ssl, extra = {}) {
 // runs it again first. Nothing is written: the dump path is only checked
 // here, and claimed later.
 export async function preflightRemote({
-  sourceUrl, restoreUrl, dumpPath, schemas = APP_SCHEMAS, skipSchemas = [], sslMode = "require", sslRootCert = "", pgBin = "",
+  sourceUrl, restoreUrl, dumpPath, schemas = BASE_APP_SCHEMAS, skipSchemas = [], sslMode = "require", sslRootCert = "", pgBin = "",
 }) {
   const source = checkConnectionUrl(sourceUrl, "the source URL");
   const restoreServer = checkConnectionUrl(restoreUrl, "the restore URL");
@@ -695,7 +706,7 @@ export async function preflightRemote({
   if (!LOCAL_HOSTS.has(restoreServer.hostname)) throw new Error(`refusing: restore host ${restoreServer.hostname} is not this machine — the trial restore runs on the local Postgres`);
   const dumpSchemas = checkSchemaList(schemas);
   const acknowledged = skipSchemas.length ? checkSchemaList(skipSchemas) : [];
-  if (acknowledged.some((name) => dumpSchemas.includes(name))) throw new Error("refusing: a schema is both dumped and skipped");
+  if (acknowledged.some((name) => dumpSchemas.includes(name) || APP_SCHEMAS.includes(name))) throw new Error("refusing: a schema is both dumped and skipped");
   const sourceInfo = describe(source);
   const restoreInfo = describe(restoreServer);
   const dump = await checkDumpTarget(dumpPath);
@@ -823,11 +834,11 @@ async function readFingerprintWith(config, database, schemas) {
 }
 
 export async function backupAndVerifyRemote({
-  sourceUrl, sourcePassword, restoreUrl, restorePassword = "", dumpPath, schemas = APP_SCHEMAS, skipSchemas = [],
+  sourceUrl, sourcePassword, restoreUrl, restorePassword = "", dumpPath, schemas = BASE_APP_SCHEMAS, skipSchemas = [],
   sslMode = "require", sslRootCert = "", pgBin = "", onSnapshotExported, onDumpStarted, onRestored, log = () => {},
 }) {
   if (typeof sourcePassword !== "string") throw new Error("refusing: the source password is missing");
-  const { source, restoreServer, dumpSchemas, acknowledged, sourceInfo, restoreInfo, pgDumpMajor } = await preflightRemote({
+  const { source, restoreServer, dumpSchemas: requestedSchemas, acknowledged, sourceInfo, restoreInfo, pgDumpMajor } = await preflightRemote({
     sourceUrl, restoreUrl, dumpPath, schemas, skipSchemas, sslMode, sslRootCert, pgBin,
   });
   const restoreName = `optimove_tests_gpexe_restore_${crypto.randomBytes(5).toString("hex")}`;
@@ -840,13 +851,11 @@ export async function backupAndVerifyRemote({
   const hidden = [[sourcePassword, "<password>"], [restorePassword, "<password>"], [source.hostname, "<source host>"],
     [sourceUser, "<source user>"], [projectRef, "<project>"], [dump, "<dump>"]];
   log(`source (read only, sslmode ${sslMode}): host ${sourceInfo.host}, port ${sourceInfo.port}, database ${sourceInfo.database}`);
-  log(`schemas dumped: ${dumpSchemas.join(", ")}`);
 
   const report = {
     mode: "remote-source",
     source: sourceInfo,
     sslMode,
-    schemas: dumpSchemas,
     restoreServer: { host: restoreInfo.host, port: restoreInfo.port },
     dump: { path: dump },
     restoreDatabase: restoreName,
@@ -891,10 +900,11 @@ export async function backupAndVerifyRemote({
       throw new Error("SAFETY: the source transaction is not read only");
     }
     const present = (await sourceClient.query(
-      `select nspname from pg_namespace where nspname = any($1::text[])`, [dumpSchemas],
+      `select nspname from pg_namespace where nspname = any($1::text[])`, [[...requestedSchemas, ...MIGRATED_APP_SCHEMAS]],
     )).rows.map((r) => r.nspname);
-    const missing = dumpSchemas.filter((name) => !present.includes(name));
-    if (missing.length) throw new Error(`refusing: the source has no schema ${missing.join(", ")}`);
+    const dumpSchemas = resolveBackupSchemas(present, requestedSchemas);
+    report.schemas = dumpSchemas;
+    log(`schemas dumped: ${dumpSchemas.join(", ")}`);
     report.schemasLeftOut = (await sourceClient.query(
       `select n.nspname as item from pg_namespace n where ${USER_SCHEMA_FILTER} and not (n.nspname = any($1::text[])) order by 1`, [dumpSchemas],
     )).rows.map((r) => r.item);
@@ -1093,7 +1103,7 @@ async function mainRemote(opts, readPassword) {
   if (!pgBin) throw new Error("--pg-bin <the PostgreSQL bin directory> is required with --remote-source");
   const settings = {
     sourceUrl: opts.sourceUrl, restoreUrl: opts.restoreUrl, dumpPath: opts.dump,
-    schemas: opts.schemas.length ? opts.schemas : APP_SCHEMAS, skipSchemas: opts.skipSchemas,
+    schemas: opts.schemas.length ? opts.schemas : BASE_APP_SCHEMAS, skipSchemas: opts.skipSchemas,
     sslMode: opts.sslRootCert ? "verify-full" : "require", sslRootCert: opts.sslRootCert ?? "", pgBin,
   };
   // Every check that needs no password runs before the prompts.

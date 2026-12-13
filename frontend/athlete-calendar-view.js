@@ -1,6 +1,7 @@
 // The athlete's Calendar (K4a, docs/ai/central-calendar-k4a-contract.md section 2, mockup 04): pure template strings
 // over the slice of athlete-calendar-data.js. The head ("12 – 18 Oct" with the arrows and Today), on a phone the strip
 // of the week's seven days, then the days that have something, each with its cards. Nothing here talks to the server.
+import { eventWeatherPanelHtml } from "./event-weather-panel.js";
 import { athleteCalendarDayLabel, athleteCalendarDays, athleteCalendarShortWeekday, athleteCalendarWeek, athleteCalendarWeekLabel } from "./athlete-calendar-data.js";
 import { renderCentralCalendarEventPlaceHtml } from "./central-calendar-event-details.js";
 import { centralCalendarItemColorIndex, centralCalendarItemIconKey } from "./central-calendar-view.js";
@@ -65,6 +66,7 @@ export function renderAthleteCalendarCardHtml(card, { weekStart = "" } = {}) {
         <p class="ac-card-top">${top}</p>
         <p class="ac-card-title">${escapeHtml(card.title || "")}</p>
         ${place}
+        ${eventWeatherPanelHtml(card, { athlete: true })}
         ${sessionsHtml(card)}
         ${answerHtml(card, weekStart)}
         ${card.buttons.length ? `<div class="ac-card-actions">${card.buttons.map((button) => buttonHtml(button, card)).join("")}</div>` : ""}

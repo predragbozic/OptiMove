@@ -513,6 +513,7 @@ async function readEventRows(ctx, { from, to }) {
             case when ${eventShowsTypeSql("e", "t", "et")} then et.color_key end as event_type_color_key,
             -- K2b-1b: the library place, only of the event's club now (D41).
             pl.id as place_id, pl.name as place_name, pl.address as place_address, pl.note as place_note,
+            e.place_snapshot, pl.legacy_place_snapshot, pl.latitude as place_latitude, pl.longitude as place_longitude, pl.timezone as place_timezone,
             t.club_id as owner_team_club_id, coalesce(t.is_active, true) as owner_team_active,
             coalesce(c.is_active, true) as owner_club_active, coalesce(tc.is_active, true) as owner_team_club_active,
             (${structural}) as structural
@@ -1278,6 +1279,7 @@ export async function readCalendar(ctx, { from, to, today, kinds, filters, inclu
   // linked activities folded under a PLANNED event.
   const workspaceTeams = new Set(teamIds.map(String));
   for (const { row, day, athletes } of eventDays) {
+    const place = eventPlaceOf(row);
     const canManage = ctx.type === "coach" && eventWriteBasis(ctx, eventOwnerOfRow(row)) !== null;
     const card = newCard({
       key: `event:${row.id}:${day}`, kind: "event", date: day, title: row.title,
@@ -1285,7 +1287,7 @@ export async function readCalendar(ctx, { from, to, today, kinds, filters, inclu
       // K2b-1d3: the event's own IANA zone (a place's clock, never a person's data).
       timezone: row.timezone ?? null,
       // K2b-1b: the place (D41) and, for the K2a-2 screen, its one line.
-      place: eventPlaceOf(row), location: row.place_id ? row.place_name : row.location,
+      place, location: place?.source === "library" ? place.name : row.location,
       details: canManage ? (detailCounts.get(String(row.id)) ?? { selected: 0, filled: 0, required: 0, filledRequired: 0 }) : undefined,
       eventId: String(row.id), eventKind: row.event_kind, eventTypeId: row.event_type_id ? String(row.event_type_id) : null, eventTypeLabel: row.event_type_label,
       // K2b-1d2: null when the type is not shown (D41), and for a type without an icon or a colour.

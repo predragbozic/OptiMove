@@ -603,6 +603,10 @@ test("5c. Create event: one POST with a fresh UUID requestKey and exactly the fo
   input({ ccEventField: "title" }, { value: "  Morning   session " });
   input({ ccEventField: "endDay" }, { value: DAY(3) });
   input({ ccEventField: "startTime" }, { value: "09:00" });
+  await submitCentralCalendarEventForm({ render });
+  assert.equal(writesOf(calls).length, 0);
+  assert.ok(form.errors.timezone);
+  input({ ccEventField: "timezone" }, { value: "Asia/Jakarta" });
   input({ ccEventField: "endTime" }, { value: "10:30" });
   input({ ccEventField: "location" }, { value: "Hall B" });
   input({ ccEventField: "notes" }, { value: "Line one\nLine two" });
@@ -616,7 +620,7 @@ test("5c. Create event: one POST with a fresh UUID requestKey and exactly the fo
   const { requestKey, ...body } = writes[0].body;
   assert.match(requestKey, UUID);
   assert.deepEqual(body, {
-    eventTypeId: T_TRAINING, title: "Morning session", day: DAY(2), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    eventTypeId: T_TRAINING, title: "Morning session", day: DAY(2), timezone: "Asia/Jakarta",
     expects: ["rpe", "device_data"], targets: [{ kind: "team", id: U19 }, { kind: "athlete", id: A2 }],
     endDay: DAY(3), startTime: "09:00", endTime: "10:30", location: "Hall B", notes: "Line one\nLine two",
   });
@@ -960,6 +964,8 @@ test("7d. in the platform workspace (support) the type and the targets are read-
   assert.equal(doc.querySelector("[data-cc-event-target]"), null);
   assert.match(doc.querySelector(".cc-fieldset-static").textContent, /U17/);
   input({ ccEventField: "location" }, { value: "Away ground" });
+  assert.equal(form.draft.timezone, "");
+  input({ ccEventField: "timezone" }, { value: "Europe/Belgrade" });
   await submitCentralCalendarEventForm({ render });
   const { requestKey, ...body } = writesOf(calls)[0].body;
   assert.deepEqual(body, { expectedRevision: 2, location: "Away ground" });
