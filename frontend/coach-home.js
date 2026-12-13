@@ -283,7 +283,7 @@ export function renderCoachHomeDayHtml({ rows = [], home = emptyCoachHomeState()
       </header>
       <div class="coach-home-day-body">
         ${renderCalendarHtml(home, today, day.date)}
-        <div class="coach-home-day-list">${renderDayListHtml(day, today, { readOnly, canOpenPlans })}</div>
+        <div class="coach-home-day-list"><div data-home-forecast=""></div>${renderDayListHtml(day, today, { readOnly, canOpenPlans })}</div>
       </div>
     </section>`;
 }

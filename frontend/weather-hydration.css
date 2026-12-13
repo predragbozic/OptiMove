@@ -198,3 +198,75 @@
 .cs-address-search span { font-size: .875rem; }
 .cs-map-image { display: block; max-width: 100%; padding: 0; } .cs-map-image img { display: block; width: 100%; height: auto; }
 .cs-map-image { position: relative; } .cs-map-pin { position: absolute; width: 12px; height: 12px; border: 2px solid white; border-radius: 50%; background: #20242a; transform: translate(-50%, -50%); pointer-events: none; } .event-weather-disclosure { margin-block: 8px; } .event-weather-disclosure summary { min-height: 44px; padding-block: 8px; }
+
+/* Current weather belongs with the Home identity. Session forecasts stay with their own start time. */
+.weather-home { margin-inline-start:auto; min-width:0; flex:0 1 auto; color:#202020; }
+.coach-home-header:has(.weather-home), .athlete-home-header:has(.weather-home) { gap:10px; }
+.coach-home-header:has(.weather-home) h2, .athlete-home-header:has(.weather-home) .athlete-home-header-body {
+  flex:1; min-width:0; overflow-wrap:anywhere;
+}
+.weather-home .home-weather-now, [data-home-forecast] .home-forecast-link {
+  display:inline-flex; align-items:center; justify-content:flex-start; gap:8px; text-align:left;
+  min-height:44px; padding:8px 12px; max-width:100%; background:#f7f7f7; color:#202020;
+  border:0; border-radius:14px; font:inherit; font-size:.875rem; box-shadow:none; cursor:pointer;
+}
+.weather-home .home-weather-now { width:fit-content; max-width:min(44vw,220px); }
+.home-weather-now > span { min-width:0; }
+.home-weather-now :is(small,strong) { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.home-weather-now small { font-size:.75rem; color:#585858; margin-top:2px; }
+.home-weather-now svg, .home-forecast-link svg { width:21px; height:21px; }
+[data-home-forecast]:empty, [data-home-forecast]:has(.home-forecast-link) > span { display:none; }
+[data-home-forecast] .home-forecast-link { margin-block:4px; font-size:.8125rem; flex-wrap:wrap; }
+.home-forecast-link strong { font-size:inherit; font-weight:600; }
+.coach-home-day-list [data-home-forecast]:not(:empty) { display:flex; flex-wrap:wrap; gap:4px; }
+.weather-home button:focus-visible, .home-weather-select select:focus-visible, .home-forecast-link:focus-visible {
+  outline:2px solid #444; outline-offset:2px;
+}
+.weather-home button:enabled:hover, [data-home-forecast] .home-forecast-link:enabled:hover { background:#ededed; color:#161616; }
+.home-weather-dialog {
+  width:min(490px,calc(100vw - 28px)); max-width:none; max-height:calc(100dvh - 48px); margin:auto;
+  padding:0; border:0; border-radius:22px; background:#fff; color:#202020; text-align:left;
+  overflow:auto; overscroll-behavior:contain; box-shadow:0 12px 54px #0002;
+}
+.home-weather-dialog::backdrop { background:rgb(12 12 12 / .3); }
+.home-weather-sheet { padding:0 20px 18px; }
+.home-weather-dialog .weather-hydration { padding:0; margin:12px 0 0; background:#fff; }
+.home-weather-head, .home-weather-tabs, .weather-choice { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.home-weather-head { position:sticky; z-index:1; top:0; padding-block:10px; font-size:1.07rem; background:#fff; }
+.home-weather-head button, .home-weather-tabs button, .home-weather-select select {
+  background:#f6f6f6; color:#202020; border:none; border-radius:12px; min-height:44px;
+  min-width:44px; font:inherit; line-height:1.3; font-size:.875rem; padding:7px 10px; box-shadow:none;
+}
+.home-weather-head button { font-size:22px; background:transparent; }
+.home-weather-tabs { background:#f6f6f6; padding:4px; border-radius:14px; gap:0; }
+.home-weather-tabs button { font-weight:600; flex:1 1 50%; }
+.home-weather-tabs button[aria-pressed=true] { background:#fff; box-shadow:0 1px 4px #0001; }
+.home-weather-sheet .home-weather-select { display:grid; gap:5px; margin-top:16px; color:#555; font-size:.8125rem; }
+.home-weather-select select { width:100%; min-width:0; font-size:16px; text-overflow:ellipsis; }
+.weather-choice, .weather-help { font-size:.8125rem; line-height:1.4; color:#575757; }
+.home-weather-dialog .weather-hydration button svg { vertical-align:middle; }
+.home-weather-dialog .weather-result { padding-block:8px; }
+.home-weather-dialog .weather-metrics { display:grid; grid-template-columns:auto 1fr; gap:6px 14px; }
+.home-weather-dialog .weather-metrics span { background:transparent; padding:0; font-size:.875rem; }
+.home-weather-dialog .weather-metrics span:first-child { grid-row:span 2; font-size:1.55rem; font-weight:700; }
+.home-weather-dialog .weather-metrics span:first-child svg { width:25px; height:25px; }
+.home-weather-dialog .weather-privacy { order:5; }
+.home-weather-dialog .weather-source, .home-weather-dialog .weather-result p { font-size:.8125rem; }
+.home-weather-dialog .weather-hydration .weather-advisory { font-size:.75rem; }
+.home-weather-dialog .weather-hydration-fields { padding-top:12px; border-top:1px solid #eee; }
+.home-weather-dialog .weather-notice { position:relative; width:auto; max-width:100%; box-shadow:none; background:#f8f8f8; }
+@media(max-width:600px) {
+  .home-weather-dialog { width:100%; margin:auto 0 0; max-height:90dvh; border-radius:22px 22px 0 0; }
+  .home-weather-sheet { padding:0 16px calc(18px + env(safe-area-inset-bottom)); }
+  .weather-home .home-weather-now { padding:8px 10px; gap:6px; font-size:.8125rem; max-width:39vw; }
+  .coach-home-header:has(.weather-home) h2 { font-size:1.0625rem; }
+  .athlete-home-header:has(.weather-home) .athlete-home-header-body h3 { white-space:normal; font-size:1rem; }
+  .athlete-home-header:has(.weather-home) .athlete-home-avatar { width:42px; height:42px; }
+  .home-weather-now small { font-size:.6875rem; }
+}
+@media(max-width:365px) {
+  .home-weather-now > span:last-child { display:none; }
+  .home-weather-now svg { width:16px; height:16px; }
+  .weather-home .home-weather-now { padding:8px 6px; max-width:36vw; }
+  .coach-home-header:has(.weather-home), .athlete-home-header:has(.weather-home) { gap:6px; }
+}

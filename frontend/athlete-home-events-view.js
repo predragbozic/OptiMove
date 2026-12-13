@@ -18,6 +18,10 @@ const LIST_ID = "athleteHomeEventsList";
 // The event ids of the rows the last paint drew, in their order (never in the page): the tick's swap finds a focused
 // row's control again by its event, not by an id on screen.
 let paintedRowIds = [];
+export function athleteWeatherRowId(element) {
+  const row = element.closest("li.athlete-home-event");
+  return paintedRowIds[Array.from(row?.parentNode?.children || []).indexOf(row)] || null;
+}
 const TITLE_ID = "athleteHomeEventsTitle";
 // K4a (contract 2.5): the Calendar on the current week, under the list and in its empty state.
 const SEE_ALL = `<button type="button" class="plain-button compact-button athlete-home-events-button athlete-home-events-see-all" data-action="athlete-home-events-see-all">See all</button>`;
@@ -73,7 +77,9 @@ function rowHtml(row, today) {
         ${status}
         <p class="athlete-home-event-when">${escapeHtml(meta)}</p>
         ${place}
-        ${eventWeatherPanelHtml(row, { athlete: true })}
+        ${!row.cancelled && row.startTime && ["training", "match"].includes(row.eventKind)
+          ? `<span data-home-forecast=""><span>Weather and hydration</span></span>`
+          : eventWeatherPanelHtml(row, { athlete: true })}
       </div>
     </li>`;
 }
