@@ -80,6 +80,7 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
     };
     const requests = [];
     let fail = false;
+    let testWeather = { temperature: 20, humidity: 60, uv: 0 };
     let zoneGate;
     await page.addInitScript(() => {
       window.positionCalls = 0;
@@ -112,7 +113,7 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
       if (zoneGate) await zoneGate;
       await new Promise(resolve => setTimeout(resolve, 250));
       if (fail) return route.fulfill({ status: 502, json: { error: "weather_unavailable" } });
-      return route.fulfill({ json: { temperature: 20, humidity: 60, uv: 0, location: "Test City",
+      return route.fulfill({ json: { ...testWeather, location: "Test City",
         updatedAt: 3600, validAt: 7200, timezone: "Asia/Jakarta", forecast: Boolean(body.at || body.localAt) } });
     });
     await page.goto("http://127.0.0.1:" + server.address().port + "/weather-preview");
@@ -373,6 +374,19 @@ test("weather and hydration through the Home bridge on desktop and mobile", asyn
         assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 480);
         await closeNotice.tap();
         assert.equal(await notice.count(), 0);
+      }
+    }
+    if (width === 360) {
+      for (const temperature of [27, 34]) {
+        testWeather = { temperature, humidity: 93, uv: 8 };
+        await page.evaluate(() => window.openTestEvent({ timezone: "UTC", place: { address: "Warm venue" } }));
+        await page.getByText(temperature + " °C", { exact: true }).waitFor();
+        await page.getByText("Estimate water for training", { exact: true }).click();
+        await page.getByRole("button", { name: "Calculate" }).click();
+        await page.getByText("Measure sweat loss for a closer estimate", { exact: true }).waitFor();
+        assert.equal(await page.getByText(/Water to bring/).count(), 0);
+        await page.getByText("Log a completed session", { exact: true }).click();
+        assert.equal(await page.getByLabel("Before (kg)").isVisible(), true);
       }
     }
     await page.evaluate(() => window.openTestEvent({}, true, true));

@@ -459,6 +459,7 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, ath
   const guidance = hydrationGuidance({
     temperature: number(conditions.temperature), minutes: number(minutes), intensity,
   });
+  const estimateLimited = Boolean(result && result.rate >= 1200);
 
   if (recovery) return athlete && <div className="weather-hydration weather-hydration-athlete">
     <AthleteHydration athleteId={athleteId} minutes={minutes} intensity={intensity} recovery />
@@ -587,7 +588,8 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, ath
           }} /></label>)}
     </div>}
     {athlete && <AthleteHydration athleteId={athleteId} minutes={minutes} intensity={intensity}
-      preparation={result && result.rate < 1200 ? result.total : null} hasWeather={Boolean(weather)} guidance={guidance} />}
+      preparation={result && !estimateLimited ? result.total : null} estimateLimited={estimateLimited}
+      hasWeather={Boolean(weather)} guidance={guidance} />}
     {athlete ? <details className="weather-location-info weather-session-options">
       <summary>Estimate water for training</summary>
       <form onSubmit={event => {
@@ -601,7 +603,7 @@ function WeatherForm({ events = [], clubCity: suppliedCity, athlete = false, ath
     {!athlete && result && <div className="hydration-note" aria-live="polite">
         <HydrationIcon name="glass" />
         <div>
-          <strong>{result.rate >= 1200 ? "Measure sweat loss for a closer estimate" : "Approximate hydration estimate · " + result.total + " mL"}</strong>
+          <strong>{estimateLimited ? "Measure sweat loss for a closer estimate" : "Approximate hydration estimate · " + result.total + " mL"}</strong>
           <HydrationPreparationNotes guidance={guidance} />
           {guidance && <p>For a more precise estimate, record body weight before and after training and how much the player drank.</p>}
         </div>

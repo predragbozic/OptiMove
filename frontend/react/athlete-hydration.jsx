@@ -40,7 +40,7 @@ function readMeasurements(key) {
   } catch { return []; }
 }
 
-export function AthleteHydration({ athleteId, minutes, intensity, preparation, hasWeather, guidance, recovery = false }) {
+export function AthleteHydration({ athleteId, minutes, intensity, preparation, estimateLimited, hasWeather, guidance, recovery = false }) {
   const key = athleteId ? "optimove:hydration:" + athleteId : null;
   const [, refresh] = useState(0);
   const [status, setStatus] = useState("");
@@ -85,8 +85,8 @@ export function AthleteHydration({ athleteId, minutes, intensity, preparation, h
     window.dispatchEvent(new Event(measurementEvent));
   }
 
-  if (!recovery && !sample && preparation == null && !guidance) return null;
-  const canLog = key && (recovery || guidance);
+  if (!recovery && !sample && preparation == null && !guidance && !estimateLimited) return null;
+  const canLog = key && (recovery || guidance || estimateLimited);
   return <div className="hydration-note">
     <HydrationIcon name="glass" />
     <div>
@@ -96,7 +96,7 @@ export function AthleteHydration({ athleteId, minutes, intensity, preparation, h
             <p>Based on your {sample.minutes}-minute {sample.intensity}-intensity session ({sample.rate} mL/h).</p></>
           : preparation != null ? <><strong>Water to bring · about {preparation} mL</strong>
             {!hasWeather && <p>Based on duration and intensity only.</p>}</>
-          : <strong>Training hydration</strong>}
+          : <strong>{estimateLimited ? "Measure sweat loss for a closer estimate" : "Training hydration"}</strong>}
         {!recovery && <HydrationPreparationNotes guidance={guidance} />}
         {canLog && !recovery && <p>For a more precise estimate, weigh yourself before and after training and log what you drank.</p>}
       </div>
