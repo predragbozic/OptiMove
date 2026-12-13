@@ -276,6 +276,23 @@ export function AthleteTrainingReport({ onBack }) {
   </div>;
 }
 
+function selectWidgetMetrics(widget,metricIds) {
+  const labels=Object.fromEntries(Object.entries(widget.labels).filter(([id])=>metricIds.includes(id)));
+  return {...widget,metricIds,labels};
+}
+
+// Private drafts only store per-widget choices. Capture legacy exclusions once
+// when copying, so an independent draft doesn't need the source on subsequent reads.
+function copyVisibleLayout(widgets,catalog,hidden) {
+  if(!hidden.length)return widgets;
+  const excluded=new Set(hidden);
+  return widgets.map(widget=>{
+    const ids=widget.metricIds??orderedMetrics(widget,catalog).map(item=>item.metricId);
+    if(!ids.some(id=>excluded.has(id))&&!Object.keys(widget.labels).some(id=>excluded.has(id)))return widget;
+    return selectWidgetMetrics(widget,ids.filter(id=>!excluded.has(id)));
+  });
+}
+
 export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSaved,onEditorStatus}) {
   const [draftId,setDraftId]=useState(entry?.draftId);
   const personal=Boolean(draftId||entry?.initial);
@@ -299,7 +316,8 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
     <button type="button" onClick={onBack}>Back to dashboards</button></p>;
   if(!data)return <p role="status">Loading template…</p>;
   const {references,settings,metricColumns=[]}=data;
-  const hidden=settings.draftHiddenMetricIds??[];
+  const sourceHidden=settings.draftHiddenMetricIds??[];
+  const hidden=personal?[]:sourceHidden;
   const catalog=metricColumns.filter(item=>!hidden.includes(item.metricId));
   const details=creating?entry.initial:settings;
   const name=personal?(draft?.name??details.name):'My Training Load';
@@ -309,13 +327,15 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
     ??references.find(item=>/GPEXE.*Football Game Reference$/i.test(item.name))?.id??references[0]?.id??'';
   const reference=references.find(item=>item.id===selected);
   const published=references.find(item=>item.id===settings.publishedReferenceId);
-  const widgets=draft?.widgets??(blank?[]:settings.draftWidgets??defaults());
+  const initialWidgets=blank?[]:settings.draftWidgets??defaults();
+  const widgets=draft?.widgets??(creating&&!blank?copyVisibleLayout(initialWidgets,metricColumns,sourceHidden):initialWidgets);
+  const incomplete=personal&&widgets.find(w=>w.metricIds!==null&&w.metricIds.length<(w.kind==='radar'?3:1));
   function update(changes){
     setNotice('');setConfirm('');
     setDraft({name,description,referenceId:selected,widgets,...changes});
   }
   async function save(action){
-    if(busy||!reference||!name.trim()||(action==='publish'&&!canPublish))return;
+    if(busy||!reference||!name.trim()||incomplete||(action==='publish'&&!canPublish))return;
     setBusy(true);setNotice('');setConfirm('');
     try {
       const payload={referenceId:selected,revision:creating?0:settings.revision,widgets};
@@ -350,7 +370,7 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
   const canMatch=widgets.length>0&&refMetrics.length>0&&(!widgets.some(w=>w.kind==='radar')||refAxes.length>=3);
   const useReferenceMetrics=()=>update({widgets:widgets.map(widget=>{
     const metricIds=orderedMetrics({...widget,metricIds:null},refMetrics).map(item=>item.metricId);
-    return {...widget,metricIds,labels:Object.fromEntries(Object.entries(widget.labels).filter(([id])=>metricIds.includes(id)))};
+    return selectWidgetMetrics(widget,metricIds);
   })});
   return <section className="athlete-report-grid ar-builder" aria-busy={busy}>
     <div className="panel athlete-report-panel ar-head" inert={!!layout}>
@@ -362,10 +382,11 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
         <div className="athlete-report-actions">
           <button type="button" className="plain-button compact-button" disabled={busy} onClick={()=>{setPreview(!preview);setPage('overview');}}>
             {preview?'Edit widgets':'Preview as athlete'}</button>
-          {!preview&&<button type="button" className="plain-button tl-analysis-primary" disabled={!reference||busy||!name.trim()} onClick={()=>save('save')}>Save draft</button>}
+          {!preview&&<button type="button" className="plain-button tl-analysis-primary" disabled={!reference||busy||!name.trim()||!!incomplete} onClick={()=>save('save')}>Save draft</button>}
         </div>
       </div>
       {!personal&&!preview&&<small className="muted">System template · Saving updates the original draft. Club access stays unchanged.</small>}
+      {incomplete&&!preview&&<p role="alert">Open Settings for “{incomplete.title}” and select at least {incomplete.kind==='radar'?'three axes':'one metric'} before saving.</p>}
       {personal&&!preview&&<details className="ar-draft-details">
         <summary>Dashboard details</summary>
         <div className="ar-fields">

@@ -45,6 +45,72 @@ test('system editor preserves hidden axes at publication and weights preview rat
     assert.deepEqual(writes[0].hiddenMetricIds,['hmld_sum']);
   }finally{globalThis.fetch=fetch;}
 });
+test('private layout copies keep hidden columns and axes out after saving and reopening',async()=>{
+  const priorFetch=globalThis.fetch;
+  const metricColumns=['duration','total_distance','sprint_distance','maximal_running_speed','hmld_sum'].map((key,i)=>({
+    key,metricId:key,unit:['min','m','m','km/h','m'][i],label:key,aggregation:i===3?'max':'sum',radar:i!==0,
+  }));
+  const widget={id:'week',kind:'daily',page:'overview',title:'Last 7 days',metricIds:null,
+    labels:{hmld_sum:'Hidden metric',total_distance:'Distance'},comparison:'reference',width:12,height:8,summaries:[],radarStyles:{},
+    tablePresentation:{info:true,names:true,icons:true,units:true,freezeColumns:1,freezeHeader:true,widgetHidden:false,zones:true}};
+  const source={revision:4,draftReferenceId:'ref',draftHiddenMetricIds:['hmld_sum'],draftWidgets:[
+    widget,{...widget,id:'session',title:'Intensity',kind:'radar'},
+    {...widget,id:'games',kind:'matches',page:'matches',metricIds:['sprint_distance','hmld_sum','total_distance']},
+  ]};
+  const original=structuredClone(source);
+  const writes=[];
+  let saved;
+  globalThis.fetch=async(url,options)=>{
+    if(options.method==='POST'){
+      const body=JSON.parse(options.body);
+      writes.push([url,body]);
+      saved={id:'personal',revision:1,name:body.name,draftReferenceId:body.referenceId,draftWidgets:body.widgets};
+    }
+    const settings=url.includes('/system-drafts')?saved:source;
+    return new Response(JSON.stringify({settings,metricColumns,references:[{id:'ref',name:'Reference'}]}));
+  };
+  try{
+    const waitFor=async check=>{
+      for(let i=0;i<80&&!check();i++)await new Promise(resolve=>setTimeout(resolve,10));
+      assert.ok(check());
+    };
+    const create=()=>mount('AthleteSystemTemplate',{entry:{initial:{starter:'template',name:'Private copy'}}});
+    const view=host=>[...host.querySelectorAll('thead th')].map(th=>th.textContent)
+      .concat(JSON.parse(host.querySelector('optimove-dashboard-chart').getAttribute('data-chart')).radarTooltipLabels);
+    const copy=create();
+    await waitFor(()=>copy.querySelector('optimove-dashboard-chart'));
+    const expected=view(copy);
+    assert.doesNotMatch(expected.join('|'),/Hidden metric/);
+    [...copy.querySelectorAll('button')].find(b=>b.textContent==='Save draft').click();
+    await waitFor(()=>saved&&copy.querySelector('.ar-badge')?.textContent==='Private draft');
+    assert.deepEqual(source,original);
+    source.draftHiddenMetricIds=[];
+    const reopened=mount('AthleteSystemTemplate',{entry:{draftId:'personal'}});
+    await waitFor(()=>reopened.querySelector('optimove-dashboard-chart'));
+    assert.deepEqual(view(reopened),expected);
+    assert.equal(writes.length,1);
+    assert.match(writes[0][0],/\/system-drafts$/);
+    assert.deepEqual(saved.draftWidgets.map(w=>w.metricIds),[
+      ['duration','total_distance','sprint_distance','maximal_running_speed'],
+      ['total_distance','sprint_distance','maximal_running_speed'],['sprint_distance','total_distance'],
+    ]);
+    for(const w of saved.draftWidgets)assert.deepEqual(w.labels,{total_distance:'Distance'});
+    // A future edit to the template cannot change the stored selection.
+    const unfiltered=create();
+    await waitFor(()=>unfiltered.querySelector('optimove-dashboard-chart'));
+    assert.match(view(unfiltered).join('|'),/Hidden metric/);
+    assert.deepEqual(view(reopened),expected);
+    source.draftHiddenMetricIds=['sprint_distance','hmld_sum'];
+    const insufficient=create();
+    await waitFor(()=>insufficient.querySelector('.ar-badge'));
+    assert.match(insufficient.querySelector('p[role=alert]').textContent,/Intensity.*three axes/);
+    const save=[...insufficient.querySelectorAll('button')].find(b=>b.textContent==='Save draft');
+    assert.equal(save.disabled,true);
+    save.click();
+    assert.equal(writes.length,1);
+    assert.equal(insufficient.querySelector('optimove-dashboard-chart'),null);
+  }finally{globalThis.fetch=priorFetch;}
+});
 test('staff uses the shared React table, preserves grouped summaries and the original delegated setting', async()=>{
  const {state,emptyTrainingLoadState}=await import('../state.js');
  const bridge=await import('../dashboard-controls.js');
