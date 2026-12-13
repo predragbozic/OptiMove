@@ -77,6 +77,7 @@ function Agenda({ selected, day, players, athleteImages, mode, dashboard, onPlan
         <span className="home-calendar-kicker">Planned · {planType(item)}</span>
         <strong>{item.title || planType(item)}</strong>
         {item.startTime && <span className="muted">{localSlot(item)}</span>}
+        {item.startTime && <span data-home-forecast={item.links?.eventId || item.key} />}
         {planScope ? <button className="plain-button" type="button" onClick={() => onPlan({ date: selected, key: item.key, scope: planScope })}>View plan</button> : <span className="muted">Choose a team to open the plan.</span>}
       </div>
     </article>;
@@ -130,8 +131,8 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteI
     Promise.allSettled(requests).then(([plan, load, wellness]) => {
       if (abort.signal.aborted) return;
       if (plan.status === "fulfilled") setTeams(plan.value.teams || []);
-      onWeatherActivities?.(plan.value);
       setAnswer({
+        plan: plan.value, planError: plan.status === "rejected",
         token,
         days: homeCalendarDays(plan.value, load.value),
         wellness: new Set(wellness.value?.homeWellnessDates || []),
@@ -142,6 +143,10 @@ export function CoachHomeCalendar({ identity, workspace, access, clubs, athleteI
     });
     return () => abort.abort();
   }, [token, today, retry]);
+  useEffect(() => {
+    if (current) onWeatherActivities?.({ selected, teamId, clubId,
+      plan: mode === "plan" ? current.plan : null, error: current.planError });
+  }, [current, selected, teamId, clubId, mode, onWeatherActivities]);
   const available = teams.filter((team) => !clubId || team.clubId === clubId || workspace.type !== "platform");
   const scope = { clubId, teamId, requiresPlanTeam: workspace.type === "platform" && Boolean(clubId) && !teamId, teamIds: teamId ? [teamId] : clubId ? available.map((team) => team.teamId) : [] };
   const availableClubs = clubs?.length ? clubs : [...new Map(teams.map((team) => [team.clubId, { id: team.clubId, name: team.clubName }])).values()].filter((club) => club.id);

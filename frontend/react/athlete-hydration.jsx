@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { makeHydrationMeasurement, similarHydrationMeasurement } from "../hydration-measurement.js";
 
 const paths = {
+  cloud: "M7 18h11a4 4 0 1 0-1-7.9A6 6 0 0 0 5.5 10 4.1 4.1 0 0 0 7 18Z",
   glass: "M5 4h14l-2 16H7L5 4Zm1 7c2-2 4 2 6 0s4 2 6 0",
   temperature: "M9 14.8V6a3 3 0 1 1 6 0v8.8a5 5 0 1 1-6 0ZM12 10v8",
   drop: "M12 3c3 4 6 7.6 6 11a6 6 0 0 1-12 0c0-3.4 3-7 6-11Z",

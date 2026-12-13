@@ -67,7 +67,7 @@ export function pickAthleteEventPlace(place, location) {
 export function weatherActivityRows(answer) {
   const planned = (answer?.days || []).flatMap(day => (day.items || []).filter(item =>
     item.kind === "planned" && item.key && item.startTime && !item.cancelled).map(item => ({
-    eventId: item.key, title: item.title || "Training", day: item.date || day.date,
+    kind: "planned", eventId: item.key, title: item.title || "Training", day: item.date || day.date,
     from: item.date || day.date, startTime: item.startTime, endTime: item.endTime || null, timezone: item.timezone || null,
   })));
   return [...athleteHomeEventRows(answer), ...planned];

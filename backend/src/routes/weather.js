@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { createHmac, randomBytes } from "node:crypto";
 
 const finite = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
 
@@ -46,6 +47,35 @@ export function createWeatherRouter({ fetchWeather = fetch, key = () => process.
   let windowStart = 0;
   let calls = 0;
   const accountCalls = new Map();
+  // A forecast response contains current conditions and all hours for the
+  // location. Share only that provider response, never a member or event.
+  const cache = new Map();
+  const salt = randomBytes(32);
+  const ttl = 15 * 60_000;
+  async function requestWeather(q, apiKey, forecast) {
+    const params = new URLSearchParams({ key: apiKey, q });
+    if (forecast) params.set("days", "3");
+    const method = forecast ? "forecast" : "current";
+    const response = await fetchWeather("https://api.weatherapi.com/v1/" + method + ".json?" + params, {
+      signal: AbortSignal.timeout(6500), redirect: "error",
+    });
+    if (response.status === 400) return { unknown: true };
+    if (!response.ok) throw new Error("Weather unavailable");
+    return { data: await response.json(), fetchedAt: Math.floor(now() / 1000) };
+  }
+  function getSharedForecast(id, q, apiKey, time) {
+    const entry = { expires: time + ttl };
+    const remove = () => { if (cache.get(id) === entry) cache.delete(id); };
+    entry.promise = requestWeather(q, apiKey, true).then(result => {
+      const days = result.data?.forecast?.forecastday;
+      if (!Array.isArray(days) || !days.some(day => Array.isArray(day?.hour) && day.hour.length)
+          || !readWeather(result.data)) remove();
+      else setTimeout(remove, ttl).unref();
+      return result;
+    }).catch(error => { remove(); throw error; });
+    cache.set(id, entry);
+    return entry;
+  }
   if (clubLocation) router.get("/club-location", async (req, res, next) => {
     res.set("Cache-Control", "no-store");
     try { return res.json({ city: await clubLocation(req) }); }
@@ -65,22 +95,24 @@ export function createWeatherRouter({ fetchWeather = fetch, key = () => process.
     }
     const userId = req.user?.id;
     const accountCount = accountCalls.get(userId) ?? 0;
-    if (calls >= 130 || accountCount >= 20) return res.status(429).json({ error: "weather_rate_limit" });
-    calls += 1;
-    accountCalls.set(userId, accountCount + 1);
-    const params = new URLSearchParams({ key: apiKey, q: input.q });
     const forecast = input.at != null || input.localAt != null;
-    if (forecast) params.set("days", "3");
+    const shared = forecast || req.body.withForecast === true;
+    const id = shared && createHmac("sha256", salt).update(JSON.stringify([apiKey, input.q])).digest("hex");
+    let entry = shared && cache.get(id);
+    if (entry?.expires <= time) entry = null;
+    // The existing limits apply to calls out to WeatherAPI, including failures.
+    if (!entry) {
+      if (calls >= 130 || accountCount >= 20) return res.status(429).json({ error: "weather_rate_limit" });
+      calls += 1;
+      accountCalls.set(userId, accountCount + 1);
+      if (shared) entry = getSharedForecast(id, input.q, apiKey, time);
+    }
     try {
-      const method = forecast ? "forecast" : "current";
-      const response = await fetchWeather("https://api.weatherapi.com/v1/" + method + ".json?" + params, {
-        signal: AbortSignal.timeout(6500), redirect: "error",
-      });
-      if (response.status === 400) return res.status(422).json({ error: "weather_location_unknown" });
-      if (!response.ok) return res.status(502).json({ error: "weather_unavailable" });
-      const result = readWeather(await response.json(), input.at, input.localAt);
+      const { data, fetchedAt, unknown } = await (entry?.promise ?? requestWeather(input.q, apiKey, false));
+      if (unknown) return res.status(422).json({ error: "weather_location_unknown" });
+      const result = readWeather(data, input.at, input.localAt);
       if (!result) return res.status(422).json({ error: forecast ? "weather_forecast_hour_missing" : "weather_conditions_missing" });
-      return res.json({ ...result, fetchedAt: Math.floor(now() / 1000) });
+      return res.json({ ...result, fetchedAt });
     } catch {
       return res.status(502).json({ error: "weather_unavailable" });
     }

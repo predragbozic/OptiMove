@@ -122,7 +122,7 @@ import { handleSaveWeeksAction, updateSaveWeeksName } from "./builder-weekly-sav
 import { coachHomeViewRoster, invalidateCoachHomeCache, loadCoachHome as loadCoachHomeData, loadCoachHomeExtras, loadMoreCoachHomeExercises, resetCoachHomeForWorkspaceChange } from "./coach-home-data.js";
 import { bindEventWeatherPanels, eventWeatherPanelHtml } from "./event-weather-panel.js";
 import { mountWeatherHome, observeWeatherHome, updateWeatherActivities } from "./weather-home.js";
-import { weatherActivityRows } from "./athlete-home-events-data.js";
+import { coachHomeSelectedDate } from "./coach-home-data.js";
 import { renderAthleteHomeHtml } from "./athlete-home.js";
 import { athleteHomeContextKey, invalidateAthleteHomeCache, loadAthleteHome as loadAthleteHomeData } from "./athlete-home-data.js";
 import { loadAthleteHomeEvents, resetAthleteHomeEvents } from "./athlete-home-events-data.js";
@@ -2946,7 +2946,10 @@ function renderCoachHome({ rows, error, clubs = [] }) {
   mountCoachHomeCalendar(home, clubs);
   const workspace = state.currentUser?.activeWorkspace;
   const club = clubs.find(item => String(item.id) === String(workspace?.type === "club" ? workspace.scopeId : workspace?.clubId));
+  const privateDay = workspace?.type === "private_coach" ? coachHomeSelectedDate() : null;
+  const access = homeCalendarAccess(state.currentUser);
   mountWeatherHome(home, { scope: coachWeatherScope(state.currentUser), viewerId: state.currentUser?.id,
+    privateDay, ...(!privateDay && !access?.plan && !access?.load ? { locationReady: true, rows: [] } : {}),
     clubCity: club?.city ? [club.city, club.country].filter(Boolean).join(", ") : undefined });
   void renderHomeInstallReminder(home);
   restoreCoachHomeView(home, view);
@@ -2977,7 +2980,7 @@ function mountCoachHomeCalendar(home, clubs) {
       workspace, access, clubs,
       onWeatherActivities: (answer) => {
         if (container.isConnected && user === state.currentUser && state.activeTab === "coach-home") {
-          updateWeatherActivities(coachWeatherScope(user), weatherActivityRows(answer));
+          updateWeatherActivities(coachWeatherScope(user), answer);
         }
       },
       athleteImages: new Map((state.athletes || []).filter((athlete) => athlete.athlete_uuid && athlete.athlete_image_url)
@@ -3043,6 +3046,12 @@ async function openCoachHomeDashboard({ scope, date, activityId }) {
 function refreshCoachHomeSection(section, appended) {
   if (state.activeTab !== "coach-home") return;
   renderCoachHomeSection(els.content, section, { rows: coachHomeRows, appended, onNearEnd: loadMoreCoachHomeOnNearEnd });
+  const user = state.currentUser;
+  if (section === "day" && user?.activeWorkspace?.type === "private_coach") {
+    mountWeatherHome(els.content.querySelector(".coach-home"), {
+      scope: coachWeatherScope(user), viewerId: user.id, privateDay: coachHomeSelectedDate(),
+    });
+  }
 }
 
 // After a failed page only its Try again loads it again, never a scroll.
@@ -3317,7 +3326,7 @@ function renderAthleteHome({ data, error }) {
   void mountAthleteReportEntry();
   const home = els.content.querySelector(".athlete-home");
   mountWeatherHome(home, { scope: JSON.stringify(["athlete", state.currentUser?.id, state.currentUser?.activeWorkspace?.scopeId]),
-    rows: state.athleteHomeEvents.weatherRows, athlete: true, athleteId: state.currentUser?.id, locationReady: state.athleteHomeEvents.status === "ready" });
+    ...athleteHomeWeather() });
   void renderHomeInstallReminder(home);
 }
 
@@ -3328,8 +3337,15 @@ function renderAthleteHomeFromCache() {
   void mountAthleteReportEntry();
   const home = els.content.querySelector(".athlete-home");
   mountWeatherHome(home, { scope: JSON.stringify(["athlete", state.currentUser?.id, state.currentUser?.activeWorkspace?.scopeId]),
-    rows: state.athleteHomeEvents.weatherRows, athlete: true, athleteId: state.currentUser?.id, locationReady: state.athleteHomeEvents.status === "ready" });
+    ...athleteHomeWeather() });
   void renderHomeInstallReminder(home);
+}
+
+function athleteHomeWeather() {
+  const { status, weatherRows } = state.athleteHomeEvents;
+  const failed = status === "error" || status === "hidden";
+  return { rows: status === "ready" ? weatherRows : [], athlete: true, athleteId: state.currentUser?.id,
+    locationReady: status === "ready" || failed, failed };
 }
 
 // Coach "Training load" tab (Schedule / Data & Analysis) - own weekly fetch,

@@ -68,3 +68,46 @@ test("serves normalized weather over HTTP and handles missing key, failed provid
   serviceUnavailable = true;
   assert.equal((await post({ city: "Test City" })).status, 502);
 });
+
+test("Home shares one provider read across a team, with independent hourly selection, expiry and retry", async t => {
+  let ms = 1_000_000, calls = 0, failed = false, secret = "one";
+  const app = express();
+  app.use(express.json(), (req, res, next) => { req.user = { id: req.headers["x-test"] }; next(); },
+    createWeatherRouter({ key: () => secret, now: () => ms, fetchWeather: async url => {
+      calls++;
+      assert.equal(new URL(url).pathname, "/v1/forecast.json");
+      await new Promise(resolve => setTimeout(resolve, 30));
+      if (failed) return new Response(null, { status: 502 });
+      return Response.json({ ...provider, forecast: { forecastday: [{ hour: [
+        ...provider.forecast.forecastday[0].hour, { time_epoch: 10800, temp_c: 17, humidity: 90 },
+      ] }] } });
+    } }));
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise(resolve => server.once("listening", resolve));
+  t.after(() => server.close());
+  const get = (i, body) => fetch("http://127.0.0.1:" + server.address().port + "/conditions", {
+    method: "POST", headers: { "Content-Type": "application/json", "x-test": String(i) }, body: JSON.stringify(body),
+  });
+  const place = { latitude: 44.77, longitude: 17.19 };
+  const responses = await Promise.all(Array.from({ length: 26 }, (_, i) => get(i,
+    i === 0 ? { ...place, withForecast: true } : { ...place, at: i === 25 ? 11000 : 7500 }).then(r => r.json())));
+  assert.equal(calls, 1);
+  assert.equal(responses[0].temperature, 20);
+  assert.ok(responses.slice(1, 25).every(r => r.temperature === 22 && r.forecast && r.fetchedAt === 1000));
+  assert.equal(responses[25].temperature, 17);
+  ms += 899_999;
+  assert.equal((await (await get(5, { ...place, localAt: "2026-12-11 02:30" })).json()).fetchedAt, 1000);
+  assert.equal((await get(6, { ...place, at: 22 })).status, 422);
+  assert.equal(calls, 1);
+  await get(7, { city: "Different venue", at: 7200 });
+  assert.equal(calls, 2);
+  secret = "";
+  assert.equal((await get(8, { ...place, at: 7200 })).status, 503);
+  secret = "one";
+  ms++;
+  failed = true;
+  assert.equal((await get(9, { ...place, at: 7200 })).status, 502);
+  failed = false;
+  assert.equal((await get(10, { ...place, at: 7200 })).status, 200);
+  assert.equal(calls, 4);
+});

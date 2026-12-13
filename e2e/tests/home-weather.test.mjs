@@ -1,0 +1,161 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import pg from "pg";
+import { startWorld } from "../lib/world.mjs";
+import { launch } from "../lib/browser.mjs";
+
+test("Home weather follows the account, device permission, team venue and club on re-entry", async t => {
+  const world = await startWorld();
+  let db;
+  t.after(async () => { try { await db?.end(); } finally { await world.stop(); } });
+  const browser = await launch();
+  t.after(() => browser.close());
+  db = new pg.Client({ connectionString: world.databaseUrl });
+  await db.connect();
+  const account = role => world.accounts.find(a => a.role === role);
+  const independent = account("other_club_admin");
+  await db.query("insert into public.user_global_roles(user_id, role, is_active) values ($1,'independent_coach',true)", [independent.id]);
+  await db.query("update public.user_workspace_preferences set workspace_type='private_coach',scope_id=null where user_id=$1", [independent.id]);
+  await db.query("select calendar.seed_club_event_types($1)", [world.ids.clubA]);
+  await db.query("update public.clubs set city=null where id=$1", [world.ids.clubA]);
+  const contexts = [];
+  for (const role of ["club_admin", "other_club_admin", "athlete"]) {
+    const user = account(role);
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, timezoneId: "UTC" });
+    await ctx.addCookies([{ name: "optimove_session", value: user.sessionToken, url: world.baseUrl }]);
+    const page = await ctx.newPage();
+    const errors = [], requests = [];
+    const url = world.baseUrl + (role === "athlete" ? "/athlete" : "/");
+    const button = page.locator(".home-weather-now");
+    const dialog = page.locator(".home-weather-dialog");
+    const shot = name => process.env.E2E_SHOT_DIR && page.screenshot({ path: process.env.E2E_SHOT_DIR + "/" + role + "-" + name + ".png" });
+    page.setDefaultTimeout(8000);
+    page.on("pageerror", err => errors.push(err.message));
+    await page.route("**/*", rt => rt.request().url().startsWith(world.baseUrl) ? rt.continue() : rt.abort());
+    await page.addInitScript(() => {
+      window.reads = 0;
+      Object.defineProperty(navigator, "permissions", { value: { query: async () => ({ state: sessionStorage.getItem("permission") || "granted" }) } });
+      Object.defineProperty(navigator, "geolocation", { value: { getCurrentPosition(ok) {
+        window.reads++;
+        ok({ coords: { latitude: Number(sessionStorage.getItem("lat") || 44.7746), longitude: 17.19 } });
+      } } });
+    });
+    await page.route("**/api/weather/availability", rt => rt.fulfill({ json: { configured: true } }));
+    await page.route("**/api/weather/conditions", rt => {
+      const body = rt.request().postDataJSON();
+      requests.push(body);
+      const forecast = Boolean(body.at || body.localAt);
+      return rt.fulfill({ json: { temperature: forecast ? 6 : 8, humidity: 71, uv: 0, forecast, validAt: body.at,
+        updatedAt: 3600, fetchedAt: 3600, timezone: "UTC", location: body.city || (body.latitude === 44.77 ? "Laktaši" : "Gradiška") } });
+    });
+    const has = async text => button.getByText(text, { exact: false }).first().waitFor();
+    const reads = () => page.evaluate(() => window.reads);
+    const fits = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, role);
+    try {
+      await page.goto(url);
+      await has("Choose location");
+      assert.equal(await reads(), 0);
+      await button.tap();
+      await dialog.getByText("Use device location", { exact: false }).first().tap();
+      await has("Laktaši");
+      await dialog.getByRole("button", { name: "Close weather", exact: true }).tap();
+      assert.equal(await reads(), 1);
+      await page.evaluate(() => sessionStorage.setItem("lat", "45.14"));
+      await page.reload();
+      await has("Gradiška");
+      assert.equal(await reads(), 1);
+      assert.equal(requests.at(-1).latitude, 45.14);
+      await shot("remembered");
+      await page.evaluate(() => {
+        Object.defineProperty(document, "hidden", { value: true, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        sessionStorage.setItem("lat", "44.77");
+      });
+      assert.equal(await reads(), 1);
+      await page.evaluate(() => {
+        delete document.hidden;
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await has("Laktaši");
+      assert.equal(await reads(), 2);
+      await page.evaluate(() => sessionStorage.setItem("lat", "45.14"));
+      await page.evaluate(() => sessionStorage.setItem("permission", "denied"));
+      await page.reload();
+      await has("Check location");
+      assert.equal(await reads(), 0);
+      await page.evaluate(() => sessionStorage.removeItem("permission"));
+      await page.goto("about:blank");
+      await page.goto(url);
+      await has("Gradiška");
+      assert.equal(await reads(), 1);
+      assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("optimove:weather-source:")).map(k => localStorage[k])), ["device"]);
+      if (role === "other_club_admin") {
+        await page.getByRole("heading", { name: "Private coaching", exact: true }).first().waitFor();
+        await button.tap();
+        await dialog.getByRole("button", { name: "Change location" }).tap();
+        await dialog.getByRole("button", { name: "Forget" }).tap();
+        await page.reload();
+        await has("Choose location");
+        assert.equal(await reads(), 0);
+      }
+      for (const width of [320, 390, 1366]) {
+        await page.setViewportSize({ width, height: 860 });
+        await fits();
+        await shot("device-" + width);
+      }
+      contexts.push({ role, page, button, dialog, reads, has, requests, errors, shot, fits });
+      assert.deepEqual(errors, []);
+      console.log(role, "device, permission, reload, return passed");
+    } catch (error) {
+      await shot("failed");
+      console.log(role, errors, requests, (await page.locator("body").innerText()).slice(0, 460));
+      throw error;
+    }
+  }
+  await db.query("update public.clubs set city='Banja Luka' where id=$1", [world.ids.clubA]);
+  const members = contexts.filter(c => c.role !== "other_club_admin");
+  for (const { page, has, reads } of members) {
+    await page.reload();
+    await has("Banja Luka");
+    assert.equal(await reads(), 0);
+  }
+  const headers = { Cookie: "optimove_session=" + account("club_admin").sessionToken, "Content-Type": "application/json" };
+  const { types } = await (await fetch(world.baseUrl + "/api/calendar/events/types", { headers })).json();
+  const day = new Date().toISOString().slice(0, 10);
+  const made = await fetch(world.baseUrl + "/api/calendar/events", { method: "POST", headers,
+    body: JSON.stringify({ requestKey: crypto.randomUUID(), title: "Team training", location: "Prijedor",
+      eventTypeId: types.find(t => t.kind === "training").id, day, startTime: "23:59",
+      timezone: "UTC", expects: [], targets: [{ kind: "team", id: world.ids.teamA }] }) });
+  assert.equal(made.status, 201, await made.text());
+  for (const { role, page, has, reads, button, dialog, shot, fits, requests, errors } of members) {
+    await page.reload();
+    await has("Prijedor");
+    assert.equal(await reads(), 0);
+    if (role === "club_admin") await page.locator(".home-calendar-segments").getByText("Training plan", { exact: true }).click();
+    const link = page.locator(".home-forecast-link").filter({ hasText: "6°C" }).first();
+    await link.waitFor();
+    assert.ok(requests.some(r => r.city === "Prijedor" && r.at === Date.parse(day + "T23:59Z") / 1000));
+    for (const width of [320, 390, 1366]) {
+      await page.setViewportSize({ width, height: 860 });
+      await fits();
+      await has("Prijedor");
+      await shot("home-" + width);
+      if (width === 390 && role === "club_admin") {
+        await link.evaluate(el => el.scrollIntoView({block: "center"}));
+        await shot("plan-390");
+      }
+      await link.click();
+      await dialog.getByText("Forecast · Prijedor", { exact: true }).waitFor();
+      assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await shot("forecast-" + width);
+      await page.keyboard.press("Escape");
+      await button.click();
+      await dialog.getByText("Current conditions · Prijedor").waitFor();
+      await shot("now-" + width);
+      await page.keyboard.press("Escape");
+    }
+    assert.equal(await reads(), 0);
+    assert.deepEqual(errors, []);
+    console.log(role, "club, team venue, Now, Forecast, Escape passed");
+  }
+});
