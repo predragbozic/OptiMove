@@ -89,8 +89,62 @@ test("Home weather follows the account, device permission, team venue and club o
       await has("Gradiška");
       assert.equal(await reads(), 1);
       assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("optimove:weather-source:")).map(k => localStorage[k])), ["device"]);
+      if (role === "club_admin") {
+        const switchLogin = async next => ctx.addCookies([{ name: "optimove_session", value: account(next).sessionToken, url: world.baseUrl }]);
+        const count = requests.length;
+        await switchLogin("other_club_admin");
+        await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        await has("Reload Home");
+        assert.equal(await reads(), 1);
+        assert.equal(requests.length, count);
+        await switchLogin(role);
+        await page.reload();
+        await has("Gradiška");
+        await button.tap();
+        await dialog.getByRole("button", { name: "Change location" }).tap();
+        await dialog.getByLabel("City for this visit").fill("Trebinje");
+        await dialog.getByRole("button", { name: "Use city", exact: true }).tap();
+        await has("Trebinje");
+        await dialog.getByRole("button", { name: "Close weather", exact: true }).tap();
+        const segments = page.locator(".home-calendar-segments");
+        await segments.getByText("Training plan", { exact: true }).click();
+        await page.getByText("No sessions for this day.", { exact: true }).waitFor();
+        await has("Trebinje");
+        await segments.getByText("Players", { exact: true }).click();
+        await page.getByText("No players have a training plan for this day.", { exact: true }).waitFor();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        await has("Trebinje");
+        assert.equal(await reads(), 1);
+        await page.reload();
+        await has("Gradiška");
+        await page.evaluate(() => {
+          navigator.geolocation.getCurrentPosition = callback => {
+            window.reads++;
+            window.finishGps = () => callback({ coords: { latitude: 41, longitude: 17 } });
+          };
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await page.waitForFunction(() => typeof window.finishGps === "function");
+        const beforeGps = requests.length;
+        await switchLogin("other_club_admin");
+        await page.evaluate(() => window.finishGps());
+        await has("Check location");
+        assert.equal(requests.length, beforeGps);
+        await switchLogin(role);
+      }
       if (role === "other_club_admin") {
         await page.getByRole("heading", { name: "Private coaching", exact: true }).first().waitFor();
+        await button.tap();
+        await dialog.getByRole("button", { name: "Change location" }).tap();
+        await dialog.getByLabel("City for this visit").fill("Trebinje");
+        await dialog.getByRole("button", { name: "Use city", exact: true }).tap();
+        await has("Trebinje");
+        await dialog.getByRole("button", { name: "Close weather", exact: true }).tap();
+        const resumed = page.waitForRequest(req => req.url().includes("/api/weather/conditions") && req.postDataJSON()?.city === "Trebinje");
+        await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        await resumed;
+        await has("Trebinje");
+        assert.equal(await reads(), 1);
         await button.tap();
         await dialog.getByRole("button", { name: "Change location" }).tap();
         await dialog.getByRole("button", { name: "Forget" }).tap();
@@ -157,5 +211,17 @@ test("Home weather follows the account, device permission, team venue and club o
     assert.equal(await reads(), 0);
     assert.deepEqual(errors, []);
     console.log(role, "club, team venue, Now, Forecast, Escape passed");
+  }
+  const spanning = await fetch(world.baseUrl + "/api/calendar/events", { method: "POST", headers,
+    body: JSON.stringify({ requestKey: crypto.randomUUID(), title: "Overnight training", location: "Doboj",
+      eventTypeId: types.find(t => t.kind === "training").id,
+      day: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10), startTime: "23:30",
+      endDay: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10), endTime: "00:45",
+      timezone: "UTC", expects: [], targets: [{ kind: "team", id: world.ids.teamA }] }) });
+  assert.equal(spanning.status, 201, await spanning.text());
+  for (const { page, has, reads } of members) {
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await has("Doboj");
+    assert.equal(await reads(), 0);
   }
 });

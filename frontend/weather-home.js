@@ -42,6 +42,8 @@ export function updateWeatherActivities(scope, { selected, teamId, clubId, plan,
   feed?.controller.abort();
   const controller = new AbortController();
   feed = { key, controller };
+  options.teamId = teamId;
+  options.clubId = clubId;
   const finish = (answers, failed) => {
     if (controller.signal.aborted || current !== panel || !current.isConnected) return;
     const all = [...(plan ? [plan] : []), ...answers].flatMap(weatherActivityRows);
@@ -54,13 +56,16 @@ export function updateWeatherActivities(scope, { selected, teamId, clubId, plan,
   options.locationReady = false;
   options.rows = [];
   renderWeatherPanel();
-  void Promise.all(missing.map(day => {
-    const kinds = options.privateDay ? "event,planned" : "event";
-    const params = new URLSearchParams(centralCalendarUrl(day, day, today, { kinds }).split("?")[1]);
-    if (teamId) params.set("teamIds", teamId);
-    else if (clubId) params.set("clubIds", clubId);
-    return api("/api/calendar?" + params, { signal: controller.signal });
-  })).then(answers => finish(answers, false), () => finish([], true));
+  void Promise.all(missing.map(day => readSchedule(day, options, controller.signal)))
+    .then(answers => finish(answers, false), () => finish([], true));
+}
+
+function readSchedule(day, { teamId, clubId, privateDay, athlete }, signal) {
+  const kinds = privateDay || athlete ? "event,planned" : "event";
+  const params = new URLSearchParams(centralCalendarUrl(day, day, localDateIso(), { kinds }).split("?")[1]);
+  if (teamId) params.set("teamIds", teamId);
+  else if (clubId) params.set("clubIds", clubId);
+  return api("/api/calendar?" + params, { signal, cache: "no-store" });
 }
 
 function refreshSlots(force = false) {
@@ -71,10 +76,8 @@ function refreshSlots(force = false) {
   renderWeatherPanel();
 }
 
-function renderWeatherPanel() {
-  const container = panel;
-  const { rows, athlete, locationReady, compact } = options;
-  const events = athleteHomeVisibleEventRows(rows).flatMap(row => {
+function sessionForecasts(rows) {
+  return athleteHomeVisibleEventRows(rows).flatMap(row => {
     const coordinates = Number.isFinite(row.place?.latitude) && Number.isFinite(row.place?.longitude)
       ? { latitude: row.place.latitude, longitude: row.place.longitude } : null;
     const city = row.place?.address || row.place?.text || (!row.place && row.location) || undefined;
@@ -90,9 +93,17 @@ function renderWeatherPanel() {
       label: [row.title, day, row.startTime.slice(0, 5), row.timezone].filter(Boolean).join(" · "),
       city, coordinates, placeKnown: Boolean(row.place?.name), ...time }];
   }).sort((a, b) => (a.day + a.startTime).localeCompare(b.day + b.startTime));
+}
+
+function renderWeatherPanel() {
+  const container = panel;
+  const context = options;
+  const { rows, athlete, locationReady, compact } = options;
+  const events = sessionForecasts(rows);
+  const refreshSchedule = async signal => sessionForecasts(weatherActivityRows(await readSchedule(localDateIso(), context, signal)));
   const upcoming = athlete && locationReady ? events.find(event => event.eventId &&
     (event.at != null ? event.at * 1000 > Date.now() : event.localAt)) : null;
-  const props = { ...options, slots, events, upcoming };
+  const props = { ...options, slots, events, upcoming, refreshSchedule };
   void import("./react-build/islands.js").then(({ mountIsland, HomeWeather, WeatherHydration }) => {
     if (container.isConnected && container === panel && props.root === options.root)
       island = mountIsland(container, compact ? HomeWeather : WeatherHydration, props, { name: "weather_hydration" });

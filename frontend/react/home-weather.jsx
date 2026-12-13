@@ -6,6 +6,19 @@ import { weatherTime } from "../event-weather-panel.js";
 import { WeatherHydration, checkTrainingPlace } from "./weather-hydration.jsx";
 import { HydrationIcon } from "./athlete-hydration.jsx";
 
+async function checkSession(scope, signal) {
+  const { user } = await api("/api/auth/me", { cache: "no-store", signal });
+  const workspace = user?.activeWorkspace;
+  const active = workspace?.type === "athlete"
+    ? ["athlete", user.id, workspace.scopeId]
+    : ["coach", user?.id, workspace?.type, workspace?.scopeId];
+  return Boolean(user?.id && workspace && JSON.stringify(active) === scope);
+}
+
+function activeNow(item, now) {
+  return item.at != null && item.at <= now && item.duration && now < item.at + item.duration * 60;
+}
+
 function useLookup(key, read) {
   const [state, set] = useState(null);
   useEffect(() => {
@@ -41,6 +54,7 @@ function usePlace(event, config, athlete) {
 
 function ForecastLink({ item, config, athlete, open, showTitle }) {
   const today = localDateIso();
+  const ongoing = activeNow(item, Date.now() / 1000);
   const inRange = item.day >= today && item.day <= addDaysIso(today, 2);
   const place = usePlace(item, inRange ? config : null, athlete);
   const input = inRange && config?.enabled && place?.input && { ...place.input, ...weatherTime(item) };
@@ -50,41 +64,52 @@ function ForecastLink({ item, config, athlete, open, showTitle }) {
   const value = reading?.data?.forecast && Number.isFinite(reading.data.temperature)
     ? "Forecast · " + Math.round(reading.data.temperature) + "°C"
     : !config?.enabled || reading?.failed ? "Weather and hydration"
+    : item.day < today ? (ongoing ? "In progress" : "Weather and hydration")
     : !inRange ? "Forecast later" : place && !place.input ? "Check location" : "Forecast";
   return <button type="button" className="home-forecast-link" onClick={() => open(item.id)}
     aria-haspopup="dialog" title={item.label}>
-    <HydrationIcon name="cloud" />{showTitle && <span>{item.startTime.slice(0, 5)} · {item.title}</span>}
+    <HydrationIcon name="cloud" />{showTitle && <span>{item.startTime.slice(0, 5)} {item.timezone || "local"} · {item.title}</span>}
     <strong>{value}</strong><span aria-hidden="true">›</span>
   </button>;
 }
 
-export function HomeWeather({ events, scope, viewerId, athleteId, athlete, slots, clubCity, locationReady, failed, privateDay }) {
+export function HomeWeather({ events: supplied, scope, viewerId, athleteId, athlete, slots, clubCity, locationReady, failed, privateDay, refreshSchedule, teamId, clubId }) {
   const [attempt, retry] = useState(0);
   const [summary, setSummary] = useState(null);
   const [selected, select] = useState("");
   const dialog = useRef(null);
+  const visit = useRef({});
   useEffect(() => {
     // Keep a partially filled hydration log intact while the dialog is open.
     const resume = () => {
-      if (!document.hidden && !dialog.current?.open) retry(n => n + 1);
+      if (!document.hidden && !dialog.current?.open) {
+        visit.current = { city: visit.current.city };
+        retry(n => n + 1);
+      }
     };
     document.addEventListener("visibilitychange", resume);
     return () => document.removeEventListener("visibilitychange", resume);
   }, []);
-  const configRead = useLookup(JSON.stringify([scope, clubCity, attempt]), async signal => {
+  const configRead = useLookup(JSON.stringify([scope, clubCity, attempt, teamId, clubId]), async signal => {
+    if (attempt && !await checkSession(scope, signal)) return { enabled: false, changed: true };
     const { configured } = await api("/api/weather/availability", { signal });
     if (!configured) return { enabled: false };
-    if (clubCity) return { enabled: true, city: clubCity };
+    if (!attempt && clubCity) return { enabled: true, city: clubCity };
+    const schedule = attempt ? await refreshSchedule(signal) : null;
     try {
       const { city } = await api("/api/weather/club-location", { signal });
-      return { enabled: true, city };
-    } catch { return { enabled: true, failed: true }; }
+      return { enabled: true, city, schedule };
+    } catch { return { enabled: true, failed: true, schedule }; }
   });
   const config = configRead && { version: attempt, ...(configRead.failed ? { enabled: false } : configRead.data) };
   const today = localDateIso();
   const now = Date.now() / 1000;
-  const matches = events.filter(item => item.day === today && !item.planned);
-  const next = matches.find(item => item.at != null && item.at <= now && item.duration && now < item.at + item.duration * 60)
+  const events = config?.schedule
+    ? [...new Map([...config.schedule, ...supplied.filter(item => item.day > today)].map(item => [item.id, item])).values()]
+    : supplied;
+  const sessions = events.filter(item => !item.planned);
+  const matches = sessions.filter(item => item.day === today || (item.at != null && localDateIso(new Date(item.at * 1000)) === today));
+  const next = sessions.find(item => activeNow(item, now))
     || matches.find(item => item.at == null || item.at >= now)
     || matches.filter(item => !item.duration).at(-1) || null;
   const place = usePlace(locationReady ? next : null, config, athlete);
@@ -98,11 +123,12 @@ export function HomeWeather({ events, scope, viewerId, athleteId, athlete, slots
   };
   const target = current?.weather;
   const identity = viewerId || athleteId;
-  const home = { key: nowKey, update: setSummary, ready, enabled: config?.enabled, place,
+  const verify = signal => checkSession(scope, signal);
+  const home = { key: nowKey, update: setSummary, ready, enabled: config?.enabled, place, visit, verify,
     blocked: failed || place?.blocked, preference: identity && "optimove:weather-source:v1:" + scope,
     retry: () => retry(n => n + 1) };
   const sub = target ? [target.location?.split(",")[0], current.source].filter(Boolean).join(" · ")
-    : config?.enabled === false ? "Unavailable" : !ready ? "Checking…" : current?.label || "Choose location";
+    : config?.changed ? "Reload Home" : config?.enabled === false ? "Unavailable" : !ready ? "Checking…" : current?.label || "Choose location";
   return <>
     <button type="button" className="home-weather-now" aria-haspopup="dialog" onClick={() => open("")}
       title={"Weather and hydration · " + sub}>
@@ -117,27 +143,28 @@ export function HomeWeather({ events, scope, viewerId, athleteId, athlete, slots
           <strong>Weather and hydration</strong>
           <button type="button" aria-label="Close weather" onClick={() => dialog.current.close()}>×</button>
         </div>
-        {events.length > 0 && <div className="home-weather-tabs">
+        {events.length > 0 && !config?.changed && <div className="home-weather-tabs">
           <button type="button" aria-pressed={!selectedEvent} onClick={() => select("")}>Now</button>
-          <button type="button" aria-pressed={Boolean(selectedEvent)} onClick={() => select(selectedEvent?.id || events[0].id)}>Training forecast</button>
+          <button type="button" aria-pressed={Boolean(selectedEvent)} onClick={() => select(selectedEvent?.id || events.find(item => item.id === next?.id)?.id || events[0].id)}>Training forecast</button>
         </div>}
         <div hidden={Boolean(selectedEvent)}>
           <WeatherHydration key={nowKey} home={home} athlete={athlete} viewerId={identity} athleteId={athleteId}
             locationReady={ready} clubCity={config?.city} />
         </div>
-        {selectedEvent && <>
+        {config?.changed && <p role="status">Your account or workspace changed. Reload Home to continue.</p>}
+        {selectedEvent && !config?.changed && <>
           <label className="home-weather-select">Planned activity
             <select value={selectedEvent.id} onChange={e => select(e.target.value)}>
               {events.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
             </select>
           </label>
           <WeatherHydration activity={selectedEvent} key={JSON.stringify(selectedEvent)} homeForecast
-            onPlaceConfirmed={() => retry(n => n + 1)}
+            verify={verify} onPlaceConfirmed={() => retry(n => n + 1)}
             athlete={athlete} athleteId={athleteId} viewerId={identity} clubCity={config?.city} />
         </>}
       </div>
     </dialog>
-    {slots.map(({ element, id }) => {
+    {!config?.changed && slots.map(({ element, id }) => {
       const items = id ? events.filter(item => item.id === id) : events.filter(item => item.day === privateDay);
       return createPortal(items.map(item => <ForecastLink key={item.id} item={item} showTitle={!id}
         athlete={athlete} config={config} open={open} />), element);
