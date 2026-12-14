@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { AssignmentLibrary } from './athlete-assignment-library.jsx';
 import { flushSync } from 'react-dom';
 import { api } from '../api.js';
 import { athleteDraftPath } from '../athlete-dashboard-drafts.js';
@@ -112,11 +113,19 @@ function SessionRadar({session,parts,reference,teamAverageEnabled,widget}) {
   </>;
 }
 
+const hasMatches=widgets=>!widgets||widgets.some(item=>item.page==='matches'&&!item.tablePresentation.widgetHidden);
+function useVisiblePage(data){
+  const [page,setPage]=useState('overview');
+  const current=page==='matches'&&data&&!hasMatches(data.widgets)?'overview':page;
+  useEffect(()=>{if(current!==page)setPage(current);},[current,page]);
+  return [current,setPage];
+}
+
 function ReportTabs({ page, setPage, widgets }) {
   return <>
     <button type="button" className="plain-button athlete-report-icon-label" aria-pressed={page==='overview'}
       onClick={()=>setPage('overview')}><ReportIcon kind="load"/>Overview</button>
-    {(!widgets||widgets.some(item=>item.page==='matches'&&!item.tablePresentation.widgetHidden))&&<button type="button" className="plain-button athlete-report-icon-label" aria-pressed={page==='matches'}
+    {hasMatches(widgets)&&<button type="button" className="plain-button athlete-report-icon-label" aria-pressed={page==='matches'}
       onClick={()=>setPage('matches')}><ReportIcon kind="match"/>Matches</button>}
   </>;
 }
@@ -245,14 +254,7 @@ function systemPreviewData(today, selection, columns, sampleMetrics, targets,ref
     matches:sessions.filter(session=>session.id==='sample-match')};
 }
 
-export function AthleteTrainingReport({ onBack, onUnassigned, initialSelection, initialReportId, backLabel, viewerScope }) {
-  const today=localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
-  const [reportId,setReportId]=useState(initialReportId??'');
-  const [page,setPage]=useState('overview');
-  const [selection,setSelection]=useState(()=>initialReportId&&initialSelection?.day
-    ? {day:initialSelection.day,...(initialSelection.activityId?{activityId:initialSelection.activityId}:{})} : {day:today});
-  // Imports and assignments may change while a player is away. Drop the old
-  // response on hide and re-check self before fetching the selected session.
+function useReportSession(viewerScope,staff=false) {
   const [session,setSession]=useState(()=>document.hidden?'checking':'active');
   const verify=useRef(null);
   const [generation,refresh]=useState(0);
@@ -271,7 +273,9 @@ export function AthleteTrainingReport({ onBack, onUnassigned, initialSelection, 
       if(signal.aborted||document.hidden)return;
       if(!response)return setSession('failed');
       const user=response.user, workspace=user?.activeWorkspace;
-      if(!user?.id||workspace?.type!=='athlete'||JSON.stringify(['athlete',user.id,workspace.scopeId])!==viewerScope){
+      const valid=staff?['team','club'].includes(workspace?.type):workspace?.type==='athlete';
+      const scope=JSON.stringify([workspace?.type,user?.id,workspace?.scopeId,...(staff?[!!workspace?.view]:[])]);
+      if(!user?.id||!valid||scope!==viewerScope){
         setSession('changed');
         return;
       }
@@ -290,7 +294,22 @@ export function AthleteTrainingReport({ onBack, onUnassigned, initialSelection, 
       window.removeEventListener('pagehide',hide);
       window.removeEventListener('pageshow',restored);
     };
-  },[viewerScope]);
+  },[viewerScope,staff]);
+  return {session,verify,generation,refresh};
+}
+
+function WorkspaceNotice({session,verify}){
+  if(session==='checking')return <p role="status">Checking workspace…</p>;
+  if(session==='changed')return <p role="status">Your account or workspace changed. <button type="button" className="plain-button" onClick={()=>window.location.reload()}>Reload</button></p>;
+  return <p role="alert">Could not verify your workspace. <button type="button" className="plain-button" onClick={()=>verify.current?.()}>Try again</button></p>;
+}
+
+export function AthleteTrainingReport({ onBack, onUnassigned, initialSelection, initialReportId, backLabel, viewerScope }) {
+  const today=localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
+  const [reportId,setReportId]=useState(initialReportId??'');
+  const [selection,setSelection]=useState(()=>initialReportId&&initialSelection?.day
+    ? {day:initialSelection.day,...(initialSelection.activityId?{activityId:initialSelection.activityId}:{})} : {day:today});
+  const {session,verify,generation,refresh}=useReportSession(viewerScope);
   const {data:list,error:listError}=useRead(session==='active'?path+'/self':null,generation);
   useEffect(()=>{
     if (list?.reports.length===0) onUnassigned?.();
@@ -299,25 +318,31 @@ export function AthleteTrainingReport({ onBack, onUnassigned, initialSelection, 
   const url=id?`${path}/self/${id}?${new URLSearchParams({...selection,today})}`:null;
   const [attempt,retry]=useState(0);
   const {data,error,loading}=useRead(url,`${generation}:${id}:${attempt}`);
+  const [page,setPage]=useVisiblePage(data);
   const show=row=>{setSelection({day:row.date,...(row.id?{activityId:row.id}:{})});setPage('overview');};
   const showToday=()=>{setSelection({day:localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC')});setPage('overview');};
   const reset=()=>{setReportId('');showToday();refresh(n=>n+1);};
-  if(session==='checking')return <p role="status">Checking workspace…</p>;
-  if(session==='changed')return <p role="status">Your account or workspace changed. <button type="button" className="plain-button" onClick={()=>window.location.reload()}>Reload</button></p>;
-  if(session==='failed')return <p role="alert">Could not verify your workspace. <button type="button" className="plain-button" onClick={()=>verify.current?.()}>Try again</button></p>;
+  if(session!=='active')return <WorkspaceNotice session={session} verify={verify}/>;
   return <div className="athlete-report-grid">
     <div className="athlete-report-actions">
       <button type="button" className="plain-button" onClick={onBack}>{backLabel??(initialReportId?'Back to calendar':'Back to Home')}</button>
       {id&&selection.day!==today&&<button type="button" className="plain-button" onClick={showToday}>Today</button>}
-      {id&&list?.reports.length>1&&<label>Report <select value={id} onChange={event=>{setReportId(event.target.value);setPage('overview');setSelection({day:selection.day});}}>
-        {list.reports.map(item=><option key={item.id} value={item.id}>{item.teamName} · {item.direct?'Individual':'Team'}</option>)}
+      {id&&list?.reports.length===1&&<strong className="ar-current-report">{list.reports[0].name}</strong>}
+      {id&&list?.reports.length>1&&<label className="ar-report-picker">Dashboard<select value={id} onChange={event=>{
+        const current=list.reports.find(item=>item.id===id);
+        const next=list.reports.find(item=>item.id===event.target.value);
+        setReportId(next.id);setPage('overview');
+        if(!current?.teamId||current.teamId!==next.teamId)setSelection({day:selection.day});
+      }}>
+        {list.reports.map(item=><option key={item.id} value={item.id}>{item.name} · {item.kind==='club'?'Club':'System'} · {item.teamName}{item.direct?' · Individual':''}</option>)}
       </select></label>}
-      {id&&<div className="athlete-report-tabs"><ReportTabs page={page} setPage={setPage} widgets={data?.widgets}/></div>}
+      {id&&data&&<div className="athlete-report-tabs"><ReportTabs page={page} setPage={setPage} widgets={data.widgets}/></div>}
     </div>
     {listError?<p role="alert">{listError} <button type="button" className="plain-button" onClick={()=>refresh(n=>n+1)}>Try again</button></p>
       :list&&list.reports.length===0?<p role="status">No training load report has been assigned to you.</p>
       :list&&!id?<p role="status">This report is no longer assigned. <button type="button" className="plain-button" onClick={reset}>Open today's report</button></p>
       :error?<p role="alert">{error} <button type="button" className="plain-button" onClick={()=>retry(n=>n+1)}>Try again</button> <button type="button" className="plain-button" onClick={reset}>Reload today</button></p>:!data?<p role="status">Loading report…</p>:<>
+        {!data.widgets?.some(w=>w.kind==='radar'&&w.page===page)&&<ReportDate today={today} selection={selection} setSelection={setSelection}/>}
         {data.reference&&<p className="muted">Reference · {data.reference}</p>}
         {loading&&<p role="status">Updating report…</p>}
         <div className="ar-report-body" aria-busy={!!loading} inert={!!loading}>
@@ -348,10 +373,13 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
   const [draftId,setDraftId]=useState(entry?.draftId);
   const personal=Boolean(draftId||entry?.initial);
   const creating=personal&&!draftId;
-  const canPublish=!personal&&allowPublish;
-  const url=draftId ? athleteDraftPath+'/'+encodeURIComponent(draftId) : path+'/system-template';
+  const club=entry?.club;
+  const copyDraft=personal&&!club;
+  const canPublish=allowPublish&&(!copyDraft||!!draftId);
+  const url=club?path+'/club-layouts?'+new URLSearchParams({teamId:club.teamId,...(draftId?{id:draftId}:club.copy?{copy:club.copy}:{})})
+    :draftId ? athleteDraftPath+'/'+encodeURIComponent(draftId) : path+'/system-template';
   const [version,setVersion]=useState(0);
-  const {data,error}=useRead(url+'?refresh='+version);
+  const {data,error}=useRead(url+(club?'&':'?')+'refresh='+version);
   const [draft,setDraft]=useState(null);
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
@@ -368,6 +396,8 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
   if(!data)return <p role="status">Loading template…</p>;
   const {references,settings,metricColumns=[]}=data;
   const sourceHidden=settings.draftHiddenMetricIds??[];
+  const hasPublication=settings.publishedRevision!=null;
+  const publicationCurrent=hasPublication&&settings.publishedRevision===settings.revision;
   const hidden=personal?[]:sourceHidden;
   const catalog=metricColumns.filter(item=>!hidden.includes(item.metricId));
   const details=creating?entry.initial:settings;
@@ -390,18 +420,27 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
     setBusy(true);setNotice('');setConfirm('');
     try {
       const payload={referenceId:selected,revision:creating?0:settings.revision,widgets};
-      const response=await api(creating?athleteDraftPath:url,{
-        method:creating?'POST':'PUT',body:JSON.stringify(personal
-          ? {...payload,name:name.trim(),description:description.trim()}
+      if(copyDraft&&action==='publish'){
+        if(creating||draft)return;
+        await api(url+'/publish',{method:'POST',body:JSON.stringify({revision:settings.revision})});
+        onDraftSaved?.({...settings,publishedRevision:settings.revision},action);
+        setNotice('Published for clubs. Existing assignments use this version.');
+        setVersion(v=>v+1);
+        return;
+      }
+      const response=await api(club?path+'/club-layouts':creating?athleteDraftPath:url,{
+        method:creating&&!club?'POST':'PUT',body:JSON.stringify(personal
+          ? {...payload,name:name.trim(),description:description.trim(),...(club?{teamId:club.teamId,id:draftId,action}:{})}
           : {...payload,action,hiddenMetricIds:hidden})});
       if(personal){
         setDraftId(response.settings.id);
-        onDraftSaved?.(response.settings);
+        onDraftSaved?.(response.settings,action);
       }
       setDraft(null);
-      setNotice(action==='publish'?'Template available for club review.':'Draft saved.');
+      setNotice(action==='publish'?(club?'Published in your club.':'Template available for club review.'):'Draft saved.');
       setVersion(value=>value+1);
     } catch(error) {
+      if(error.message==='dashboard_name_taken'){setNotice('This dashboard name is already in use. Choose another name in Dashboard details.');return;}
       if(personal&&error.message==='draft_name_taken'){
         setNotice('You already have an athlete draft with this name. Change it in Dashboard details.');
         return;
@@ -426,8 +465,8 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
   return <section className="athlete-report-grid ar-builder" aria-busy={busy}>
     <div className="panel athlete-report-panel ar-head" inert={!!layout}>
       <div className="ar-line">
-        <button type="button" className="plain-button compact-button" disabled={busy} onClick={()=>draft||creating?setConfirm('leave'):onBack()}>‹ Back to dashboards</button>
-        <span className="ar-badge">{personal?(draft||creating?'Private draft · Unsaved':'Private draft'):draft?'Unsaved changes':published?'Published version available':'Draft · Platform only'}</span>
+        <button type="button" className="plain-button compact-button" disabled={busy} onClick={()=>draft||creating?setConfirm('leave'):onBack()}>‹ {club?'Back to assignments':'Back to dashboards'}</button>
+        <span className="ar-badge">{personal?(draft||creating?(club?'Club draft · Unsaved':'Private draft · Unsaved'):publicationCurrent?(club?'Published · Club':'Published · System'):hasPublication?'Unpublished changes':club?'Club draft':'Private draft'):draft?'Unsaved changes':published?'Published version available':'Draft · Platform only'}</span>
       </div>
       <div className="ar-line"><div className="ar-report-name"><small className="ar-audience">Athletes</small><h2>{name||'Untitled dashboard'}</h2></div>
         <div className="athlete-report-actions">
@@ -436,6 +475,8 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
           {!preview&&<button type="button" className="plain-button tl-analysis-primary" disabled={!reference||busy||!name.trim()||!!incomplete} onClick={()=>save('save')}>Save draft</button>}
         </div>
       </div>
+      {club&&!preview&&<small className="muted">Independent club dashboard · Publish to make it available for assignment. Draft changes stay private to the club.</small>}
+      {copyDraft&&!preview&&<small className="muted">{creating||draft?'Save your draft before publishing.':'Publish a separate system dashboard for clubs. Saving alone keeps changes private.'}</small>}
       {!personal&&!preview&&<small className="muted">System template · Saving updates the original draft. Club access stays unchanged.</small>}
       {incomplete&&!preview&&<p role="alert">Open Settings for “{incomplete.title}” and select at least {incomplete.kind==='radar'?'three axes':'one metric'} before saving.</p>}
       {personal&&!preview&&<details className="ar-draft-details">
@@ -452,12 +493,13 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
           {references.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
         </select></label>
         {canMatch&&<button type="button" className="plain-button compact-button" disabled={busy} onClick={()=>setConfirm('metrics')}>Use reference metrics</button>}
-        {canPublish&&<button type="button" className="plain-button compact-button" disabled={busy||!reference||!publishable} onClick={()=>setConfirm('publish')}>Publish for club review</button>}
+        {canPublish&&<button type="button" className="plain-button compact-button" disabled={busy||!reference||!publishable||!!incomplete||!!(copyDraft&&draft)} onClick={()=>setConfirm('publish')}>{club?'Publish to club':'Publish for club review'}</button>}
+        {!publishable&&<small role="status">Add a visible widget to Overview to publish.</small>}
       </div>}
       {notice&&<p role="status">{notice}</p>}
       {confirm&&<div className="ar-confirm" role="alert">
         <p>{confirm==='metrics'?<>Replace metric selections in this draft? Each table will use {refMetrics.length} metrics. Each radar will use {refAxes.length} compatible axes.</>:
-          confirm==='publish'?'Publish this layout for club review and update existing assignments? No new assignments will be created.':
+          confirm==='publish'?(club?'Publish this dashboard in your club? Existing assignments will update. No new access will be granted.':copyDraft&&!hasPublication?'Make this dashboard name and layout available to all clubs? No one will be assigned automatically.':'Publish this layout for club review and update existing assignments? No new assignments will be created.'):
           confirm==='reload'?'Discard local edits and load the latest draft?':'Leave without saving these edits?'}</p>
         <button type="button" className="plain-button" onClick={()=>setConfirm('')}>Cancel</button>
         <button type="button" className="plain-button" onClick={()=>{
@@ -477,13 +519,13 @@ export function AthleteSystemTemplate({onBack,allowPublish=true,entry,onDraftSav
   </section>;
 }
 
-function ClubReportPreview({teamId,athleteId,reference,teamAverage}){
+function ClubReportPreview({teamId,athleteId,reference,teamAverage,reportKey}){
   const today=localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC');
   const [selection,setSelection]=useState({day:today});
   const [attempt,retry]=useState(0);
-  const {data,error,loading}=useRead(`${path}/club-preview?${new URLSearchParams({teamId,athleteId,referenceId:reference.id,
-    referenceKind:reference.kind,teamAverage:String(teamAverage),today,...selection})}`,JSON.stringify([teamId,athleteId,reference.kind,reference.id,teamAverage]),attempt);
-  const [page,setPage]=useState('overview');
+  const {data,error,loading}=useRead(`${path}/club-preview?${new URLSearchParams({teamId,athleteId,reportKey,referenceId:reference.id,
+    referenceKind:reference.kind,teamAverage:String(teamAverage),today,...selection})}`,JSON.stringify([teamId,athleteId,reportKey,reference.kind,reference.id,teamAverage]),attempt);
+  const [page,setPage]=useVisiblePage(data);
   const show=row=>{setSelection({day:row.date,...(row.id?{activityId:row.id}:{})});setPage('overview');};
   return <section className="athlete-report-panel">
     <h3>Club preview</h3>
@@ -500,76 +542,35 @@ function ClubReportPreview({teamId,athleteId,reference,teamAverage}){
   </section>;
 }
 
-export function AthleteReportManager({ onBack }) {
-  const [team,setTeam]=useState('');
-  const [target,setTarget]=useState('team');
-  const [selected,setSelected]=useState([]);
-  const [referenceKey,setReference]=useState('');
-  const [revision,setRevision]=useState(0);
-  const [busy,setBusy]=useState(false);
-  const [notice,setNotice]=useState('');
-  const [teamAverage,setTeamAverage]=useState(null);
-  const [previewAthlete,setPreviewAthlete]=useState('');
-  const url=`${path}/assignments?${new URLSearchParams({...(team?{teamId:team}:{}),refresh:revision})}`;
-  const {data,error}=useRead(url);
-  const assigned=data?.assignments?.find(item=>item.athleteId===null);
-  const picked=data?.references?.find(item=>`${item.kind}:${item.id}`===referenceKey);
-  const fallback=data?.references?.find(item=>(item.kind==='system'&&item.id===assigned?.systemReferenceId)
-    || (item.kind==='club'&&item.id===assigned?.clubReferenceVersionId));
-  const reference=picked??fallback??data?.references?.find(item=>item.kind==='system'&&item.id===data.publishedReferenceId);
-  const athleteIds=target==='athletes'?selected:undefined;
-  const includeTeamAverage=!!data?.canIncludeTeamAverage&&(teamAverage??(target==='team'&&assigned?.includeTeamAverage===true));
-  async function save(action){
-    setBusy(true);setNotice('');
-    try {
-      await api(path+'/assignments',{method:'PUT',body:JSON.stringify({action,teamId:data.teamId,
-        athleteIds,...(action==='assign'?{reference:{id:reference.id,kind:reference.kind},includeTeamAverage}:{})})});
-      setNotice(action==='assign'?'Dashboard assigned.':action==='exclude'?'Access revoked.':action==='restore'?'Team access restored.':'Assignment removed.');
-      setRevision(value=>value+1);
-    } catch {setNotice('Could not update this assignment.');}
-    finally{setBusy(false);}
-  }
-  return <section className="panel athlete-report-panel">
-    <div className="athlete-report-actions"><button type="button" className="plain-button" onClick={onBack}>Back to dashboards</button><h2>Assign to athletes</h2></div>
-    {error?<p role="alert">{error}</p>:!data?<p role="status">Loading teams…</p>:!data.teams.length?<p>No teams available for assignment.</p>:<>
-      <p><strong>{data.template.name}</strong></p>
-      <div className="athlete-report-actions">
-        <label>Team <select value={data.teamId} disabled={busy} onChange={event=>{setTeam(event.target.value);setSelected([]);setReference('');setTeamAverage(null);setPreviewAthlete('');}}>
-          {data.teams.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}
-        </select></label>
-        <label>Assign to <select value={target} disabled={busy} onChange={event=>{setTarget(event.target.value);setTeamAverage(null);}}>
-          <option value="team">Whole team</option><option value="athletes">Selected athletes</option>
-        </select></label>
-        <label>Reference <select value={reference?`${reference.kind}:${reference.id}`:''} disabled={busy} onChange={event=>setReference(event.target.value)}>
-          <option value="" disabled>Choose a reference</option>
-          {data.references.map(item=><option key={item.id} value={`${item.kind}:${item.id}`}>{item.name} · {item.kind==='system'?'System':'Club'}</option>)}
-        </select></label>
-      </div>
-      {data.canIncludeTeamAverage&&<label><input type="checkbox" checked={includeTeamAverage} disabled={busy}
-        onChange={event=>setTeamAverage(event.target.checked)}/> Include team average for measured components</label>}
-      {data.publishedReferenceId?data.canPreview&&<label>Preview with club data <select value={previewAthlete} onChange={event=>setPreviewAthlete(event.target.value)}>
-        <option value="">Select an athlete to preview</option>
-        {data.athletes.map(athlete=><option key={athlete.id} value={athlete.id}>{athlete.name}</option>)}
-      </select></label>:<p className="muted">The system template is awaiting publication for club review.</p>}
-      {data.canPreview&&previewAthlete&&reference&&data.publishedReferenceId&&<ClubReportPreview key={`${data.teamId}:${previewAthlete}`}
-        teamId={data.teamId} athleteId={previewAthlete} reference={reference} teamAverage={includeTeamAverage}/>}
-      {target==='team'?<p className="muted">{assigned?'Assigned to the team.':'No team assignment.'} Active and future team members inherit team access.</p>
-        :<fieldset><legend>Athletes</legend><div className="athlete-report-roster">
-          {data.athletes.map(athlete=>{
-            const direct=data.assignments.find(item=>item.athleteId===athlete.id);
-            return <label key={athlete.id}><input type="checkbox" checked={selected.includes(athlete.id)} disabled={busy}
-              onChange={event=>setSelected(ids=>event.target.checked?[...ids,athlete.id]:ids.filter(id=>id!==athlete.id))}/>
-              {athlete.name} · {direct?.excluded?'Revoked':direct?'Individual assignment':assigned?'Team access':'No assignment'}
-            </label>;
-          })}
-        </div></fieldset>}
-      <div className="athlete-report-actions">
-        <button type="button" className="plain-button tl-analysis-primary" disabled={busy||!reference||!data.publishedReferenceId||athleteIds?.length===0} onClick={()=>save('assign')}>Assign dashboard</button>
-        {target==='team'?<button type="button" className="plain-button" disabled={busy||!assigned} onClick={()=>save('remove')}>Remove team assignment</button>
-          :<><button type="button" className="plain-button" disabled={busy||!selected.length} onClick={()=>save('exclude')}>Revoke access</button>
-            <button type="button" className="plain-button" disabled={busy||!selected.length} onClick={()=>save('remove')}>Use team access</button></>}
-      </div>
-    </>}
-    {notice&&<p role="status">{notice}</p>}
-  </section>;
+export function AthleteReportManager({onBack,onEditorStatus,viewerScope}){
+  const {session,verify}=useReportSession(viewerScope,true);
+  const locked=session!=='active';
+  const [started,start]=useState(!locked);
+  const panel=useRef(null);
+  const suspendedDialog=useRef(null);
+  useLayoutEffect(()=>{
+    // A hidden native modal still blocks the workspace verification controls.
+    // Keep its React draft mounted, but release the top layer until verified.
+    if(session==='changed'){
+      suspendedDialog.current=null;
+    }else if(locked){
+      const dialog=panel.current?.querySelector('dialog[open]');
+      if(dialog){
+        suspendedDialog.current=dialog;
+        dialog.close();
+      }
+    }else{
+      start(true);
+      const dialog=suspendedDialog.current;
+      if(dialog?.isConnected&&!dialog.open)dialog.showModal();
+      suspendedDialog.current=null;
+    }
+  },[locked,session]);
+  useLayoutEffect(()=>{if(session==='changed')onEditorStatus?.(null);},[session,onEditorStatus]);
+  return <>
+    {locked&&<WorkspaceNotice session={session} verify={verify}/>}
+    {started&&session!=='changed'&&<div ref={panel} hidden={locked} inert={locked} style={locked?{display:'none'}:undefined}>
+      <AssignmentLibrary onEditorStatus={onEditorStatus} onBack={onBack} Editor={AthleteSystemTemplate} Preview={ClubReportPreview} useRead={useRead}/>
+    </div>}
+  </>;
 }

@@ -191,6 +191,32 @@ test("returning from a personal dashboard keeps its search and distinguishes it 
   assert.equal(returnFromAthleteEditor(a),false);
 });
 
+test("club dashboard editor guards navigation, pending writes and stale callbacks",async()=>{
+  resetState();loadedDashboard();
+  const {athleteManagerProps,athleteEditorPending}=await import("../athlete-dashboard-drafts.js");
+  const previous=state.activeTab,confirm=window.confirm;
+  const a=state.trainingLoad.analysis;
+  try {
+    state.activeTab='athlete-report-manager';
+    const first=athleteManagerProps(a);
+    first.onEditorStatus({dirty:true,busy:false});
+    window.confirm=()=>false;
+    assert.equal(confirmLeaveTrainingLoad('coach-home'),false);
+    assert.ok(athleteEditorPending());
+    first.onEditorStatus({busy:true});
+    window.confirm=()=>true;
+    assert.equal(confirmLeaveTrainingLoad(null,{discard:false}),false);
+    first.onEditorStatus({dirty:true});
+    assert.equal(confirmLeaveTrainingLoad('coach-home'),true);
+    const fresh=athleteManagerProps(a);
+    first.onEditorStatus({busy:true});
+    assert.equal(athleteEditorPending(),false);
+    fresh.onEditorStatus({dirty:true});
+    fresh.onEditorStatus(null);
+    assert.equal(confirmLeaveTrainingLoad('training-load'),true);
+  }finally{state.activeTab=previous;window.confirm=confirm;}
+});
+
 test("athlete draft navigation covers back, tab, workspace and unload, and rejects stale callbacks",async()=>{
   resetState();loadedDashboard();
   state.currentUser.activeWorkspace={type:"platform"};

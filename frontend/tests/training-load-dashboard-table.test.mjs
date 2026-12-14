@@ -20,7 +20,7 @@ test('summary uses actual paired inputs per metric, never a total for speed or i
 import assert from "node:assert/strict";
 import { normalizeDashboardDisplayConfig } from "../training-load-analysis-display-config.js";
 import { removeEditorSeries } from "../training-load-analysis-data.js";
-import { orderedTableEditorColumns, renderConfiguredDashboardTable, renderDashboardPivotTable, wrapDashboardMetricTable } from "../training-load-dashboard-table.js";
+import { orderedTableEditorColumns, renderConfiguredDashboardTable, renderDashboardPivotTable, wrapDashboardMetricTable, workspaceZoneChips } from "../training-load-dashboard-table.js";
 import { renderTrainingLoadAnalysisHtml } from "../training-load-analysis-view.js";
 import { emptyTrainingLoadState, state } from "../state.js";
 import { renderComponentRadar } from "../daily-report-component-radar.js";
@@ -334,6 +334,24 @@ test("team position is displayed after the athlete without changing the grouping
   const removed = renderConfiguredDashboardTable(data, athletes, [{ key: "athlete", position: 0 }],
     () => ({ label: "Distance", unit: "m" }), { athletePositions: { a: "Centre back" } });
   assert.doesNotMatch(removed, />Position<|Centre back/);
+});
+
+test("club/team use the athlete badge with a matching legend only for measured, matched values",()=>{
+  const zone={label:"High",tone:"high",lower:80,upper:100};
+  const measured={raw:{fixedReference:{status:"matched",table:"Game",version:1,zone,bands:[zone]}}};
+  const data=model("athlete",[series("distance",[
+    row("a","all","m",9000,measured),row("b","all","m",9500,{...measured,status:"conflict"}),
+  ])]);
+  for(const type of ["club","team","club_view","team_view","platform","private_coach"]){
+    const zoneChips=workspaceZoneChips(null,{type});
+    assert.equal(zoneChips,!["platform","private_coach"].includes(type));
+    assert.equal(workspaceZoneChips({zoneChips:!zoneChips},{type}),!zoneChips);
+    const html=renderConfiguredDashboardTable(data,athletes,[],describe,{presentation:{zoneChips}});
+    assert.equal((html.match(/class="athlete-report-zone-value"/g)??[]).length,zoneChips?1:0);
+    assert.equal(html.includes("athlete-report-zone-swatch"),zoneChips);
+    assert.equal((html.match(/<td[^>]*data-tone="high"/g)??[]).length,zoneChips?0:1);
+    assert.match(html,/data-sort-value="9000"/);
+  }
 });
 
 test("Info lists shared load ranges once even when each player has a different target", () => {

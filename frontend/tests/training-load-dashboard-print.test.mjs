@@ -8,6 +8,15 @@ test('PDF follows visual layout order and includes expanded tables only, outside
  assert.doesNotMatch(target.body.innerHTML,/internal-|data-|secret token|Settings|Do not print collapsed/);
  assert.ok(target.querySelector('#zr0-c0'));assert.equal(source.querySelectorAll('table').length,2);
 });
+test('value badges and column names survive export without identifiers or controls',()=>{
+ const source=fixture(),target=new JSDOM().window.document;
+ source.querySelector('details[open] table').innerHTML='<thead><tr><th><button class="tl-table-sort-button" aria-label="Distance (m)">Dist.</button></th></tr></thead><tbody><tr><td><span class="athlete-report-zone-value" data-tone="high" style="--athlete-zone:#c77836">431.5</span></td></tr></tbody>';
+ buildDashboardReport(source.querySelector('main'),target);
+ assert.equal(target.querySelector('th').textContent,'Distance (m)');
+ assert.equal(target.querySelector('td span').style.getPropertyValue('--report-tone'),'#c77836');
+ assert.doesNotMatch(target.body.innerHTML,/data-tone|<button/);
+ assert.ok(source.querySelector('.tl-table-sort-button'));
+});
 test('report title is text, SVG is scalable, repeated table headers and long-table page flow are declared',()=>{
  const target=new JSDOM().window.document;buildDashboardReport(fixture(),target,{title:'<img src=x onerror=bad>'});
  assert.equal(target.querySelector('img'),null);assert.equal(target.querySelector('svg').getAttribute('viewBox'),'0 0 600 300');

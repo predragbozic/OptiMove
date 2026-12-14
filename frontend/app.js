@@ -1,4 +1,4 @@
-import { beginAthleteEditor, athleteEditorProps, returnFromAthleteEditor } from './athlete-dashboard-drafts.js';
+import { beginAthleteEditor, athleteEditorProps, athleteManagerProps, returnFromAthleteEditor } from './athlete-dashboard-drafts.js';
 import { captureRecordedMetricsScroll, restoreRecordedMetricsScroll } from "./activity-recorded-metrics-scroll.js";
 import { activityCalendarFocus, restoreActivityCalendarFocus, bindActivityCalendarSwipe, disposeActivityMetricsControls, mountActivityMetricsControls } from "./training-load-calendar-view.js";
 import { disposeDataConfigSearch, mountDataConfigSearch } from "./data-config-home-view.js";
@@ -3420,7 +3420,7 @@ function openAthleteEditor(entry={}) {
 function renderAthleteReportSurface(manage,system=false,gpsEntry=null) {
   if (!manage) ++reportEntryGeneration;
   const analysis=state.trainingLoad.analysis;
-  const editor=system?athleteEditorProps(analysis):null;
+  const editor=system?athleteEditorProps(analysis):manage?athleteManagerProps(analysis):null;
   els.context.textContent=manage?'Training load':'';
   els.title.textContent=system?'Dashboards':manage?'Athlete dashboards':'Training Load';
   els.toolbar.innerHTML='';
@@ -3429,7 +3429,9 @@ function renderAthleteReportSurface(manage,system=false,gpsEntry=null) {
     system?'AthleteSystemTemplate':manage?'AthleteReportManager':'AthleteTrainingReport',{
       ...editor,
       ...gpsEntry,
-      viewerScope: JSON.stringify(["athlete", state.currentUser?.id, state.currentUser?.activeWorkspace?.scopeId]),
+      viewerScope: manage ? JSON.stringify([state.currentUser?.activeWorkspace?.type, state.currentUser?.id,
+        state.currentUser?.activeWorkspace?.scopeId, !!state.currentUser?.activeWorkspace?.view])
+        : JSON.stringify(["athlete", state.currentUser?.id, state.currentUser?.activeWorkspace?.scopeId]),
       onUnassigned:()=>{
         if (!manage && state.activeTab === "athlete-training-report") {
           state.athleteReportAvailable = false;
