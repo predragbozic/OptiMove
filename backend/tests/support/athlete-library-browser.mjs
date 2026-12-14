@@ -100,6 +100,34 @@ export async function verifyAthleteLibrary({server,cookie,artifacts,main,second,
       await restore();
       await preview.waitFor();
       await button('Confirm').waitFor();
+      // The same user can lose access to an athlete or a draft while away.
+      // A successful /me alone must never reopen either protected panel.
+      const changed=page.getByText(/Dashboard data or access changed/);
+      await page.route('**/athlete-reports/club-preview?*',route=>route.fulfill({status:404,json:{}}),{times:1});
+      await hide();
+      await restore();
+      await changed.waitFor();
+      assert.equal(await preview.count(),0);
+      assert.equal(await button('Confirm').count(),0);
+      await hide();
+      await restore();
+      await button('Edit widgets',page.locator('.ad-draft').filter({hasText:clubName})).click();
+      await page.locator('.ar-actions .tl-menu-trigger').first().click();
+      await page.getByRole('menuitem',{name:'Settings',exact:true}).click();
+      await settings.waitFor();
+      await page.route('**/athlete-reports/club-layouts?*',route=>route.fulfill({status:403,json:{}}),{times:1});
+      await hide();
+      await restore();
+      await changed.waitFor();
+      assert.equal(await page.locator('dialog').filter({hasText:'Widget settings'}).count(),0);
+      assert.equal(await page.locator('.ad-library').count(),0);
+      await hide();
+      await restore();
+      await button('Manage access',row(primary)).click();
+      await page.locator('.ad-preview summary').click();
+      await page.locator('.ad-preview select').selectOption({index:1});
+      await preview.waitFor();
+      await button('Remove team assignment').click();
       let release;
       const held=new Promise(resolve=>{release=resolve;});
       let check;

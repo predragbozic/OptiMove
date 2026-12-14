@@ -86,7 +86,11 @@ function explicitRate(rate,key,unit,value) {
 export function selectAthleteAssignments(assignments) {
   const scope = item=>JSON.stringify([item.teamId,item.reportKey??athleteTrainingReport.key]);
   const excluded = new Set(assignments.filter(item=>item.excluded).map(scope));
-  const allowed=assignments.filter(item=>!item.excluded&&!excluded.has(scope(item)));
+  // Existing My Training Load links may use two distinct comparisons. Only
+  // additional dashboards replace their team default with a direct grant.
+  const overrides=new Set(assignments.filter(item=>item.direct&&item.reportKey&&item.reportKey!==athleteTrainingReport.key).map(scope));
+  const allowed=assignments.filter(item=>!item.excluded&&!excluded.has(scope(item))
+    && (item.direct||!overrides.has(scope(item))));
   return allowed.filter((item,index,rows)=>rows.findIndex(other=>scope(other)===scope(item)
     && other.systemReferenceId===item.systemReferenceId && other.clubReferenceVersionId===item.clubReferenceVersionId
     && Boolean(other.includeTeamAverage)===Boolean(item.includeTeamAverage))===index);
@@ -105,10 +109,7 @@ export async function readAthleteReportAssignments(query, athleteId) {
         and m.athlete_id=$1 and m.membership_type='team' and m.status='active'
         and m.starts_at<=now() and (m.ends_at is null or m.ends_at>now()))
     order by x.athlete_id is null,x.report_key='my_training_load' desc,x.updated_at desc,x.id`,[athleteId]);
-  // Each layout is a single choice in the athlete view. Individual settings
-  // override team defaults only for this dashboard in this team.
-  const direct = new Set(rows.filter(item=>item.direct).map(item=>item.teamId+':'+item.reportKey));
-  return selectAthleteAssignments(rows.filter(item=>item.direct||!direct.has(item.teamId+':'+item.reportKey)));
+  return selectAthleteAssignments(rows);
 }
 
 export async function athleteReferenceChoices(query, teamId, allowClubReference) {

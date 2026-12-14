@@ -707,8 +707,27 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.equal((await self()).body.reports[0].id,inherited.id);
       const explicit=await write({action:'assign',athleteIds:[athleteId],reference:{id:systemReference.id,kind:'system'}});
       assert.equal(explicit.status,200,explicit.text);
-      assert.equal((await self()).body.reports[0].direct,true);
-      assert.equal((await gps()).body.activities[0].reportId,(await self()).body.reports[0].id);
+      // Existing GPS links retain the team's comparison. New links prefer
+      // the direct assignment without silently overriding a different one.
+      const legacyReports=(await self()).body.reports;
+      assert.equal(legacyReports.length,2);
+      const [personal,teamReport]=legacyReports;
+      assert.equal(personal.direct,true);
+      assert.deepEqual(teamReport,inherited);
+      const gpsId=(await gps()).body.activities[0].reportId;
+      assert.equal(gpsId,personal.id);
+      for(const [id,average] of [[inherited.id,true],[gpsId,false]]){
+        const detail=await server.api(athleteCookie,reportPath.replace(inherited.id,id));
+        assert.equal(detail.status,200,detail.text);
+        assert.equal(detail.body.selectedActivityId,match.activity.id);
+        assert.equal(detail.body.teamAverageEnabled,average);
+      }
+      assert.equal((await write({action:'assign',athleteIds:[athleteId],includeTeamAverage:true,
+        reference:{id:systemReference.id,kind:'system'}})).status,200);
+      assert.deepEqual((await self()).body.reports,[personal]);
+      assert.equal((await write({action:'assign',athleteIds:[athleteId],includeTeamAverage:true,
+        reference:{id:sourceVersion.id,kind:'club'}})).status,200);
+      assert.deepEqual((await self()).body.reports,[personal,inherited]);
       assert.equal((await write({action:'remove'})).status,200);
       assert.equal((await self()).body.reports[0].direct,true);
       assert.equal((await write({action:'remove',athleteIds:[athleteId]})).status,200);

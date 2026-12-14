@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AssignmentLibrary } from './athlete-assignment-library.jsx';
 import { flushSync } from 'react-dom';
 import { api } from '../api.js';
@@ -21,8 +21,19 @@ function ReportDate({today,selection,setSelection}) {
     onChange={({target})=>{if(target.value&&target.validity.valid)setSelection({day:target.value});}}/></label>;
 }
 
+// The staff editor can retain unsaved form fields on tab return only when
+// its roster, draft and any open athlete preview are still authorized.
+const StaffReads=createContext(null);
+
 function useRead(url, scope=url, attempt=0) {
   const [result,setResult]=useState({});
+  const reads=useContext(StaffReads);
+  useLayoutEffect(()=>{
+    if(!reads||!url)return;
+    const entry={url,data:result.url===url&&result.scope===scope?result.data:null};
+    reads.add(entry);
+    return ()=>{reads.delete(entry);};
+  },[reads,url,scope,result]);
   useEffect(()=>{
     if(!url)return;
     let active=true;
@@ -254,7 +265,25 @@ function systemPreviewData(today, selection, columns, sampleMetrics, targets,ref
     matches:sessions.filter(session=>session.id==='sample-match')};
 }
 
-function useReportSession(viewerScope,staff=false) {
+async function stillAuthorized(reads,signal){
+  const entries=[...reads];
+  const matches=await Promise.all(entries.map(async entry=>{
+    if(!entry.data)return false;
+    try{
+      const current=await api(entry.url,{cache:'no-store',signal});
+      return JSON.stringify(current)===JSON.stringify(entry.data);
+    }catch(error){
+      if([401,403,404].includes(error.status)||error.requiresLogin)return false;
+      throw error;
+    }
+  }));
+  // A pending request or navigation during verification invalidates the
+  // snapshot too. Never unlock a panel different from the one we checked.
+  return matches.every(Boolean)&&reads.size===entries.length&&entries.every(entry=>reads.has(entry));
+}
+
+function useReportSession(viewerScope,staffReads=null) {
+  const staff=!!staffReads;
   const [session,setSession]=useState(()=>document.hidden?'checking':'active');
   const verify=useRef(null);
   const [generation,refresh]=useState(0);
@@ -279,6 +308,12 @@ function useReportSession(viewerScope,staff=false) {
         setSession('changed');
         return;
       }
+      if(staffReads){
+        const same=await stillAuthorized(staffReads,signal).catch(()=>null);
+        if(signal.aborted||document.hidden)return;
+        if(same===null)return setSession('failed');
+        if(!same)return setSession('outdated');
+      }
       refresh(n=>n+1);
       setSession('active');
     };
@@ -294,12 +329,13 @@ function useReportSession(viewerScope,staff=false) {
       window.removeEventListener('pagehide',hide);
       window.removeEventListener('pageshow',restored);
     };
-  },[viewerScope,staff]);
+  },[viewerScope,staff,staffReads]);
   return {session,verify,generation,refresh};
 }
 
 function WorkspaceNotice({session,verify}){
   if(session==='checking')return <p role="status">Checking workspace…</p>;
+  if(session==='outdated')return <p role="status">Dashboard data or access changed. <button type="button" className="plain-button" onClick={()=>window.location.reload()}>Reload</button></p>;
   if(session==='changed')return <p role="status">Your account or workspace changed. <button type="button" className="plain-button" onClick={()=>window.location.reload()}>Reload</button></p>;
   return <p role="alert">Could not verify your workspace. <button type="button" className="plain-button" onClick={()=>verify.current?.()}>Try again</button></p>;
 }
@@ -543,7 +579,9 @@ function ClubReportPreview({teamId,athleteId,reference,teamAverage,reportKey}){
 }
 
 export function AthleteReportManager({onBack,onEditorStatus,viewerScope}){
-  const {session,verify}=useReportSession(viewerScope,true);
+  const [reads]=useState(()=>new Set());
+  const {session,verify}=useReportSession(viewerScope,reads);
+  const discard=session==='changed'||session==='outdated';
   const locked=session!=='active';
   const [started,start]=useState(!locked);
   const panel=useRef(null);
@@ -551,7 +589,8 @@ export function AthleteReportManager({onBack,onEditorStatus,viewerScope}){
   useLayoutEffect(()=>{
     // A hidden native modal still blocks the workspace verification controls.
     // Keep its React draft mounted, but release the top layer until verified.
-    if(session==='changed'){
+    if(discard){
+      start(false);
       suspendedDialog.current=null;
     }else if(locked){
       const dialog=panel.current?.querySelector('dialog[open]');
@@ -565,12 +604,14 @@ export function AthleteReportManager({onBack,onEditorStatus,viewerScope}){
       if(dialog?.isConnected&&!dialog.open)dialog.showModal();
       suspendedDialog.current=null;
     }
-  },[locked,session]);
-  useLayoutEffect(()=>{if(session==='changed')onEditorStatus?.(null);},[session,onEditorStatus]);
+  },[locked,discard]);
+  useLayoutEffect(()=>{if(discard)onEditorStatus?.(null);},[discard,onEditorStatus]);
   return <>
     {locked&&<WorkspaceNotice session={session} verify={verify}/>}
-    {started&&session!=='changed'&&<div ref={panel} hidden={locked} inert={locked} style={locked?{display:'none'}:undefined}>
-      <AssignmentLibrary onEditorStatus={onEditorStatus} onBack={onBack} Editor={AthleteSystemTemplate} Preview={ClubReportPreview} useRead={useRead}/>
+    {started&&!discard&&<div ref={panel} hidden={locked} inert={locked} style={locked?{display:'none'}:undefined}>
+      <StaffReads.Provider value={reads}>
+        <AssignmentLibrary onEditorStatus={onEditorStatus} onBack={onBack} Editor={AthleteSystemTemplate} Preview={ClubReportPreview} useRead={useRead}/>
+      </StaffReads.Provider>
     </div>}
   </>;
 }
