@@ -268,7 +268,7 @@ function systemPreviewData(today, selection, columns, sampleMetrics, targets,ref
 async function stillAuthorized(reads,signal){
   const entries=[...reads];
   const matches=await Promise.all(entries.map(async entry=>{
-    if(!entry.data)return false;
+    if(!entry.data)throw new Error('Waiting for the current dashboard');
     try{
       const current=await api(entry.url,{cache:'no-store',signal});
       return JSON.stringify(current)===JSON.stringify(entry.data);
@@ -279,7 +279,8 @@ async function stillAuthorized(reads,signal){
   }));
   // A pending request or navigation during verification invalidates the
   // snapshot too. Never unlock a panel different from the one we checked.
-  return matches.every(Boolean)&&reads.size===entries.length&&entries.every(entry=>reads.has(entry));
+  if(reads.size!==entries.length||entries.some(entry=>!reads.has(entry)))throw new Error('Dashboard changed during verification');
+  return matches.every(Boolean);
 }
 
 function useReportSession(viewerScope,staffReads=null) {

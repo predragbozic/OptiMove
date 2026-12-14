@@ -206,7 +206,9 @@ export function AssignmentLibrary({onBack,Editor,Preview,useRead,onEditorStatus}
   const [mode,setMode]=useState(null);
   useLayoutEffect(()=>{if(!mode)onEditorStatus?.(null);},[mode,onEditorStatus]);
   const [notice,setNotice]=useState('');
-  const {data,error}=useRead(base+'?'+new URLSearchParams({...(team?{teamId:team}:{}),refresh}));
+  // The editor has its own authorized team + layout read. Do not retain a
+  // second, outdated grant snapshot across saves. list() fetches it afresh.
+  const {data,error}=useRead(mode?.editor?null:base+'?'+new URLSearchParams({...(team?{teamId:team}:{}),refresh}));
   function list(text=''){
     setMode(null);setNotice(text);renew(n=>n+1);
   }
@@ -216,11 +218,11 @@ export function AssignmentLibrary({onBack,Editor,Preview,useRead,onEditorStatus}
   const cancel=()=>setMode(null);
   const edit=editor=>setMode({editor});
   const back=<Action icon="back" onClick={onBack}>Back to dashboards</Action>;
+  if(mode?.editor)return <Editor onEditorStatus={onEditorStatus} entry={mode.editor} onBack={()=>list()}
+    onDraftSaved={(row,action)=>{if(action==='publish')list('Published · '+row.name);}}/>;
   if(!data?.teamId)return <div className="ad-library">{back}
     {error?<p role="alert">Assignments unavailable. <Action onClick={()=>list()}>Try again</Action></p>
       :<p role="status">{data?'No teams available.':'Loading assignments…'}</p>}</div>;
-  if(mode?.editor)return <Editor onEditorStatus={onEditorStatus} entry={mode.editor} onBack={()=>list()}
-    onDraftSaved={(row,action)=>{if(action==='publish')list('Published · '+row.name);}}/>;
   const current=data.teams.find(item=>item.id===data.teamId);
   const assigned=data.dashboards.filter(d=>d.name&&byKey(data,d.key).some(r=>!r.excluded));
   const inactive=data.dashboards.filter(d=>d.name&&!assigned.includes(d)&&byKey(data,d.key).length);

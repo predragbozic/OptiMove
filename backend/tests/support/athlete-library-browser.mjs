@@ -53,8 +53,22 @@ export async function verifyAthleteLibrary({server,cookie,artifacts,main,second,
       await page.getByText('Draft saved.',{exact:true}).waitFor();
       const saved=(await get()).dashboards.find(d=>d.draftName===clubName);
       assert.ok(saved&&!saved.name);
+      // Saving changes the library version. A later edit still belongs to
+      // this same authorized draft, even if the library has not reopened.
+      await page.locator('.ar-draft-details summary').click();
+      const description=page.locator('.ar-draft-details input[maxlength="2000"]');
+      await description.fill('Keep this edit after saving');
+      const reread=page.waitForResponse(r=>r.url().includes('/club-layouts?')&&r.url().includes(saved.key));
+      await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+      assert.equal(await description.isVisible(),false);
+      await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+      assert.equal((await reread).status(),200);
+      await description.waitFor();
+      assert.equal(await description.inputValue(),'Keep this edit after saving');
       await button('Publish to club').click();
       await button('Confirm publication').click();
+      await button('Add dashboard').waitFor();
+      assert.ok((await get()).dashboards.some(d=>d.key===saved.key&&d.name===clubName));
       await button('Add dashboard').click();
       await page.locator('.ad-fields select').first().selectOption(saved.key);
       await button('Assign dashboard').click();
