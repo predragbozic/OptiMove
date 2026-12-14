@@ -229,6 +229,23 @@ test("unavailable history has no athlete details in Info", () => {
   assert.doesNotMatch(quiet, /History|Not enough valid sessions/);
 });
 
+test("athlete daily and match Info distinguish position, general, history and unreferenced values without empty days", () => {
+  const references = [{ source: "history" }, { source: "fixed", byPosition: true },
+    { source: "fixed", byPosition: true }, { source: "fixed" }, null, null];
+  const measured = references.map((reference, index) => {
+    const date = `2026-12-0${index + 1}`;
+    return row(null, date, "m", index === 4 ? 0 : index === 5 ? undefined : 500, {
+      status: index === 5 ? "missing" : "value",
+      raw: { activity: { date }, fixedReference: reference && { status: "matched", baseline: 1000, ...reference } },
+    });
+  });
+  for (const group of ["day", "session"]) {
+    const html = renderConfiguredDashboardTable(model(group, [series("distance", measured)]),
+      [], [{ key: "date", position: 0 }], describe, { presentation: { info: true, dateActions: true } });
+    assert.match(html, /Athlete history: 1 value · Game reference by position: 2 values · Fixed game reference: 1 value · No comparison: 1 value</);
+  }
+});
+
 test("table Info lists the comparison sources actually used and shares their color legend", () => {
   const bands = [{ label: "High", tone: "high", lower: 90, upper: 120 }];
   const compared = (athlete, source) => row(athlete, "one", "m", 100, { raw: {

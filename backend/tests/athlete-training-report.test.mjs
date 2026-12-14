@@ -35,6 +35,29 @@ test('athlete comparison uses actual prior match duration and falls back per met
   assert.deepEqual(athleteComparison({...base,value:100,rate:true,matches:[]}),{baseline:100,percent:100,source:'fixed'});
 });
 
+test('table uses only the assigned position, after personal history and before the general fallback',()=>{
+  const target={name:'game_reference',when:{positionId:'forward'},baseline:8500,
+    zones:[{lower:0,upper:100,tone:'low',label:'Below'},{lower:100,upper:null,tone:'high',label:'Above'}]};
+  const input={policy:{targets:[...policy.targets,target]},key:'total_distance',value:9000,minutes:60,
+    date:'2026-12-06',matches:[],positionId:'forward'};
+  const matched=athleteComparison(input);
+  assert.equal(matched.baseline,8500);
+  assert.equal(matched.byPosition,true);
+  assert.equal(matched.zone.tone,'high');
+  assert.equal(Object.hasOwn(matched,'positionId'),false);
+  for(const positionId of [null,undefined,'defender']) {
+    const general=athleteComparison({...input,positionId});
+    assert.equal(general.baseline,9700);
+    assert.equal(general.byPosition,undefined);
+    assert.equal(athleteComparison({...input,positionId,policy:{targets:[target]}}),null);
+  }
+  const valid=[past('a','2026-11-29',90,66,6600),past('b','2026-11-20',90,80,8000),past('c','2026-11-13',90,75,7500)];
+  const history=athleteComparison({...input,matches:valid});
+  assert.equal(history.source,'history');
+  assert.equal(history.baseline,6000);
+  assert.equal(history.byPosition,undefined);
+});
+
 test('a restriction for one team does not remove a report from another team',()=>{
   const team={teamId:'a',systemReferenceId:'fixed',clubReferenceVersionId:null};
   const personal={...team,direct:true,systemReferenceId:'history'};

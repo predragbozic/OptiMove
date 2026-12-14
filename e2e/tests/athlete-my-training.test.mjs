@@ -6,6 +6,7 @@ import pg from "pg";
 import { startWorld } from "../lib/world.mjs";
 import { prepareImports } from "../lib/imports-setup.mjs";
 import { launch, navTo } from "../lib/browser.mjs";
+import { GAME_LOAD_ZONES } from "../../frontend/fixed-reference-zones.js";
 
 const reports = "/api/training-load/athlete-reports/self";
 const nav = '.sidebar [data-athlete-tab="athlete-training-report"]';
@@ -16,17 +17,34 @@ const shot = async (page, name) => {
 async function seedReport(db, world) {
   await db.query("begin");
   try {
+    const actor = world.accounts.find(a => a.role === "club_admin").id;
+    const positionId = (await db.query("select id from public.sport_positions where owner_scope='system' and archived_at is null order by sort_order limit 1")).rows[0].id;
+    await db.query("select set_config('optimove.position_actor',$1||':'||pg_current_xact_id()::text,true)", [actor]);
+    await db.query(`insert into public.athlete_positions (athlete_id,club_id,position_id,set_by_user_id,basis,request_key,request_hash)
+      values ($1,$2,$3,$4,'club_admin',gen_random_uuid(),repeat('a',64))`, [world.ids.athleteIds[0],world.ids.clubA,positionId,actor]);
+    const { rows: columns } = await db.query(`select distinct d.id as "definitionId", v.unit
+      from training_load.metric_values m join training_load.metric_definitions d on d.id=m.metric_definition_id
+      join training_load.metric_definition_versions v on v.id=d.current_version_id
+      where d.owner_scope='system' and m.value_numeric is not null order by d.id limit 32`);
+    const fixedThresholds = Object.fromEntries(columns.map(({definitionId}) => [definitionId, {
+      sharedZones: GAME_LOAD_ZONES, targets: [
+        { name: "game_reference", when: {}, baseline: 300 },
+        { name: "game_reference", when: {positionId}, baseline: 20 },
+      ],
+    }]));
     await db.query("select set_config('optimove.reference_assignment_writer',txid_current()::text,true)");
     const { rows } = await db.query(`insert into training_load.dashboard_reference_system_templates
-      (name,structure,source_system,catalog_version) values ('Example reference','{}','gpexe',1) returning id`);
+      (name,structure,source_system,catalog_version) values ('Example reference',$1::jsonb,'gpexe',1) returning id`,
+      [JSON.stringify({columns,fixedThresholds})]);
     // The fake provider creates new system variables, outside the four keys
     // exposed by legacy reports. Publish a widget as in the live team report.
     const daily = { id: "week", kind: "daily", page: "overview", width: 12, height: 420, title: "Last 7 days",
       metricIds: null, labels: {}, summaries: [], comparison: "reference", radarStyles: {},
       tablePresentation: { names: true, units: true, icons: true, info: true, zones: true, freezeColumns: 1, freezeHeader: true, widgetHidden: false } };
+    const matches = { ...daily, id: "matches", kind: "matches", page: "matches", title: "Matches" };
     await db.query(`insert into training_load.athlete_report_system_template
       (draft_reference_id,published_reference_id,updated_by,draft_widgets,published_widgets) values ($1,$1,$2,$3::jsonb,$3::jsonb)`,
-      [rows[0].id, world.accounts.find(a => a.role === "platform_admin").id, JSON.stringify([daily])]);
+      [rows[0].id, world.accounts.find(a => a.role === "platform_admin").id, JSON.stringify([daily,matches])]);
     await db.query(`insert into training_load.athlete_report_assignments(team_id,system_reference_id,updated_by)
       values ($1,$2,$3)`, [world.ids.teamA, rows[0].id, world.accounts.find(a => a.role === "platform_admin").id]);
     await db.query("commit");
@@ -36,15 +54,20 @@ async function seedReport(db, world) {
   }
 }
 
-test("GPS alone never opens My training. Training Load follows the team assignment and individual exclusion", async () => {
+test("GPS alone never opens My training. Training Load follows the team assignment and individual exclusion", () => exerciseGps(false));
+test("Previous week opens the dated report, compares both tables and returns to the selected day", () => exerciseGps(true));
+
+async function exerciseGps(previousWeek) {
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Sarajevo" }).format(new Date());
-  const world = await startWorld({ fakeSource: { visibleTeams: ["7001"], sessions: "athlete-gps-" + today } });
+  const daysBack = previousWeek ? new Date(today).getUTCDay() || 7 : 0;
+  const day = new Date(Date.parse(today) - daysBack * 86400000).toISOString().slice(0,10);
+  const world = await startWorld({ fakeSource: { visibleTeams: ["7001"], sessions: "athlete-gps-" + day } });
   const db = new pg.Client({ connectionString: world.databaseUrl });
   let browser;
   try {
     await db.connect();
     browser = await launch();
-    const setup = await prepareImports(world, { from: today, to: today });
+    const setup = await prepareImports(world, { from: day, to: day });
     const candidate = setup.candidates.find(x => String(x.gpexeTeamSessionId) === "9101");
     const path = "/api/training-load/gpexe/teams/" + setup.teamId + "/candidates/" + candidate.id;
     const preview = await setup.call("platform_admin", "POST", path + "/preview", { activityTypeKey: "match" });
@@ -68,14 +91,14 @@ test("GPS alone never opens My training. Training Load follows the team assignme
           if (url.pathname === reports) requests.push(url.pathname);
         });
         const entry = page.locator(".athlete-report-entry");
-        const gpsDay = page.locator(`.athlete-home-day[data-date="${today}"]`).filter({ has: page.locator(".athlete-gps-mark") });
-        const gpsToday = async () => {
-          const url = world.baseUrl + reports + "/gps?" + new URLSearchParams({ from: today, to: today, today });
+        const gpsDay = page.locator(`.athlete-home-day[data-date="${day}"]`).filter({ has: page.locator(".athlete-gps-mark") });
+        const gpsOnDay = async () => {
+          const url = world.baseUrl + reports + "/gps?" + new URLSearchParams({ from: day, to: day, today });
           const response = await context.request.get(url);
           assert.equal(response.status(), 200);
           const { activities } = await response.json();
           assert.equal(activities.length, 1);
-          assert.equal(activities[0].day, today);
+          assert.equal(activities[0].day, day);
           assert.equal(activities[0].activityTypeKey, "match");
           return activities[0];
         };
@@ -88,13 +111,14 @@ test("GPS alone never opens My training. Training Load follows the team assignme
           assert.equal(answer.status(), 200);
           assert.equal(requests.length, 1, "one shared check per Home load");
           assert.equal(await page.locator('.my-training-home,[data-athlete-tab="my-training"]').count(), 0);
+          if (previousWeek) await page.locator('.athlete-home-week [aria-label="Previous week"]').click();
           return (await answer.json()).reports.length;
         };
         if (width === 390) {
           const gps = await context.request.get(world.baseUrl + "/api/training-activity/self");
           assert.deepEqual(await gps.json(), { hasRecordedSessions: true });
           assert.equal(await visit(), 0);
-          assert.equal((await gpsToday()).reportId, null);
+          assert.equal((await gpsOnDay()).reportId, null);
           await gpsDay.waitFor({ timeout: 5000 });
           assert.equal(await entry.count(), 0);
           assert.equal(await page.locator(nav).getAttribute("hidden") !== null, true);
@@ -113,7 +137,7 @@ test("GPS alone never opens My training. Training Load follows the team assignme
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
         await entry.scrollIntoViewIfNeeded();
         await shot(page, "training-load-home-" + width);
-        const recording = await gpsToday();
+        const recording = await gpsOnDay();
         assert.ok(recording.reportId);
         const openRecording = async (target, back) => {
           await target.waitFor({ timeout: 6000 });
@@ -122,22 +146,58 @@ test("GPS alone never opens My training. Training Load follows the team assignme
           if (width < 800) await target.tap(); else await target.click();
           const response = await report;
           const params = new URL(response.url()).searchParams;
-          assert.equal(params.get("day"), today);
+          assert.equal(params.get("today"), today);
+          assert.equal(params.get("day"), day);
           assert.equal(params.get("activityId"), recording.activityId);
           assert.equal(response.status(), 200);
           const data = await response.json();
           assert.equal(data.selectedActivityId, recording.activityId);
-          const recorded = data.daily.find(row => row.date === today);
+          const [recorded] = data.daily;
+          assert.equal(recorded.date, day);
+          assert.equal(data.daily.length, 7);
           assert.equal(recorded.id, recording.activityId);
           assert.ok(Object.values(recorded.metrics).some(cell => Number.isFinite(cell?.value)), "GPS report contains a measured value");
           await page.getByText("Reference · Example reference").waitFor({ timeout: 8000 });
-          console.log("GPS to report", today, width, back, Math.round(performance.now() - started), "ms");
+          console.log("GPS to report", day, width, back, Math.round(performance.now() - started), "ms");
+          const checkReference = async (kind, row) => {
+            const compared = Object.values(row.metrics).filter(cell => cell.comparison?.zone);
+            assert.ok(compared.length > 0 && compared.every(cell => cell.comparison.byPosition && cell.comparison.baseline === 20));
+            const table = page.locator(".ar-report-body");
+            await table.locator(".athlete-report-zone-value[data-tone]").first().waitFor({ timeout: 4000 });
+            assert.equal(await table.locator(".athlete-report-zone-value[data-tone]").count(), compared.length);
+            await table.locator(".tl-table-legend summary").first().click();
+            assert.match(await table.locator(".tl-table-history-summary").innerText(), /Game reference by position/);
+            if (back === "Back to calendar") await shot(page, "reference-" + kind + "-" + width);
+            await table.locator(".tl-table-legend summary").first().click();
+          };
+          await checkReference("daily",recorded);
+          await page.getByRole("button", { name:"Matches",exact:true }).click();
+          await checkReference("matches", data.matches.find(row => row.id === recording.activityId));
+          await page.getByRole("button", { name:"Overview",exact:true }).click();
           if (back === "Back to calendar") await shot(page, "gps-report-" + width);
+          if (previousWeek) {
+            const refresh = page.waitForResponse(r => {
+              const url = new URL(r.url());
+              return url.pathname === reports + "/" + recording.reportId && url.searchParams.get("day") === today;
+            }, { timeout: 8000 });
+            await page.locator(".athlete-report-actions").getByRole("button", {name:"Today",exact:true}).click();
+            const restored = await refresh;
+            assert.equal(restored.status(), 200);
+            assert.equal(new URL(restored.url()).searchParams.has("activityId"), false);
+            assert.equal((await restored.json()).daily[0].date, today);
+          }
           await page.getByRole("button", { name: back }).click();
         };
         await openRecording(gpsDay, "Back to Home");
         await entry.waitFor();
+        if (previousWeek) {
+          await gpsDay.waitFor({ timeout: 6000 });
+          assert.equal(await gpsDay.getAttribute("aria-pressed"), "true");
+          await page.locator('[data-action="athlete-home-week-today"]').click();
+          await page.locator(`.athlete-home-day[data-date="${today}"]`).waitFor({ timeout: 6000 });
+        }
         await navTo(page, '.sidebar [data-athlete-tab="athlete-calendar"]');
+        if (previousWeek) await page.getByRole("button", {name:"Previous week",exact:true}).click();
         const openGps = page.locator('[data-ac-action="open-gps"]');
         await openGps.waitFor({ timeout: 6000 });
         if (width === 390) {
@@ -151,11 +211,19 @@ test("GPS alone never opens My training. Training Load follows the team assignme
           await retry.waitFor({ timeout: 5000 });
           assert.equal(await retry.textContent(), "Retry");
           assert.equal(await openGps.count(), 0);
+          // The GPS response may restore the link on the old week markup
+          // before the independent Calendar refresh replaces it.
+          const calendarRead = page.waitForResponse(r => new URL(r.url()).pathname === "/api/calendar", { timeout: 6000 });
           await retry.tap();
+          const calendar = await calendarRead;
+          assert.equal(calendar.status(), 200);
+          assert.equal(await calendar.finished(), null);
           await openGps.waitFor({ timeout: 6000 });
           assert.equal(await retry.count(), 0);
         }
-        await openGps.scrollIntoViewIfNeeded();
+        await openGps.evaluate(button => button.scrollIntoView({ block: "center", behavior: "instant" }));
+        assert.equal(await openGps.count(), 1);
+        assert.equal(await openGps.isVisible(), true);
         assert.equal(await page.locator(".athlete-day-legend .is-gps").count(), 1);
         assert.equal(await page.locator(".athlete-day-legend .is-match").count(), 1);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
@@ -193,7 +261,7 @@ test("GPS alone never opens My training. Training Load follows the team assignme
           await page.getByText("No training load report has been assigned to you.").waitFor({ timeout: 10000 });
           await page.locator(nav + "[hidden]").waitFor({ state: "attached" });
           assert.equal(await visit(), 0);
-          assert.equal((await gpsToday()).reportId, null);
+          assert.equal((await gpsOnDay()).reportId, null);
           await gpsDay.waitFor({ timeout: 5000 });
           assert.equal(await entry.count(), 0);
           assert.equal(await page.locator(nav).getAttribute("hidden") !== null, true);
@@ -209,4 +277,4 @@ test("GPS alone never opens My training. Training Load follows the team assignme
     await db.end();
     await world.stop();
   }
-});
+}

@@ -11081,6 +11081,7 @@ body:not(.athlete-mode):not(.login-mode) .athlete-hero-compact .athlete-hero-fal
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 6px;
+  touch-action: pan-y pinch-zoom;
 }
 
 .athlete-home-day {
@@ -11106,6 +11107,40 @@ body:not(.athlete-mode):not(.login-mode) .athlete-hero-compact .athlete-hero-fal
 .athlete-home-day.has-training {
   background: #f8f9fa;
 }
+
+.athlete-home-day[aria-pressed="true"] {
+  background: #f1f2f4;
+  box-shadow: inset 0 -3px #41464d;
+  border-color: #676d76;
+}
+.athlete-home-week button:focus-visible { outline: 2px solid #34383e; outline-offset: 2px; }
+.athlete-home-week-nav {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  text-align: center;
+  color: #282d33;
+  font-size: 15px;
+}
+.athlete-home-week-nav .plain-button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0;
+  background: white;
+  color: #282d33;
+  border: 1px solid #dde0e4;
+  border-radius: 10px;
+  font: 600 24px/1 system-ui, sans-serif;
+}
+.athlete-home-week-nav .plain-button:last-child { padding: 0 10px; font-size: 13px; }
+.athlete-home-week-nav .plain-button:disabled { background: #f7f8f9; color: #636970; opacity: 1; }
+.athlete-home-week-nav .plain-button:enabled:hover { background: #f6f7f8; }
+.athlete-home-week [data-home-week-status] { color: #454a51; font-size: 13px; }
+.athlete-home-week [data-home-week-status]:empty { display: none; }
+.athlete-home-week .athlete-day-legend { padding-block-start: 0; }
 
 .athlete-home-day-name {
   font-size: 10px;
@@ -13678,14 +13713,22 @@ button.tests-assignment-card {
    One week on Home: the overlay opens from a button in the row's own head, right of "This week". */
 
 .athlete-home-week-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 162px;
   align-items: center;
-  justify-content: space-between;
+  justify-items: end;
   gap: 8px;
   min-width: 0;
 }
-.athlete-home-week-head .eyebrow {
-  margin: 0;
+.athlete-home-week-nav { justify-self: stretch; }
+@media (max-width: 600px) {
+  .athlete-home-week { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+  .athlete-home-week-head { display: contents; }
+  .athlete-home-week-nav, .athlete-home-week-strip, .athlete-home-week [role="status"] { grid-column: 1 / -1; }
+  .athlete-home-week [data-home-sessions] { grid-column: 2; grid-row: 4; align-self: center; max-width: 128px; }
+  .athlete-home-week .athlete-day-legend { grid-column: 1; grid-row: 4; align-self: center; }
+  .athlete-home-week:has([data-home-sessions][hidden]) .athlete-day-legend { grid-column: 1 / -1; }
+  .athlete-home-week-nav { font-size: 14px; }
 }
 .training-load-week-button {
   display: inline-flex;

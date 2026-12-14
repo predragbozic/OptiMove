@@ -511,6 +511,26 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.equal(report.body.matches[0].id,match.activity.id);
       assert.ok(report.body.matches[0].metrics.total_distance?.value>0);
       assert.equal(report.body.matches[0].metrics.total_distance.comparison?.source,'fixed');
+      const distanceIndex=radarMetrics.findIndex(item=>item.key==='total_distance');
+      assert.ok(distanceIndex>=0);
+      const checkPosition=body=>{
+        const target=body.matches[0].metrics.total_distance.comparison;
+        assert.equal(target.baseline,150+distanceIndex);
+        assert.equal(target.byPosition,true);
+        assert.ok(target.zone?.tone);
+        assert.equal(JSON.stringify(body).includes(position.id),false);
+        const onMatchDay=body.daily.find(row=>row.date===matchDate);
+        if(onMatchDay)assert.deepEqual(onMatchDay.metrics.total_distance.comparison,target);
+      };
+      checkPosition(report.body);
+      assert.equal(report.body.daily[0].date,matchDate);
+      assert.equal(report.body.daily[0].id,match.activity.id);
+      assert.equal(report.body.daily.at(-1).date,new Date(Date.parse(matchDate)-6*86400000).toISOString().slice(0,10));
+      assert.equal(clubPreview.body.daily[0].date,today);
+      checkPosition(clubPreview.body);
+      const clubVersion=await call(previewPath.replace(systemReference.id,sourceVersion.id).replace('referenceKind=system','referenceKind=club'));
+      assert.equal(clubVersion.status,200,clubVersion.text);
+      checkPosition(clubVersion.body);
       assert.deepEqual(report.body.parts.map(part=>part.name),['I pol','Small group','II pol']);
       assert.equal(report.body.parts[0].metrics.total_distance.unit,'m/min');
       assert.equal(report.body.parts[0].metrics.accelerations,undefined);
@@ -628,6 +648,13 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.deepEqual(restDay.body.parts,[]);
       assert.deepEqual(restDay.body.matches,expanded.body.matches);
       assert.equal(restDay.body.selectedActivityId,null);
+      assert.ok(restDay.body.daily.every(row=>row.date<matchDate));
+      const ago=n=>new Date(Date.parse(today)-n*86400000).toISOString().slice(0,10);
+      const boundary=await onDay(ago(180));
+      assert.equal(boundary.status,200,boundary.text);
+      assert.deepEqual(boundary.body.daily.map(row=>row.date),[ago(180)]);
+      assert.equal((await onDay(ago(181))).status,400);
+      assert.equal((await onDay(today)).body.daily[0].date,today);
       assert.equal(expanded.body.widgets[0].tablePresentation.zoneChips,false);
       assert.ok(expanded.body.parts[0].metrics.total_distance.teamAverage?.baseline>0);
       for(const part of expanded.body.parts.filter(item=>item.name.endsWith(' pol'))){
@@ -642,9 +669,18 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         }
       }
       const measured=expanded.body.matches[0].metrics;
+      checkPosition(expanded.body);
+      for(const part of expanded.body.parts) {
+        const axis=part.metrics.total_distance.gameComparison;
+        assert.equal(axis.byPosition,undefined);
+        assert.equal(axis.baseline,(100+distanceIndex)/(radarMetrics.some(x=>x.key==='duration')?
+          100+radarMetrics.findIndex(x=>x.key==='duration'):97));
+      }
       assert.ok(measured.total_accelerations_decelerations?.value>0,Object.keys(measured).join(', '));
       assert.ok(measured.distance_per_minute?.value>0,Object.keys(measured).join(', '));
       const speedColumn=expanded.body.columns.find(col=>col.key==='distance_per_minute');
+      assert.ok(Math.abs(speedColumn.rateMeans.daily-measured.total_distance.value/measured.duration.value)<0.00001);
+      assert.equal(restDay.body.columns.find(col=>col.key==='distance_per_minute').rateMeans.daily,null);
       assert.ok(Math.abs(speedColumn.rateMeans.matches-measured.total_distance.value/measured.duration.value)<0.00001);
       let nextRevision=rev+4;
       for(const metricIds of [allWidgets[2].metricIds,null]){

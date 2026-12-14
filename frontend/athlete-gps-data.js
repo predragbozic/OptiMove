@@ -75,7 +75,7 @@ export function athleteGpsWeek(date = localDateIso()) {
   return snapshot?.key === key(weekMondayIso(date), localDateIso()) ? snapshot.rows : [];
 }
 
-export async function loadAthleteGps({ date = localDateIso(), render } = {}) {
+export async function loadAthleteGps({ date = localDateIso(), render, onError } = {}) {
   if (lock) return null;
   const today = localDateIso();
   const from = weekMondayIso(date);
@@ -89,6 +89,7 @@ export async function loadAthleteGps({ date = localDateIso(), render } = {}) {
   const controller = new AbortController();
   pending = controller;
   let rows = [];
+  let failed = false;
   try {
     const query = new URLSearchParams({ from, to, today });
     const result = await api("/api/training-load/athlete-reports/self/gps?" + query, {
@@ -107,9 +108,11 @@ export async function loadAthleteGps({ date = localDateIso(), render } = {}) {
   } catch {
     // Keep plans and RPE usable without retaining an unverified report link.
     rows = [];
+    failed = true;
   }
   if (controller.signal.aborted || context !== key(from, localDateIso())) return null;
   pending = null;
+  if (failed) onError?.();
   snapshot = { key: context, rows };
   if (before.length || rows.length) render?.();
   return rows;

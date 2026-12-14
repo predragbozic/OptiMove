@@ -124,7 +124,8 @@ import { bindEventWeatherPanels, eventWeatherPanelHtml } from "./event-weather-p
 import { mountWeatherHome, observeWeatherHome, updateWeatherActivities } from "./weather-home.js";
 import { coachHomeSelectedDate } from "./coach-home-data.js";
 import { renderAthleteHomeHtml, repaintAthleteHomeGps } from "./athlete-home.js";
-import { athleteGpsLocked, athleteGpsRecovery, athleteGpsWeek, homeGpsDate, loadAthleteGps, retryAthleteGpsSession, verifyAthleteGpsSession } from "./athlete-gps-data.js";
+import { athleteGpsLocked, athleteGpsRecovery, athleteGpsWeek, loadAthleteGps, retryAthleteGpsSession, verifyAthleteGpsSession } from "./athlete-gps-data.js";
+import { bindHomeWeekSwipe, homeWeek, moveHomeWeek, pauseHomeWeek, readHomeDay, refreshHomeWeek, resetHomeWeek } from "./athlete-home-week.js";
 import { athleteHomeContextKey, invalidateAthleteHomeCache, loadAthleteHome as loadAthleteHomeData } from "./athlete-home-data.js";
 import { loadAthleteHomeEvents, resetAthleteHomeEvents } from "./athlete-home-events-data.js";
 import { handleAthleteHomeEventsAction } from "./athlete-home-events-actions.js";
@@ -684,6 +685,7 @@ function bindEvents() {
   const contentSwipe = createContentSwipe({ content: els.content, onSwipe: handleHorizontalSwipe, isMediaOpen: () => !els.mediaModal?.hidden });
   els.content.addEventListener("touchstart", contentSwipe.start, { passive: true });
   els.content.addEventListener("touchend", contentSwipe.end, { passive: true });
+  bindHomeWeekSwipe(els.content);
   exerciseHeaderReveal = installExerciseHeaderReveal({
     isActive: () => (state.activeTab === "exercises" && !isAthleteMode())
       || (state.activeTab === "central-calendar" && centralCalendarLayout() === "phone"),
@@ -3275,16 +3277,17 @@ function updateAthleteGpsNotice() {
     <button type="button" class="plain-button compact-button" data-action="athlete-gps-recover">${reload ? "Reload" : "Retry"}</button></p>`);
 }
 
-async function loadAthleteHomeGps(date) {
-  const rows = await loadAthleteGps({ date });
-  if (rows && state.activeTab === "athlete-home") repaintAthleteHomeGps(els.content, state.lastAthleteHomeData?.week, rows);
-  return rows;
+function paintHomeWeek() {
+  if (state.activeTab !== "athlete-home") return;
+  const week = homeWeek();
+  repaintAthleteHomeGps(els.content, week, athleteGpsWeek(week.from));
 }
 
 async function refreshAthleteGpsOnReturn(hidden) {
   if (!isAthleteMode() || state.currentUser?.activeWorkspace?.type !== "athlete") return;
   const verified = verifyAthleteGpsSession(hidden);
-  if (state.activeTab === "athlete-home") repaintAthleteHomeGps(els.content, state.lastAthleteHomeData?.week);
+  pauseHomeWeek();
+  paintHomeWeek();
   if (state.activeTab === "athlete-calendar" && els.content.querySelector(".athlete-gps-mark")) {
     renderAthleteCalendar("gps");
   }
@@ -3297,7 +3300,7 @@ async function refreshAthleteGpsOnReturn(hidden) {
     }
     return loadAthleteCalendar({ render: renderAthleteCalendar, forceRefresh: true });
   }
-  if (state.activeTab === "athlete-home") return loadAthleteHomeGps(homeGpsDate(state.lastAthleteHomeData));
+  if (state.activeTab === "athlete-home") return refreshHomeWeek(paintHomeWeek);
 }
 
 async function openAthleteGpsReport(row, source) {
@@ -3391,8 +3394,9 @@ function renderAthleteHome({ data, error }) {
   // Kept for the repaints that follow (the week's count, Training Load): a failed Home read stays said, never replaced by
   // "Loading your home..." (code review of #583).
   state.lastAthleteHomeError = data ? "" : error || "";
-  if (data) void loadAthleteHomeGps(homeGpsDate(data));
-  els.content.innerHTML = renderAthleteHomeHtml({ data, error, gpsActivities: athleteGpsWeek(homeGpsDate(data)) });
+  if (data) void refreshHomeWeek(paintHomeWeek);
+  const viewedWeek = homeWeek(data);
+  els.content.innerHTML = renderAthleteHomeHtml({ data, error, viewedWeek, gpsActivities: athleteGpsWeek(viewedWeek.from) });
   updateAthleteGpsNotice();
   void mountAthleteReportEntry();
   const home = els.content.querySelector(".athlete-home");
@@ -3404,7 +3408,8 @@ function renderAthleteHome({ data, error }) {
 function renderAthleteHomeFromCache() {
   if (state.activeTab !== "athlete-home") return;
   const data = state.lastAthleteHomeData;
-  els.content.innerHTML = renderAthleteHomeHtml({ data, error: data ? "" : state.lastAthleteHomeError || "", gpsActivities: athleteGpsWeek(homeGpsDate(data)) });
+  const viewedWeek = homeWeek(data);
+  els.content.innerHTML = renderAthleteHomeHtml({ data, error: data ? "" : state.lastAthleteHomeError || "", viewedWeek, gpsActivities: athleteGpsWeek(viewedWeek.from) });
   updateAthleteGpsNotice();
   void mountAthleteReportEntry();
   const home = els.content.querySelector(".athlete-home");
@@ -4020,19 +4025,22 @@ async function handleContentClick(event) {
     if (athleteGpsRecovery() === "retry" && !document.hidden) return refreshAthleteGpsOnReturn(false);
     return;
   }
+  if (["athlete-home-week", "athlete-home-week-today", "athlete-home-week-retry"].includes(type)) {
+    if (state.activeTab !== "athlete-home" || !isAthleteMode()) return;
+    if (athleteGpsLocked() && !await retryAthleteGpsSession(updateAthleteGpsNotice)) return;
+    if (type !== "athlete-home-week-retry") moveHomeWeek(Number(action.dataset.delta) || 0);
+    const loading = refreshHomeWeek(paintHomeWeek);
+    paintHomeWeek();
+    return loading;
+  }
   if (type === "athlete-home-open-day" && state.activeTab === "athlete-home" && isAthleteMode()) {
     if (athleteGpsLocked() && !await retryAthleteGpsSession(updateAthleteGpsNotice)) return;
     const date = action.dataset.date;
-    const day = state.lastAthleteHomeData?.week?.days?.find(item => item.date === date);
-    if (!day) return;
-    const rows = await loadAthleteHomeGps(date);
-    if (!rows || state.activeTab !== "athlete-home") return;
-    const recordings = rows.filter(row => row.day === date);
-    if (recordings.length === 1 && recordings[0].reportId && !day.hasTraining) {
-      return openAthleteGpsReport(recordings[0], "athlete-home");
-    }
+    const choice = await readHomeDay(date, paintHomeWeek);
+    if (!choice) return;
+    if (choice.report) return openAthleteGpsReport(choice.report, "athlete-home");
     // Keep both choices when training plans or multiple recordings share a day.
-    if (recordings.length) {
+    if (choice.calendar) {
       pushAppHistory();
       state.activeTab = "athlete-calendar";
       athleteCalendarState().selectedDate = date;
@@ -4663,6 +4671,7 @@ async function onWorkspaceChanged() {
   resetAthleteHomeEvents();
   // And her Calendar (K4a): the week shown and an answer on its way.
   resetAthleteCalendar();
+  resetHomeWeek();
   // And her open questions (K2b-2a-3): the prompt closes, the list and the app session's prompt memory are dropped.
   closeAthleteQuestionsPrompt();
   resetAthleteQuestions();

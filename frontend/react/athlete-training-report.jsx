@@ -300,13 +300,15 @@ export function AthleteTrainingReport({ onBack, onUnassigned, initialSelection, 
   const [attempt,retry]=useState(0);
   const {data,error,loading}=useRead(url,`${generation}:${id}:${attempt}`);
   const show=row=>{setSelection({day:row.date,...(row.id?{activityId:row.id}:{})});setPage('overview');};
-  const reset=()=>{setReportId('');setSelection({day:today});setPage('overview');refresh(n=>n+1);};
+  const showToday=()=>{setSelection({day:localDateIsoInTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC')});setPage('overview');};
+  const reset=()=>{setReportId('');showToday();refresh(n=>n+1);};
   if(session==='checking')return <p role="status">Checking workspace…</p>;
   if(session==='changed')return <p role="status">Your account or workspace changed. <button type="button" className="plain-button" onClick={()=>window.location.reload()}>Reload</button></p>;
   if(session==='failed')return <p role="alert">Could not verify your workspace. <button type="button" className="plain-button" onClick={()=>verify.current?.()}>Try again</button></p>;
   return <div className="athlete-report-grid">
     <div className="athlete-report-actions">
       <button type="button" className="plain-button" onClick={onBack}>{backLabel??(initialReportId?'Back to calendar':'Back to Home')}</button>
+      {id&&selection.day!==today&&<button type="button" className="plain-button" onClick={showToday}>Today</button>}
       {id&&list?.reports.length>1&&<label>Report <select value={id} onChange={event=>{setReportId(event.target.value);setPage('overview');setSelection({day:selection.day});}}>
         {list.reports.map(item=><option key={item.id} value={item.id}>{item.teamName} · {item.direct?'Individual':'Team'}</option>)}
       </select></label>}
