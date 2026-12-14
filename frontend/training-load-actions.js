@@ -3,7 +3,7 @@ import { sessionTypeLabelOf } from "./activity-session-type.js";
 import { dashboardUsesOrganizationFilter } from "./access.js";
 import { calendarRpeMissing, calendarRpeOccurrence, scheduleRpeFollowUpOccurrence } from "./training-load-calendar-data.js";
 import {GALLERY_CHOICES} from './training-load-gallery-editor.js';
-import { defaultTableDescriptions, platformDailyReportPositions, tableDescriptionChoices, tablePresentationDefaults, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
+import { defaultTableDescriptions, platformDailyReportPositions, tableDescriptionChoices, workspaceZoneChips, tablePresentationDefaults, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
 import { canSumComponentMetric, componentMetricKey, isComponentTableMetric, isComponentVolumeUnit } from "./daily-report-component-radar.js";
 import { supportsTeamMatchHistory } from "./daily-report-team-radar.js";
 import { canManageExternalSchedules } from "./permission-nav.js";
@@ -293,7 +293,7 @@ function discardAnalysisLayoutDraft() {
 // it navigates; a successful workspace switch resets Training Load anyway
 // (resetTrainingLoadForWorkspaceChange) or reloads the page.
 export function confirmLeaveTrainingLoad(_nextTab, { discard = true } = {}) {
-  if (state.activeTab === 'athlete-system-template') return leaveAthleteEditor(discard);
+  if (['athlete-system-template','athlete-report-manager'].includes(state.activeTab)) return leaveAthleteEditor(discard);
   if (state.activeTab !== "training-load") return leaveSimpleEditor({ discard });
   // Imports (phase 4b): an import of several sessions that is still running
   // must not be lost unseen, and a selection made but not imported is asked
@@ -373,6 +373,7 @@ export function handleTrainingLoadBeforeUnload(event) {
 
 export function discardTrainingLoadLeaveDrafts() {
   if (state.activeTab === 'athlete-system-template') state.trainingLoad.analysis.athleteEditor = null;
+  if (state.activeTab === 'athlete-report-manager') state.trainingLoad.analysis.athleteManager = null;
   if (state.activeTab !== "training-load") return;
   dropVariablesForm();
   if (state.trainingLoad.sourceFields) state.trainingLoad.sourceFields.form = null;
@@ -2122,7 +2123,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
       : key==="gameRadarTeamHistory" ? action.value==="history" : action.checked;
     if(key==="freezeColumns" && ![0,1,2].includes(enabled))return true;
     next[key]=enabled;
-    if(enabled===tablePresentationDefaults[key])delete next[key];
+    if(enabled===tablePresentationDefaults[key] && !(key==="zoneChips" && workspaceZoneChips(null,state.currentUser?.activeWorkspace)))delete next[key];
     editor.draft.tablePresentation=Object.keys(next).length?next:null;
     editor.tableAppearanceOpen=true;
     renderTrainingLoad();

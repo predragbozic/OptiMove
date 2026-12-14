@@ -13,7 +13,7 @@ import { analysisChartDay, analysisChartInteractionGeneration, BUILT_IN_FIXED_SC
 import { renderSimpleEditorHtml } from './training-load-simple-view.js';
 import { state } from "./state.js";
 import { viewModuleOpen } from "./view-modules.js";
-import { formatDashboardValue as formatValue, renderDashboardMetricTable, renderDashboardPivotTable, renderConfiguredDashboardTable, renderDashboardTableInfo, wrapDashboardMetricTable, defaultTableDescriptions, platformDailyReportPositions, tableDescriptionChoices, tableDescriptionLabel, tableSummaryLabels, tablePresentationDefaults, tablePresentationLabels, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
+import { formatDashboardValue as formatValue, renderDashboardMetricTable, renderDashboardPivotTable, renderConfiguredDashboardTable, renderDashboardTableInfo, wrapDashboardMetricTable, defaultTableDescriptions, platformDailyReportPositions, tableDescriptionChoices, tableDescriptionLabel, tableSummaryLabels, workspaceZoneChips, tablePresentationDefaults, tablePresentationLabels, orderedTableEditorColumns } from "./training-load-dashboard-table.js";
 import { buildDashboardWidgetDisplayModel } from "./training-load-analysis-display-model.js";
 import { supportsTeamMatchHistory } from "./daily-report-team-radar.js";
 import { dashboardGroupLabels } from "./training-load-analysis-group-labels.js";
@@ -253,8 +253,8 @@ function renderDashboardPickerHtml() {
                 <p class="eyebrow">${escapeHtml(group.label)}</p>
                 ${(group.athleteDrafts || []).map(draft => `
                   <button type="button" class="tl-dash-option ${draft.id===returned?'is-selected':''}" role="option" aria-selected="${draft.id===returned}" data-action="open-athlete-system-template" data-athlete-draft-id="${escapeAttr(draft.id)}">
-                    <span class="tl-dash-option-text"><strong>${escapeHtml(draft.name)}</strong><small>${escapeHtml(draft.description || "Private draft")}</small></span>
-                    <span class="tl-dash-option-badges"><span class="tl-dash-badge ar-draft-label">Athletes · Draft</span></span>
+                    <span class="tl-dash-option-text"><strong>${escapeHtml(draft.name)}</strong><small>${escapeHtml(draft.description || (draft.publishedRevision ? "System dashboard" : "Private draft"))}</small></span>
+                    <span class="tl-dash-option-badges"><span class="tl-dash-badge ar-draft-label">Athletes · ${!draft.publishedRevision?"Draft":draft.publishedRevision===draft.revision?"Published":"Unpublished changes"}</span></span>
                   </button>`).join("")}
                 ${group.athleteTemplate ? `<button type="button" class="tl-dash-option ${returned==='system'?'is-selected':''}" role="option" aria-selected="${returned==='system'}" data-action="open-athlete-system-template">
                   <span class="tl-dash-option-text"><strong>My Training Load</strong><small>Personal report by date and match</small></span>
@@ -613,8 +613,10 @@ function renderWidgetBodyHtml(widget, results, previewPeriod = null, historyRule
     const athletes = state.trainingLoad.orgPickerData?.athletes ?? [];
     if (descriptions) {
       const override = previewPeriod ? undefined : analysis.teamRadarReferences?.[widget.id];
-      const presentation = typeof override === "boolean" && supportsTeamMatchHistory(widget)
-        ? {...tablePresentation,gameRadarTeamHistory:override} : tablePresentation;
+      const presentation = {
+        ...tablePresentation, zoneChips: workspaceZoneChips(tablePresentation,state.currentUser?.activeWorkspace),
+        ...(typeof override === "boolean" && supportsTeamMatchHistory(widget) ? {gameRadarTeamHistory:override} : {}),
+      };
       const configured = renderConfiguredDashboardTable(model, athletes, descriptions, describe, { dimensions, summaries, presentation, historyRule, athletePositions: analysis.queryResult?.athletePositions, components: analysis.componentOptions ?? [] });
       if (configured !== null) return configured;
     }
@@ -1229,11 +1231,11 @@ function renderEditorHtml() {
           ${!draft.tablePresentation?.gameRadarOnly&&!draft.tablePresentation?.componentRadar?`<div class="tl-zone-display">
             <label>Reference colors
               <select data-action="training-load-analysis-table-appearance" data-option="zoneChips" ${off}>
-                ${optionHtml("cell","Full cell",draft.tablePresentation?.zoneChips?"badge":"cell")}
-                ${optionHtml("badge","Value badge",draft.tablePresentation?.zoneChips?"badge":"cell")}
+                ${optionHtml("cell","Full cell",workspaceZoneChips(draft.tablePresentation,state.currentUser?.activeWorkspace)?"badge":"cell")}
+                ${optionHtml("badge","Value badge",workspaceZoneChips(draft.tablePresentation,state.currentUser?.activeWorkspace)?"badge":"cell")}
               </select>
             </label>
-            <span aria-hidden="true" class="tl-zone-sample"><span class="${draft.tablePresentation?.zoneChips?'athlete-report-zone-value':'tl-fixed-criteria-cell'}" data-tone="high">76.7</span></span>
+            <span aria-hidden="true" class="tl-zone-sample"><span class="${workspaceZoneChips(draft.tablePresentation,state.currentUser?.activeWorkspace)?'athlete-report-zone-value':'tl-fixed-criteria-cell'}" data-tone="high">76.7</span></span>
           </div>`:""}
           <label class="tl-table-description-row">Freeze columns
             <select data-action="training-load-analysis-table-appearance" data-option="freezeColumns" ${off}>

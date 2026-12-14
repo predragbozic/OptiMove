@@ -275,6 +275,19 @@ test("Reference colors are opt-in for each table and can be reverted to full cel
   assert.deepEqual(server.display_config.tablePresentation,{zoneChips:true});
 });
 
+test("Club tables default to badges and persist an explicit full cell on save",async()=>{
+  const {server,draft}=await openEditor(widget());
+  const previous=state.currentUser.activeWorkspace;
+  state.currentUser.activeWorkspace={type:"club",scopeId:"club"};
+  try {
+    assert.match(renderTrainingLoadAnalysisHtml(),/class="athlete-report-zone-value"/);
+    await act("table-appearance",{option:"zoneChips"},"cell");
+    assert.deepEqual(draft().tablePresentation,{zoneChips:false});
+    await act("editor-save");
+    assert.deepEqual(server.display_config.tablePresentation,{zoneChips:false});
+  } finally {state.currentUser.activeWorkspace=previous;}
+});
+
 test("Table appearance saves numeric freeze columns and the header option", async () => {
   const { server, draft } = await openEditor(widget());
   await act("table-appearance", { option: "freezeColumns" }, "2");

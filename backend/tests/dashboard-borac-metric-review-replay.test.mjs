@@ -91,8 +91,8 @@ async function seedReport(client, snapshot, {actor, club, ownerScope='user', tea
   return {dashboard,widget};
 }
 
-async function seedMatch(client, {club, team, actor, facts, versions, source='gpexe', method='api_import', derivedOnly=false}) {
-  const connection=await one(client,`insert into training_load.metric_source_connections
+async function seedMatch(client, {club, team, actor, facts, versions, source='gpexe', method='api_import', derivedOnly=false,existingConnection=null}) {
+  const connection=existingConnection??await one(client,`insert into training_load.metric_source_connections
     (source_system,owner_scope,owner_team_id) values($2,'team',$1) returning id`,[team,source]);
   const activity=await one(client,`insert into training.activities
     (activity_type_key,name,occurred_local_date,started_at,timezone_snapshot,owner_scope,owner_team_id,origin,lifecycle_state,created_by_user_id)
@@ -130,13 +130,13 @@ async function seedMatch(client, {club, team, actor, facts, versions, source='gp
       (occasion_id,metric_definition_id,metric_definition_version_id,value_numeric,unit_at_capture,aggregation_role,coverage,is_derived,computed_by_ref)
       values($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[
       person.occasionId,fact.metric,versions.get(fact.metric),fact.value,fact.unit,
-      derivedOnly?'derived_rollup':fact.role,'complete',derivedOnly,derivedOnly?{formulaVersionId:versions.get(fact.metric)}:null,
+      derivedOnly?'derived_rollup':fact.role,'complete',derivedOnly,derivedOnly?{note:'Imported rollup for an ordinary metric'}:null,
     ]);
   }
   for(const {occasionId} of people.values()) {
     await writeCalculatedValues(client,{occasionId,level:'full',ownerTeamId:team});
   }
-  return { activity, people };
+  return { activity, people, connection };
 }
 
 
@@ -146,7 +146,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
   snapshot.definitions.push(...await load('borac-input-definitions.json'), ...await load('borac-nested-definitions.json'));
   snapshot.facts.push(...await load('borac-input-facts.json'), ...await load('borac-nested-facts.json'));
   snapshot.series = await load('borac-all-series.json');
-  const database = await createPagesDatabase({ through: process.env.BORAC_ATHLETE_REPORT ? '202701151247'
+  const database = await createPagesDatabase({ through: process.env.BORAC_ATHLETE_REPORT || process.env.BORAC_SYSTEM_PREVIEW_ARTIFACTS ? '202701151250'
     : process.env.BORAC_LINKED_APPROVAL_ARTIFACTS || process.env.BORAC_SYSTEM_PREVIEW ? '202701151240' : '202701151238', label: 'borac_metric_review' });
   const client = database.client;
   let server;
@@ -461,7 +461,9 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.equal(assignment.body.canIncludeTeamAverage,true);
       assert.equal(assignment.body.publishedReferenceId,systemReference.id);
       assert.ok(assignment.body.references.some(item=>item.id===systemReference.id));
-      const write=async(body)=>await call(base+'/assignments','PUT',{teamId:team,...body});
+      const currentAssignments=async()=> (await call(base+'/assignments?teamId='+team)).body;
+      const write=async(body)=>call(base+'/assignments','PUT',{
+        teamId:team,version:body.version??(await currentAssignments()).version,...body});
       const set=await write({action:'assign',reference:{id:systemReference.id,kind:'system'}});
       assert.equal(set.status,200,set.text);
       assert.deepEqual((await self()).body.reports,[]);
@@ -705,11 +707,165 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.equal((await self()).body.reports[0].id,inherited.id);
       const explicit=await write({action:'assign',athleteIds:[athleteId],reference:{id:systemReference.id,kind:'system'}});
       assert.equal(explicit.status,200,explicit.text);
-      assert.equal((await self()).body.reports[0].direct,true);
-      assert.equal((await gps()).body.activities[0].reportId,(await self()).body.reports[0].id);
+      // Existing GPS links retain the team's comparison. New links prefer
+      // the direct assignment without silently overriding a different one.
+      const legacyReports=(await self()).body.reports;
+      assert.equal(legacyReports.length,2);
+      const [personal,teamReport]=legacyReports;
+      assert.equal(personal.direct,true);
+      assert.deepEqual(teamReport,inherited);
+      const gpsId=(await gps()).body.activities[0].reportId;
+      assert.equal(gpsId,personal.id);
+      for(const [id,average] of [[inherited.id,true],[gpsId,false]]){
+        const detail=await server.api(athleteCookie,reportPath.replace(inherited.id,id));
+        assert.equal(detail.status,200,detail.text);
+        assert.equal(detail.body.selectedActivityId,match.activity.id);
+        assert.equal(detail.body.teamAverageEnabled,average);
+      }
+      assert.equal((await write({action:'assign',athleteIds:[athleteId],includeTeamAverage:true,
+        reference:{id:systemReference.id,kind:'system'}})).status,200);
+      assert.deepEqual((await self()).body.reports,[personal]);
+      assert.equal((await write({action:'assign',athleteIds:[athleteId],includeTeamAverage:true,
+        reference:{id:sourceVersion.id,kind:'club'}})).status,200);
+      assert.deepEqual((await self()).body.reports,[personal,inherited]);
       assert.equal((await write({action:'remove'})).status,200);
       assert.equal((await self()).body.reports[0].direct,true);
       assert.equal((await write({action:'remove',athleteIds:[athleteId]})).status,200);
+      // Each dashboard has independent grants. Exercise the same real routes
+      // as the editor, calendar and player, including publication boundaries.
+      {
+        const guard=await one(client,`select count(*)::int as protected from pg_class c
+          where c.oid in ('training_load.athlete_report_layouts'::regclass,'training_load.athlete_layout_assignments'::regclass,
+            'training_load.athlete_dashboard_access'::regclass)
+          and (c.relrowsecurity or (c.relkind='v' and 'security_invoker=true'=any(c.reloptions)))
+          and not exists(select 1 from pg_roles r where r.rolname in ('anon','authenticated','authenticator','service_role')
+            and has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE'))`);
+        assert.equal(guard.protected,3);
+        const get=currentAssignments;
+        const reference={kind:'system',id:systemReference.id};
+        const access=async(action,reportKey,extra={})=>write({action,reportKey,
+          ...(['add','assign','replace'].includes(action)?{reference}:{}),...extra});
+        const publish=(actor,revision)=>server.api(actor,draftUrl+'/publish',{method:'POST',body:{revision}});
+        assert.equal((await publish(secondCookie,2)).status,404);
+        assert.equal((await publish(platformCookie,1)).status,409);
+        const libraryPublished=await publish(platformCookie,2);
+        assert.equal(libraryPublished.status,200,libraryPublished.text);
+        const second=libraryPublished.body.publication.id;
+        const main='my_training_load';
+        assert.equal((await get()).dashboards.length,2);
+        assert.deepEqual((await self()).body.reports,[]);
+        const clubApi=base+'/club-layouts';
+        const seed=await call(clubApi+'?teamId='+team+'&copy='+second);
+        assert.equal(seed.status,200,seed.text);
+        assert.deepEqual(seed.body.settings.draftWidgets,[sampleWidget]);
+        const clubInput={...createBody,teamId:team,name:'Independent club report',action:'save'};
+        assert.equal((await server.api(athleteCookie,clubApi,{method:'PUT',body:clubInput})).status,404);
+        assert.equal((await call(clubApi,'PUT',{...clubInput,teamId:randomUUID()})).status,404);
+        const createdClub=await call(clubApi,'PUT',clubInput);
+        assert.equal(createdClub.status,200,createdClub.text);
+        const third=createdClub.body.settings.id;
+        assert.equal((await access('add',third)).status,404);
+        assert.equal((await call(previewPath+'&reportKey='+third)).status,404);
+        const edited={...clubInput,id:third,revision:1,action:'publish',widgets:[{...sampleWidget,title:'Club only'}]};
+        assert.equal((await call(clubApi,'PUT',edited)).status,200);
+        assert.equal((await call(clubApi,'PUT',edited)).status,409);
+        assert.equal((await call(clubApi+'?teamId='+team+'&id='+second)).status,404);
+        const outsideClub=await f.club('Outside the report club');
+        const outsideTeam=await f.team(outsideClub,'First team');
+        const outsideActor=await f.user('Other dashboard manager');
+        await f.grantClub(outsideActor,outsideClub);
+        await client.query("insert into public.user_workspace_preferences(user_id,workspace_type,scope_id) values($1,'club',$2)",[outsideActor,outsideClub]);
+        const outsideCookie=await server.cookieFor(outsideActor);
+        const outside=(path,body)=>server.api(outsideCookie,path,body?{method:'PUT',body}:{method:'GET'});
+        const otherLibrary=await outside(base+'/assignments?teamId='+outsideTeam);
+        assert.equal(otherLibrary.status,200);
+        assert.ok(otherLibrary.body.dashboards.some(d=>d.key===second));
+        assert.ok(!otherLibrary.body.dashboards.some(d=>d.key===third));
+        for(const key of [third,randomUUID()]){
+          assert.equal((await outside(clubApi+'?teamId='+outsideTeam+'&id='+key)).status,404);
+          assert.equal((await outside(clubApi+'?teamId='+outsideTeam+'&copy='+key)).status,404);
+          assert.equal((await outside(clubApi,{...edited,id:key,teamId:outsideTeam})).status,404);
+          assert.equal((await outside(base+'/assignments',{action:'add',teamId:outsideTeam,reference,
+            reportKey:key,version:otherLibrary.body.version})).status,404);
+        }
+        assert.equal((await call(previewPath+'&reportKey='+third)).body.widgets[0].title,'Club only');
+        assert.equal((await access('add',main)).status,200);
+        const previous=(await get()).version;
+        assert.equal((await access('add',second)).status,200);
+        assert.equal((await access('add',third,{version:previous})).status,409);
+        assert.equal((await access('add',second)).status,409);
+        const all=async()=> (await self()).body.reports;
+        const names=async()=> (await all()).map(r=>r.name).sort();
+        assert.deepEqual(await names(),[inherited.name,reopenedDraft.name].sort());
+        const directPath=id=>base+'/self/'+id+'?'+new URLSearchParams({day:matchDate,today,activityId:match.activity.id});
+        const secondPath=directPath((await all()).find(r=>r.name===reopenedDraft.name).id);
+        assert.equal((await server.api(athleteCookie,secondPath)).body.widgets[0].title,'By day');
+        assert.equal((await server.api(athleteCookie,secondPath)).body.name,reopenedDraft.name);
+        assert.equal((await call(previewPath+'&reportKey='+third)).body.name,clubInput.name);
+        const sub={athleteIds:[athleteId]};
+        assert.equal((await access('assign',second,{includeTeamAverage:true})).status,200);
+        assert.equal((await access('assign',second,{...sub,includeTeamAverage:false})).status,200);
+        assert.equal((await all()).length,2);
+        assert.equal((await server.api(athleteCookie,secondPath)).status,404);
+        assert.equal((await access('remove',second,sub)).status,200);
+        assert.equal((await server.api(athleteCookie,secondPath)).status,200);
+        assert.equal((await access('replace',third,{...sub,replaceKey:second})).status,200);
+        assert.deepEqual(await names(),[inherited.name,clubInput.name].sort());
+        assert.equal((await server.api(athleteCookie,secondPath)).status,404);
+        assert.equal((await all()).find(r=>r.name===clubInput.name).kind,'club');
+        assert.equal((await all()).find(r=>r.name===inherited.name).kind,'system');
+        const personalPath=directPath((await all()).find(r=>r.name===clubInput.name).id);
+        assert.equal((await server.api(athleteCookie,personalPath)).body.widgets[0].title,'Club only');
+        assert.equal((await access('exclude',main,sub)).status,200);
+        assert.deepEqual(await names(),[clubInput.name]);
+        assert.equal((await access('remove',third,sub)).status,200);
+        assert.equal((await access('restore',second,sub)).status,200);
+        assert.deepEqual(await names(),[reopenedDraft.name]);
+        assert.equal((await access('replace',third,{replaceKey:main})).status,200);
+        // An old tab opened before the release cannot silently restore the old
+        // team report or change a player's exceptions after replacement.
+        const afterReplacement=await get();
+        const colleague=await f.user('Other admin of this club');
+        await f.grantClub(colleague,club);
+        await client.query("insert into public.user_workspace_preferences(user_id,workspace_type,scope_id) values($1,'club',$2)",[colleague,club]);
+        const colleagueCookie=await server.cookieFor(colleague);
+        const parallel=await server.api(colleagueCookie,base+'/assignments?teamId='+team);
+        assert.equal(parallel.status,200);
+        assert.deepEqual(parallel.body.assignments,afterReplacement.assignments);
+        assert.notEqual(parallel.body.version,afterReplacement.version);
+        const wrongActor=await server.api(colleagueCookie,base+'/assignments',{method:'PUT',
+          body:{teamId:team,action:'remove',reportKey:third,version:afterReplacement.version}});
+        assert.equal(wrongActor.status,409);
+        for (const obsolete of [{action:'assign',reference},{action:'restore',...sub},
+          {action:'remove',...sub},{action:'exclude',...sub},{action:'remove',reportKey:third}]) {
+          assert.equal((await call(base+'/assignments','PUT',{teamId:team,...obsolete})).status,409);
+        }
+        assert.equal((await get()).version,afterReplacement.version);
+        assert.deepEqual(await names(),[reopenedDraft.name]); // team replacement preserved the individual opt-out
+        assert.equal((await access('restore',third,sub)).status,200);
+        assert.deepEqual(await names(),[clubInput.name,reopenedDraft.name].sort());
+        assert.equal((await access('replace',third,{replaceKey:second})).status,409);
+        assert.equal((await access('replace',randomUUID(),{replaceKey:second})).status,404);
+        assert.equal((await all()).length,2);
+        const changed=await updateDraft({revision:2,name:'Second version',widgets:[{...sampleWidget,title:'New published title'}]});
+        assert.equal(changed.status,200,changed.text);
+        assert.equal((await server.api(athleteCookie,secondPath)).body.widgets[0].title,'By day');
+        assert.equal((await publish(platformCookie,3)).body.publication.id,second);
+        assert.equal((await server.api(athleteCookie,secondPath)).body.widgets[0].title,'New published title');
+        assert.equal((await call(previewPath+'&reportKey='+third)).body.widgets[0].title,'Club only');
+        assert.equal((await access('remove',third)).status,200);
+        assert.equal((await access('remove',second)).status,200);
+        assert.equal((await access('restore',main,sub)).status,200);
+        assert.deepEqual(await all(),[]);
+        if(process.env.BORAC_ASSIGNMENT_ARTIFACTS) {
+          const {verifyAthleteLibrary}=await import('./support/athlete-library-browser.mjs');
+          assert.equal((await access('add',main)).status,200);
+          await verifyAthleteLibrary({server,cookie,artifacts:process.env.BORAC_ASSIGNMENT_ARTIFACTS,main,
+            second,third,get,names,activityId:match.activity.id,athleteCookie,matchDate});
+          assert.equal((await access('remove',main)).status,200);
+          assert.deepEqual(await all(),[]);
+        }
+      }
       if(process.env.BORAC_ATHLETE_AXES)return; // separate expanded fixture, retain the three-axis staff replay below
       assert.deepEqual((await self()).body.reports,[]);
       const coach=await f.user('Report team coach');
@@ -726,7 +882,7 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.ok(!hiddenReference.body.references.some(item=>item.id===sourceVersion.id));
       assert.equal(hiddenReference.body.assignments[0].clubReferenceVersionId,null);
       const coachAssign=await server.api(coachCookie,base+'/assignments',{method:'PUT',
-        body:{teamId:team,action:'assign',reference:{id:systemReference.id,kind:'system'}}});
+        body:{teamId:team,version:hiddenReference.body.version,action:'assign',reference:{id:systemReference.id,kind:'system'}}});
       assert.equal(coachAssign.status,200,coachAssign.text);
       const otherTeam=await f.team(club,'Other team');
       const cross=await server.api(coachCookie,base+'/assignments',{method:'PUT',
@@ -1655,7 +1811,9 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.deepEqual(own.body,{activities:[]});
       const fact=snapshot.facts.find(row=>!row.derived&&versions.has(row.metric));
       for (const [label,options] of [['CSV',{method:'csv_import'}],['Other API',{source:'other'}],['Calculated only',{derivedOnly:true}]]) {
-        const extra=await seedMatch(client,{club,team,actor,versions,facts:[fact],...options});
+        // A team has a single active GPEXE connection. Only the other API needs a new one.
+        const extra=await seedMatch(client,{club,team,actor,versions,facts:[fact],
+          existingConnection:options.source?null:match.connection,...options});
         const viewer=await f.user(label);
         await client.query('update public.athletes set user_id=$1 where id=$2',[viewer,extra.people.get(fact.p).athleteId]);
         const response=await server.api(await server.cookieFor(viewer),'/api/training-load/athlete-reports/self/gps?'+range);

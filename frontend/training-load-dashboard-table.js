@@ -80,6 +80,11 @@ export function orderedTableEditorColumns(series, descriptions) {
 
 export const tableSummaryLabels = { sum: "Total", avg: "Average", min: "Minimum", max: "Maximum" };
 
+// A saved preference always wins, including an explicit full cell.
+export function workspaceZoneChips(presentation, workspace) {
+  return presentation?.zoneChips ?? ["club","club_view","team","team_view"].includes(workspace?.type);
+}
+
 export const tablePresentationDefaults = Object.freeze({
   names: true, icons: true, units: true, domains: true, categories: true, info: true, boracGameRadar: false,
   gameRadarOnly: false, gameRadarTotal: false, gameRadarTeamHistory: false, widgetHidden: false, componentRadar: false,
@@ -274,7 +279,8 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
         : '<td' + (dateColumn ? sortAttr : '') + '>' + value + '</td>';
       const reference = !column.key && !column.mixed && row.cells[column.index]?.raw?.fixedReference;
       const tone = FIXED_ZONE_TONES.includes(reference?.zone?.tone) ? reference.zone.tone : "neutral";
-      const matched = reference?.status === "matched" && tone !== "neutral" && Number.isFinite(measurement);
+      const matched = column.status === "ready" && row.cells[column.index]?.status === "value"
+        && reference?.status === "matched" && tone !== "neutral" && Number.isFinite(measurement);
       const cell = options.zoneChips && matched
         ? `<td class="tl-configured-metric-cell tl-zone-badge-cell"${sortAttr}><span class="athlete-report-zone-value" data-tone="${tone}" title="${escapeAttr(reference.zone.label??'')}">${value}</span></td>`
         : `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${matched?tone:'neutral'}">${value}</td>`;
@@ -326,7 +332,7 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
       <strong>Load zones · ${escapeHtml(dashboardReferenceLabel(table))}</strong>
       ${options.dateActions ? '<p>Color shows the comparison zone. Unmarked values have no matching zone.</p>' : sources.has('fixed') ? '<p>Uses the player’s position when available.</p>' : ''}
       <ul>${bands.map(band => `
-        <li><span class="tl-fixed-criteria-cell tl-game-load-swatch" data-tone="${FIXED_ZONE_TONES.includes(band.tone) ? band.tone : 'neutral'}" aria-hidden="true"></span><span>${escapeHtml(band.label)}</span><span>${escapeHtml(fixedZonePercentRange(band))}</span></li>`).join('')}</ul>
+        <li><span class="${options.zoneChips ? 'athlete-report-zone-swatch' : 'tl-fixed-criteria-cell'} tl-game-load-swatch" data-tone="${FIXED_ZONE_TONES.includes(band.tone) ? band.tone : 'neutral'}" aria-hidden="true"></span><span>${escapeHtml(band.label)}</span><span>${escapeHtml(fixedZonePercentRange(band))}</span></li>`).join('')}</ul>
     </section>`).join('');
   const historySummary = Object.entries(historySources).filter(([, count]) => count > 0)
     .map(([source, count]) => `${historySourceLabels[source]}: ${count} ${count === 1 ? 'value' : 'values'}`).join(' · ');

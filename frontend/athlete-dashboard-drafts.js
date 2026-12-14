@@ -47,21 +47,32 @@ export function athleteEditorProps(a) {
   };
 }
 
+export function athleteManagerProps(analysis) {
+  const manager = {};
+  analysis.athleteManager = manager;
+  return {onEditorStatus(status) {
+    if (state.activeTab === 'athlete-report-manager' && state.trainingLoad.analysis === analysis
+        && analysis.athleteManager === manager) manager.navigation = status;
+  }};
+}
+
 export function athleteEditorPending() {
-  if (state.activeTab !== 'athlete-system-template') return false;
-  const status = state.trainingLoad.analysis?.athleteEditor?.navigation;
+  const analysis = state.trainingLoad.analysis;
+  const status = state.activeTab === 'athlete-report-manager' ? analysis?.athleteManager?.navigation
+    : state.activeTab === 'athlete-system-template' ? analysis?.athleteEditor?.navigation : null;
   return Boolean(status && (status.busy || status.dirty || document.querySelector('.ar-builder .ar-settings[open]')));
 }
 
 export function leaveAthleteEditor(discard) {
   const a = state.trainingLoad.analysis;
-  if (a.athleteEditor?.navigation.busy) return false;
+  const key = state.activeTab === 'athlete-report-manager' ? 'athleteManager' : 'athleteEditor';
+  if (a[key]?.navigation?.busy) return false;
   if (athleteEditorPending() && !window.confirm('Discard unsaved changes to this athlete dashboard?')) return false;
-  if (discard) a.athleteEditor = null;
+  if (discard) a[key] = null;
   return true;
 }
 
-export function savedAthleteDraft(a,{id,name,description},entry=a.athleteEditor) {
+export function savedAthleteDraft(a,{id,name,description,revision,publishedRevision},entry=a.athleteEditor) {
   if (!currentEditor(a,entry)) return;
   const search = a.athleteEditor.search;
   const matches = (name+' '+description+' athletes draft').toLowerCase().includes(search.trim().toLowerCase());
@@ -69,7 +80,7 @@ export function savedAthleteDraft(a,{id,name,description},entry=a.athleteEditor)
   entry.search = matches ? search : "";
   delete entry.initial;
   a.athleteDraftList = {owner:state.currentUser.id,rows:[
-    {id,name,description}, ...ownAthleteDrafts().filter(row=>row.id!==id),
+    {id,name,description,...(revision?{revision,publishedRevision:publishedRevision??ownAthleteDrafts().find(d=>d.id===id)?.publishedRevision}: {})}, ...ownAthleteDrafts().filter(row=>row.id!==id),
   ]};
 }
 

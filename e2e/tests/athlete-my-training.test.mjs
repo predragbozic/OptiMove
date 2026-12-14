@@ -14,7 +14,7 @@ const shot = async (page, name) => {
   if (process.env.E2E_SHOT_DIR) await page.screenshot({ path: process.env.E2E_SHOT_DIR + "/" + name + ".png" });
 };
 
-async function seedReport(db, world) {
+async function seedReport(db, world, withClub) {
   await db.query("begin");
   try {
     const actor = world.accounts.find(a => a.role === "club_admin").id;
@@ -47,6 +47,17 @@ async function seedReport(db, world) {
       [rows[0].id, world.accounts.find(a => a.role === "platform_admin").id, JSON.stringify([daily,matches])]);
     await db.query(`insert into training_load.athlete_report_assignments(team_id,system_reference_id,updated_by)
       values ($1,$2,$3)`, [world.ids.teamA, rows[0].id, world.accounts.find(a => a.role === "platform_admin").id]);
+    if (withClub) {
+      const clubWidgets = JSON.stringify([{...daily,title:"Club week"}]);
+      await db.query(`with layout as (
+          insert into training_load.athlete_report_layouts(club_id,name,reference_id,widgets,revision,
+            published_name,published_reference_id,published_widgets,published_revision,updated_by)
+          select club_id,'Match review',$2,$3,1,'Match review',$2,$3,1,$4 from public.teams where id=$1
+          returning id
+        )
+        insert into training_load.athlete_layout_assignments(dashboard_id,team_id,system_reference_id,updated_by)
+          select id,$1,$2,$4 from layout`,[world.ids.teamA,rows[0].id,clubWidgets,actor]);
+    }
     await db.query("commit");
   } catch (error) {
     await db.query("rollback");
@@ -122,9 +133,9 @@ async function exerciseGps(previousWeek) {
           await gpsDay.waitFor({ timeout: 5000 });
           assert.equal(await entry.count(), 0);
           assert.equal(await page.locator(nav).getAttribute("hidden") !== null, true);
-          await seedReport(db, world);
+          await seedReport(db, world, previousWeek);
         }
-        assert.equal(await visit(), 1);
+        assert.equal(await visit(), previousWeek?2:1);
         await gpsDay.waitFor({ timeout: 5000 });
         await page.waitForFunction(() => {
           const entries = document.querySelectorAll(".athlete-report-entry");
@@ -176,6 +187,24 @@ async function exerciseGps(previousWeek) {
           await page.getByRole("button", { name:"Overview",exact:true }).click();
           if (back === "Back to calendar") await shot(page, "gps-report-" + width);
           if (previousWeek) {
+            const picker=page.locator(".athlete-report-actions select");
+            assert.ok((await picker.boundingBox()).height>=44);
+            const options=await picker.locator('option').allTextContents();
+            assert.match(options[0],/My Training Load .*System/);
+            assert.match(options[1],/Match review .*Club/);
+            for(const index of [1,0]){
+              const detail=page.waitForResponse(r=>new URL(r.url()).pathname.startsWith(reports+"/")&&r.url().includes('activityId='),{timeout:6000});
+              await picker.selectOption({index});
+              const response=await detail;
+              assert.equal(response.status(),200);
+              const switched=await response.json();
+              assert.equal(switched.day,day);
+              assert.equal(switched.selectedActivityId,recording.activityId);
+              assert.equal(switched.name,index?'Match review':'My Training Load');
+              await page.locator('.ar-report-body').getByText(index?'Club week':'Last 7 days',{exact:true}).first().waitFor({timeout:5000});
+              assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+              if(index&&back==='Back to Home')await shot(page,'switched-'+width);
+            }
             const refresh = page.waitForResponse(r => {
               const url = new URL(r.url());
               return url.pathname === reports + "/" + recording.reportId && url.searchParams.get("day") === today;
@@ -264,6 +293,7 @@ async function exerciseGps(previousWeek) {
           await page.getByRole("button", { name: "Back to Home" }).click();
           await refresh;
           await entry.waitFor();
+          if(previousWeek)await db.query('delete from training_load.athlete_layout_assignments where team_id=$1',[world.ids.teamA]);
           await db.query(`insert into training_load.athlete_report_assignments(team_id,athlete_id,excluded,updated_by)
             values ($1,$2,true,$3)`, [world.ids.teamA, world.ids.athleteIds[0], world.accounts.find(a => a.role === "platform_admin").id]);
           // A Home tab may still be open when the coach withdraws access.

@@ -84,26 +84,31 @@ function explicitRate(rate,key,unit,value) {
 }
 
 export function selectAthleteAssignments(assignments) {
-  const excluded = new Set(assignments.filter(item => item.excluded).map(item => item.teamId));
-  return assignments.filter(item => !item.excluded && !excluded.has(item.teamId))
-    .filter((item,index,rows) => rows.findIndex(other => other.teamId===item.teamId
-      && other.systemReferenceId===item.systemReferenceId && other.clubReferenceVersionId===item.clubReferenceVersionId
-      && Boolean(other.includeTeamAverage)===Boolean(item.includeTeamAverage))===index);
+  const scope = item=>JSON.stringify([item.teamId,item.reportKey??athleteTrainingReport.key]);
+  const excluded = new Set(assignments.filter(item=>item.excluded).map(scope));
+  // Existing My Training Load links may use two distinct comparisons. Only
+  // additional dashboards replace their team default with a direct grant.
+  const overrides=new Set(assignments.filter(item=>item.direct&&item.reportKey&&item.reportKey!==athleteTrainingReport.key).map(scope));
+  const allowed=assignments.filter(item=>!item.excluded&&!excluded.has(scope(item))
+    && (item.direct||!overrides.has(scope(item))));
+  return allowed.filter((item,index,rows)=>rows.findIndex(other=>scope(other)===scope(item)
+    && other.systemReferenceId===item.systemReferenceId && other.clubReferenceVersionId===item.clubReferenceVersionId
+    && Boolean(other.includeTeamAverage)===Boolean(item.includeTeamAverage))===index);
 }
 
 export async function readAthleteReportAssignments(query, athleteId) {
   const {rows} = await query(`
-    select x.id,x.team_id as "teamId",t.name as "teamName",x.athlete_id is not null as "direct",x.excluded,
+    select x.id,x.report_key as "reportKey",x.name,x.kind,x.team_id as "teamId",t.name as "teamName",x.athlete_id is not null as "direct",x.excluded,
       x.system_reference_id as "systemReferenceId",x.club_reference_version_id as "clubReferenceVersionId",
       x.include_team_average as "includeTeamAverage"
-    from training_load.athlete_report_assignments x
+    from training_load.athlete_dashboard_access x
     join public.teams t on t.id=x.team_id and coalesce(t.is_active,true)
     join public.clubs c on c.id=t.club_id and coalesce(c.is_active,true)
     where (x.athlete_id is null or x.athlete_id=$1)
       and exists (select 1 from public.athlete_memberships m where m.team_id=t.id
         and m.athlete_id=$1 and m.membership_type='team' and m.status='active'
         and m.starts_at<=now() and (m.ends_at is null or m.ends_at>now()))
-    order by x.athlete_id is null,x.updated_at desc,x.id`,[athleteId]);
+    order by x.athlete_id is null,x.report_key='my_training_load' desc,x.updated_at desc,x.id`,[athleteId]);
   return selectAthleteAssignments(rows);
 }
 
@@ -512,7 +517,7 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
       matches:dailyRate(rows.filter(row=>row.type==='match'),column.key,column.unit,formulas.get(column.key)),
     }};
   });
-  return {name:athleteTrainingReport.name,reference:reference?.name??null,day,columns:savedColumns,
+  return {name:assignment.name??athleteTrainingReport.name,reference:reference?.name??null,day,columns:savedColumns,
     teamAverageEnabled:assignment.includeTeamAverage,selectedActivityId:selected?.id??null,
     sessions:rows.filter(row=>row.date===day).map(({id,name,type})=>({id,name,type})),
     daily,matches:rows.filter(row=>row.type==='match').map(withMetrics),parts};

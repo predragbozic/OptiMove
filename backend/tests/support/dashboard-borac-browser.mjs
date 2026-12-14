@@ -596,11 +596,11 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
                 const rect=cell.getBoundingClientRect();
                 return rect.left>=pin-1 && rect.right<=view.right+1;
               }).length;
-              const useTemplate=document.querySelector("[data-live-template-preview] [data-action=training-load-analysis-clone-template]");
+              const useTemplate=document.querySelector("[data-live-template-preview] .tl-dashboard-copy > button");
               const action=useTemplate.getBoundingClientRect();
               return {titleTop:title.top,titleBottom:title.bottom,titleRight:title.right,infoTop:info.top,infoBottom:info.bottom,
                 infoLeft:info.left,sliderTop:slider.top,sliderBottom:slider.bottom,headerTop:header.top,complete,
-                actionWidth:action.width,actionHeight:action.height,parentWidth:useTemplate.parentElement.getBoundingClientRect().width};
+                actionWidth:action.width,actionHeight:action.height,parentWidth:useTemplate.closest("[data-live-template-preview]").getBoundingClientRect().width};
             });
             assert.ok(placement.infoTop<placement.titleBottom && placement.infoBottom>placement.titleTop
               && placement.infoLeft>=placement.titleRight-1,JSON.stringify(placement));
@@ -619,6 +619,14 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
               .filter(node=>node.nodeType===Node.TEXT_NODE).map(node=>node.textContent).join("").trim()),"HMLD");
             await scroller.evaluate(wrap=>wrap.querySelector("thead").scrollIntoView({block:"center",inline:"nearest"}));
             await scroller.evaluate(wrap=>wrap.scrollLeft=0);
+            const values=await shell.locator("tbody tr:not(.tl-table-summary-row)").evaluateAll(rows=>rows.map(r=>{
+              const badge=r.querySelector("td.tl-zone-badge-cell .athlete-report-zone-value");
+              return !!badge&&badge.getBoundingClientRect().width<=badge.parentElement.clientWidth
+                &&getComputedStyle(badge).backgroundColor!==getComputedStyle(badge.parentElement).backgroundColor;
+            }));
+            assert.equal(values.length,14);
+            assert.ok(values.every(Boolean),JSON.stringify(values));
+            await page.screenshot({path:join(artifacts,"club-badges-"+width+".png")});
             const channel=await context.newCDPSession(page);
             const tableBox=await scroller.boundingBox();
             const touch={x:Math.round(tableBox.x+tableBox.width-22),y:Math.round(tableBox.y+57)};
@@ -665,9 +673,10 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
               const numeric=Number(cell.textContent);
               return {value:numeric,left:value.left,right:value.right,
                 pinLeft:athleteBox.left,pinRight:athleteBox.right,wrapRight:wrap.getBoundingClientRect().right,
-                tone:cell.dataset.tone, viewportOK:document.documentElement.scrollWidth<=innerWidth};
+                tone:cell.querySelector(".athlete-report-zone-value")?.dataset.tone,
+                compact:cell.classList.contains("tl-zone-badge-cell")&&!cell.classList.contains("tl-fixed-criteria-cell"), viewportOK:document.documentElement.scrollWidth<=innerWidth};
             },index);
-            assert.ok(geometry.value>0 && geometry.tone && geometry.viewportOK,JSON.stringify(geometry));
+            assert.ok(geometry.value>0 && geometry.compact && geometry.tone && geometry.viewportOK,JSON.stringify(geometry));
             assert.ok(geometry.left>=geometry.pinRight && geometry.right<=geometry.wrapRight,JSON.stringify(geometry));
             assert.ok(Math.abs((await athlete.boundingBox()).x-firstBox.x)<1);
             await page.screenshot({path:join(artifacts,"gpexe-hmld-"+width+".png")});

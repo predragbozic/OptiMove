@@ -15802,6 +15802,12 @@ button.tests-assignment-card {
 .athlete-report-panel h2 { margin: 0; }
 .athlete-report-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .athlete-report-actions label { display: grid; gap: 3px; min-width: 0; }
+.athlete-report-actions .ar-report-picker { max-width:100%; gap:5px; font-size:.875rem; font-weight:600; }
+.athlete-report-actions .ar-report-picker select {
+  width:100%; max-width:100%; min-width:0; min-height:44px; padding:8px 12px;
+  background:#fff; color:inherit; border:0; border-radius:10px; font-size:1rem; font-weight:500;
+}
+@media (max-width:620px) { .athlete-report-actions .ar-report-picker { width:100%; } }
 .athlete-report-roster { display: grid; gap: 6px; max-height: 280px; overflow: auto; }
 .athlete-report-roster label { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 5px; overflow-wrap: anywhere; }
 .athlete-report-comparison { display: block; }
@@ -15889,8 +15895,8 @@ button.tests-assignment-card {
   border-color: #485c78;
   box-shadow: 0 0 0 3px var(--tl-accent-ring);
 }
-.ar-canvas :is(.athlete-report-zone-value,.athlete-report-zone-swatch):is([data-tone="recovery"],[data-tone="positive"]) { --athlete-zone: #526da7; }
-.ar-canvas :is(.athlete-report-zone-value,.athlete-report-zone-swatch)[data-tone="low"] { --athlete-zone: #8ca3ce; }
+:is(.ar-canvas,.tl-analysis) :is(.athlete-report-zone-value,.athlete-report-zone-swatch):is([data-tone="recovery"],[data-tone="positive"]) { --athlete-zone: #526da7; }
+:is(.ar-canvas,.tl-analysis) :is(.athlete-report-zone-value,.athlete-report-zone-swatch)[data-tone="low"] { --athlete-zone: #8ca3ce; }
 .ar-canvas .tl-fixed-criteria-cell:is([data-tone="recovery"],[data-tone="positive"]) { background: #809aca; color: #101b2f; }
 .ar-canvas .tl-fixed-criteria-cell[data-tone="low"] { background: #c1d3ef; color: #101b2f; }
 .tl-dash-form:has(.ar-audience-choice) .tl-dash-form-actions .tl-analysis-primary,
@@ -15979,6 +15985,73 @@ button.tests-assignment-card {
 .tl-zone-sample { min-width: 76px; height: 44px; display: grid; place-items: center; border: 1px solid var(--line,#dae3e9); background: white; border-radius: 8px; overflow: hidden; font-size: .9rem; }
 .tl-zone-sample .tl-fixed-criteria-cell { display: grid; place-items: center; width: 100%; height: 100%; }
 .tl-zone-badge-cell .athlete-report-zone-value { font-variant-numeric: tabular-nums; }
+
+/* Athlete dashboard assignments share the editor's white, compact controls. */
+.ad-library {
+  display:grid; gap:18px; min-width:0; width:min(100%,1040px);
+  color:var(--text,#202733); background:#fff; padding:clamp(12px,2.4vw,28px);
+  margin-inline:auto; border-radius:16px; overflow-wrap:anywhere;
+}
+.ad-library :is(h2,h3,p) { margin:0; line-height:1.4; }
+.ad-library h2 { font-size:1.24rem; letter-spacing:-.022em; }
+.ad-library h3 { font-size:1.025rem; }
+.ad-library :is(p,small,.ad-exception span) { font-size:.88rem; color:#58616c; }
+.ad-line, .ad-label, .ad-actions, .ad-exception { display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0; }
+.ad-line, .ad-exception { justify-content:space-between; }
+.ad-line > * { max-width:100%; min-width:0; }
+.ad-library :is(.ad-form,.ad-edit,.ad-owned,.ad-confirm) { display:grid; gap:16px; min-width:0; }
+.ad-library .ad-form { padding:0; border:0; margin:0; }
+.ad-fields { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); }
+.ad-library label { font-size:.875rem; font-weight:600; display:grid; gap:5px; min-width:0; }
+.ad-library :is(button,select,input:not([type="checkbox"])) {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:44px;
+  border:1px solid #e3e6ea; border-radius:10px; padding:9px 14px;
+  font:inherit; color:#202733; background:#fff; max-width:100%; min-width:0; box-shadow:none;
+}
+.ad-library :is(select,input:not([type="checkbox"])) {
+  width:100%; font-size:1rem; font-weight:400; background-color:#f6f7f8; border-color:transparent;
+}
+.ad-library button { width:auto; font-weight:650; font-size:.91rem; cursor:pointer; }
+.ad-library button svg { flex:none; }
+.ad-library button.ad-primary { border-color:#9aa2ac; background:#f3f4f6; }
+.ad-library button:enabled:hover { background:#edf0f2; }
+.ad-library button:disabled { cursor:default; opacity:.55; }
+.ad-library :is(input,select,button,summary):focus-visible { outline:2px solid #404750; outline-offset:2px; }
+.ad-library h2:focus { outline:0; }
+.ad-library summary { cursor:pointer; padding-block:12px; min-height:44px; }
+.ad-label span { font-size:.78rem; background:#f1f2f4; border-radius:20px; padding:4px 10px; }
+.ad-item, .ad-owned, .ad-confirm { border-top:1px solid #e6e8eb; padding-top:16px; }
+.ad-item { display:grid; gap:6px; min-width:0; }
+.ad-item > strong { font-size:.9rem; }
+.ad-library .ad-draft, .ad-library .ad-confirm, .ad-library .ad-notice {
+  padding:14px; background:#f7f8f9; border-radius:12px; border:0;
+}
+.ad-library .ad-exception { padding:10px 0; border-top:1px solid #eceef0; }
+.ad-roster { max-height:clamp(200px,35vh,380px); overflow:auto; margin-top:10px; }
+.ad-library .ad-check, .ad-library .ad-roster label {
+  display:flex; align-items:center; gap:10px; min-height:46px; padding:7px; cursor:pointer;
+}
+.ad-library .ad-roster label { border-bottom:1px solid #eceef0; }
+.ad-library .ad-roster label:has(:checked) { background:#f2f4f6; }
+.ad-library .ad-roster small { margin-left:auto; font-weight:400; font-size:.8rem; text-align:right; }
+.ad-library input[type="checkbox"] { margin:0; width:20px; height:20px; flex:none; accent-color:#363c43; }
+.ad-library .ad-preview { min-width:0; }
+.ad-library .ad-preview > summary { font-weight:600; }
+.ad-library [role="alert"] { color:#8e3030; }
+.ad-library .ad-confirm { scroll-margin-block:100px; }
+.ad-library .ad-actions { margin-top:2px; }
+.ad-library .ad-form[disabled] { opacity:.7; }
+@media(max-width:620px) {
+  .ad-library { padding:14px 12px calc(14px + env(safe-area-inset-bottom)); }
+  .ad-line > :is(label,.ad-actions), .ad-library .ad-owned > .ad-line > button { width:100%; }
+  .ad-actions button { flex:1 1 auto; padding-inline:10px; }
+  .ad-library > .ad-line:has(h2) button { width:100%; }
+  .ad-item > .ad-line { display:contents; }
+  .ad-item > .ad-line .ad-actions { order:3; }
+  .ad-library .ad-roster small { max-width:45%; }
+  .tl-dashboard-table-shell[data-compact-athletes] .tl-zone-badge-cell .athlete-report-zone-value { padding-inline:.32em; gap:.22em; }
+}
+
 .ar-settings .ar-content .ar-catalog { grid-auto-rows: max-content; }
 .ar-builder .plain-button.tl-analysis-primary, .ar-settings .plain-button.tl-analysis-primary { background: #223044; color: white; border-color: #223044; }
 .ar-builder .ar-card .tl-configured-metric-cell { vertical-align: middle; }

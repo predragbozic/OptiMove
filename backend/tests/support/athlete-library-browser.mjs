@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import {mkdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import {launch,openAs,openTrainingLoad} from '../../../e2e/lib/browser.mjs';
+
+export async function verifyAthleteLibrary({server,cookie,artifacts,main,second,third,get,names}){
+  const world={baseUrl:server.base,accounts:[{role:'club_admin',sessionToken:cookie.slice('optimove_session='.length)}]};
+  await mkdir(artifacts,{recursive:true});
+  const browser=await launch();
+  try{
+    const {page,context,pageErrors}=await openAs(browser,world,'club_admin',1280);
+    const button=(name,root=page)=>root.getByRole('button',{name,exact:true});
+    const row=name=>page.locator('.ad-item').filter({hasText:name});
+    const primary='My Training Load';
+    const clubName='Match review';
+    const snap=async(id,width)=>{
+      await page.setViewportSize({width,height:width<600?830:850});
+      await page.evaluate(()=>window.scrollTo(0,0));
+      await page.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth);
+      await page.screenshot({path:join(artifacts,id+'-'+width+'.png'),fullPage:true});
+    };
+    const confirm=async()=>{
+      await button('Confirm').click();
+      await button('Add dashboard').waitFor();
+    };
+    page.setDefaultTimeout(9000);
+    try{
+      await openTrainingLoad(page);
+      await page.getByRole('tab',{name:'Data & Analysis'}).click();
+      await page.getByRole('tab',{name:'Dashboards'}).click();
+      await button('Assign to athletes').click();
+      await row(primary).waitFor();
+      await button('New club dashboard').click();
+      await page.getByPlaceholder('Dashboard name').fill(clubName);
+      await page.locator('.ad-form select').selectOption(second);
+      await button('Edit widgets').click();
+      await page.locator('.ar-actions .tl-menu-trigger').first().click();
+      await page.getByRole('menuitem',{name:'Settings',exact:true}).click();
+      const settings=page.getByRole('dialog',{name:'Widget settings'});
+      await settings.getByLabel('Title',{exact:true}).fill('Temporary title');
+      await page.route('**/api/auth/me',route=>route.fulfill({status:403,json:{}}),{times:1});
+      await page.evaluate(()=>{
+        window.dispatchEvent(new Event('pagehide'));
+        window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+      });
+      await page.getByText(/Could not verify your workspace/).waitFor();
+      assert.equal(await settings.isVisible(),false);
+      await button('Try again').click({timeout:3000});
+      await settings.waitFor();
+      assert.equal(await settings.getByLabel('Title',{exact:true}).inputValue(),'Temporary title');
+      await button('Close',settings).click();
+      await button('Save draft').click();
+      await page.getByText('Draft saved.',{exact:true}).waitFor();
+      const saved=(await get()).dashboards.find(d=>d.draftName===clubName);
+      assert.ok(saved&&!saved.name);
+      // Saving changes the library version. A later edit still belongs to
+      // this same authorized draft, even if the library has not reopened.
+      await page.locator('.ar-draft-details summary').click();
+      const description=page.locator('.ar-draft-details input[maxlength="2000"]');
+      await description.fill('Keep this edit after saving');
+      const reread=page.waitForResponse(r=>r.url().includes('/club-layouts?')&&r.url().includes(saved.key));
+      await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+      assert.equal(await description.isVisible(),false);
+      await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+      assert.equal((await reread).status(),200);
+      await description.waitFor();
+      assert.equal(await description.inputValue(),'Keep this edit after saving');
+      await button('Publish to club').click();
+      await button('Confirm publication').click();
+      await button('Add dashboard').waitFor();
+      assert.ok((await get()).dashboards.some(d=>d.key===saved.key&&d.name===clubName));
+      await button('Add dashboard').click();
+      await page.locator('.ad-fields select').first().selectOption(saved.key);
+      await button('Assign dashboard').click();
+      await confirm();
+      assert.deepEqual(await names(),[clubName,primary]);
+      await row(clubName).waitFor();
+      for(const width of [1280,390,320])await snap('assigned',width);
+      await button('Replace',row(clubName)).click();
+      await page.locator('.ad-fields select').first().selectOption(third);
+      for(const width of [390,1280])await snap('replace',width);
+      await button('Replace dashboard').click();
+      await button('Go back').click();
+      assert.deepEqual(await names(),[clubName,primary]);
+      await button('Replace dashboard').click();
+      await confirm();
+      assert.deepEqual(await names(),['Independent club report',primary]);
+      await button('Manage access',row('Independent club report')).click();
+      await page.locator('.ad-fields select').last().selectOption('athletes');
+      await page.locator('.ad-roster input').first().check();
+      await page.getByLabel('Find athlete').fill('NO SUCH PERSON');
+      await page.getByText(/1 outside search/).waitFor();
+      await button('Revoke access').click();
+      await confirm();
+      await row('Independent club report').getByText(/1 revoked/).waitFor();
+      await button('Manage access',row('Independent club report')).click();
+      await button('Remove team assignment').click();
+      await confirm();
+      await page.getByText('Revoked access (1)',{exact:true}).click();
+      await page.getByText(/No active assignments/).waitFor();
+      assert.equal(await button('Replace',row('Independent club report')).count(),0);
+      assert.deepEqual(await names(),[primary]);
+      await button('Manage access',row(primary)).click();
+      await page.locator('.ad-preview summary').click();
+      await page.locator('.ad-preview select').selectOption({index:1});
+      const preview=page.locator('.ad-preview .ar-report-body');
+      await preview.waitFor();
+      await button('Remove team assignment').click();
+      const hide=()=>page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+      const restore=()=>page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+      await hide();
+      assert.equal(await preview.isVisible(),false);
+      assert.equal(await button('Confirm').isVisible(),false);
+      await restore();
+      await preview.waitFor();
+      await button('Confirm').waitFor();
+      // The same user can lose access to an athlete or a draft while away.
+      // A successful /me alone must never reopen either protected panel.
+      const changed=page.getByText(/Dashboard data or access changed/);
+      await page.route('**/athlete-reports/club-preview?*',route=>route.fulfill({status:404,json:{}}),{times:1});
+      await hide();
+      await restore();
+      await changed.waitFor();
+      assert.equal(await preview.count(),0);
+      assert.equal(await button('Confirm').count(),0);
+      await hide();
+      await restore();
+      await button('Edit widgets',page.locator('.ad-draft').filter({hasText:clubName})).click();
+      await page.locator('.ar-actions .tl-menu-trigger').first().click();
+      await page.getByRole('menuitem',{name:'Settings',exact:true}).click();
+      await settings.waitFor();
+      await page.route('**/athlete-reports/club-layouts?*',route=>route.fulfill({status:403,json:{}}),{times:1});
+      await hide();
+      await restore();
+      await changed.waitFor();
+      assert.equal(await page.locator('dialog').filter({hasText:'Widget settings'}).count(),0);
+      assert.equal(await page.locator('.ad-library').count(),0);
+      await hide();
+      await restore();
+      await button('Manage access',row(primary)).click();
+      await page.locator('.ad-preview summary').click();
+      await page.locator('.ad-preview select').selectOption({index:1});
+      await preview.waitFor();
+      await button('Remove team assignment').click();
+      let release;
+      const held=new Promise(resolve=>{release=resolve;});
+      let check;
+      const pending=new Promise(resolve=>{check=resolve;});
+      await page.route('**/api/auth/me',async route=>{
+        check();
+        await held;
+        await route.fulfill({status:403,json:{}});
+      },{times:1});
+      await hide();
+      await restore();
+      await pending;
+      assert.equal(await preview.isVisible(),false);
+      assert.equal(await button('Confirm').isVisible(),false);
+      release();
+      await button('Try again').waitFor();
+      assert.equal(await preview.isVisible(),false);
+      await page.route('**/api/auth/me',route=>route.fulfill({json:{user:{id:'other',activeWorkspace:{type:'club',scopeId:'other'}}}}),{times:1});
+      await button('Try again').click();
+      await page.getByText(/Your account or workspace changed/).waitFor();
+      assert.equal(await page.locator('.ad-library').count(),0);
+      assert.ok((await get()).assignments.some(r=>r.reportKey===main&&!r.athleteId));
+      assert.deepEqual(pageErrors,[]);
+    }catch(error){
+      await page.screenshot({path:join(artifacts,'error.png'),fullPage:true});
+      throw error;
+    }finally{await context.close();}
+  }finally{await browser.close();}
+}

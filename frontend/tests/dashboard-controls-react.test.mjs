@@ -103,6 +103,43 @@ test('calendar GPS opens only its assignment and rechecks the player before rest
     assert.equal(details().length,3,'no fallback to a different team or stale data');
   }finally{globalThis.fetch=original;}
 });
+test('an athlete sees only available pages during loading and after a new publication',async()=>{
+  const original=globalThis.fetch;
+  const user={id:'player',activeWorkspace:{type:'athlete',scopeId:'member'}};
+  const answer=body=>new Response(JSON.stringify(body));
+  const waitFor=async check=>{
+    for(let i=0;i<100&&!check();i++)await new Promise(resolve=>setTimeout(resolve,10));
+    assert.ok(check());
+  };
+  let finish;
+  globalThis.fetch=async url=>{
+    if(url==='/api/auth/me')return answer({user});
+    if(url.endsWith('/self'))return answer({reports:[{id:'one',name:'Report'}]});
+    return new Promise(resolve=>{finish=resolve;});
+  };
+  const widget={id:'week',page:'overview',kind:'daily',title:'Week',metricIds:null,labels:{},
+    width:12,height:8,summaries:[],tablePresentation:{widgetHidden:false}};
+  const report={columns:[],daily:[],matches:[],widgets:[widget]};
+  try{
+    const host=mount('AthleteTrainingReport',{viewerScope:JSON.stringify(['athlete','player','member'])});
+    const tab=name=>[...host.querySelectorAll('.athlete-report-tabs button')].find(b=>b.textContent===name);
+    await waitFor(()=>finish);
+    assert.ok(!tab('Matches'));
+    finish(answer({...report,widgets:[widget,{...widget,id:'matches',page:'matches',kind:'matches',title:'Games'}]}));
+    await waitFor(()=>tab('Matches'));
+    tab('Matches').click();
+    await waitFor(()=>host.querySelector('h2')?.textContent==='Games');
+    finish=null;
+    window.dispatchEvent(new Event('pagehide'));
+    window.dispatchEvent(Object.assign(new Event('pageshow'),{persisted:true}));
+    await waitFor(()=>finish);
+    assert.ok(!tab('Matches'));
+    finish(answer(report));
+    await waitFor(()=>host.querySelector('h2')?.textContent==='Week');
+    assert.equal(tab('Overview').getAttribute('aria-pressed'),'true');
+    assert.ok(!tab('Matches'));
+  }finally{globalThis.fetch=original;}
+});
 test('system editor preserves hidden axes at publication and weights preview rates even with colors off',async()=>{
   const fetch=globalThis.fetch;
   const writes=[];
