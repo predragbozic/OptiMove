@@ -1,5 +1,6 @@
 import { renderAthleteHomeEventsHtml } from "./athlete-home-events-view.js";
 import { athleteDayMarks, athleteMarksHtml, athleteMarksLegend } from "./athlete-calendar-marks.js";
+import { athleteCalendarWeekLabel } from "./athlete-calendar-data.js";
 import { athleteQuestionHoldsAssignment } from "./athlete-questions-data.js";
 import { renderAthleteQuestionsCardHtml } from "./athlete-questions-view.js";
 import { renderImage } from "./media.js";
@@ -40,7 +41,7 @@ const ICON_PROGRAM_LIBRARY = `<svg class="athlete-home-quick-action-icon" viewBo
 // items" convention above) by athlete.html's own Account sidebar button.
 const ICON_ACCOUNT = `<svg class="athlete-home-quick-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 20c0-4.4 3.6-7 8-7s8 2.6 8 7"></path></svg>`;
 
-export function renderAthleteHomeHtml({ data, error, gpsActivities = [] }) {
+export function renderAthleteHomeHtml({ data, error, gpsActivities = [], viewedWeek }) {
   if (error) {
     return `
       <section class="content-section athlete-home">
@@ -53,7 +54,7 @@ export function renderAthleteHomeHtml({ data, error, gpsActivities = [] }) {
   }
   const athlete = data.athlete || {};
   const today = data.today || {};
-  const week = data.week || { days: [] };
+  const week = viewedWeek || data.week || { days: [] };
   const wellness = data.wellness || { count: 0 };
   // hotfix/athlete-home-mobile-layout: Active specific programs was removed
   // from Home entirely - an athlete already reaches every assigned program
@@ -148,20 +149,53 @@ function weekDayLabel(day, marks) {
 }
 
 // GPS can arrive after the user has already focused a day or opened a form.
-// Only replace the icons and legend, preserving every button and React host.
+// Keep the navigation and React hosts. Replace day buttons only on a new week.
 export function repaintAthleteHomeGps(root, week, recordings = []) {
   const section = root.querySelector(".athlete-home-week");
   if (!section || !week?.days) return;
   const marks = weekMarks(week.days, recordings);
+  const strip = section.querySelector(".athlete-home-week-strip");
+  if (strip.querySelector("button")?.dataset.date !== week.days[0]?.date) {
+    strip.innerHTML = week.days.map(day => renderWeekDay(day, marks.get(day.date), week.selected)).join("");
+    section.querySelector("[data-home-range]").textContent = weekRange(week);
+  }
+  const sessions = section.querySelector("[data-home-sessions]");
+  sessions.hidden = week.current === false;
+  section.querySelector("[data-home-range]").setAttribute("aria-label", rangeLabel(week));
+  section.querySelector("[data-action='athlete-home-week-today']").disabled = todayDisabled(week);
+  section.querySelector("[data-home-week-status]").innerHTML = weekStatus(week);
   for (const button of section.querySelectorAll(".athlete-home-day")) {
     const day = week.days.find(item => item.date === button.dataset.date);
     if (!day) continue;
     const icons = marks.get(day.date);
+    button.classList.toggle("has-training", !!day.hasTraining);
+    button.setAttribute("aria-pressed", String(day.date === week.selected));
     button.setAttribute("aria-label", weekDayLabel(day, icons));
     button.querySelector(".athlete-day-marks").innerHTML = athleteMarksHtml(icons);
   }
   section.querySelector(".athlete-day-legend")?.remove();
   section.insertAdjacentHTML("beforeend", athleteMarksLegend(marks));
+}
+
+function weekRange(week) {
+  const from = week.days?.[0]?.date;
+  return /^\d{4}-\d\d-\d\d$/.test(from) ? athleteCalendarWeekLabel(from) : "";
+}
+
+function rangeLabel(week) {
+  return (week.current === false ? "Week of " : "This week, ") + weekRange(week);
+}
+
+function todayDisabled(week) {
+  return week.current !== false && (!week.selected || week.selected === week.today);
+}
+
+function weekStatus(week) {
+  if (week.failed || week.gpsFailed) {
+    const missing = week.failed && week.gpsFailed ? "Week" : week.failed ? "Training plan" : "GPS";
+    return `${missing} unavailable. <button class="plain-button compact-button" type="button" data-action="athlete-home-week-retry">Retry</button>`;
+  }
+  return week.loading ? "Loading week…" : "";
 }
 
 function renderWeekStrip(week, gpsActivities) {
@@ -170,24 +204,30 @@ function renderWeekStrip(week, gpsActivities) {
   return `
     <section class="athlete-home-week">
       <div class="athlete-home-week-head">
-        <p class="eyebrow">This week</p>
-        ${renderTrainingLoadWeekButtonHtml(state.trainingLoad.athleteHomeWeek)}
+        <div class="athlete-home-week-nav">
+          <button type="button" class="plain-button" data-action="athlete-home-week" data-delta="-1" aria-label="Previous week">&lsaquo;</button>
+          <strong data-home-range aria-live="polite" aria-label="${rangeLabel(week)}">${weekRange(week)}</strong>
+          <button type="button" class="plain-button" data-action="athlete-home-week" data-delta="1" aria-label="Next week">&rsaquo;</button>
+          <button type="button" class="plain-button" data-action="athlete-home-week-today"${todayDisabled(week) ? " disabled" : ""}>Today</button>
+        </div>
+        <div data-home-sessions${week.current === false ? " hidden" : ""}>${renderTrainingLoadWeekButtonHtml(state.trainingLoad.athleteHomeWeek)}</div>
       </div>
       <div class="athlete-home-week-strip">
-        ${days.map(day => renderWeekDay(day, marks.get(day.date))).join("")}
+        ${days.map(day => renderWeekDay(day, marks.get(day.date), week.selected)).join("")}
       </div>
+      <div role="status" data-home-week-status>${weekStatus(week)}</div>
       ${athleteMarksLegend(marks)}
     </section>
   `;
 }
 
-function renderWeekDay(day, marks) {
+function renderWeekDay(day, marks, selected) {
   const classes = ["athlete-home-day"];
   if (day.isToday) classes.push("is-today");
   if (day.hasTraining) classes.push("has-training");
   const dayNumber = Number(String(day.date || "").slice(8, 10)) || "";
   return `
-    <button class="${classes.join(" ")}" type="button" data-action="athlete-home-open-day" data-date="${escapeAttr(day.date)}" aria-label="${escapeAttr(weekDayLabel(day, marks))}">
+    <button class="${classes.join(" ")}" type="button" data-action="athlete-home-open-day" data-date="${escapeAttr(day.date)}" aria-pressed="${day.date === selected}" aria-label="${escapeAttr(weekDayLabel(day, marks))}">
       <span class="athlete-home-day-name">${escapeHtml(formatWeekday(day.date))}</span>
       <span class="athlete-home-day-number">${escapeHtml(String(dayNumber))}</span>
       <span class="athlete-day-marks" aria-hidden="true">${athleteMarksHtml(marks)}</span>

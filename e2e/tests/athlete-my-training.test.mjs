@@ -211,11 +211,19 @@ async function exerciseGps(previousWeek) {
           await retry.waitFor({ timeout: 5000 });
           assert.equal(await retry.textContent(), "Retry");
           assert.equal(await openGps.count(), 0);
+          // The GPS response may restore the link on the old week markup
+          // before the independent Calendar refresh replaces it.
+          const calendarRead = page.waitForResponse(r => new URL(r.url()).pathname === "/api/calendar", { timeout: 6000 });
           await retry.tap();
+          const calendar = await calendarRead;
+          assert.equal(calendar.status(), 200);
+          assert.equal(await calendar.finished(), null);
           await openGps.waitFor({ timeout: 6000 });
           assert.equal(await retry.count(), 0);
         }
-        await openGps.scrollIntoViewIfNeeded();
+        await openGps.evaluate(button => button.scrollIntoView({ block: "center", behavior: "instant" }));
+        assert.equal(await openGps.count(), 1);
+        assert.equal(await openGps.isVisible(), true);
         assert.equal(await page.locator(".athlete-day-legend .is-gps").count(), 1);
         assert.equal(await page.locator(".athlete-day-legend .is-match").count(), 1);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
