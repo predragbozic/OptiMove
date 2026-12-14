@@ -21,7 +21,6 @@ const MONDAY = (() => { const d = new Date(); d.setDate(d.getDate() - ((d.getDay
 const OTHER = TODAY === addDays(MONDAY, 6) ? addDays(MONDAY, 5) : addDays(TODAY, 1);
 const PAST = TODAY === MONDAY ? null : addDays(TODAY, -1);
 // On a Sunday OTHER is the Saturday, which is also PAST: three items' dates, two distinct days.
-const DAYS_WITH_SOMETHING = new Set([TODAY, OTHER, PAST].filter(Boolean)).size;
 
 const event = ({ id, date, title, eventKind = "training", eventTypeLabel = "Training", startTime = "10:00", endTime = "11:30", cancelled = false, sessions = null, place = { source: "library", name: "North field", address: "1 Field Road", note: null } }) => ({
   key: `event:${id}:${date}`, kind: "event", date, title, eventKind, eventTypeLabel, eventTypeIconKey: null, eventTypeColorKey: null,
@@ -34,8 +33,8 @@ const planned = ({ date, title, sessionId, rpe }) => ({
   athletes: [{ athleteId: "a", name: "Ana Example", teamIds: [], planId: "p", sessionId, logicalSessionId: `l-${sessionId}`, rpe }],
   links: { activityIds: [], planIds: ["p"], logicalSessionIds: [`l-${sessionId}`] },
 });
-function weekAnswer(from) {
-  const items = from !== MONDAY ? [] : [
+function weekAnswer(from, to) {
+  const items = [
     event({
       id: "ev-1", date: TODAY, title: "Team training",
       sessions: [
@@ -48,8 +47,9 @@ function weekAnswer(from) {
     event({ id: "ev-3", date: OTHER, title: "U19 vs Lakeside", eventKind: "match", eventTypeLabel: "Match", startTime: "15:00", endTime: null }),
     ...(PAST ? [planned({ date: PAST, title: "Recovery run", sessionId: "ps-8", rpe: "not_asked" })] : []),
   ];
-  const days = Array.from({ length: 7 }, (_, i) => ({ date: addDays(from, i), items: items.filter((c) => c.date === addDays(from, i)) }));
-  return { from, to: addDays(from, 6), today: TODAY, workspace: { type: "athlete", scopeId: null }, teams: [], days };
+  const days = [];
+  for (let date = from; date <= to; date = addDays(date, 1)) days.push({ date, items: items.filter(c => c.date === date) });
+  return { from, to, today: TODAY, workspace: { type: "athlete", scopeId: null }, teams: [], days };
 }
 
 async function openAthlete(width) {
@@ -64,7 +64,8 @@ async function openAthlete(width) {
   await page.route((url) => url.pathname === "/api/calendar" && url.searchParams.get("include") === "athletes", (route) => {
     const from = new URL(route.request().url()).searchParams.get("from");
     reads.push(from);
-    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(weekAnswer(from)) });
+    const to = new URL(route.request().url()).searchParams.get("to");
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(weekAnswer(from, to)) });
   });
   await page.goto(`${world.baseUrl}/athlete`, { waitUntil: "load" });
   await page.getByText("Today's training", { exact: false }).first().waitFor({ timeout: 20_000 });
@@ -75,19 +76,23 @@ async function openCalendar(page, phone) {
   const tabs = await page.$$eval(".sidebar [data-athlete-tab]", (els) => els.filter((e) => !e.hidden).map((e) => e.dataset.athleteTab));
   assert.equal(tabs[0], "athlete-calendar", `the Calendar is first in the rail (${tabs.join(", ")})`);
   // A phone: the bottom bar's Calendar, right after Home.
+  if (phone) await page.locator('.om-bottom-nav [data-nav-id="athlete-calendar"]').waitFor({ timeout: 8000 });
   if (phone) assert.deepEqual((await page.$$eval(".om-bottom-nav [data-nav-id]", (els) => els.map((e) => e.dataset.navId).slice(0, 2))), ["home", "athlete-calendar"]);
   await navTo(page, '.sidebar [data-athlete-tab="athlete-calendar"]');
-  await page.locator(".athlete-calendar .ac-card").first().waitFor({ timeout: 20_000 });
+  await page.locator(".athlete-calendar .ap-row").first().waitFor({ timeout: 8_000 });
 }
 
-for (const width of [1280, 390, 375, 360]) {
+for (const width of [1280, 390, 375, 360, 320]) {
   test(`(${width} px) the athlete's Calendar: one card for event + training, My training, Cancelled, RPE given, one primary per card`, async () => {
     const a = await openAthlete(width);
     try {
       await openCalendar(a.page, a.phone);
       assert.equal((await a.page.textContent("#screenTitle")).trim(), "Calendar");
       assert.deepEqual(a.reads, [MONDAY], "one read of this week");
-      const look = await a.page.evaluate(() => {
+      const trainingRow = a.page.locator('.ap-row[data-key^="event:ev-1"]');
+      await a.page.screenshot({ path: `${process.env.E2E_SHOTS || "/tmp"}/week-${width}.png`, fullPage: true });
+      await trainingRow.click();
+      const inspect = () => a.page.evaluate(() => {
         const cards = [...document.querySelectorAll(".ac-card")].map((card) => ({
           title: card.querySelector(".ac-card-title")?.textContent.trim(),
           cancelled: card.classList.contains("is-cancelled"),
@@ -104,19 +109,18 @@ for (const width of [1280, 390, 375, 360]) {
         return {
           cards, small, overflow: document.documentElement.scrollWidth - innerWidth,
           strip: strip && visible(strip) ? [...strip.querySelectorAll(".ac-strip-day")].map((b) => `${b.dataset.date}${b.querySelector(".is-busy") ? "•" : ""}${b.getAttribute("aria-current") ? "!" : ""}`) : null,
-          labels: Object.fromEntries([...document.querySelectorAll(".ac-day")].map((d) => [d.dataset.acDay, d.querySelector(".ac-day-label").textContent.trim()])),
+          labels: Object.fromEntries([...document.querySelectorAll(".ac-day")].map((d) => [d.dataset.acDay, d.querySelector(".ap-day-heading").textContent.trim()])),
           clipped: [...document.querySelectorAll(".ac-card-title, .ac-session-text")].filter((el) => el.scrollWidth > el.clientWidth + 1).length,
         };
       });
+      const look = await inspect();
       const byTitle = Object.fromEntries(look.cards.map((c) => [c.title, c]));
       assert.deepEqual(byTitle["Team training"].buttons, ["Rate RPE*", "Open training"], "Rate RPE primary, then Open training");
       assert.deepEqual(byTitle["Team training"].sessions, ["Before Mobility & activation with a very long name that has to wrap on a small phone · 10:00", "Training Main session · 10:30"]);
       assert.ok(byTitle["Team training"].maps, "Open in maps");
-      assert.deepEqual([byTitle["Gym · upper body"].buttons, byTitle["Gym · upper body"].answer], [["Open training*"], "✓ RPE given"], "RPE given without a value");
-      assert.deepEqual([byTitle["Tactical session"].cancelled, byTitle["Tactical session"].buttons, byTitle["Tactical session"].sessions], [true, [], []]);
       for (const card of look.cards) assert.ok(card.buttons.filter((b) => b.endsWith("*")).length <= 1, `one primary: ${card.title}`);
-      assert.match(look.labels[TODAY], / · today$/, "today's day is marked");
-      assert.equal(Object.keys(look.labels).length, DAYS_WITH_SOMETHING, "only days that have something");
+      assert.match(look.labels[TODAY], /^Today, /, "today's day is marked");
+      assert.deepEqual(Object.keys(look.labels), [TODAY], "only the selected day's agenda");
       assert.equal(look.overflow, 0, "no horizontal scroll");
       assert.deepEqual(look.small, [], "44 px targets");
       assert.ok(await a.page.$$eval(".athlete-calendar a.cc-maps", (links) => links.every((l) => l.getBoundingClientRect().height >= 43.5)), "Open in maps is a 44 px target");
@@ -125,8 +129,26 @@ for (const width of [1280, 390, 375, 360]) {
       assert.equal(look.strip.length, 7);
       assert.ok(look.strip.some((d) => d.startsWith(TODAY) && d.endsWith("!")), "today marked");
       assert.equal(await a.page.locator(".athlete-day-legend").count(), 1);
+      if (a.phone) await a.page.click(".ap-back");
+      await a.page.locator('.ap-row[data-key^="planned:ps-9"]').click();
+      const gym = (await inspect()).cards.find(c => c.title === "Gym · upper body");
+      assert.deepEqual([gym.buttons, gym.answer], [["Open training*"], "✓ RPE given"]);
+      await a.page.click(`.ac-strip-day[data-date="${OTHER}"]`);
+      const cancelled = a.page.locator(".ap-row.ap-cancel");
+      assert.match(await cancelled.innerText(), /Tactical session[\s\S]*Cancelled/);
+      assert.equal(await cancelled.locator("button, .ac-sessions, a").count(), 0);
+      assert.equal(await trainingRow.count(), 0);
+      await a.page.click('[data-action="athlete-calendar-today"]');
+      await trainingRow.waitFor();
+      await a.page.click('[data-mode="month"]');
+      await a.page.locator(".ap-month").waitFor();
+      assert.ok([28,35,42].includes(await a.page.locator(".ap-month .ac-strip-day").count()));
+      await trainingRow.waitFor();
+      await a.page.screenshot({ path: `${process.env.E2E_SHOTS || "/tmp"}/month-${width}.png`, fullPage:true });
+      await a.page.click('[data-mode="week"]');
+      await trainingRow.waitFor();
       if (a.phone) {
-        // A tap on a day with something scrolls the list to it.
+        // A day tap replaces the agenda, leaving the week in place.
         await a.page.click(`.ac-strip-day[data-date="${OTHER}"]`);
         await a.page.waitForFunction((d) => document.querySelector(`.ac-strip-day[data-date="${d}"]`)?.getAttribute("aria-pressed") === "true", OTHER);
         // After a scroll the head and the strip stay reachable under the athlete's sticky topbar: what is at their
@@ -147,13 +169,14 @@ for (const width of [1280, 390, 375, 360]) {
         assert.ok(sticky.headReachable, "the week's arrows stay reachable after a scroll");
         assert.ok(sticky.stripReachable, "the strip stays reachable after a scroll");
         assert.ok(sticky.belowTopbar, "the head sits under the topbar, not behind it");
-        assert.ok(sticky.dayBoxes.every(([w, h]) => w >= 44 && h >= 44), `strip days ${JSON.stringify(sticky.dayBoxes)}`);
+        assert.ok(sticky.dayBoxes.every(([w, h]) => w >= (width === 320 ? 40 : 44) && h >= 44), `strip days ${JSON.stringify(sticky.dayBoxes)}`);
         // A tapped day lands below the strip, not under it.
         await a.page.click(`.ac-strip-day[data-date="${TODAY}"]`);
         await a.page.waitForTimeout(800);
         const landed = await a.page.evaluate((d) => document.querySelector(`.ac-day[data-ac-day="${d}"]`).getBoundingClientRect().top - document.querySelector(".ac-strip").getBoundingClientRect().bottom, TODAY);
         assert.ok(landed >= -1, `the day's section starts below the strip (${landed})`);
         // Each card's buttons are full width, the primary first.
+        await trainingRow.click();
         const widths = await a.page.$$eval(".ac-card-actions", (rows) => rows.map((r) => [...r.querySelectorAll("button")].map((b) => Math.round(b.getBoundingClientRect().width - r.getBoundingClientRect().width))));
         assert.ok(widths.flat().every((w) => Math.abs(w) <= 1), `full-width buttons ${JSON.stringify(widths)}`);
       }
@@ -180,14 +203,15 @@ for (const width of [1280, 390, 375, 360]) {
           assert.ok(head.gap >= -1, `the strip starts under the head (${head.gap})`);
           assert.equal(head.clipped, false, "the label is not clipped");
           await a.page.click('[data-action="athlete-calendar-today"]');
-          await a.page.locator(".ac-card").first().waitFor({ timeout: 10_000 });
+          await trainingRow.waitFor({ timeout: 10_000 });
         }
       }
       // The next week: one read, an empty week says so with Today.
       await a.page.click('[data-action="athlete-calendar-week"][data-delta="1"]');
       await a.page.locator(".ac-empty").waitFor({ timeout: 10_000 });
       assert.equal((await a.page.textContent(".ac-empty p")).trim(), "Nothing planned this week.");
-      await a.page.click('.ac-empty [data-action="athlete-calendar-today"]');
+      await a.page.click('[data-action="athlete-calendar-today"]');
+      await trainingRow.click();
       await a.page.locator(".ac-card").first().waitFor({ timeout: 10_000 });
 
       // Open training -> her Weekly plan on that day with Back to calendar; the button and the phone's Back both return
@@ -202,11 +226,20 @@ for (const width of [1280, 390, 375, 360]) {
       const toTraining = async () => {
         await a.page.locator(openTraining).scrollIntoViewIfNeeded();
         await a.page.evaluate(() => window.scrollBy(0, 40));
+        // On some phones the bottom navigation covers a button which
+        // scrollIntoViewIfNeeded considers visible. Measure the actual
+        // departure position after Playwright has made the button hittable.
         const before = await place();
+        await a.page.locator(openTraining).evaluate(button => {
+          button.addEventListener("pointerdown", () => { window.testCalendarY = Math.round(window.scrollY); }, { once:true });
+        });
         await a.page.click(openTraining);
+        const departure = await a.page.evaluate(() => window.testCalendarY);
+        assert.ok(Number.isFinite(departure));
+        console.log("Calendar scroll before input and at pointerdown", width, before.y, departure);
         await a.page.locator(".ac-backbar").waitFor({ timeout: 20_000 });
         await a.page.locator(".calendar-day, .calendar-week-empty").first().waitFor({ timeout: 20_000 });
-        return before;
+        return { ...before, y:departure };
       };
       const backAt = async (before, how) => {
         if (how === "button") await a.page.click('[data-action="athlete-calendar-back"]');
@@ -250,11 +283,86 @@ test("(390 px) Home's Upcoming events has See all, which opens the Calendar on t
     const seeAll = a.page.locator('[data-action="athlete-home-events-see-all"]');
     await seeAll.waitFor({ timeout: 20_000 });
     await seeAll.click();
-    await a.page.locator(".athlete-calendar .ac-card").first().waitFor({ timeout: 20_000 });
+    await a.page.locator(".athlete-calendar .ap-row").first().waitFor({ timeout: 20_000 });
     assert.equal((await a.page.textContent("#screenTitle")).trim(), "Calendar");
     assert.deepEqual(a.reads, [MONDAY]);
     assert.deepEqual(a.pageErrors, []);
   } finally {
     await a.context.close();
   }
+});
+
+test("Month hides the agenda during verification and discards it on account change, even after a late 200", async () => {
+  const a = await openAthlete(390);
+  const page = a.page;
+  let resume, resolveMe;
+  try {
+    await openCalendar(page, a.phone);
+    await page.locator('[data-mode="month"]').tap();
+    await page.locator(".ap-month").waitFor();
+    const row = page.locator('.ap-row[data-key^="event:ev-1"]');
+    await row.waitFor();
+    await row.tap();
+    await page.locator(".ap-details .ac-card-title").first().waitFor();
+    const agenda = page.locator("[data-calendar-host]");
+    assert.match(await agenda.innerText(), /North field/);
+    const waiting = new Promise(resolve => { resume = resolve; });
+    const check = new Promise(resolve => { resolveMe = resolve; });
+    await page.route("**/api/calendar?*", async route => { await waiting; await route.fallback(); }, { times:1 });
+    const pending = page.waitForRequest(r => new URL(r.url()).pathname === "/api/calendar");
+    await page.locator('.ac-strip-day[aria-current="date"]').tap();
+    await pending;
+    await page.route("**/api/auth/me", async route => {
+      await check;
+      await route.fulfill({ json:{user:{id:"changed",activeWorkspace:{type:"athlete"}}} });
+    }, { times:1 });
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("pagehide"));
+      window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true}));
+    });
+    assert.equal(await agenda.isVisible(), false);
+    resolveMe();
+    const reload = page.locator("[data-gps-notice] button");
+    await reload.waitFor({ timeout:6000 });
+    assert.equal(await reload.innerText(), "Reload");
+    const response = page.waitForResponse(r => new URL(r.url()).pathname === "/api/calendar");
+    resume();
+    assert.equal((await response).status(),200);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await agenda.textContent(), "");
+    assert.equal(await page.locator(".ac-card,[data-event-weather],[data-ac-action]").count(), 0);
+    assert.equal(await reload.isVisible(),true);
+    assert.deepEqual(a.pageErrors,[]);
+  } finally { resume?.(); resolveMe?.(); await a.context.close(); }
+});
+
+test("Keyboard and swipe move through the real date grid, including an empty week", async () => {
+  const a = await openAthlete(390);
+  try {
+    const p = a.page;
+    await openCalendar(p, true);
+    const first = p.locator(".ac-strip-day").first();
+    await first.press("ArrowRight");
+    await p.keyboard.press("Enter");
+    assert.equal(await p.locator(".ac-strip-day:focus").getAttribute("aria-pressed"), "true");
+    const bounds = await p.locator(".ac-strip").boundingBox();
+    const touch = await p.context().newCDPSession(p);
+    const drag = (type, x) => touch.send("Input.dispatchTouchEvent", {
+      type, touchPoints:x ? [{x,y:bounds.y + 24}] : [],
+    });
+    await drag("touchStart",280);
+    await drag("touchMove",210);
+    await drag("touchMove",95);
+    await drag("touchEnd");
+    await p.locator(".ac-empty").waitFor({timeout:5000});
+    assert.equal(await first.getAttribute("data-date"),addDays(MONDAY,7));
+    assert.equal(await p.locator(".athlete-day-legend").count(),0);
+    // Even a fast swipe must leave the next tap available immediately.
+    const readsBeforeTap = a.reads.length;
+    await p.locator('[data-action="athlete-calendar-today"]').tap();
+    await p.locator('.ap-row[data-key^="event:ev-1"]').waitFor();
+    assert.deepEqual(a.reads.slice(readsBeforeTap), [MONDAY]);
+    assert.equal(await p.locator(".ac-day").getAttribute("data-ac-day"),TODAY);
+    assert.deepEqual(a.pageErrors,[]);
+  } finally { await a.context.close(); }
 });

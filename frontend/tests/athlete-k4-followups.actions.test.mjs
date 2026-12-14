@@ -65,7 +65,7 @@ test("F1. a 401 on the Calendar: 'Please sign in again.' with one Sign in button
   assert.equal(state.deliberateNavigation, true);
 });
 
-test("F1c. a 401 over a loaded week (her return to the tab): the notice offers Sign in; a later good read removes it", async () => {
+test("F1c. a 401 over a cached week removes its contents, offers Sign in and allows a later good read", async () => {
   const week = (from) => {
     const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(`${from}T12:00:00`); d.setDate(d.getDate() + i); return { date: localDateIso(d), items: [] }; });
     return { from, to: days[6].date, today: TODAY, workspace: { type: "athlete", scopeId: null }, teams: [], days };
@@ -73,14 +73,11 @@ test("F1c. a 401 over a loaded week (her return to the tab): the notice offers S
   const answers = [{ status: 200, body: week(MONDAY) }, { status: 401, body: { error: "unauthorized" } }, { status: 200, body: week(MONDAY) }];
   installFetchMock((call) => (call.url.startsWith("/api/calendar?") ? answers.shift() : { status: 200, body: { days: [] } }));
   await data.loadAthleteCalendar({ weekStart: MONDAY, forceRefresh: true });
-  // The week is on screen but no longer cached (view-cache.js keeps a cached copy over a failed refresh and never
-  // calls applyError for it): the 401 reaches the "last loaded calendar" notice.
-  clearAllViewCache();
   await data.loadAthleteCalendar({ weekStart: MONDAY, forceRefresh: true });
   let doc = dom(renderAthleteCalendarHtml(data.athleteCalendarState(), { today: TODAY }));
-  assert.match(doc.body.textContent, /Please sign in again\. Showing the last loaded calendar\./);
-  assert.ok(doc.querySelector('.ac-notice [data-action="athlete-calendar-sign-in"]'), "Sign in beside the notice");
-  assert.doesNotMatch(doc.body.textContent, /Loading calendar/, "the last loaded week is shown, not a loading line");
+  assert.match(doc.body.textContent, /Please sign in again\./);
+  assert.ok(doc.querySelector('.ac-state [data-action="athlete-calendar-sign-in"]'));
+  assert.equal(data.athleteCalendarState().data, null);
   data.athleteCalendarState().notice = "";
   await data.loadAthleteCalendar({ weekStart: MONDAY, forceRefresh: true });
   doc = dom(renderAthleteCalendarHtml(data.athleteCalendarState(), { today: TODAY }));

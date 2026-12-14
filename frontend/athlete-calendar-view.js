@@ -21,12 +21,12 @@ function iconHtml(card) {
   return `<span class="ac-card-icon">${renderIconSvg(key, { size: 18 })}</span>`;
 }
 
-function sessionsHtml(card) {
+export function sessionsHtml(card) {
   if (!card.sessions.length) return "";
   return `<ul class="ac-sessions" role="list">${card.sessions.map((s) => `<li>${s.slot ? `<span class="ac-session-slot">${escapeHtml(s.slot)}</span> ` : ""}<span class="ac-session-text"><b>${escapeHtml(s.title)}</b>${s.time ? ` <span class="ac-muted">· ${escapeHtml(s.time)}</span>` : ""}</span></li>`).join("")}</ul>`;
 }
 
-function buttonHtml(button, card) {
+export function buttonHtml(button, card) {
   const data = [
     `data-action="athlete-calendar-card"`, `data-ac-action="${escapeAttr(button.action)}"`, `data-key="${escapeAttr(card.key)}"`, `data-date="${escapeAttr(card.date)}"`,
     `data-title="${escapeAttr(card.title || "")}"`,
@@ -34,6 +34,7 @@ function buttonHtml(button, card) {
     button.sessionId ? `data-session-id="${escapeAttr(button.sessionId)}"` : "",
     button.assignmentId ? `data-assignment-id="${escapeAttr(button.assignmentId)}"` : "",
     Number.isInteger(button.gpsIndex) ? `data-gps-index="${button.gpsIndex}"` : "",
+    button.recording ? `data-recording="${escapeAttr(button.recording)}"` : "",
   ].filter(Boolean).join(" ");
   return `<button type="button" class="plain-button ac-button${button.primary ? " cc-primary ac-button-primary" : ""}" ${data} aria-label="${escapeAttr(`${button.label}: ${card.title}`)}">${escapeHtml(button.label)}</button>`;
 }
@@ -42,7 +43,7 @@ function buttonHtml(button, card) {
 // own "RPE request" card only (Q-A: the card that holds the answer), writes "Your RPE: 7 · Change" while the question is
 // open and "Your RPE: 7 · Answers closed at 22:00." once it closed - only from a row her own weekly read returned for
 // that assignment (athlete-calendar-answers.js); without one, K4a's "RPE given" stays.
-function answerHtml(card, weekStart) {
+export function answerHtml(card, weekStart) {
   if (card.answer !== "rpe-given") return `<div class="ac-answer" data-ac-answer hidden></div>`;
   const row = card.kind === "external" && !card.cancelled ? athleteCalendarAnswerFor(card.assignmentId, weekStart) : null;
   const line = row ? renderRpeAnswerLineHtml({ ...row, sessionName: card.title || row.sessionName }, {
