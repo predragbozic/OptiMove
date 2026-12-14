@@ -13,7 +13,7 @@ const uuid = value => typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-
 const scope = () => JSON.stringify(currentUserWorkspaceContextParts());
 const key = (from, today) => JSON.stringify([scope(), state.activeTab, from, today]);
 
-function clearWeek() {
+export function clearAthleteGpsRecordings() {
   pending?.abort();
   pending = null;
   snapshot = null;
@@ -23,7 +23,7 @@ export function resetAthleteGps() {
   sessionRead?.abort();
   sessionRead = null;
   lock = "";
-  clearWeek();
+  clearAthleteGpsRecordings();
 }
 
 // All entry points share the same guard, including a tap or a change of tab
@@ -72,25 +72,33 @@ export function homeGpsDate(data) {
 }
 
 export function athleteGpsWeek(date = localDateIso()) {
-  return snapshot?.key === key(weekMondayIso(date), localDateIso()) ? snapshot.rows : [];
+  return snapshot?.get(key(weekMondayIso(date), localDateIso())) || [];
 }
 
-export async function loadAthleteGps({ date = localDateIso(), render, onError } = {}) {
+export function hasAthleteGpsWeek(date) {
+  const start = weekMondayIso(date), today = localDateIso();
+  return !lock && (start > today || addDaysIso(start, 6) < addDaysIso(today, -180) ||
+    snapshot?.has(key(start, today)) === true);
+}
+
+export async function loadAthleteGps({ date = localDateIso(), weeks, render, onError } = {}) {
   if (lock) return null;
   const today = localDateIso();
   const from = weekMondayIso(date);
-  const to = addDaysIso(from, 6);
   const context = key(from, today);
-  const before = athleteGpsWeek(date);
-  clearWeek();
+  const starts = state.activeTab === "athlete-calendar" && weeks?.length ? weeks.slice(0, 6) : [from];
+  const before = starts.some(start => athleteGpsWeek(start).length);
+  clearAthleteGpsRecordings();
   if (!state.currentUser?.id || state.currentUser.activeWorkspace?.type !== "athlete"
-      || !["athlete-calendar", "athlete-home"].includes(state.activeTab)
-      || from > today || to < addDaysIso(today, -180)) return [];
+      || !["athlete-calendar", "athlete-home"].includes(state.activeTab)) return [];
   const controller = new AbortController();
   pending = controller;
-  let rows = [];
-  let failed = false;
-  try {
+  // The self API always authorizes at most seven days per request. One
+  // generation covers the whole grid, including partial network failures.
+  const visible = starts.filter(start => start <= today && addDaysIso(start, 6) >= addDaysIso(today, -180));
+  const reads = await Promise.allSettled(visible.map(async from => {
+    const to = addDaysIso(from, 6);
+    const rows = [];
     const query = new URLSearchParams({ from, to, today });
     const result = await api("/api/training-load/athlete-reports/self/gps?" + query, {
       cache: "no-store", signal: controller.signal,
@@ -105,15 +113,18 @@ export async function loadAthleteGps({ date = localDateIso(), render, onError } 
       if (["match", "training_session"].includes(item.activityTypeKey)) row.activityTypeKey = item.activityTypeKey;
       rows.push(row);
     }
-  } catch {
-    // Keep plans and RPE usable without retaining an unverified report link.
-    rows = [];
-    failed = true;
-  }
+    return rows;
+  }));
   if (controller.signal.aborted || context !== key(from, localDateIso())) return null;
   pending = null;
-  if (failed) onError?.();
-  snapshot = { key: context, rows };
-  if (before.length || rows.length) render?.();
-  return rows;
+  if (reads.some(r => [401, 403].includes(r.reason?.status) || r.reason?.requiresLogin)) {
+    lock = "retry";
+    onError?.();
+    render?.();
+    return [];
+  }
+  snapshot = new Map(visible.map((start, i) => [key(start, today), reads[i].value || []]));
+  if (reads.some(r => r.status === "rejected")) onError?.();
+  if (before || reads.some(r => r.value?.length)) render?.();
+  return athleteGpsWeek(from);
 }

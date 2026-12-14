@@ -124,12 +124,12 @@ import { bindEventWeatherPanels, eventWeatherPanelHtml } from "./event-weather-p
 import { mountWeatherHome, observeWeatherHome, updateWeatherActivities } from "./weather-home.js";
 import { coachHomeSelectedDate } from "./coach-home-data.js";
 import { renderAthleteHomeHtml, repaintAthleteHomeGps } from "./athlete-home.js";
-import { athleteGpsLocked, athleteGpsRecovery, athleteGpsWeek, loadAthleteGps, retryAthleteGpsSession, verifyAthleteGpsSession } from "./athlete-gps-data.js";
+import { athleteGpsLocked, athleteGpsRecovery, athleteGpsWeek, retryAthleteGpsSession, verifyAthleteGpsSession } from "./athlete-gps-data.js";
 import { bindHomeWeekSwipe, homeWeek, moveHomeWeek, pauseHomeWeek, readHomeDay, refreshHomeWeek, resetHomeWeek } from "./athlete-home-week.js";
 import { athleteHomeContextKey, invalidateAthleteHomeCache, loadAthleteHome as loadAthleteHomeData } from "./athlete-home-data.js";
 import { loadAthleteHomeEvents, resetAthleteHomeEvents } from "./athlete-home-events-data.js";
 import { handleAthleteHomeEventsAction } from "./athlete-home-events-actions.js";
-import { athleteCalendarDayLabel, athleteCalendarPlace, athleteCalendarReturnFor, athleteCalendarState, claimAthleteCalendarReturn, loadAthleteCalendar, resetAthleteCalendar, restoreAthleteCalendarPlace, setAthleteCalendarReturn } from "./athlete-calendar-data.js";
+import { athleteCalendarDayLabel, athleteCalendarPlace, athleteCalendarReturnFor, athleteCalendarState, claimAthleteCalendarReturn, discardAthleteCalendar, loadAthleteCalendar, refreshCalendarGps, resetAthleteCalendar, restoreAthleteCalendarPlace, setAthleteCalendarReturn } from "./athlete-calendar-data.js";
 import { athleteCalendarAnswered, enterAthleteCalendar, handleAthleteCalendarAction, scrollAthleteCalendarToDay } from "./athlete-calendar-actions.js";
 import { repaintAthleteCalendarGps, renderAthleteCalendarBackBarHtml, renderAthleteCalendarHtml } from "./athlete-calendar-view.js";
 import { loadAthleteQuestions, resetAthleteQuestions } from "./athlete-questions-data.js";
@@ -3176,7 +3176,7 @@ async function openEventWeatherFromNotification(eventId, recovery) {
 
 async function loadAthleteCalendarTab({ weekStart = "" } = {}) {
   state.navStack = [];
-  els.context.textContent = "Your week";
+  els.context.textContent = "Your schedule";
   els.title.textContent = "Calendar";
   els.toolbar.innerHTML = "";
   return enterAthleteCalendar({ render: renderAthleteCalendar, weekStart, loadQuestions: () => loadAthleteQuestions() });
@@ -3187,16 +3187,50 @@ async function loadAthleteCalendarTab({ weekStart = "" } = {}) {
 const athleteCalendarOpenedForms = new WeakSet();
 const athleteCalendarSavedForms = new WeakSet();
 let athleteCalendarLastForm = null; // the Calendar-opened form drawn last (K4b: an unconfirmed change closed)
-function renderAthleteCalendar(change) {
-  if (state.activeTab !== "athlete-calendar") return;
-  if (change === "gps") {
-    repaintAthleteCalendarGps(els.content, athleteCalendarState(), { questions: state.athleteQuestions?.rows || [] });
+let calendarMount;
+function releaseCalendar() {
+  if (!calendarMount) return;
+  calendarMount.ui?.unmountIsland(calendarMount.host);
+  calendarMount = null;
+}
+
+function paintCalendar(change) {
+  if (!calendarMount?.host.isConnected) {
+    releaseCalendar();
+    els.content.innerHTML = '<div data-calendar-verification></div><div data-calendar-host><p role="status">Loading calendar…</p></div><div data-calendar-overlays></div>';
+    const mount = calendarMount = { host: els.content.querySelector("[data-calendar-host]") };
+    void import("./react-build/islands.js").then(ui => {
+      if (calendarMount !== mount || !mount.host.isConnected || state.activeTab !== "athlete-calendar") return;
+      mount.ui = ui;
+      paintCalendar("gps");
+    }).catch(() => {
+      if (calendarMount !== mount || !mount.host.isConnected) return;
+      mount.fallback = true;
+      paintCalendar("fallback");
+    });
+  }
+  const { ui, host, fallback } = calendarMount;
+  if (athleteGpsRecovery() === "reload") {
     updateAthleteGpsNotice();
     return;
   }
-  const form = state.trainingLoad.rpeForm;
-  els.content.innerHTML = `${renderAthleteCalendarHtml(athleteCalendarState(), { questions: state.athleteQuestions?.rows || [] })}${renderTrainingLoadAthleteOverlaysHtml()}`;
+  const slice = athleteCalendarState();
+  const options = { questions: state.athleteQuestions?.rows || [] };
+  if (ui) {
+    ui.mountIsland(host, ui.AthleteCalendar, { slice: { ...slice }, ...options }, { name: "athlete_calendar" });
+  } else if (fallback) {
+    if (change === "gps") repaintAthleteCalendarGps(host, slice, options);
+    else host.innerHTML = renderAthleteCalendarHtml(slice, options);
+  }
+  if (change !== "gps") els.content.querySelector("[data-calendar-overlays]").innerHTML = renderTrainingLoadAthleteOverlaysHtml();
   updateAthleteGpsNotice();
+}
+
+function renderAthleteCalendar(change) {
+  if (state.activeTab !== "athlete-calendar") return;
+  const form = state.trainingLoad.rpeForm;
+  paintCalendar(change);
+  if (change === "gps") return;
   if (form?.savedFeedback && athleteCalendarOpenedForms.has(form) && !athleteCalendarSavedForms.has(form)) {
     athleteCalendarSavedForms.add(form);
     const notice = form.mode === "change" ? "Your answer was changed." : "Your answer was saved.";
@@ -3266,6 +3300,27 @@ function athleteCalendarHandlers() {
 }
 
 function updateAthleteGpsNotice() {
+  const check = els.content.querySelector("[data-calendar-verification]");
+  if (check && state.activeTab === "athlete-calendar") {
+    const overlays = els.content.querySelector("[data-calendar-overlays]");
+    const host = els.content.querySelector("[data-calendar-host]");
+    const locked = athleteGpsLocked();
+    const reload = athleteGpsRecovery() === "reload";
+    // During /me keep inputs mounted, but inaccessible. A verified mismatch
+    // discards both the rendered tree and any in-flight private responses.
+    host.hidden = overlays.hidden = locked;
+    if (reload) {
+      discardAthleteCalendar();
+      releaseCalendar();
+      host.replaceChildren();
+      overlays.replaceChildren();
+      state.trainingLoad.rpeForm = null;
+    }
+    check.innerHTML = !locked ? "" : !athleteGpsRecovery() ? '<p role="status">Checking your account…</p>' :
+      `<p data-gps-notice role="status">${reload ? "Your session changed. Reload to check your account." : "Unable to verify your account. Check your connection."}
+       <button type="button" class="plain-button" data-action="athlete-gps-recover">${reload ? "Reload" : "Retry"}</button></p>`;
+    return;
+  }
   const header = els.content.querySelector(".athlete-home-week-head, .athlete-calendar .ac-head");
   if (!header) return;
   header.parentElement.querySelector("[data-gps-notice]")?.remove();
@@ -3286,6 +3341,7 @@ function paintHomeWeek() {
 async function refreshAthleteGpsOnReturn(hidden) {
   if (!isAthleteMode() || state.currentUser?.activeWorkspace?.type !== "athlete") return;
   const verified = verifyAthleteGpsSession(hidden);
+  if (state.activeTab === "athlete-calendar") updateAthleteGpsNotice();
   pauseHomeWeek();
   paintHomeWeek();
   if (state.activeTab === "athlete-calendar" && els.content.querySelector(".athlete-gps-mark")) {
@@ -3296,7 +3352,7 @@ async function refreshAthleteGpsOnReturn(hidden) {
   if (!confirmed || document.hidden || athleteGpsLocked()) return;
   if (state.activeTab === "athlete-calendar") {
     if (state.trainingLoad.rpeForm || els.content.querySelector(".athlete-calendar [data-event-weather][open]")) {
-      return loadAthleteGps({ date: athleteCalendarState().weekStart, render: () => renderAthleteCalendar("gps") });
+      return refreshCalendarGps(() => renderAthleteCalendar("gps"));
     }
     return loadAthleteCalendar({ render: renderAthleteCalendar, forceRefresh: true });
   }
@@ -4319,6 +4375,7 @@ function moveWeek(delta) {
 }
 
 function renderTabs() {
+  if (state.activeTab !== "athlete-calendar") releaseCalendar();
   const isLibraryTab = ["organization", "templates", "exercises", "builder", "coaches"].includes(state.activeTab);
   const tabs = document.querySelectorAll(".tab");
   const tabsContainer = tabs[0]?.closest(".tabs");

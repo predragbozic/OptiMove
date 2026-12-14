@@ -7,12 +7,12 @@
 // never reaches the page. A slower, older answer is dropped by a generation counter and by view-cache.js' context key
 // (account + workspace + the week + her local date). The slice lives here, not in state.js. Nothing here writes.
 import { api } from "./api.js";
-import { loadAthleteGps, resetAthleteGps } from "./athlete-gps-data.js";
+import { clearAthleteGpsRecordings, loadAthleteGps, resetAthleteGps } from "./athlete-gps-data.js";
 import { currentUserWorkspaceContextParts } from "./access.js";
 import { pickAthleteEventPlace } from "./athlete-home-events-data.js";
 import { athleteOpenQuestionRows } from "./athlete-questions-data.js";
 import { loadAthleteCalendarAnswers, resetAthleteCalendarAnswers } from "./athlete-calendar-answers.js";
-import { addDaysIso, localDateIso, weekMondayIso } from "./utils.js";
+import { addDaysIso, localDateIso, monthWeeksIso, weekMondayIso } from "./utils.js";
 import { buildContextKey, invalidateCacheNamespace, loadCachedView } from "./view-cache.js";
 
 export const ATHLETE_CALENDAR_NAMESPACE = "athlete-calendar";
@@ -24,7 +24,7 @@ const WEEKDAYS = Object.freeze(["Monday", "Tuesday", "Wednesday", "Thursday", "F
 const MONTHS = Object.freeze(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]);
 
 export function emptyAthleteCalendarState() {
-  return { weekStart: "", selectedDate: "", status: "idle", data: null, error: "", canRetry: true, notice: "", pendingScrollY: null };
+  return { weekStart: "", selectedDate: "", mode: "week", detailKey: "", changes: new Map(), status: "idle", data: null, error: "", canRetry: true, notice: "", pendingScrollY: null };
 }
 
 let slice = emptyAthleteCalendarState();
@@ -35,18 +35,25 @@ export function athleteCalendarState() {
 }
 
 // A workspace switch or a sign-out: nothing of the old week stays, an answer on its way is dropped.
-export function resetAthleteCalendar() {
+export function discardAthleteCalendar() {
   generation += 1;
   slice = emptyAthleteCalendarState();
   returnMarker = null;
+  invalidateAthleteCalendarCache();
   resetAthleteCalendarAnswers();
+  clearAthleteGpsRecordings();
+}
+
+export function resetAthleteCalendar() {
+  discardAthleteCalendar();
   resetAthleteGps();
 }
 
 // K4a (contract 2.4): the Calendar's place for a history step - its week, the selected day and the page's scroll - so
 // Back (the phone's, the browser's or Back to calendar) returns there, never to defaults.
 export function athleteCalendarPlace(scrollY = Number(globalThis.scrollY) || 0) {
-  return { weekStart: slice.weekStart, selectedDate: slice.selectedDate, scrollY: Math.max(0, Math.round(scrollY)) };
+  return { weekStart: slice.weekStart, selectedDate: slice.selectedDate, scrollY: Math.max(0, Math.round(scrollY)),
+    ...(slice.mode === "month" ? { mode: "month" } : {}), ...(slice.detailKey ? { detailKey: slice.detailKey } : {}) };
 }
 
 // Back to a remembered place: the week and the day now; the scroll once the week is drawn (athlete-calendar-actions.js).
@@ -54,6 +61,8 @@ export function restoreAthleteCalendarPlace(place) {
   if (!place || !/^\d{4}-\d{2}-\d{2}$/.test(place.weekStart || "")) return;
   const week = athleteCalendarWeek(place.weekStart);
   slice.weekStart = week.from;
+  slice.mode = place.mode === "month" ? "month" : "week";
+  slice.detailKey = typeof place.detailKey === "string" ? place.detailKey : "";
   slice.selectedDate = /^\d{4}-\d{2}-\d{2}$/.test(place.selectedDate || "") && place.selectedDate >= week.from && place.selectedDate <= week.to ? place.selectedDate : "";
   slice.notice = "";
   slice.pendingScrollY = Number.isFinite(place.scrollY) ? place.scrollY : null;
@@ -90,6 +99,59 @@ export function athleteCalendarWeek(weekStart) {
 
 export function athleteCalendarContextKey(from, today) {
   return buildContextKey([...currentUserWorkspaceContextParts(), from, today]);
+}
+
+export function calendarRange(view, today = localDateIso()) {
+  const week = athleteCalendarWeek(view.weekStart || today);
+  const weeks = view.mode === "month" ? monthWeeksIso(view.selectedDate || week.from) : [week.days];
+  return { from: weeks[0][0], to: weeks.at(-1)[6], weeks };
+}
+
+export function refreshCalendarGps(render) {
+  const mine = slice;
+  if (mine.gpsError) {
+    mine.gpsError = false;
+    render?.("gps");
+  }
+  const weeks = calendarRange(mine).weeks.map(days => days[0]);
+  return loadAthleteGps({ date: mine.weekStart, weeks, render: () => render?.("gps"),
+    onError: () => {
+      if (mine === slice) { mine.gpsError = true; render?.("gps"); }
+    } });
+}
+
+// Keep just the last confirmed display values. Never infer a move from a
+// different event, a cached response, a removed location or another account.
+function knownEvents(answer) {
+  const rows = new Map();
+  for (const day of answer?.days || []) for (const item of day.items || []) {
+    if (item.kind !== "event" || !item.links?.eventId || item.cancelled || item.status === "cancelled") continue;
+    const place = pickAthleteEventPlace(item.place, item.location);
+    const timing = timeRange(item.startTime, item.endTime, item.timezone);
+    const span = item.span || { from: item.date, to: item.date };
+    rows.set(item.links.eventId, {
+      time: timing ? [span.from, span.to !== span.from && span.to, timing].filter(Boolean).join(" · ") : "",
+      place: [place?.name, place?.address, place?.text].filter(Boolean).join(", "),
+    });
+  }
+  return rows;
+}
+
+function trackChanges(view, answer) {
+  const scope = buildContextKey(currentUserWorkspaceContextParts());
+  const next = knownEvents(answer);
+  const changes = new Map();
+  if (view.eventScope === scope) for (const [id, current] of next) {
+    const last = view.known?.get(id);
+    if (!last) continue;
+    const change = {};
+    for (const field of ["time", "place"]) {
+      if (last[field] && current[field] && last[field] !== current[field]) change[field] = last[field];
+      else if (current[field] && view.changes.get(id)?.[field]) change[field] = view.changes.get(id)[field];
+    }
+    if (change.time || change.place) changes.set(id, change);
+  }
+  Object.assign(view, { eventScope: scope, known: next, changes });
 }
 
 export function athleteCalendarUrl(from, to, today) {
@@ -219,6 +281,7 @@ export function athleteCalendarCard(item, { questions = [], today = localDateIso
     return {
       ...base,
       kind: "planned",
+      slot: slotWord(item.slot),
       word: "My training",
       when: hhmm(item.startTime) || (item.slot?.amPm === "AM" || item.slot?.amPm === "PM" ? item.slot.amPm : null),
       title: base.title || "Training",
@@ -259,7 +322,7 @@ export function athleteCalendarCard(item, { questions = [], today = localDateIso
   }
 
   if (kind === "activity") {
-    return { ...base, kind: "activity", word: "Recorded session", when: timeRange(item.startTime, null, item.timezone), title: base.title || "Recorded session" };
+    return { ...base, kind: "activity", word: "Recorded session", timezone: text(item.timezone), when: timeRange(item.startTime, null, item.timezone), title: base.title || "Recorded session" };
   }
   return null;
 }
@@ -277,7 +340,7 @@ export function athleteCalendarDays(answer, { from, questions = [], today = loca
     card.gps = true;
     if (card.kind === "activity") card.recordedType = row.activityTypeKey;
     if (row.reportId) card.buttons.push({
-      action: "open-gps", label: "Open Training Load" + numberFor(row), gpsIndex: index, primary: !card.buttons.length,
+      action: "open-gps", label: "Open Training Load" + numberFor(row), gpsIndex: index, recording: row.activityId, primary: !card.buttons.length,
     });
   }
   for (const day of Array.isArray(answer?.days) ? answer.days : []) {
@@ -314,7 +377,7 @@ export function athleteCalendarDays(answer, { from, questions = [], today = loca
 
 function describeError(error) {
   const status = Number(error?.status) || 0;
-  if (status === 401) return { message: "Please sign in again.", canRetry: false, signedOut: true };
+  if (status === 401 || error?.requiresLogin) return { message: "Please sign in again.", canRetry: false, signedOut: true };
   return { message: "The calendar could not be read.", canRetry: true, signedOut: false };
 }
 
@@ -323,36 +386,64 @@ export async function loadAthleteCalendar({ render, weekStart, forceRefresh = fa
   const today = localDateIso();
   const week = athleteCalendarWeek(weekStart || slice.weekStart || today);
   // An answer of another week is never "the last loaded calendar" of this one (its error shows the error state).
-  if (slice.data && slice.data.from !== week.from) {
+  slice.weekStart = week.from;
+  if (!week.days.includes(slice.selectedDate)) {
+    slice.selectedDate = week.days.includes(today) ? today : week.from;
+    slice.detailKey = "";
+  }
+  const range = calendarRange(slice, today);
+  if (slice.data && (slice.data.from !== range.from || (slice.data.to && slice.data.to !== range.to))) {
     slice.data = null;
     slice.status = "idle";
-  }
-  slice.weekStart = week.from;
-  if (!slice.selectedDate || slice.selectedDate < week.from || slice.selectedDate > week.to) {
-    slice.selectedDate = today >= week.from && today <= week.to ? today : week.from;
   }
   slice.error = "";
   const run = ++generation;
   const mine = slice;
   const current = () => run === generation && slice === mine;
-  const contextKey = athleteCalendarContextKey(week.from, today);
+  const context = () => {
+    const visible = calendarRange(mine);
+    return athleteCalendarContextKey(mine.mode === "month" ? visible.from + "/" + visible.to : visible.from, localDateIso());
+  };
+  const contextKey = context();
   // K4b: her own RPE answers of the week (the line "Your RPE: 7 · Change"), read beside the calendar; its failure
   // hides only that line (athlete-calendar-answers.js). Not awaited here: the calendar's own read finishes (and the
   // scroll comes back) whatever that read does; it paints its line itself. athleteCalendarAnswersSettled() awaits it.
   loadAthleteCalendarAnswers({ weekStart: week.from, render });
-  void loadAthleteGps({ date: week.from, render: () => render?.("gps") });
+  void refreshCalendarGps(render);
   const read = loadCachedView({
     namespace: ATHLETE_CALENDAR_NAMESPACE,
     contextKey,
     forceRefresh,
-    fetcher: () => api(athleteCalendarUrl(week.from, week.to, today)),
+    fetcher: async () => {
+      try {
+        return await api(athleteCalendarUrl(range.from, range.to, today));
+      } catch (error) {
+        // view-cache keeps a successful response after a network fault. An
+        // access refusal must instead invalidate even a cached month and any
+        // same-key consumers sharing the in-flight read.
+        if ((error?.requiresLogin || [401, 403].includes(error?.status)) && mine === slice && context() === contextKey) {
+          invalidateAthleteCalendarCache();
+          resetAthleteCalendarAnswers();
+          clearAthleteGpsRecordings();
+          const described = describeError(error);
+          Object.assign(mine, { status: "error", data: null, detailKey: "", notice: "", known: null,
+            changes: new Map(), gpsError: false, error: described.message, canRetry: described.canRetry, signedOut: described.signedOut });
+          render?.();
+        }
+        throw error;
+      }
+    },
     showLoading: () => {
       if (!current()) return;
       slice.status = "loading";
       render?.();
     },
-    applyData: (data) => {
+    applyData: (data, { fromCache }) => {
       if (!current()) return;
+      if (!fromCache) {
+        trackChanges(mine, data);
+        mine.confirmedAt = Date.now();
+      }
       Object.assign(slice, { status: "ready", data, error: "", signedOut: false });
       render?.();
     },
@@ -366,7 +457,7 @@ export async function loadAthleteCalendar({ render, weekStart, forceRefresh = fa
       else Object.assign(slice, { status: "error", error: described.message, canRetry: described.canRetry, signedOut: described.signedOut });
       render?.();
     },
-    getCurrentContextKey: () => (slice === mine ? athleteCalendarContextKey(slice.weekStart, localDateIso()) : ""),
+    getCurrentContextKey: () => (current() ? context() : ""),
   });
   return read;
 }

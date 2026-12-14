@@ -2,16 +2,20 @@
 // phone's day strip, Try again, and the cards' buttons. What a button opens is app.js's (the handlers): an event
 // question's form as Home opens it, a planned session's RPE in the Training Load form, a test, and the Weekly plan.
 import { state } from "./state.js";
-import { athleteGpsLocked, athleteGpsWeek, retryAthleteGpsSession } from "./athlete-gps-data.js";
-import { addDaysIso, localDateIso } from "./utils.js";
-import { athleteCalendarState, athleteCalendarWeek, loadAthleteCalendar } from "./athlete-calendar-data.js";
-import { athleteCalendarAnswerFor, athleteCalendarAnswersSettled } from "./athlete-calendar-answers.js";
+import { athleteGpsLocked, athleteGpsWeek, hasAthleteGpsWeek, retryAthleteGpsSession } from "./athlete-gps-data.js";
+import { addDaysIso, addMonthsIso, localDateIso } from "./utils.js";
+import { athleteCalendarState, athleteCalendarWeek, calendarRange, loadAthleteCalendar } from "./athlete-calendar-data.js";
+import { athleteCalendarAnswerFor, athleteCalendarAnswersSettled, loadAthleteCalendarAnswers } from "./athlete-calendar-answers.js";
 
 // The tab's entry (the rail, Home's See all): this week unless a week is asked for; read again on every entry, so an
 // answer given elsewhere shows (one read per entry).
 export async function enterAthleteCalendar({ render, weekStart = "", loadQuestions } = {}) {
   const slice = athleteCalendarState();
-  if (weekStart) slice.weekStart = athleteCalendarWeek(weekStart).from;
+  if (weekStart) {
+    slice.weekStart = athleteCalendarWeek(weekStart).from;
+    slice.selectedDate = weekStart;
+    slice.detailKey = "";
+  }
   else if (!slice.weekStart) slice.weekStart = athleteCalendarWeek(localDateIso()).from;
   render?.();
   await Promise.all([
@@ -40,36 +44,71 @@ export async function handleAthleteCalendarAction(action, handlers = {}) {
   const type = action?.dataset?.action;
   const slice = athleteCalendarState();
   const render = handlers.render;
-  if (athleteGpsLocked() && ["athlete-calendar-day", "athlete-calendar-today", "athlete-calendar-week", "athlete-calendar-retry"].includes(type)) {
+  const recovering = athleteGpsLocked();
+  if (recovering && !["athlete-calendar-sign-in", "athlete-calendar-back"].includes(type)) {
     if (!await retryAthleteGpsSession(handlers.updateGpsNotice) || slice !== athleteCalendarState()) return true;
+    if (["athlete-calendar-card", "athlete-calendar-recording", "athlete-calendar-rpe-change", "athlete-calendar-detail", "athlete-calendar-mode"].includes(type)) {
+      await loadAthleteCalendar({ render, forceRefresh: true });
+      return true;
+    }
+  }
+  if (type === "athlete-calendar-mode") {
+    const mode = action.dataset.mode;
+    if (!["week", "month"].includes(mode) || mode === slice.mode) return true;
+    slice.mode = mode;
+    slice.notice = "";
+    await loadAthleteCalendar({ render, forceRefresh: true });
+    return true;
   }
   if (type === "athlete-calendar-week") {
-    const delta = Number(action.dataset.delta) || 0;
-    const from = addDaysIso(athleteCalendarWeek(slice.weekStart || localDateIso()).from, 7 * Math.sign(delta));
-    slice.weekStart = from;
-    slice.selectedDate = "";
+    const step = Math.sign(Number(action.dataset.delta) || 0);
+    let date = slice.selectedDate || slice.weekStart || localDateIso();
+    if (slice.mode === "month") {
+      const first = addMonthsIso(date, step);
+      const last = addDaysIso(addMonthsIso(first, 1), -1);
+      date = first.slice(0, 8) + (date.slice(8) > last.slice(8) ? last.slice(8) : date.slice(8));
+    } else {
+      const target = addDaysIso(date, 7 * step);
+      // Crossing from Monday to the preceding week opens yesterday.
+      date = step < 0 && date === localDateIso() && date === slice.weekStart ? addDaysIso(date, -1)
+        : step > 0 && addDaysIso(date, 1) === localDateIso() && date === addDaysIso(slice.weekStart, 6) ? localDateIso()
+        : target;
+    }
+    slice.detailKey = "";
+    slice.selectedDate = date;
     slice.notice = "";
-    await loadAthleteCalendar({ render, weekStart: from });
+    await loadAthleteCalendar({ render, weekStart: date, forceRefresh: true });
     return true;
   }
   if (type === "athlete-calendar-today") {
     const today = localDateIso();
     slice.notice = "";
     slice.selectedDate = today;
+    slice.detailKey = "";
     await loadAthleteCalendar({ render, weekStart: today, forceRefresh: true });
     scrollAthleteCalendarToDay(today);
     return true;
   }
-  if (type === "athlete-calendar-day") {
+  if (type === "athlete-calendar-day" || type === "athlete-calendar-detail") {
     const date = action.dataset.date || "";
-    if (!athleteCalendarWeek(slice.weekStart).days.includes(date)) return true;
+    if (!calendarRange(slice).weeks.some(days => days.includes(date))) return true;
+    const sameDay = slice.selectedDate === date;
+    const previousWeek = slice.weekStart;
+    // A fresh month already contains this day, including its verified GPS
+    // week. Retapping the selected day still requests a full refresh.
+    const reuseMonth = !recovering && slice.mode === "month" && !sameDay && slice.status === "ready" && slice.data &&
+      hasAthleteGpsWeek(date) &&
+      !slice.signedOut && !slice.gpsError && slice.selectedDate.slice(0, 7) === date.slice(0, 7) &&
+      Date.now() - slice.confirmedAt < 30000;
+    slice.detailKey = action.dataset.key || "";
     slice.selectedDate = date;
-    render?.();
-    const scrolled = scrollAthleteCalendarToDay(date);
-    // Imports can arrive while this week is visible. Keep the selected day
-    // and also scroll if the fresh read supplied its very first card.
-    await loadAthleteCalendar({ render, forceRefresh: true });
-    if (!scrolled && slice === athleteCalendarState() && slice.selectedDate === date) scrollAthleteCalendarToDay(date);
+    slice.notice = "";
+    slice.weekStart = athleteCalendarWeek(date).from;
+    if (reuseMonth) {
+      if (slice.weekStart !== previousWeek) void loadAthleteCalendarAnswers({ weekStart: slice.weekStart, render });
+      render?.();
+    } else if (sameDay && type === "athlete-calendar-detail") render?.();
+    else await loadAthleteCalendar({ render, weekStart: date, forceRefresh: true });
     return true;
   }
   // The Weekly plan's Back to calendar: the same step back as the phone's Back (app.js's history).
@@ -97,13 +136,15 @@ export async function handleAthleteCalendarAction(action, handlers = {}) {
     await handlers.changeAnswer?.(row, { date: action.dataset.date || row.date, title: action.dataset.title || row.sessionName });
     return true;
   }
-  if (type === "athlete-calendar-card") {
-    const what = action.dataset.acAction || "";
+  if (type === "athlete-calendar-card" || type === "athlete-calendar-recording") {
+    const what = type === "athlete-calendar-recording" ? "open-gps" : action.dataset.acAction || "";
     if (what === "open-gps") {
       const index = action.dataset.gpsIndex;
       const row = /^\d+$/.test(index || "") && athleteGpsWeek(slice.weekStart)[index];
-      if (row?.reportId && row.day === action.dataset.date && !slice.signedOut && slice.status === "ready") {
+      if (row?.reportId && row.day === action.dataset.date && action.dataset.recording === row.activityId
+          && !slice.signedOut && slice.status === "ready") {
         slice.selectedDate = row.day;
+        slice.detailKey = "";
         await handlers.openGps?.(row);
       }
     }

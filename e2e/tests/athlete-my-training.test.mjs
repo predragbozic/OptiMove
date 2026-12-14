@@ -198,6 +198,10 @@ async function exerciseGps(previousWeek) {
         }
         await navTo(page, '.sidebar [data-athlete-tab="athlete-calendar"]');
         if (previousWeek) await page.getByRole("button", {name:"Previous week",exact:true}).click();
+        const picked = page.locator(`.ac-strip-day[data-date="${day}"]`);
+        await picked.waitFor();
+        if (await picked.getAttribute("aria-pressed") !== "true") await picked.click();
+        assert.equal(await picked.getAttribute("aria-pressed"), "true");
         const openGps = page.locator('[data-ac-action="open-gps"]');
         await openGps.waitFor({ timeout: 6000 });
         if (width === 390) {
@@ -230,6 +234,12 @@ async function exerciseGps(previousWeek) {
         await shot(page, "gps-calendar-" + width);
         await openRecording(openGps, "Back to calendar");
         await openGps.waitFor({ timeout: 6000 });
+        if (width === 1280) {
+          const mini = page.locator('.ap-mini[data-action="athlete-calendar-recording"]');
+          await openRecording(mini, "Back to calendar");
+          await openGps.waitFor({ timeout: 6000 });
+          assert.equal(await picked.getAttribute("aria-pressed"), "true");
+        }
         await visit();
         await entry.waitFor();
         if (width < 800) await entry.tap(); else await entry.click();

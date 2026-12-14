@@ -31170,6 +31170,125 @@ body.athlete-questions-prompt-open {
 .ac-notice-signed-out { display: grid; gap: 8px; justify-items: start; }
 .ac-notice-signed-out p { margin: 0; }
 
+/* Athlete Calendar. The date grid and the selected day's agenda have
+   independent layouts. No calendar rules apply to Home or a staff calendar. */
+[data-calendar-host] { min-width:0; width:100%; container: athlete-planner / inline-size; }
+[data-calendar-verification]:empty, [data-calendar-overlays]:empty,
+[data-calendar-host][hidden], [data-calendar-overlays][hidden] { display:none !important; }
+[data-calendar-verification] button { min-height:44px; }
+.athlete-calendar.ap {
+  --om-athlete-calendar-ink:#202934; --om-athlete-calendar-muted:#525e70; --om-athlete-calendar-rule:#dae0e6; --om-athlete-calendar-wash:#f4f6f8;
+  max-width:none; width:100%; color:var(--om-athlete-calendar-ink); gap:10px; min-width:0;
+  display:grid; grid-template-columns:minmax(0,1fr); font-variant-numeric:tabular-nums;
+}
+.ap :is(.ap-switch,.ap-switch h2,.ap-switch > div,.ap-caption,.ap-legend,.ap-legend span,.ap-mini span,.ap-icon,.ap-symbol,.ap-marks) {
+  display:flex; align-items:center; gap:6px;
+}
+.ap .ap-switch,.ap .ap-caption { justify-content:space-between; flex-wrap:wrap; }
+.ap .ap-switch h2 { font-size:21px; letter-spacing:-.035em; gap:9px; margin:0; }
+.ap .ap-switch > div { padding:3px; background:#e2e6eb; gap:0; border-radius:11px; }
+.ap :where(.ap-switch button,.ap-row,.ap-mini,.ap-back,.ac-strip-day) {
+  font:inherit; cursor:pointer; padding:0; margin:0; border:0; min-height:44px; color:inherit;
+  background:transparent; box-shadow:none; border-radius:8px; min-width:0;
+}
+.ap :is(button, summary, a):focus-visible { outline:3px solid #485974; outline-offset:1px; z-index:2; }
+.ap .ap-switch button,.ap .ap-back { font-size:13px; font-weight:750; padding:0 14px; }
+.ap .ap-switch [aria-pressed="true"] { background:#fff; box-shadow:0 1px 3px #18253417; }
+.ap .ac-head { justify-content:center; gap:7px; }
+.ap .ac-period { font-size:15px; text-align:center; min-width:0; }
+.ap .ac-strip { touch-action:pan-y pinch-zoom; align-items:stretch; min-width:0; }
+.ap .ap-cell { background:#fff; border-radius:10px; min-width:0; box-shadow:inset 0 0 0 1px var(--om-athlete-calendar-rule); }
+.ap .ap-selected { background:#f8fafc; box-shadow:inset 0 0 0 1px #495666,inset 0 -3px #263445; }
+.ap .ap-outside { background:#f5f7f9; color:#5c6472; }
+.ap .ap-cell .ac-strip-day {
+  width:100%; display:flex; align-items:center; justify-content:center; flex-direction:column;
+  padding:7px 0 9px; gap:2px; background:transparent; border:0; box-shadow:none; min-height:70px;
+}
+.ap .ac-strip-day b { font-size:17px; line-height:27px; min-width:27px; text-align:center; }
+.ap .is-today b { background:#303b49; color:#fff; border-radius:50%; }
+.ap .ap-marks { min-height:16px; justify-content:center; gap:2px; width:100%; flex-wrap:wrap; font-size:11px; }
+.ap .ap-icon { line-height:1; }
+.ap .ap-marks span,.ap .ap-icon { display:inline-flex; align-items:center; vertical-align:middle; flex-shrink:0; }
+.ap .ap-marks.ac-strip-dot { height:auto; border:0; background:none; border-radius:0; }
+.ap .ap-legend { flex-wrap:wrap; font-size:12px; color:#475567; gap:6px 15px; }
+.ap .ap-legend > span { gap:4px; }
+.ap .athlete-gps-mark { display:inline-flex; align-items:center; gap:4px; color:#3f5065; background:transparent; border:0; padding:0; }
+.ap .ap-mini { display:none; }
+.ap .ac-strip.ap-month { position:static; gap:4px; }
+.ap .ap-month > small { text-align:center; font-size:12px; color:var(--om-athlete-calendar-muted); font-weight:700; }
+.ap .ap-month .ap-cell .ac-strip-day { padding:4px 0 6px; min-height:56px; }
+.ap .ap-month .ac-strip-day b { font-size:14px; line-height:24px; min-width:24px; }
+.ap .ap-caption { margin:6px 0 11px; }
+.ap .ap-caption h3 { margin:0; font-size:19px; letter-spacing:-.035em; }
+.ap .ap-caption small { font-size:12px; color:var(--om-athlete-calendar-muted); }
+.ap .ac-day { display:block; min-width:0; }
+.ap .ap-layout,.ap .ap-list,.ap .ap-details { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:9px; }
+.ap .ap-details { display:none; }
+.ap .ap-open .ap-details { display:grid; }
+.ap .ap-open .ap-list { display:none; }
+.ap .ap-back { background:#fff; text-align:left; justify-self:start; }
+.ap .ap-row {
+  width:100%; display:grid; grid-template-columns:52px 34px minmax(0,1fr) 12px; align-items:center;
+  gap:10px; text-align:left; min-height:76px; padding:13px; background:#fff; border-radius:12px;
+  border:1px solid var(--om-athlete-calendar-rule); overflow-wrap:anywhere;
+}
+.ap .ap-row[data-ac-action="open-gps"]::after { content:none; }
+.ap .ap-time,.ap .ap-text { display:grid; gap:3px; font-size:15px; font-weight:750; line-height:1.35; }
+.ap .ap-symbol { background:var(--om-athlete-calendar-wash); color:#344358; height:34px; border-radius:10px; justify-content:center; }
+.ap .ap-row small { font-size:12px; font-weight:500; color:var(--om-athlete-calendar-muted); }
+.ap .ap-text > span { font-size:13px; font-weight:700; }
+.ap .ap-text strong { font-weight:750; }
+.ap .ap-cancel { cursor:default; color:var(--om-athlete-calendar-muted); background:#f8f9fb; }
+.ap .ap-cancel :is(b,strong) { text-decoration:line-through; }
+.ap .ac-card { display:block; background:#fff; border-radius:12px; border-color:var(--om-athlete-calendar-rule); }
+.ap .ac-card-body { gap:9px; padding:16px; }
+.ap .ac-card-when { font-weight:600; font-size:13px; color:var(--om-athlete-calendar-muted); }
+.ap .ac-card-title { margin:0; font-size:19px; line-height:1.3; }
+.ap .ap-note { color:#35465d; background:var(--om-athlete-calendar-wash); border-radius:8px; padding:10px; font-size:13px; }
+.ap .ac-card-actions .ac-button { min-height:44px; flex:auto; white-space:normal; }
+.ap .ac-card-actions .ac-button-primary { background:#283444; color:#fff; border-color:#283444; }
+.ap .ac-card-actions .ac-button-primary:hover { background:#3c4b5d; color:#fff; }
+.ap .ac-state button,.ap .ac-notice button { min-height:44px; }
+@container athlete-planner (min-width:720px) {
+  .ap .ap-switch,.ap .ac-head { grid-row:1; grid-column:1; }
+  .ap .ac-head { justify-self:center; position:static; max-width:calc(100% - 302px); }
+  .ap .ac-period { min-width:135px; }
+  .ap .ac-strip { position:static; }
+  .ap .ap-cell { padding:3px 9px 7px; }
+  .ap .ac-strip:not(.ap-month) .ac-strip-day { flex-direction:row; justify-content:space-between; min-height:44px; }
+  .ap .ac-strip:not(.ap-month) .ap-marks { display:none; }
+  .ap .ap-mini {
+    display:grid; gap:4px; align-content:start; padding:9px 0; text-align:left; width:100%;
+    border-radius:0; border-top:1px solid #e5eaf0; font-size:12px; overflow-wrap:anywhere;
+  }
+  .ap .ap-mini span { font-weight:600; color:var(--om-athlete-calendar-muted); flex-wrap:wrap; }
+  .ap button.ap-mini:hover b,.ap button.ap-mini[aria-pressed=true] b { text-decoration:underline; }
+  .ap .ap-layout:not(.ap-single) { grid-template-columns:minmax(0,1.05fr) minmax(0,1fr); gap:16px; }
+  .ap .ap-details,.ap .ap-open .ap-list { display:grid; }
+  .ap .ap-back { display:none; }
+  .ap .ap-active,.ap button.ap-row:hover { border-color:#596678; }
+}
+@container athlete-planner (max-width:719px) {
+  .ap .ac-head { display:grid; grid-template-columns:44px minmax(0,1fr) 44px auto; }
+  .ap .ac-strip { gap:3px; }
+  .ap .ac-period { margin:0; }
+}
+@container athlete-planner (max-width:365px) {
+  .ap .ac-strip,.ap .ac-strip.ap-month { gap:1px; }
+  .ap .ap-row { grid-template-columns:45px 29px minmax(0,1fr) 10px; padding:12px 9px; gap:7px; }
+  .ap .ap-symbol { height:30px; }
+  .ap .ap-marks svg { width:13px; height:13px; }
+  .ap .ap-legend { font-size:11px; gap:5px 10px; }
+  .ap .ap-switch button,.ap .ac-today { padding-inline:10px; }
+}
+@media (max-width:390px) {
+  .ap .ac-strip { margin-inline:-6px; }
+}
+@media (max-width:360px) {
+  .ap .ac-strip { width:calc(100vw - 6px); justify-self:center; margin-inline:0; gap:1px; }
+  .ap .ac-strip.ap-month { gap:1px; }
+}
+
 @media (max-width: 760px) {
   /* Under the athlete's sticky topbar (the Weekly plan's .week-nav-panel offset), then the head, then the strip. */
   .athlete-calendar { --ac-under-topbar: calc(var(--athlete-topbar-height, 61px) + env(safe-area-inset-top, 0px)); --ac-head-height: 56px; --ac-strip-height: 68px; }

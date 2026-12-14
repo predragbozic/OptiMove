@@ -52,7 +52,7 @@ async function answeredRequest(name) {
   return row.externalAssignmentId;
 }
 
-async function openCalendar(width, { prepare = null, ready = ".athlete-calendar .ac-card" } = {}) {
+async function openCalendar(width, { prepare = null, ready = ".athlete-calendar .ac-day" } = {}) {
   const account = world.accounts.find((a) => a.role === "athlete");
   const phone = width < 600;
   const context = await browser.newContext({ viewport: { width, height: phone ? 800 : 900 }, isMobile: phone, hasTouch: phone });
@@ -78,6 +78,8 @@ for (const width of [1280, 390, 375, 360]) {
     const assignmentId = await answeredRequest(name);
     const a = await openCalendar(width);
     try {
+      const row = a.page.locator(".ap-row").filter({ hasText: name });
+      if (await row.isVisible()) await row.click();
       const card = a.page.locator(".ac-card-external", { has: a.page.locator(".ac-card-title", { hasText: name }) });
       const change = card.locator(`[data-action="athlete-calendar-rpe-change"][data-assignment-id="${assignmentId}"]`);
       await change.waitFor({ timeout: 20_000 });
@@ -128,6 +130,7 @@ for (const width of [1280, 390, 375, 360]) {
 }
 
 async function openChangeOn(a, name, assignmentId) {
+  await a.page.locator(".ap-row").filter({ hasText: name }).click();
   const card = a.page.locator(".ac-card-external", { has: a.page.locator(".ac-card-title", { hasText: name }) });
   await card.locator(`[data-action="athlete-calendar-rpe-change"][data-assignment-id="${assignmentId}"]`).click();
   await a.page.locator("h3", { hasText: "Change your RPE" }).first().waitFor({ timeout: 10_000 });
@@ -192,6 +195,8 @@ test("(390 px) a change refused as closed: the form says so, the week is read ag
     assert.equal(await a.page.locator(".ac-notice").count(), 0, "no sentence on the Calendar: the form said it");
     assert.deepEqual(a.pageErrors, []);
   } finally {
+    // Done may still be refreshing the form through route.fetch().
+    await a.page.unrouteAll({ behavior: "wait" });
     await a.context.close();
   }
 });
