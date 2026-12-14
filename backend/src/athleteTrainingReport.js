@@ -357,8 +357,13 @@ async function componentTeamAverages(query, activityId, teamId, athleteId, compo
   return new Map(rows.map(item=>[`${item.component}:${item.key}`,item.average]));
 }
 
-export async function loadAthleteReport(query, assignment, athleteId, day, today, activityId) {
+export async function loadAthleteReport(query, assignment, athleteId, day, today, activityId, {followDay=false}={}) {
   const reference = await readReference(query,assignment,athleteId);
+  // Only the personal report follows a date selection. Keep the access
+  // boundary anchored to the real current day even at the oldest selection.
+  const earliest=dateBefore(today,180);
+  const lastDay=followDay?day:today;
+  const firstDay=dateBefore(lastDay,6);
   const {rows: activities} = await query(`
     with eligible as (
       select distinct a.id,a.name,p.local_date::text as date,a.started_at,
@@ -368,11 +373,12 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
         and p.local_date between $3::date and $4::date and ${athleteOwnParticipationSql('p.id')}
     )
     select * from (
-      select * from eligible where date >= $5 or type='match' or date=$6
+      select * from eligible where date between $5 and $8 or type='match' or date=$6
       order by (date=$6 and id is not distinct from $7::uuid) desc,
+        (date between $5 and $8) desc,
         date desc, started_at desc nulls last, id limit 140
     ) recent order by date desc, started_at desc nulls last, id`,
-    [athleteId,assignment.teamId,dateBefore(today,180),today,dateBefore(today,6),day,activityId??null]);
+    [athleteId,assignment.teamId,earliest,today,firstDay,day,activityId??null,lastDay]);
   if (activityId && !activities.some(activity=>activity.id===activityId&&activity.date===day)) return null;
   const selected = activities.find(activity=>activity.id===activityId)??activities.find(activity=>activity.date===day);
   const {rows: facts} = await query(`
@@ -485,8 +491,7 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
     }
     return [{name:part.name??`Drill ${index+1}`,metrics}];
   });
-  const daily=Array.from({length:7},(_,index)=>{
-    const date=dateBefore(today,index);
+  const daily=Array.from({length:7},(_,index)=>dateBefore(lastDay,index)).filter(date=>date>=earliest).map(date=>{
     const sessions=rows.filter(row=>row.date===date);
     if(sessions.length===1)return withMetrics(sessions[0]);
     const metrics=Object.fromEntries([...columns].flatMap(([key,spec])=>{
@@ -503,7 +508,7 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
     // Only return the resulting average. The minutes and input quantities can be hidden.
     if(!assignment.withWidgets||aggregation!=='ratio')return column;
     return {...column,aggregation,rateMeans:{
-      daily:dailyRate(rows.filter(row=>row.date>=daily[6].date&&row.date<=today),column.key,column.unit,formulas.get(column.key)),
+      daily:dailyRate(rows.filter(row=>row.date>=firstDay&&row.date<=lastDay),column.key,column.unit,formulas.get(column.key)),
       matches:dailyRate(rows.filter(row=>row.type==='match'),column.key,column.unit,formulas.get(column.key)),
     }};
   });

@@ -10,6 +10,34 @@ before(async()=>{
 });
 afterEach(()=>{for(const host of hosts.splice(0)){islands.unmountIsland(host);host.remove();}});
 after(()=>dom.window.close());
+test('Today clears the GPS selection without switching the assigned report',async()=>{
+  const original=globalThis.fetch, requests=[];
+  const base='/api/training-load/athlete-reports/self';
+  const answer=body=>new Response(JSON.stringify(body));
+  globalThis.fetch=async url=>{
+    if(url===base)return answer({reports:[{id:'first',teamName:'First'},{id:'second',teamName:'Second'}]});
+    const request=new URL(url,'http://localhost');
+    requests.push(request);
+    return answer({widgets:[],reference:'Own report',day:request.searchParams.get('day')});
+  };
+  try{
+    const day=new Date(Date.now()-10*86400000).toISOString().slice(0,10);
+    const host=mount('AthleteTrainingReport',{initialReportId:'second',initialSelection:{day,activityId:'game-b'}});
+    const today=()=>[...host.querySelectorAll('button')].find(button=>button.textContent==='Today');
+    const wait=async check=>{
+      for(let i=0;i<100&&!check();i++)await new Promise(resolve=>setTimeout(resolve,10));
+      assert.ok(check());
+    };
+    await wait(()=>today()&&host.textContent.includes('Own report'));
+    assert.equal(requests[0].searchParams.get('activityId'),'game-b');
+    today().click();
+    await wait(()=>requests.length===2&&!today()&&host.textContent.includes('Own report'));
+    assert.equal(requests[1].pathname,base+'/second');
+    assert.equal(requests[1].searchParams.get('day'),requests[0].searchParams.get('today'));
+    assert.equal(requests[1].searchParams.has('activityId'),false);
+    assert.equal(host.querySelector('select').value,'second');
+  } finally {globalThis.fetch=original;}
+});
 test('calendar GPS opens only its assignment and rechecks the player before restoring a report',async()=>{
   const original=globalThis.fetch, calls=[];
   const base='/api/training-load/athlete-reports/self';

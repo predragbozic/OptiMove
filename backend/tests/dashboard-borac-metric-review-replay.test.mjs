@@ -523,6 +523,10 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         if(onMatchDay)assert.deepEqual(onMatchDay.metrics.total_distance.comparison,target);
       };
       checkPosition(report.body);
+      assert.equal(report.body.daily[0].date,matchDate);
+      assert.equal(report.body.daily[0].id,match.activity.id);
+      assert.equal(report.body.daily.at(-1).date,new Date(Date.parse(matchDate)-6*86400000).toISOString().slice(0,10));
+      assert.equal(clubPreview.body.daily[0].date,today);
       checkPosition(clubPreview.body);
       const clubVersion=await call(previewPath.replace(systemReference.id,sourceVersion.id).replace('referenceKind=system','referenceKind=club'));
       assert.equal(clubVersion.status,200,clubVersion.text);
@@ -644,6 +648,13 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.deepEqual(restDay.body.parts,[]);
       assert.deepEqual(restDay.body.matches,expanded.body.matches);
       assert.equal(restDay.body.selectedActivityId,null);
+      assert.ok(restDay.body.daily.every(row=>row.date<matchDate));
+      const ago=n=>new Date(Date.parse(today)-n*86400000).toISOString().slice(0,10);
+      const boundary=await onDay(ago(180));
+      assert.equal(boundary.status,200,boundary.text);
+      assert.deepEqual(boundary.body.daily.map(row=>row.date),[ago(180)]);
+      assert.equal((await onDay(ago(181))).status,400);
+      assert.equal((await onDay(today)).body.daily[0].date,today);
       assert.equal(expanded.body.widgets[0].tablePresentation.zoneChips,false);
       assert.ok(expanded.body.parts[0].metrics.total_distance.teamAverage?.baseline>0);
       for(const part of expanded.body.parts.filter(item=>item.name.endsWith(' pol'))){
@@ -668,6 +679,8 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.ok(measured.total_accelerations_decelerations?.value>0,Object.keys(measured).join(', '));
       assert.ok(measured.distance_per_minute?.value>0,Object.keys(measured).join(', '));
       const speedColumn=expanded.body.columns.find(col=>col.key==='distance_per_minute');
+      assert.ok(Math.abs(speedColumn.rateMeans.daily-measured.total_distance.value/measured.duration.value)<0.00001);
+      assert.equal(restDay.body.columns.find(col=>col.key==='distance_per_minute').rateMeans.daily,null);
       assert.ok(Math.abs(speedColumn.rateMeans.matches-measured.total_distance.value/measured.duration.value)<0.00001);
       let nextRevision=rev+4;
       for(const metricIds of [allWidgets[2].metricIds,null]){

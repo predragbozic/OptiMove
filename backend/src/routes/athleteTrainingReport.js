@@ -233,7 +233,8 @@ router.get('/self/:id',wrap(async (req,res)=>{
     const assigned=(await readAthleteReportAssignments(run,athleteId)).find(item=>item.id===req.params.id);
     if(!assigned)throw notFound();
     const {publishedWidgets,publishedHiddenMetricIds}=await systemTemplate(run);
-    return applyAthleteWidgets(await loadAthleteReport(run,{...assigned,widgets:publishedWidgets,withWidgets:!!publishedWidgets,hiddenMetricIds:publishedHiddenMetricIds},athleteId,day,today,activityId),publishedWidgets);
+    return applyAthleteWidgets(await loadAthleteReport(run,{...assigned,widgets:publishedWidgets,withWidgets:!!publishedWidgets,hiddenMetricIds:publishedHiddenMetricIds},
+      athleteId,day,today,activityId,{followDay:true}),publishedWidgets);
   });
   if(!report)throw notFound();
   res.json(report);
