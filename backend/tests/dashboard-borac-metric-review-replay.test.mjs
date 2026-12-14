@@ -511,6 +511,22 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       assert.equal(report.body.matches[0].id,match.activity.id);
       assert.ok(report.body.matches[0].metrics.total_distance?.value>0);
       assert.equal(report.body.matches[0].metrics.total_distance.comparison?.source,'fixed');
+      const distanceIndex=radarMetrics.findIndex(item=>item.key==='total_distance');
+      assert.ok(distanceIndex>=0);
+      const checkPosition=body=>{
+        const target=body.matches[0].metrics.total_distance.comparison;
+        assert.equal(target.baseline,150+distanceIndex);
+        assert.equal(target.byPosition,true);
+        assert.ok(target.zone?.tone);
+        assert.equal(JSON.stringify(body).includes(position.id),false);
+        const onMatchDay=body.daily.find(row=>row.date===matchDate);
+        if(onMatchDay)assert.deepEqual(onMatchDay.metrics.total_distance.comparison,target);
+      };
+      checkPosition(report.body);
+      checkPosition(clubPreview.body);
+      const clubVersion=await call(previewPath.replace(systemReference.id,sourceVersion.id).replace('referenceKind=system','referenceKind=club'));
+      assert.equal(clubVersion.status,200,clubVersion.text);
+      checkPosition(clubVersion.body);
       assert.deepEqual(report.body.parts.map(part=>part.name),['I pol','Small group','II pol']);
       assert.equal(report.body.parts[0].metrics.total_distance.unit,'m/min');
       assert.equal(report.body.parts[0].metrics.accelerations,undefined);
@@ -642,6 +658,13 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
         }
       }
       const measured=expanded.body.matches[0].metrics;
+      checkPosition(expanded.body);
+      for(const part of expanded.body.parts) {
+        const axis=part.metrics.total_distance.gameComparison;
+        assert.equal(axis.byPosition,undefined);
+        assert.equal(axis.baseline,(100+distanceIndex)/(radarMetrics.some(x=>x.key==='duration')?
+          100+radarMetrics.findIndex(x=>x.key==='duration'):97));
+      }
       assert.ok(measured.total_accelerations_decelerations?.value>0,Object.keys(measured).join(', '));
       assert.ok(measured.distance_per_minute?.value>0,Object.keys(measured).join(', '));
       const speedColumn=expanded.body.columns.find(col=>col.key==='distance_per_minute');

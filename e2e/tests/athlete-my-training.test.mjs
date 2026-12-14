@@ -6,6 +6,7 @@ import pg from "pg";
 import { startWorld } from "../lib/world.mjs";
 import { prepareImports } from "../lib/imports-setup.mjs";
 import { launch, navTo } from "../lib/browser.mjs";
+import { GAME_LOAD_ZONES } from "../../frontend/fixed-reference-zones.js";
 
 const reports = "/api/training-load/athlete-reports/self";
 const nav = '.sidebar [data-athlete-tab="athlete-training-report"]';
@@ -16,17 +17,34 @@ const shot = async (page, name) => {
 async function seedReport(db, world) {
   await db.query("begin");
   try {
+    const actor = world.accounts.find(a => a.role === "club_admin").id;
+    const positionId = (await db.query("select id from public.sport_positions where owner_scope='system' and archived_at is null order by sort_order limit 1")).rows[0].id;
+    await db.query("select set_config('optimove.position_actor',$1||':'||pg_current_xact_id()::text,true)", [actor]);
+    await db.query(`insert into public.athlete_positions (athlete_id,club_id,position_id,set_by_user_id,basis,request_key,request_hash)
+      values ($1,$2,$3,$4,'club_admin',gen_random_uuid(),repeat('a',64))`, [world.ids.athleteIds[0],world.ids.clubA,positionId,actor]);
+    const { rows: columns } = await db.query(`select distinct d.id as "definitionId", v.unit
+      from training_load.metric_values m join training_load.metric_definitions d on d.id=m.metric_definition_id
+      join training_load.metric_definition_versions v on v.id=d.current_version_id
+      where d.owner_scope='system' and m.value_numeric is not null order by d.id limit 32`);
+    const fixedThresholds = Object.fromEntries(columns.map(({definitionId}) => [definitionId, {
+      sharedZones: GAME_LOAD_ZONES, targets: [
+        { name: "game_reference", when: {}, baseline: 300 },
+        { name: "game_reference", when: {positionId}, baseline: 20 },
+      ],
+    }]));
     await db.query("select set_config('optimove.reference_assignment_writer',txid_current()::text,true)");
     const { rows } = await db.query(`insert into training_load.dashboard_reference_system_templates
-      (name,structure,source_system,catalog_version) values ('Example reference','{}','gpexe',1) returning id`);
+      (name,structure,source_system,catalog_version) values ('Example reference',$1::jsonb,'gpexe',1) returning id`,
+      [JSON.stringify({columns,fixedThresholds})]);
     // The fake provider creates new system variables, outside the four keys
     // exposed by legacy reports. Publish a widget as in the live team report.
     const daily = { id: "week", kind: "daily", page: "overview", width: 12, height: 420, title: "Last 7 days",
       metricIds: null, labels: {}, summaries: [], comparison: "reference", radarStyles: {},
       tablePresentation: { names: true, units: true, icons: true, info: true, zones: true, freezeColumns: 1, freezeHeader: true, widgetHidden: false } };
+    const matches = { ...daily, id: "matches", kind: "matches", page: "matches", title: "Matches" };
     await db.query(`insert into training_load.athlete_report_system_template
       (draft_reference_id,published_reference_id,updated_by,draft_widgets,published_widgets) values ($1,$1,$2,$3::jsonb,$3::jsonb)`,
-      [rows[0].id, world.accounts.find(a => a.role === "platform_admin").id, JSON.stringify([daily])]);
+      [rows[0].id, world.accounts.find(a => a.role === "platform_admin").id, JSON.stringify([daily,matches])]);
     await db.query(`insert into training_load.athlete_report_assignments(team_id,system_reference_id,updated_by)
       values ($1,$2,$3)`, [world.ids.teamA, rows[0].id, world.accounts.find(a => a.role === "platform_admin").id]);
     await db.query("commit");
@@ -132,6 +150,21 @@ test("GPS alone never opens My training. Training Load follows the team assignme
           assert.ok(Object.values(recorded.metrics).some(cell => Number.isFinite(cell?.value)), "GPS report contains a measured value");
           await page.getByText("Reference · Example reference").waitFor({ timeout: 8000 });
           console.log("GPS to report", today, width, back, Math.round(performance.now() - started), "ms");
+          const checkReference = async (kind, row) => {
+            const compared = Object.values(row.metrics).filter(cell => cell.comparison?.zone);
+            assert.ok(compared.length > 0 && compared.every(cell => cell.comparison.byPosition && cell.comparison.baseline === 20));
+            const table = page.locator(".ar-report-body");
+            await table.locator(".athlete-report-zone-value[data-tone]").first().waitFor({ timeout: 4000 });
+            assert.equal(await table.locator(".athlete-report-zone-value[data-tone]").count(), compared.length);
+            await table.locator(".tl-table-legend summary").first().click();
+            assert.match(await table.locator(".tl-table-history-summary").innerText(), /Game reference by position/);
+            if (back === "Back to calendar") await shot(page, "reference-" + kind + "-" + width);
+            await table.locator(".tl-table-legend summary").first().click();
+          };
+          await checkReference("daily",recorded);
+          await page.getByRole("button", { name:"Matches",exact:true }).click();
+          await checkReference("matches", data.matches.find(row => row.id === recording.activityId));
+          await page.getByRole("button", { name:"Overview",exact:true }).click();
           if (back === "Back to calendar") await shot(page, "gps-report-" + width);
           await page.getByRole("button", { name: back }).click();
         };

@@ -250,9 +250,10 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
     athleteRows.get(key).push(row);
   }
   const historyDetails = new Map();
-  const historySources = { athleteHistory: 0, fixedFallback: 0, unavailable: 0 };
+  const historySources = { athleteHistory: 0, ...(options.dateActions ? { byPosition: 0 } : {}), fixedFallback: 0, unavailable: 0 };
   const historySourceLabels = {
     athleteHistory: 'Athlete history',
+    byPosition: 'Game reference by position',
     fixedFallback: 'Fixed game reference',
     unavailable: 'No comparison',
   };
@@ -277,13 +278,15 @@ export function renderConfiguredDashboardTable(model, athletes, descriptions, de
       const cell = options.zoneChips && matched
         ? `<td class="tl-configured-metric-cell tl-zone-badge-cell"${sortAttr}><span class="athlete-report-zone-value" data-tone="${tone}" title="${escapeAttr(reference.zone.label??'')}">${value}</span></td>`
         : `<td class="tl-fixed-criteria-cell tl-configured-metric-cell"${sortAttr} data-tone="${matched?tone:'neutral'}">${value}</td>`;
-      if (options.info && options.dateActions && reference?.status === 'matched' && reference.source) {
-        const history = reference.source === 'history';
-        historySources[history ? 'athleteHistory' : 'fixedFallback']++;
-        if (history) {
+      if (options.info && options.dateActions && column.status === 'ready' && !column.mixed
+          && row.cells[column.index]?.status === 'value' && Number.isFinite(measurement)) {
+        const source = reference?.status === 'matched' ? reference.source : null;
+        if (source === 'history') {
+          historySources.athleteHistory++;
           if (!historyDetails.has(row)) historyDetails.set(row, {context:text(row,{key:'date'}),metrics:[]});
           historyDetails.get(row).metrics.push('<p>'+escapeHtml(column.label)+' · '+escapeHtml(formatDashboardValue(reference.baseline,format))+' '+escapeHtml(column.unit ?? '')+'</p>');
-        }
+        } else if (source === 'fixed') historySources[reference.byPosition === true ? 'byPosition' : 'fixedFallback']++;
+        else historySources.unavailable++;
       }
       if (reference?.history) {
         if (!options.info) return cell;

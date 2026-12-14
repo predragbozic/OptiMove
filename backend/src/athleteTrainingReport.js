@@ -3,6 +3,7 @@ import { radarMetric } from './athleteReportWidgets.js';
 import { athleteOwnParticipationSql } from './trainingActivityAccess.js';
 import { qualifyingHistorySessions } from './dashboardReferences/distanceHistory.js';
 import { athleteHistoryMetric } from './dashboardReferences/metricHistory.js';
+import { resolveFixedTarget } from './dashboardReferences/fixedThresholds.js';
 import { fixedZoneBands, fixedZoneForValue, namedReferenceRules } from '../../frontend/fixed-reference-zones.js';
 
 export const athleteTrainingReport = Object.freeze({ key: 'my_training_load', name: 'My Training Load' });
@@ -132,32 +133,46 @@ export async function athleteReferenceChoices(query, teamId, allowClubReference)
   return rows;
 }
 
-async function readReference(query, assignment) {
+// Read only the current position in the assignment's club, in the same
+// snapshot as the pinned reference. The position ID stays on the server.
+async function readReference(query, assignment, athleteId) {
+  const positionSql=`(select p.id from public.sport_positions p
+    where p.id=public.athlete_position_in_force($3,t.club_id)
+      and p.archived_at is null
+      and (p.owner_scope='system' or ($4::boolean and p.owner_scope='club' and p.owner_club_id=t.club_id))
+      and exists (select 1 from public.athlete_memberships m
+        where m.athlete_id=$3 and m.team_id=t.id and m.club_id=t.club_id and m.membership_type='team'
+          and m.status='active' and m.starts_at<=now() and (m.ends_at is null or m.ends_at>now()))
+      and not exists (select 1 from public.club_position_overrides o
+        where o.position_id=p.id and o.club_id=t.club_id and o.hidden)) as "positionId"`;
   if (assignment.systemReferenceId) {
-    return (await query(`select s.name,s.structure->'fixedThresholds' as policies,s.structure->'columns' as columns
+    return (await query(`select s.name,s.structure->'fixedThresholds' as policies,s.structure->'columns' as columns,${positionSql}
       from training_load.dashboard_reference_system_templates s
-      where s.id=$1 and s.withdrawn_at is null`,[assignment.systemReferenceId])).rows[0];
+      join public.teams t on t.id=$2
+      where s.id=$1 and s.withdrawn_at is null`,[assignment.systemReferenceId,assignment.teamId,athleteId,false])).rows[0];
   }
-  return (await query(`select r.name,v.fixed_thresholds as policies,
+  return (await query(`select r.name,v.fixed_thresholds as policies,${positionSql},
       (select jsonb_agg(jsonb_build_object('definitionId',column_ref.definition_id,'unit',column_ref.unit))
        from training_load.dashboard_reference_columns column_ref where column_ref.version_id=v.id) as columns
     from training_load.dashboard_reference_versions v
     join training_load.dashboard_reference_tables r on r.id=v.table_id and not r.archived
     join public.teams t on t.id=$2 and t.club_id=r.club_id
     where v.id=$1 and v.published and (to_jsonb(r)->>'owner_team_id' is null or to_jsonb(r)->>'owner_team_id'=t.id::text)`,
-    [assignment.clubReferenceVersionId,assignment.teamId])).rows[0];
+    [assignment.clubReferenceVersionId,assignment.teamId,athleteId,true])).rows[0];
 }
 
 function safeRules(policy, name) {
   return namedReferenceRules(policy,name).filter(rule => Object.keys(rule.when??{}).length===0);
 }
 
-export function athleteComparison({ policy, key, value, minutes, matches, date, unit, aggregation, rate = false, referenceMinutes=outfieldMatchMinutes, useHistory=true }) {
+export function athleteComparison({ policy, key, value, minutes, matches, date, unit, aggregation, positionId, rate = false, referenceMinutes=outfieldMatchMinutes, useHistory=true }) {
   if (!policy || !Number.isFinite(value)) return null;
   const historyRule = useHistory?safeRules(policy,'athlete_history').find(rule => rule.history):null;
   const history = historyRule?.history;
-  const fallback = safeRules(policy,history?.fallbackTargetName??'game_reference').find(rule => !rule.history)
-    ?? (!history ? safeRules(policy,'normal').find(rule=>!rule.history) : null);
+  const fixedTarget=name=>resolveFixedTarget(namedReferenceRules(policy,name)
+    .filter(rule=>!rule.history&&Object.keys(rule.when??{}).every(field=>field==='positionId'&&positionId))
+    .map(rule=>rule.when?rule:{...rule,when:{}}),{positionId});
+  const fallback = fixedTarget(history?.fallbackTargetName??'game_reference') ?? (!history ? fixedTarget('normal') : null);
   const metric=athleteHistoryMetric(key,unit,aggregation);
   const perMinute=rate||metric?.mode==='rate';
   const volume=perMinute||metric?.mode==='volume'||readableMetrics[key]?.unit==='m';
@@ -181,7 +196,8 @@ export function athleteComparison({ policy, key, value, minutes, matches, date, 
   const zones=(source==='history'?historyRule:fallback)?.zones;
   const bands=Array.isArray(zones)?fixedZoneBands(zones,baseline):[];
   const zone=fixedZoneForValue(bands,value);
-  return {baseline,source,percent,...(bands.length?{bands,zone}: {})};
+  return {baseline,source,percent,...(source==='fixed'&&fallback?.when.positionId?{byPosition:true}:{}),
+    ...(bands.length?{bands,zone}: {})};
 }
 
 function pairedAmount(metrics,key) {
@@ -342,7 +358,7 @@ async function componentTeamAverages(query, activityId, teamId, athleteId, compo
 }
 
 export async function loadAthleteReport(query, assignment, athleteId, day, today, activityId) {
-  const reference = await readReference(query,assignment);
+  const reference = await readReference(query,assignment,athleteId);
   const {rows: activities} = await query(`
     with eligible as (
       select distinct a.id,a.name,p.local_date::text as date,a.started_at,
@@ -434,7 +450,9 @@ export async function loadAthleteReport(query, assignment, athleteId, day, today
     const value=rate ? cell.value/(metrics.duration?.occasionId===cell.occasionId?minutes:NaN) : cell.value;
     if (!Number.isFinite(value)) return [];
     const policy=referenceUnits.get(cell.metricId)===spec.unit?reference?.policies?.[cell.metricId]:null;
-    const input={policy,key,value,minutes,matches:prior,date,rate,referenceMinutes,unit:spec.unit,aggregation:spec.aggregation};
+    // The radar keeps the overall match target, even for non-rate axes like top speed.
+    const input={policy,key,value,minutes,matches:prior,date,rate,referenceMinutes,unit:spec.unit,aggregation:spec.aggregation,
+      positionId:drill?undefined:reference?.positionId};
     const preferred=athleteComparison(input);
     const exactRate=rate?explicitRate(rateReferences.get(cell.metricId),key,spec.unit,value):null;
     const gameComparison=exactRate??(preferred?.source==='history'?athleteComparison({...input,useHistory:false}):preferred);
