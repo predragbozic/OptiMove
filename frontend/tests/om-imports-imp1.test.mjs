@@ -203,7 +203,7 @@ test("IMP1 5: the guide sits above the banner while setup is unfinished, and in 
 });
 
 test("IMP1 6: the CSS is coach-side only, its main button fill stays inside Imports, and the panel titles are kept for a screen reader", () => {
-  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const block = css.slice(css.indexOf("Design IMP1: the Imports screen"), css.indexOf("/* End of design IMP1. */"));
   assert.ok(block.length > 1000);
   // Selector lines (a property line is "  name: value;"; a comment line starts with spaces and words).
@@ -241,7 +241,7 @@ test("IMP1 8: on Needs you the person's own step leads; the counts are said in t
 });
 
 test("IMP1 9: the Imports main button rule sets only colours (every button keeps its own size), and 'Choose sessions' reads as a fold", () => {
-  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const block = css.slice(css.indexOf("Design IMP1: the Imports screen"), css.indexOf("/* End of design IMP1. */"));
   const rule = block.match(/\.gpexe-imports \.primary-button \{([^}]*)\}/)[1];
   assert.doesNotMatch(rule, /min-height|padding|font:|border-radius|width/, "colours only");
@@ -282,7 +282,7 @@ test("IMP2 2: the result says what was imported and where to see it in one line,
 });
 
 test("IMP2 3: the dialog's CSS is coach-side only and draws light rows with the outcome's dot", () => {
-  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const block = css.slice(css.indexOf("Design IMP2: the batch import dialog"), css.indexOf("/* End of design IMP2. */"));
   assert.ok(block.length > 500);
   const selectors = block.split("\n").slice(1).filter((l) => /^\s*body:|^\s*\./.test(l) && /[{,]$/.test(l));

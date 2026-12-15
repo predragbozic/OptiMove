@@ -529,6 +529,7 @@ test("approve: after a 503 import_outcome_unknown, approval 404 + candidate pend
     await approve();
     let html = renderTrainingLoadCoachHtml();
     assert.match(html, /We can't tell yet whether this session was imported\./, scenario);
+    assert.doesNotMatch(html, /athletes? (?:is|are) ready to import|>Importable<|>Ready to import\.</);
     const outcomeBlock = html.slice(html.indexOf('class="gpexe-unknown"'));
     assert.ok(!/not imported/i.test(outcomeBlock.slice(0, outcomeBlock.indexOf("</div>"))), "an unknown outcome is never 'not imported'");
     assert.ok(!/data-action="training-load-gpexe-approve"/.test(html), "no approve button before the result is checked");
@@ -539,10 +540,11 @@ test("approve: after a 503 import_outcome_unknown, approval 404 + candidate pend
     if (scenario === "imported") {
       assert.match(html, /<strong>Imported\.<\/strong> Checked: the import is in OptiMove\./);
       assert.ok(!/data-action="training-load-gpexe-approve"/.test(html), "a confirmed import is final");
+      assert.doesNotMatch(html, /athletes? (?:is|are) ready to import|>Importable<|>Ready to import\.</);
       assert.ok(!/data-action="training-load-gpexe-verify"/.test(html));
     } else {
       assert.equal(state.trainingLoad.gpexe.detail.outcome.verified, "not_visible_yet");
-      assert.match(html, /The import is not visible yet; we are still checking the result\./);
+      assert.match(html, /The import is not visible yet\. Check again to read the result without resending the import\./);
       assert.ok(!/it was not imported/i.test(html));
       assert.match(html, /data-action="training-load-gpexe-verify"[^>]*>Check again/);
       assert.doesNotMatch(html, /data-action="training-load-gpexe-approve"/);
@@ -811,7 +813,7 @@ test("approve: after a lost answer a still-pending candidate is never 'checked: 
   await handleTrainingLoadAction(fakeAction({ action: "training-load-gpexe-verify" }), { renderTrainingLoad: render });
   const html = renderTrainingLoadCoachHtml();
   assert.ok(!/it was not imported/.test(html), "a single read after a lost answer proves nothing");
-  assert.match(html, /The import is not visible yet; we are still checking the result\./);
+  assert.match(html, /The import is not visible yet\. Check again to read the result without resending the import\./);
   assert.doesNotMatch(html, /data-action="training-load-gpexe-approve"/);
   assert.match(html, /data-action="training-load-gpexe-verify"/);
   assert.equal(state.trainingLoad.gpexe.detail.outcome.verified, "not_visible_yet");
@@ -1622,7 +1624,7 @@ test("approve: the final question names how many athletes and what is written", 
   await openImports();
   await openCandidate();
   await approve();
-  assert.equal(confirmQuestions.at(-1), "Import this session for 1 athlete under the names shown? This writes their results and the activity.");
+  assert.equal(confirmQuestions.at(-1), "Club · First Team · Full training · 14.09.2026 16:08 UTC\n\nImport this session for 1 athlete under the names shown? This writes their results and the activity.");
   assert.equal(approveCalls().length, 0);
 });
 
@@ -1710,10 +1712,8 @@ test("a team with no GPEXE connection points the coach at the tab that actually 
   installFetchMock(gpexeServer({ teamStatus: { [TEAM_A]: { settings: null } } }));
   await openImports();
   const html = renderTrainingLoadCoachHtml();
-  // Both places that name the location, not just the refusal text a check
-  // answers with (covered above).
-  assert.match(html, /A platform admin connects it in Settings &gt; Data sources\./);
-  assert.match(html, /connect this team to a data source \(Settings &gt; Data sources\)/);
+  assert.match(html, /Ask a club or platform admin to open Settings &gt; Source connections\./);
+  assert.doesNotMatch(html, /A platform admin connects it in Settings &gt; Data sources\./);
 });
 
 // ---------------------------------------------------------------------------
@@ -1908,7 +1908,7 @@ test("Imports: a team with no connection shows neither the dates nor a search hi
   const card = sourceCard(html);
   assert.match(card, /imports-state is-off">Not connected</);
   assert.ok(!/Choose dates|last 14 days|data-gpexe-field/.test(card), "no search controls for an unconnected team");
-  assert.match(html, /A platform admin needs to connect this team to a data source \(Settings &gt; Data sources\)\./);
+  assert.match(html, /This team is not connected to a data source yet\. Ask a club or platform admin to open Settings &gt; Source connections\./);
   assert.ok(!/Nothing is ready to import\. Find new sessions/.test(html), "no second, impossible instruction");
 });
 

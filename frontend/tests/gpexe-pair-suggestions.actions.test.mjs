@@ -96,6 +96,21 @@ async function openMapping() {
 const OK = (over = {}) => ({ state: "ok", snapshotCount: 4, expiresAt: "2026-11-20T00:00:00Z", exact: [], ambiguous: [], dateConflicts: [], ...over });
 const visibleText = (html) => html.replace(/<[^>]*>/g, " ").replace(/&[a-z#0-9]+;/g, " ");
 
+test("Review can defer one of 17 pairs without sending it or changing another pair", async () => {
+  fixture(17);
+  reset("club admin", { suggestions: OK({ exact: Array.from({ length: 17 }, (_, i) => pair(i)) }) });
+  await openMapping();
+  await act("training-load-gpexe-map-suggest-all");
+  assert.match(pageHtml(), /Link 17 athletes\?/);
+  await act("training-load-gpexe-map-defer", { gpexeAthleteId: "88103" });
+  await act("training-load-gpexe-map-defer", { gpexeAthleteId: "88103" });
+  assert.match(pageHtml(), /Link 16 athletes\?/);
+  assert.equal(posts().length, 0);
+  await act("training-load-gpexe-map-send");
+  assert.equal(posts().length, 16);
+  assert.ok(posts().every(({ body }) => body.gpexeAthleteId !== "88103" && body.athleteId !== "ath-4"));
+});
+
 test("1. the coach's Link athletes shows only the exact pairs as Suggested pairs (names and Born date, no id), the rest under Needs your choice; the read is one GET with no-store; a name is escaped", async () => {
   fixture(5);
   reset("coach", { suggestions: OK({

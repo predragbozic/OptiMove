@@ -78,6 +78,7 @@ export function dayOff(day, gx = g(), now = new Date(), { anchor = true } = {}) 
 // The chosen days, set in one place for every way of choosing them (a tap here, a day from the central calendar).
 function setDays(s, { anchor, from, to }) {
   Object.assign(s, { anchor, from, to, expanded: false });
+  delete s.browseAll;
 }
 
 // Day is the default, including older state snapshots without a mode.

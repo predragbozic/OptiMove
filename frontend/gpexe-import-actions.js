@@ -4,7 +4,7 @@ import { validEstimateMinutes } from "./activity-estimate.js";
 // action. Controls that only carry a value (the check's dates, the athlete
 // chosen for a link) have no data-action; the button that uses them reads
 // them when it is pressed.
-import { choiceReviewOf, importableAthleteCount, keptLinkPick, leaveOutIds, leaveOutOffered, sessionTypeChoice, stateAthleteIds, useGpexeIds } from "./gpexe-import-view.js";
+import { choiceReviewOf, importConfirmationTitle, importableAthleteCount, keptLinkPick, leaveOutIds, leaveOutOffered, sessionTypeChoice, stateAthleteIds, useGpexeIds } from "./gpexe-import-view.js";
 import { choiceValue, chooseState, chosenStateCount, prepareStateKeys, retryStates, saveImportStates, statesLockedOf } from "./gpexe-import-states-data.js";
 import { state } from "./state.js";
 import { groupItems, nextInGroup, reviewMustStay } from "./gpexe-attention-groups.js";
@@ -197,10 +197,10 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     // is shown in the banner at the top: a search started from the calendar brings the banner into view (code review). A
     // phone's sheet is open here and closes, which leaves the banner where it is.
     const fromCalendar = Boolean(action.closest?.(".imports-period")) && !periodOf(gx).open;
-    // P4: the phone's sheet closes and the chosen days are cleared once a search starts (the month stays), so the
-    // chooser next shows what is still missing or what a session needs (code review).
+    // Keep the calendar choice when starting a search. It is independent from
+    // the request window (Find new, a suggestion, or an explicit date range).
+    if (action.closest?.(".period-range-actions")) delete periodOf(gx).browseAll;
     setPeriodOpen(false);
-    clearPeriod();
     // U6a-2: the "Needs a new search" button carries the dates its label names, so the label and the search agree.
     const own = action.dataset.from && action.dataset.to ? { from: action.dataset.from, to: action.dataset.to } : null;
     // Once, on the first render (the search is starting): the same render goes on to the poll and the reads after the search,
@@ -448,7 +448,11 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
   }
   if (type === "training-load-gpexe-approve") {
     const candidate = gx.detail?.candidate;
-    if (!candidate || gx.detail?.outcome?.kind === "unknown") return true;
+    if (!candidate || gx.detail.approving || gx.detail.verifying || gx.detail.updating
+      || gx.detail.outcome?.kind === "unknown" || gx.detail.outcome?.kind === "imported"
+      || gx.detail.outcome?.error?.code === "already_imported" || candidate.status === "imported"
+      || gx.status?.viewer?.canApprove !== true || String(gx.detail.id) !== String(candidate.id)
+      || (action.dataset.candidateId && String(candidate.id) !== action.dataset.candidateId)) return true;
     // J20-B: with athletes left out only the reviewed subset is approved - never the whole session behind their backs.
     const leave = leaveOutIds(candidate, gx.detail);
     const replace = useGpexeIds(candidate, gx.detail);
@@ -473,7 +477,7 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     // J20-C: the attendance states chosen on the rows are saved after the import (their keys are made now, before anything is sent).
     const stateIds = stateAthleteIds(candidate, gx.detail);
     const states = chosenStateCount(gx.detail, stateIds);
-    const question = `Import this session for ${athletes} ${athletes === 1 ? "athlete" : "athletes"} under the names shown${leave.length ? `, leaving out ${leave.length} ${leave.length === 1 ? "athlete" : "athletes"}` : ""}${replace.length ? `, with GPEXE's values for ${replace.length} ${replace.length === 1 ? "athlete" : "athletes"} instead of the values entered on the roster` : ""}? This writes their results and the activity.${changes ? ` It also changes ${changes} ${changes === 1 ? "result that was" : "results that were"} already imported.` : ""}${states ? ` Then it saves ${states} ${states === 1 ? "attendance state" : "attendance states"}.` : ""}`;
+    const question = `${importConfirmationTitle(candidate, gx)}\n\nImport this session for ${athletes} ${athletes === 1 ? "athlete" : "athletes"} under the names shown${leave.length ? `, leaving out ${leave.length} ${leave.length === 1 ? "athlete" : "athletes"}` : ""}${replace.length ? `, with GPEXE's values for ${replace.length} ${replace.length === 1 ? "athlete" : "athletes"} instead of the values entered on the roster` : ""}? This writes their results and the activity.${changes ? ` It also changes ${changes} ${changes === 1 ? "result that was" : "results that were"} already imported.` : ""}${states ? ` Then it saves ${states} ${states === 1 ? "attendance state" : "attendance states"}.` : ""}`;
     if (!globalThis.window?.confirm?.(question)) return true;
     if (states) prepareStateKeys(gx.detail, stateIds);
     await approveGpexeCandidate({ acceptChanges: Boolean(changes && gx.detail.acceptChanges) }, renderTrainingLoad);
@@ -850,6 +854,22 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     renderTrainingLoad();
     return true;
   }
+  if (type === "training-load-gpexe-map-defer") {
+    const m = gx.mapping;
+    const id = action.dataset.gpexeAthleteId;
+    if (!m?.open || !m.confirming || m.sending || gx.sourceAthletesError || identityBusy(gx)
+      || gx.identity?.confirming || gx.status?.viewer?.canLink === false || !Object.hasOwn(m.choices, id)) return true;
+    const buttons = action.closest?.(".gpexe-map-confirm")?.querySelectorAll(".gps-defer");
+    const at = buttons ? [...buttons].indexOf(action) : -1;
+    chooseTeamMapping(id, "");
+    if (!Object.keys(gx.mapping.choices).length) backFromTeamMappingConfirm();
+    renderTrainingLoad();
+    if (at >= 0) {
+      const next = globalThis.document.querySelectorAll(".gpexe-map-confirm .gps-defer");
+      (next[at] || next[at - 1] || globalThis.document.querySelector('[data-action="training-load-gpexe-map-suggest-all"]'))?.focus();
+    }
+    return true;
+  }
   if (type === "training-load-gpexe-map-back") {
     backFromTeamMappingConfirm();
     renderTrainingLoad();
@@ -929,12 +949,12 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     return true;
   }
   if (type === "training-load-gpexe-import-ready") {
-    // J19 U1: "Import N ready" = select the clean Ready sessions (the whole
-    // list, P4b: but none put aside for later) and open the one
-    // review and confirmation; nothing is sent before the confirmation.
+    // Never expand an explicit selection through the all-ready shortcut,
+    // including a click from a stale render.
     if (gx.batch.sending) return true;
-    // P4b: never a session put aside for later on this device.
-    selectBatchVisible(batchSelectableList(gx).filter((c) => !isLater(c, gx)));
+    if (!Object.keys(gx.batch.selected).length) {
+      selectBatchVisible(batchSelectableList(gx).filter((c) => !isLater(c, gx)));
+    }
     if (openBatchReview()) renderTrainingLoad();
     return true;
   }
@@ -1008,6 +1028,13 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     globalThis.document?.querySelector?.(gx.helpOpen ? ".imports-help .imports-help-close" : ".imports-help-open")?.focus?.({ preventScroll: true });
     return true;
   }
+  if (type === "training-load-gpexe-period-scope") {
+    const selection = periodOf(gx);
+    selection.browseAll = !selection.browseAll;
+    renderTrainingLoad();
+    globalThis.document?.querySelector?.('[data-action="training-load-gpexe-period-scope"]')?.focus?.();
+    return true;
+  }
   if (type === "training-load-gpexe-period-toggle") {
     // The phone's sheet (on a computer the chooser is always on the page). Focus moves into the sheet and back.
     const open = !periodOf(gx).open;
@@ -1030,7 +1057,7 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
   if (type === "training-load-gpexe-period-expand") {
     const s = periodOf(gx);
     s.expanded = !s.expanded;
-    repaintPeriod(renderTrainingLoad, ".imports-period .period-expand");
+    repaintPeriod(renderTrainingLoad, action.closest?.(".gps-chosen") ? ".gps-chosen .period-expand" : ".imports-period .period-expand");
     return true;
   }
   if (type === "training-load-gpexe-period-day") {

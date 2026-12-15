@@ -160,10 +160,10 @@ test("P4c 4: imported and stays-out sessions are in the chosen days' list, each 
   await openImports();
   gx().period.month = PREV;
   await act("training-load-gpexe-period-day", { day: d });
-  const p = panel();
+  const p = html().split('<section class="gps-chosen"')[1].split("</section>")[0];
   assert.match(p, /data-action="training-load-gpexe-open" data-candidate-id="cand-1"[\s\S]*?period-chip is-done[\s\S]*?>imported</);
   assert.match(p, /data-action="training-load-gpexe-open" data-candidate-id="cand-2"[\s\S]*?period-chip is-out[\s\S]*?>stays out</);
-  assert.match(p, /<i class="period-chip is-out">\u2013<\/i> stays out/, "the legend names the grey mark");
+  assert.match(panel(), /<i class="period-chip is-out">\u2013<\/i> stays out/, "the legend names the grey mark");
 });
 
 test("P4c 5 (#540): a list the server cut, with no calendar read for the month, says older sessions may not be shown; a complete list of 200 does not", async () => {

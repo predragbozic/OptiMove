@@ -13,12 +13,16 @@ import {
   ACCOUNT_LABEL_MAX,
   HOST_PROFILES,
   SOURCE_NAME,
+  SOURCE_SYSTEM,
+  sourceHostProfile,
   UNBIND_REASON_MAX,
   activeClubId,
   clubNameOf,
   clubOptions,
   fmtDateTime,
   hostLabelOf,
+  importSourceEntry,
+  teamNameOf,
   pairableTeams,
   isIdempotentPending,
   loadedForActiveClub,
@@ -29,7 +33,11 @@ import { TIMEZONE_REASON_MAX, teamZone, zoneFormOpen } from "./source-connection
 import { timezoneOptions } from "./data-sources-data.js";
 import { renderFilterableSelect } from "./organization-select.js";
 import { state } from "./state.js";
-import { escapeAttr, escapeHtml } from "./utils.js";
+import { escapeAttr, escapeHtml, formatDate } from "./utils.js";
+
+import { sourceIdentityHtml } from "./gps-source-ui.js";
+
+const source = { key: SOURCE_SYSTEM, name: SOURCE_NAME };
 
 // What each refusal means for the administrator reading it, and the one
 // thing to do next. The server's own sentence stays in "Technical details".
@@ -140,15 +148,15 @@ export function renderSourceConnectionsPanelHtml() {
   const d = state.sourceConnections;
   const clubId = activeClubId();
   const clubName = clubNameOf(clubId);
+  const entry = importSourceEntry();
   return `
     <section class="panel data-sources source-connections" ${writeInFlight() ? 'aria-busy="true"' : ""}>
-      <div class="data-sources-head">
+      ${entry ? `<button class="plain-button gps-import-return" data-tab="training-load" type="button" ${writeInFlight() ? "disabled" : ""}>← Back to Imports${teamNameOf(entry.teamId) ? " · " + escapeHtml(teamNameOf(entry.teamId)) : ""}</button>` : ""}
+      ${entry ? `<p class="gps-source-club">${escapeHtml(clubName || "Club")}</p>` : `<div class="data-sources-head">
         <p class="eyebrow">${escapeHtml(ctx.workspaceType === "platform" ? "Platform" : clubName || "Club")}</p>
         <h3>Source connections</h3>
-        <p class="muted">${ctx.basis === "platform_admin"
-          ? "A club's account at the system its training data comes from. The access token is stored encrypted on the server; OptiMove exchanges a password for it once and does not retain the password. Teams read through it only after their approved pair (Settings > Data sources) is bound here."
-          : "Your club's account at the system its training data comes from. The access token is stored encrypted on the server; OptiMove exchanges a password for it once and does not retain the password. A team reads through it only after a platform admin has approved its GPEXE team and you have bound that pair here."}</p>
-      </div>
+        <p class="muted">Connect your club account, check access and match each team. No sessions are imported here.</p>
+      </div>`}
       ${ctx.workspaceType === "platform" ? renderClubPickerHtml(d, clubId, clubName) : ""}
       ${clubId ? renderClubHtml(d, ctx, clubId, clubName) : ""}
     </section>
@@ -204,9 +212,12 @@ function renderClubHtml(d, ctx, clubId, clubName) {
   }
   if (!d.connections) return "";
   const pending = d.unconfirmed;
+  if (pending?.action === "create") {
+    return sourceIdentityHtml(source, { host: sourceHostProfile(pending.draft?.hostKey)?.hostname || "" })
+      + renderUnconfirmedHtml(d, pending);
+  }
   return `
-    ${d.notice && !d.noticeFor && !(pending && pending.action === "create") ? `<p class="data-sources-notice" role="status">${escapeHtml(d.notice)}</p>` : ""}
-    ${pending && pending.action === "create" ? renderUnconfirmedHtml(d, pending) : ""}
+    ${d.notice && !d.noticeFor ? `<p class="data-sources-notice" role="status">${escapeHtml(d.notice)}</p>` : ""}
     ${d.connections.length ? d.connections.map((connection) => renderConnectionCardHtml(d, ctx, connection, clubName)).join("") : renderEmptyHtml(d, clubName)}
   `;
 }
@@ -215,11 +226,12 @@ function renderClubHtml(d, ctx, clubId, clubName) {
 function renderEmptyHtml(d, clubName) {
   return `
     <section class="data-sources-card">
-      <div class="data-sources-card-head">
+      ${sourceIdentityHtml(source, { host: !d.createOpen && HOST_PROFILES.length === 1 ? HOST_PROFILES[0].hostname : "", step: d.createOpen && !d.unconfirmed ? "Account" : "" })}
+      ${d.createOpen ? "" : `<div class="data-sources-card-head">
         <h4>${escapeHtml(SOURCE_NAME)}</h4>
-        <span class="data-sources-state is-off">Not connected</span>
+        <span class="data-sources-state is-off">${d.unconfirmed ? "Result not confirmed" : "Not connected"}</span>
       </div>
-      <p class="muted">${escapeHtml(clubName || "This club")} has no ${escapeHtml(SOURCE_NAME)} connection yet. Its teams cannot read ${escapeHtml(SOURCE_NAME)} through a club account until its ${escapeHtml(SOURCE_NAME)} account is connected and its teams are bound.</p>
+      ${d.unconfirmed ? "" : `<p class="muted">${escapeHtml(clubName || "This club")} has no ${escapeHtml(SOURCE_NAME)} connection yet.</p>`}`}
       ${d.createOpen ? renderCreateFormHtml(d) : `<button class="plain-button data-sources-primary" type="button" data-action="source-connections-create-open" ${writeInFlight() ? "disabled" : ""}>Connect and test</button>`}
       ${d.createOpen ? "" : errorHtml(d.createError, "create")}
     </section>
@@ -232,24 +244,33 @@ function renderCreateFormHtml(d) {
   const draft = d.createDraft || { hostKey: HOST_PROFILES[0].hostKey, accountLabel: "" };
   return `
     <form class="data-sources-form source-connections-credential" data-source-connections-form="create" method="post" action="#" autocomplete="off">
-      <p class="data-sources-form-title">Connect and test ${escapeHtml(SOURCE_NAME)}</p>
-      <label class="search-field"><span>Host profile</span>
-        <select name="hostKey" required>
-          ${HOST_PROFILES.map((host) => `<option value="${escapeAttr(host.hostKey)}" ${host.hostKey === draft.hostKey ? "selected" : ""}>${escapeHtml(host.label)}</option>`).join("")}
-        </select>
+      ${importSourceEntry() ? "" : `<p class="data-sources-form-title">Connect and test ${escapeHtml(SOURCE_NAME)}</p>`}
+      <label class="search-field gps-server"><span>GPEXE server</span>
+        <input name="hostKey" type="text" list="gps-approved-servers" inputmode="url" autocomplete="off"
+          spellcheck="false" autocapitalize="off" autocorrect="off" required maxlength="255"
+          aria-describedby="gps-host-hint" value="${escapeAttr(sourceHostProfile(draft.hostKey)?.hostname || "")}">
       </label>
-      <label class="search-field"><span>Account name</span>
-        <input name="accountLabel" type="text" required maxlength="${ACCOUNT_LABEL_MAX}" autocomplete="off" value="${escapeAttr(draft.accountLabel)}" placeholder="e.g. Club GPEXE account">
-      </label>
-      <p class="muted">A label for this screen only - not the username.</p>
+      <datalist id="gps-approved-servers">
+        ${HOST_PROFILES.map((host) => `<option value="${escapeAttr(host.hostKey)}">${escapeHtml(host.hostname)}</option>`).join("")}
+      </datalist>
+      <small class="gps-host-hint" id="gps-host-hint" aria-live="polite">Use the server from your GPEXE sign-in page.</small>
       <label class="search-field"><span>${escapeHtml(SOURCE_NAME)} username</span>
         <input name="username" type="text" required maxlength="254" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="email" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other">
       </label>
       <label class="search-field"><span>${escapeHtml(SOURCE_NAME)} password</span>
         <input name="password" type="password" required maxlength="512" autocomplete="current-password" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other">
       </label>
+      <details class="gps-account-label" ${!draft.accountLabel || d.createError?.code?.startsWith("account_label") ? "open" : ""}>
+        <summary>Account name <strong>${escapeHtml(draft.accountLabel)}</strong></summary>
+        <label class="search-field"><span>Label in OptiMove</span>
+          <input name="accountLabel" type="text" required maxlength="${ACCOUNT_LABEL_MAX}" autocomplete="off" value="${escapeAttr(draft.accountLabel)}" placeholder="e.g. Club GPEXE account">
+        </label>
+      </details>
+      <p class="source-connections-check">Use your club’s ${escapeHtml(SOURCE_NAME)} sign-in. Clear any autofilled OptiMove credentials.</p>
+      <details class="gps-account-info"><summary>How your sign-in is used</summary>
       <p class="source-connections-note source-connections-check">Before you press Connect and test, check that both fields hold the ${escapeHtml(SOURCE_NAME)} account's username and password, not your OptiMove sign-in. If your browser filled either field, clear both and type the ${escapeHtml(SOURCE_NAME)} username and password yourself.</p>
       <p class="muted source-connections-note">OptiMove uses the password once to get an access key from ${escapeHtml(SOURCE_NAME)} and keeps only that key, encrypted. OptiMove does not retain the username or password after this request. Your browser or password manager may handle them according to its own settings. ${escapeHtml(SOURCE_NAME)} is then read once to check the account and list its teams; nothing is imported.</p>
+      </details>
       ${errorHtml(d.createError, "create")}
       <div class="data-sources-form-actions">
         <button class="plain-button data-sources-primary" type="submit" ${d.createBusy ? "disabled" : ""}>${d.createBusy ? "Connecting and testing..." : "Connect and test"}</button>
@@ -257,6 +278,17 @@ function renderCreateFormHtml(d) {
       </div>
     </form>
   `;
+}
+
+function continueToImportsHtml(connection) {
+  const entry = importSourceEntry();
+  if (!entry?.bound || entry.bound.connectionId !== String(connection.id) || connection.state !== "verified"
+      || !connection.boundTeams?.some((b) => b.state === "active" && String(b.teamId) === entry.teamId
+        && String(b.sourceTeamId) === entry.bound.sourceTeamId)) return "";
+  const { from, to } = state.trainingLoad.gpexe.period || {};
+  const dates = from && to ? formatDate(from) + (from === to ? "" : " – " + formatDate(to)) : "";
+  return `<p class="data-sources-notice" role="status">${escapeHtml(teamNameOf(entry.teamId) || "Your team")} is connected. No sessions were imported during setup.</p>
+    <button class="plain-button data-sources-primary gps-import-next" data-tab="training-load" type="button">Continue to Imports${dates ? " · " + escapeHtml(dates) : ""}</button>`;
 }
 
 function renderConnectionCardHtml(d, ctx, connection, clubName) {
@@ -268,31 +300,50 @@ function renderConnectionCardHtml(d, ctx, connection, clubName) {
   const writing = writeInFlight();
   // An open zone form disables the screen's other writes; it hides nothing on the cards (code review).
   const busy = writing || zoneFormOpen();
+  if (d.staleAfterWrite === id && !pending) {
+    return `<section class="data-sources-card source-connection" data-connection-id="${escapeAttr(id)}">
+      ${sourceIdentityHtml(source, { host: sourceHostProfile(connection.hostKey)?.hostname || hostLabelOf(connection) })}
+      <h4>${escapeHtml(connection.accountLabel || SOURCE_NAME)}</h4>
+      ${d.notice && d.noticeFor === id ? `<p class="data-sources-notice" role="status">${escapeHtml(d.notice)}</p>` : ""}
+      <p class="data-sources-warn" role="status">The request finished. Refresh to see the current connection before making another change.</p>
+      <button class="plain-button data-sources-primary" type="button" data-action="source-connections-reload" ${busy || d.loading ? "disabled" : ""}>${d.loading ? "Refreshing..." : "Refresh connection"}</button>
+    </section>`;
+  }
   const formOpen = (d.credentialOpen && String(d.credentialOpen.connectionId) === id) || (d.bindReview && String(d.bindReview.connectionId) === id) || (d.pairReview && String(d.pairReview.connectionId) === id) || (d.unbindOpen && String(d.unbindOpen.connectionId) === id);
   return `
     <section class="data-sources-card source-connection" data-connection-id="${escapeAttr(id)}">
+      ${sourceIdentityHtml(source, {
+        host: sourceHostProfile(connection.hostKey)?.hostname || hostLabelOf(connection),
+        step: pending || d.unbindOpen?.connectionId === id ? ""
+          : d.credentialOpen?.connectionId === id || connection.state !== "verified" ? "Account"
+          : d.bindReview?.connectionId === id ? "Confirm"
+          : !bound.length || d.pairReview?.connectionId === id ? "Team" : "",
+      })}
       <div class="data-sources-card-head">
-        <h4>${escapeHtml(SOURCE_NAME)} · ${escapeHtml(hostLabelOf(connection))}</h4>
-        <span class="data-sources-state ${badge.cls}">${escapeHtml(badge.label)}</span>
+        <h4>${escapeHtml(connection.accountLabel || SOURCE_NAME)}</h4>
+        <span class="data-sources-state ${pending ? "is-pending" : badge.cls}">${pending ? "Result not confirmed" : escapeHtml(badge.label)}</span>
       </div>
-      ${d.notice && d.noticeFor === id && !pending ? `<p class="data-sources-notice" role="status">${escapeHtml(d.notice)}</p>` : ""}
-      ${d.staleAfterWrite === id ? `<p class="data-sources-warn" role="status">The request was settled, but the connection could not be read again afterwards, so the facts below may be out of date. Open the tab again before the next change.</p>` : ""}
+      ${d.notice && d.noticeFor === id && !pending ? (!busy && continueToImportsHtml(connection)) || `<p class="data-sources-notice" role="status">${escapeHtml(d.notice)}</p>` : ""}
+      ${connection.state === "needs_reconnect" && !formOpen && !pending ? `<p class="muted">Reconnect with your club’s ${escapeHtml(SOURCE_NAME)} sign-in to restore access.</p>` : ""}
+      <details class="gps-account-info" ${connection.lastErrorCode && connection.state !== "needs_reconnect" && !formOpen ? "open" : ""}>
+        <summary>Account details</summary>
       <dl class="data-sources-facts">
         <dt>Account</dt><dd>${escapeHtml(connection.accountLabel || "")}</dd>
+        <dt>Server</dt><dd>${escapeHtml(sourceHostProfile(connection.hostKey)?.hostname || hostLabelOf(connection))}</dd>
         <dt>Credential</dt><dd>${connection.hasCredential ? "Access token stored, encrypted. It is never shown." : "None stored yet."}</dd>
         <dt>Last verified</dt><dd>${connection.lastVerifiedAt ? escapeHtml(fmtDateTime(connection.lastVerifiedAt)) : "Never"}</dd>
         ${connection.lastErrorCode ? `<dt>Last problem</dt><dd>${escapeHtml(lastProblemText(connection.lastErrorCode))}${connection.lastErrorAt ? ` (${escapeHtml(fmtDateTime(connection.lastErrorAt))})` : ""}</dd>` : ""}
         <dt>Bound teams</dt><dd>${bound.length ? escapeHtml(plural(bound.length, "team", "teams")) : "None yet"}</dd>
-      </dl>
+      </dl></details>
       ${pending ? renderUnconfirmedHtml(d, pending) : ""}
       ${d.credentialOpen && String(d.credentialOpen.connectionId) === id ? renderCredentialFormHtml(d, connection, clubName) : ""}
       ${d.pairReview && String(d.pairReview.connectionId) === id ? renderPairReviewHtml(d, connection, clubName) : ""}
       ${d.bindReview && String(d.bindReview.connectionId) === id ? renderBindReviewHtml(d, connection, clubName) : ""}
       ${d.unbindOpen && String(d.unbindOpen.connectionId) === id ? renderUnbindFormHtml(d, connection) : ""}
-      ${formOpen || pending ? "" : renderActionsHtml(d, connection, attempt, busy)}
       ${!formOpen && d.testError && String(d.testError.connectionId) === id ? errorHtml(d.testError, d.testError.context || "") : ""}
       ${!formOpen && d.unbindError && String(d.unbindError.connectionId) === id ? errorHtml(d.unbindError) : ""}
-      ${attempt && !formOpen ? renderAttemptHtml(d, ctx, connection, attempt, busy) : ""}
+      ${attempt && !formOpen && !pending ? renderAttemptHtml(d, ctx, connection, attempt, busy) : ""}
+      ${formOpen || pending ? "" : renderActionsHtml(d, connection, attempt, busy)}
       ${renderBoundTeamsHtml(d, connection, busy, formOpen, writing)}
       ${d.ended && d.noticeFor === id ? renderEndedHtml(d.ended) : ""}
     </section>
@@ -344,8 +395,11 @@ function renderCredentialFormHtml(d, connection, clubName) {
       <label class="search-field"><span>${escapeHtml(SOURCE_NAME)} password</span>
         <input name="password" type="password" required maxlength="512" autocomplete="current-password" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other">
       </label>
+      <p class="source-connections-check">Use your club’s ${escapeHtml(SOURCE_NAME)} sign-in. Clear any autofilled OptiMove credentials.</p>
+      <details class="gps-account-info"><summary>How your sign-in is used</summary>
       <p class="source-connections-note source-connections-check">Before you press ${reconnect ? "Reconnect" : "Connect"}, check that both fields hold the ${escapeHtml(SOURCE_NAME)} account's username and password, not your OptiMove sign-in. If your browser filled either field, clear both and type the ${escapeHtml(SOURCE_NAME)} username and password yourself.</p>
       <p class="muted source-connections-note">The password is exchanged for an access token right away; OptiMove stores only that token, encrypted. OptiMove does not retain the username or password after this request. Your browser or password manager may handle them according to its own settings. ${escapeHtml(SOURCE_NAME)} is read once to check the token${bound ? " and every bound team" : ""}; nothing is imported.</p>
+      </details>
       ${errorHtml(d.credentialError, "credential")}
       <div class="data-sources-form-actions">
         <button class="plain-button data-sources-primary" type="submit" ${d.credentialBusy ? "disabled" : ""}>${d.credentialBusy ? (reconnect ? "Reconnecting..." : "Connecting and testing...") : (reconnect ? "Reconnect" : "Connect")}</button>
@@ -381,7 +435,7 @@ function renderUnconfirmedHtml(d, pending) {
     return `
       <div class="data-sources-error source-connections-unconfirmed" role="alert">
         <p>${pending.action === "create"
-          ? `<strong>Result not confirmed.</strong> The server's answer was lost, so this screen cannot tell yet whether the connection was created. <strong>Check result</strong> asks again; it never creates a second connection. Your ${escapeHtml(SOURCE_NAME)} password was not kept: once the connection is confirmed, you type the username and password again.`
+          ? `<strong>Result not confirmed.</strong> No reply arrived. Check the same request without creating a duplicate. Your ${escapeHtml(SOURCE_NAME)} password was not saved. Sign in again once the connection is confirmed.`
           : `<strong>Result not confirmed.</strong> The answer to the ${escapeHtml(what)} was lost, so this screen cannot say whether it was made. Check result asks the server for the same request again - it is never done twice.`}</p>
         ${noticeHere}
         <div class="data-sources-form-actions">
@@ -419,13 +473,15 @@ function renderAttemptHtml(d, ctx, connection, attempt, busy) {
         : `${stamp} did not succeed: ${connectionMessage({ code: result.code })}`;
   return `
     <div class="source-connections-attempt">
+      ${result.outcome === "ok" && connection.state === "verified" && !d.unconfirmed && d.staleAfterWrite !== id
+        ? `<strong class="gps-verified">${!bound.length ? "Choose the matching team" : escapeHtml(plural(bound.length, "team bound", "teams bound"))}</strong>` : ""}
       <p class="${result.outcome === "ok" ? "muted" : "data-sources-warn"}">${escapeHtml(outcomeText)}</p>
       ${teams && open ? `
         <div class="source-connections-teams" id="source-connections-teams-${escapeAttr(id)}">
           <p class="data-sources-form-title">${escapeHtml(SOURCE_NAME)} teams this account can see${typeof result.sourceTeamCount === "number" ? ` (${result.sourceTeamCount})` : ""}${result.sourceTeamsTruncated ? " - first page only" : ""}</p>
           <p class="muted">${ctx.basis === "platform_admin"
             ? "Every team the account sees, with the approved OptiMove team where a pair exists under Data sources. Nothing is preselected; a team is bound only from here, after a review."
-            : "Every team your club's own GPEXE account sees. Match each GPEXE team to the OptiMove team it belongs to (Approve pair), then press Bind. Nothing is preselected."}</p>
+            : "Every team your club's own GPEXE account sees. Approve the match, then press Bind. Nothing is preselected."}</p>
           ${teams.length ? `
             <ul class="source-connections-team-list">
               ${teams.map((team) => {

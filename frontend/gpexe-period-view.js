@@ -149,7 +149,21 @@ function gridHtml(gx, byDay, now, range, suggestedTo, monthFacts = "") {
 // UX review (MEDIUM): the sessions of the chosen (or suggested) days, grouped by date, each opening its review; at most
 // SESSIONS_LISTED, then how many more. Nothing while no day is chosen.
 const SESSIONS_LISTED = 8;
-function rangeListHtml(range, byDay, nameOf, timeOf, older = null, expanded = false) {
+// Reuse the calendar's visibility, date and cut-list rules above the work list.
+// A placeholder in the calendar is never turned into an actionable session.
+export function chosenSessionsHtml(gx, nameOf, timeOf) {
+  const range = periodRange(gx);
+  if (!range || periodOf(gx).open || !gx.candidates) return "";
+  if (periodOf(gx).browseAll) return `<div class="gps-chosen-head"><button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-period-scope">Back to ${escapeHtml(periodText(range.from, range.to))} UTC</button></div>`;
+  const body = rangeListHtml(range, sessionsByDay(gx), nameOf, timeOf, gx.older, periodOf(gx).expanded, true);
+  return `<section class="gps-chosen" aria-label="Sessions on selected dates">
+    <div class="gps-chosen-head"><h3>${escapeHtml(range.from === range.to ? formatDate(range.from) : periodText(range.from, range.to))} UTC</h3>
+    <button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-period-scope">All dates</button></div>
+    ${body || '<p class="muted" role="status">No sessions listed for these dates yet.</p>'}
+  </section>`;
+}
+
+function rangeListHtml(range, byDay, nameOf, timeOf, older = null, expanded = false, summary = false) {
   if (!range) return "";
   const days = [...byDay.keys()].filter((d) => d >= range.from && d <= range.to).sort();
   const every = days.flatMap((d) => byDay.get(d).map((x) => ({ ...x, day: d })));
@@ -170,11 +184,11 @@ function rangeListHtml(range, byDay, nameOf, timeOf, older = null, expanded = fa
   }
   return `
     <div class="period-daylist" role="group" aria-label="Sessions already found on these days">
-      <p class="period-daylist-title">Already found on these days</p>
+      ${summary ? "" : '<p class="period-daylist-title">Already found on these days</p>'}
       ${groups.map((grp) => `
-        <p class="period-daylist-date">${escapeHtml(formatDate(grp.day))} UTC</p>
+        ${summary && range.from === range.to ? "" : `<p class="period-daylist-date">${escapeHtml(formatDate(grp.day))} UTC</p>`}
         <ul>
-          ${grp.items.map(({ c, chip }) => `<li><button type="button" class="plain-button gpexe-button period-daylist-open" data-action="training-load-gpexe-open" data-candidate-id="${escapeAttr(c.id)}"><span>${escapeHtml(`${nameOf(c)} · ${timeOf(c.sessionStartedAt, c)}`)}</span><span class="period-chip is-${chip.cls}" aria-hidden="true">${chip.glyph}</span><span class="period-daylist-state${chip.cls === "out" ? " muted" : ""}">${escapeHtml(chip.word)}</span></button></li>`).join("")}
+          ${grp.items.map(({ c, chip }) => `<li><button type="button" class="plain-button gpexe-button period-daylist-open" data-action="training-load-gpexe-open" data-candidate-id="${escapeAttr(c.id)}"><span>${escapeHtml(`${nameOf(c)} · ${timeOf(c.sessionStartedAt, c)}`)}${summary && Number.isInteger(c.athleteCount) ? `<small>${escapeHtml(plural(c.athleteCount, "athlete", "athletes"))}</small>` : ""}</span><span class="period-chip is-${chip.cls}" aria-hidden="true">${chip.glyph}</span><span class="period-daylist-state${chip.cls === "out" ? " muted" : ""}">${escapeHtml(chip.word)}</span></button></li>`).join("")}
         </ul>`).join("")}
       ${unreadNote}
       ${all.length > SESSIONS_LISTED ? `<button type="button" class="plain-button gpexe-button period-expand" data-action="training-load-gpexe-period-expand" aria-expanded="${Boolean(expanded)}">${expanded ? "Show fewer" : "Show all (" + all.length + ")"}</button>` : ""}
@@ -247,7 +261,7 @@ export function renderPeriodHtml(gx, status, { nameOf, timeOf, running = false, 
             <span class="period-range-text">${escapeHtml(`${periodText(range.from, range.to, now)} · ${plural(range.days, "day", "days")}`)}</span>
             <span class="period-range-actions">${search}${chosen ? `<button type="button" class="plain-button gpexe-button" data-action="training-load-gpexe-period-clear">Clear</button>` : ""}</span>
           </div>` : ""}
-        ${rangeListHtml(range, byDay, nameOf, timeOf, gx.older, s.expanded)}
+        ${chosen && !s.open && !s.browseAll && gx.candidates ? "" : rangeListHtml(range, byDay, nameOf, timeOf, gx.older, s.expanded)}
       </div>
     </section>
   `;

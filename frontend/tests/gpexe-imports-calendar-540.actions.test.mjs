@@ -99,6 +99,7 @@ async function openImports() {
 }
 const gx = () => state.trainingLoad.gpexe;
 const html = () => renderTrainingLoadCoachHtml();
+const selected = () => html().split('<section class="gps-chosen"')[1].split("</section>")[0];
 const panel = () => { const h = html(); const i = h.indexOf('<section class="gpexe-panel imports-period'); return i < 0 ? "" : h.slice(i, h.indexOf("</section>", i)); };
 const posts = () => fetchCalls.filter((c) => c.url.endsWith("/checks") && c.method === "POST");
 const dayCell = (p, day) => (p.match(new RegExp(`<button type="button" class="period-day[^"]*" data-action="training-load-gpexe-period-day" data-day="${day}"[^>]*>[\\s\\S]*?</button>`)) || [""])[0];
@@ -192,10 +193,10 @@ test("#540 4: a cut list: older chosen days are read on their own (at most to th
   await act("training-load-gpexe-period-day", { day: D(12) });
   await settle();
   assert.deepEqual(gets("/candidates?from="), [`/candidates?from=${D(8)}&to=${D(8)}`, `/candidates?from=${D(8)}&to=${D(12)}`], "the first tap is a one-day period; the second makes it longer");
-  assert.match(panel(), /Reading 2 older sessions on these days\.\.\./, "said while they are read");
+  assert.match(selected(), /Reading 2 older sessions on these days\.\.\./, "said while they are read");
   release();
   await settle();
-  const p = panel();
+  const p = selected();
   assert.match(p, /data-action="training-load-gpexe-open" data-candidate-id="cand-51"[\s\S]*?>imported</);
   assert.match(p, /data-action="training-load-gpexe-open" data-candidate-id="cand-52"[\s\S]*?>needs you</);
   assert.doesNotMatch(p, /Reading \d+ older/);
@@ -228,7 +229,7 @@ test("#540 6 (code review): a list reload drops the answer to the older-days rea
   await settle();
   releaseA();
   await settle();
-  assert.match(panel(), /data-candidate-id="cand-52"[\s\S]*?>needs you</, "the newer answer stays");
+  assert.match(selected(), /data-candidate-id="cand-52"[\s\S]*?>needs you</, "the newer answer stays");
 });
 
 test("#540 7 (code review): an older read the server cut keeps the calendar's marks for the days it did not list, and says some are not listed", async () => {
@@ -245,8 +246,8 @@ test("#540 7 (code review): an older read the server cut keeps the calendar's ma
   const p = panel();
   assert.match(dayCell(p, D(8)), /period-chip is-needs/, "the day the cut read did not reach keeps its mark");
   assert.match(dayCell(p, D(10)), /period-chip is-out/, "so does a day between its first day and its first listed day");
-  assert.match(p, /data-candidate-id="cand-60"/, "the listed one opens");
-  assert.match(p, /2 older sessions are not listed here\./);
+  assert.match(selected(), /data-candidate-id="cand-60"/, "the listed one opens");
+  assert.match(selected(), /2 older sessions are not listed here\./);
 });
 
 test("#540 8 (code review): suggested days on a cut list are read without choosing them, and nothing waits forever", async () => {
@@ -282,7 +283,7 @@ test("#540 9 (code review): a failed older read of one day is read again when th
   await act("training-load-gpexe-period-day", { day: D(8) });
   await settle();
   assert.equal(gets(`/candidates?from=${D(8)}&to=${D(8)}`).length, 2);
-  assert.match(panel(), /data-candidate-id="cand-70"/);
+  assert.match(selected(), /data-candidate-id="cand-70"/);
 });
 
 test("#540 10 (code review): on the list's first day, a listed session the browser moved to Needs you (a link change) still counts as listed", async () => {

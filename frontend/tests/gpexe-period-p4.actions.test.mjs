@@ -263,8 +263,13 @@ test("P4 7: the chosen days list the sessions already found on them, by date, ea
   await act("training-load-gpexe-period-mode", { mode: "period" });
   await act("training-load-gpexe-period-day", { day: d1 });
   await act("training-load-gpexe-period-day", { day: d2 });
-  const p = panel();
-  assert.match(p, /Already found on these days/);
+  const p = html().split('<section class="gps-chosen"')[1].split("</section>")[0];
+  assert.match(p, /Sessions already found on these days/);
+  assert.doesNotMatch(panel(), /period-daylist-open/, "one list on desktop");
+  await act("training-load-gpexe-period-toggle");
+  assert.match(panel(), /Already found on these days/);
+  assert.doesNotMatch(html(), /class="gps-chosen"/, "one list in the open sheet");
+  await act("training-load-gpexe-period-toggle");
   assert.match(p, /data-action="training-load-gpexe-open" data-candidate-id="cand-2"[^>]*><span>Full training 2 · \d\d:\d\d UTC<\/span><span class="period-chip is-needs" aria-hidden="true">!<\/span><span class="period-daylist-state">needs you<\/span>/);
   assert.match(p, /data-candidate-id="cand-3"/);
   assert.ok(p.indexOf("cand-2") < p.indexOf("cand-3"), "by date");
@@ -344,17 +349,17 @@ test("P4 11: a session near midnight UTC is marked on the day the server searche
     assert.match(dayCell(p, prevDay(5)), /period-chip/, "on its UTC day (the search's)");
     assert.doesNotMatch(dayCell(p, prevDay(6)), /period-chip/, "not on the next local day");
     Object.assign(gx().period, { from: prevDay(5), to: prevDay(5), anchor: "" });
-    const chosen = panel();
+    const chosen = html().split('<section class="gps-chosen"')[1].split("</section>")[0];
     const date = (n) => prevDay(n).split("-").reverse().join(".");
     assert.ok(chosen.includes(date(5) + " UTC"));
     assert.ok(chosen.includes(date(6) + " 08:30 Asia/Tokyo"));
-    assert.ok(chosen.includes('data-from="' + prevDay(5) + '" data-to="' + prevDay(5) + '"'));
+    assert.ok(panel().includes('data-from="' + prevDay(5) + '" data-to="' + prevDay(5) + '"'));
   } finally {
     if (keep === undefined) delete process.env.TZ; else process.env.TZ = keep;
   }
 });
 
-test("P4 12: after a search from the chooser the chosen days are cleared, so the next look shows the days a session needs", async () => {
+test("P4 12: a search preserves the selected dates until Clear, which reveals the next suggestion", async () => {
   resetState();
   let list = [];
   installFetchMock(gpexeServer({ candidates: [] }));
@@ -365,7 +370,9 @@ test("P4 12: after a search from the chooser the chosen days are cleared, so the
   await act("training-load-gpexe-period-day", { day: a });
   await act("training-load-gpexe-period-day", { day: b });
   await act("training-load-gpexe-check", { from: a, to: b });
-  assert.equal(period.periodRange(), null, "cleared once the search starts");
+  assert.deepEqual(period.periodRange(), { from: a, to: b, days: 3 });
+  await act("training-load-gpexe-period-clear");
+  assert.equal(period.periodRange(), null, "explicit clear restores suggestions");
   const x = prevDay(20);
   list = [row(1, x, { approvalBlockers: ["not_confirmed_for_import"] })];
   installFetchMock(gpexeServer({ candidates: list }));
@@ -591,16 +598,16 @@ test("Imports: all sessions on one day, status counts and read-only controls", a
   installFetchMock(gpexeServer({ candidates }));
   await openImports();
   await act("training-load-gpexe-period-day", { day: d });
-  const count = () => (panel().match(/class="plain-button gpexe-button period-daylist-open"/g) || []).length;
+  const count = () => (html().match(/class="plain-button gpexe-button period-daylist-open"/g) || []).length;
   assert.equal(count(), 8);
-  assert.match(panel(), /Show all \(10\)/);
+  assert.match(html(), /Show all \(10\)/);
   assert.match(dayCell(panel(), d), /period-needs-total">! 1/);
   assert.match(panel(), /Search selected dates/);
   gx().status.viewer.canCheck = false;
   await act("training-load-gpexe-period-expand");
   assert.equal(count(), 10);
   assert.doesNotMatch(panel(), /data-action="training-load-gpexe-check"/);
-  assert.match(panel(), /Show fewer/);
+  assert.match(html(), /Show fewer/);
   await act("training-load-gpexe-period-expand");
   assert.equal(count(), 8);
   assert.equal(posts().length, 0);

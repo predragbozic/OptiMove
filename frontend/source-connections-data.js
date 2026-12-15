@@ -28,7 +28,18 @@ const BASE = `/api/training-load/sources/${SOURCE_SYSTEM}/connections`;
 // The one host profile a connection may be created on today (owner decision
 // 2026-09-29: server3 / rest_v1, a token from a one-time exchange). The
 // server refuses every other key; this list only names what the form offers.
-export const HOST_PROFILES = Object.freeze([{ hostKey: "server3", label: "GPEXE server3" }]);
+export const HOST_PROFILES = Object.freeze([
+  Object.freeze({ hostKey: "server3", label: "GPEXE server3", hostname: "server3.gpexe.com" }),
+]);
+
+// Match complete, approved spellings. A pasted server address is never a request URL.
+// The existing API receives only the catalog key and does its own independent check.
+export function sourceHostProfile(value) {
+  const text = String(value ?? "").trim().toLowerCase();
+  return HOST_PROFILES.find(({ hostKey, hostname }) =>
+    text === hostKey || text === hostname || text === hostname + "/"
+    || text === "https://" + hostname || text === "https://" + hostname + "/");
+}
 export const CREDENTIAL_KIND = "exchanged_token";
 export const UNBIND_REASON_MAX = 500;
 export const ACCOUNT_LABEL_MAX = 120;
@@ -124,8 +135,43 @@ export function connectionById(id) {
   return (sc().connections || []).find((row) => String(row.id) === String(id)) || null;
 }
 
+export function startSourceCreation() {
+  const d = sc();
+  const club = clubNameOf(activeClubId()).trim().replace(/\s+/g, " ");
+  const suffix = " · " + SOURCE_NAME;
+  // Keep the label editable and unrelated to the sign-in fields.
+  d.createDraft.accountLabel = club
+    ? club.slice(0, ACCOUNT_LABEL_MAX - suffix.length).replace(/[\uD800-\uDBFF]$/, "").trimEnd() + suffix
+    : SOURCE_NAME;
+  d.createOpen = true;
+}
+
+// A navigation hint only, never an access grant. The existing Settings checks and
+// live list still decide what can be shown. No credential, team name or URL is kept.
+export function setImportSourceEntry(fromImports) {
+  const gx = state.trainingLoad?.gpexe;
+  const ws = state.currentUser?.activeWorkspace;
+  const clubId = gx?.guide?.conn?.clubId;
+  sc().importEntry = fromImports && state.trainingLoad?.section === "imports"
+    && gx?.status?.viewer?.identityAdmin === true && gx.teamId && state.currentUser?.id
+    && ws?.type === "club" && clubId && String(ws.scopeId) === String(clubId)
+    ? { clubId: String(clubId), teamId: String(gx.teamId), userId: state.currentUser.id, openNew: true }
+    : null;
+}
+
+export function importSourceEntry() {
+  const entry = sc().importEntry;
+  const gx = state.trainingLoad?.gpexe;
+  if (!entry || state.activeTab !== "organization" || state.organization?.section !== "sourceConnections"
+    || state.currentUser?.id !== entry.userId || state.trainingLoad?.section !== "imports"
+    || String(gx?.teamId) !== entry.teamId || gx?.status?.viewer?.identityAdmin !== true
+    || sourceConnectionsAdminContext()?.clubId !== entry.clubId) return null;
+  return entry;
+}
+
 export function resetSourceConnectionsForms() {
   const d = sc();
+  if (d.importEntry) delete d.importEntry.bound;
   d.createOpen = false;
   d.createDraft = { hostKey: HOST_PROFILES[0].hostKey, accountLabel: "" };
   d.createError = null;
@@ -173,6 +219,8 @@ function resetClubState(clubId) {
 export function enterSourceConnectionsSection() {
   const d = sc();
   if (writeInFlight()) return;
+  // A fresh visit may be for a different team in the same club.
+  resetSourceConnectionsForms();
   d.connections = null;
   d.error = null;
   // The presented team list, the open list, a notice and the ended row belong
@@ -240,7 +288,17 @@ export async function loadSourceConnections(render) {
   try {
     const response = await request(`${BASE}?clubId=${encodeURIComponent(clubId)}`);
     if (generation !== d.generation) return;
-    d.connections = Array.isArray(response.connections) ? response.connections : [];
+    if (!Array.isArray(response?.connections)) throw new Error("Invalid connection list");
+    d.connections = response.connections;
+    d.staleAfterWrite = "";
+    const entry = importSourceEntry();
+    if (entry?.openNew && entry.clubId === clubId) {
+      entry.openNew = false;
+      if (!d.connections.length && !writeInFlight() && !d.createOpen) {
+        resetSourceConnectionsForms();
+        startSourceCreation();
+      }
+    }
   } catch (error) {
     if (generation !== d.generation) return;
     d.error = errorInfo(error);
@@ -506,6 +564,14 @@ export async function testConnection(render, connectionId) {
 // Approve and bind
 // ---------------------------------------------------------------------------
 
+// A login or an approved pair alone cannot offer a hand-off to Imports.
+function rememberImportBinding(connectionId, binding) {
+  const entry = importSourceEntry();
+  if (entry && entry.teamId === String(binding.teamId) && !sc().staleAfterWrite) {
+    entry.bound = { connectionId: String(connectionId), sourceTeamId: String(binding.sourceTeamId) };
+  }
+}
+
 export async function bindTeam(render) {
   const d = sc();
   const review = d.bindReview;
@@ -521,6 +587,7 @@ export async function bindTeam(render) {
     await adoptAnswer(response, id);
     if (generation !== d.generation) return;
     resetSourceConnectionsForms();
+    rememberImportBinding(id, review);
     d.noticeFor = id;
     d.notice = response.result?.idempotent
       ? `${review.teamName} was already bound to ${SOURCE_NAME} team ${review.sourceTeamId}; nothing changed.`
@@ -722,6 +789,7 @@ export async function checkUnconfirmed(render) {
     if (generation !== d.generation) return;
     await adoptAnswer(response, pending.connectionId);
     if (generation !== d.generation) return;
+    rememberImportBinding(pending.connectionId, pending.body);
     d.noticeFor = String(pending.connectionId);
     d.notice = `${pending.teamName} reads from ${SOURCE_NAME} team ${pending.body.sourceTeamId}${response.result?.idempotent ? " (the earlier request had gone through)" : ""}.`;
     d.unconfirmed = null;

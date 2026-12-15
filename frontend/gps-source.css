@@ -1,0 +1,131 @@
+/* Shared provider identity. The GPEXE artwork has transparent margins. */
+.gps-source-identity, .gps-source-sign, .gps-source-steps, .gps-source-steps li,
+.gps-chosen-head, .gps-account-label summary {
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+}
+.gps-source-identity { justify-content: space-between; flex-wrap: wrap; }
+.gps-source-sign { gap: 8px; }
+.gps-source-sign small { color: #55565c; font-size: 13px; font-weight: 500; }
+.gps-source-mark {
+  width: 98px; height: 30px; overflow: hidden; display: inline-flex; flex: none;
+  align-items: center; justify-content: center;
+}
+.gps-source-mark img { width: 100%; max-height: 100%; object-fit: contain; flex: none; }
+[data-gps-source="gpexe"] .gps-source-mark img { width: 146%; max-width: none; max-height: none; height: auto; }
+.gps-source-identity.is-compact .gps-source-mark { width: 72px; height: 24px; }
+.gps-source-steps { list-style: none; margin: 0; padding: 0; gap: 8px; font-size: 13px; color: #53545a; }
+.gps-source-steps li { gap: 5px; }
+.gps-source-steps li + li::before { content: ""; width: 18px; height: 1px; background: #d7d7db; }
+.gps-source-steps li span {
+  display: grid; place-items: center; width: 24px; height: 24px;
+  background: #f1f1f3; border-radius: 50%; font-weight: 650;
+}
+.gps-source-steps [aria-current] { font-weight: 700; color: #202126; }
+.gps-source-steps [aria-current] span { color: white; background: #232429; }
+.source-connections, .gpexe-imports {
+  --accent: #25262a; --accent-strong: #202126; --accent-soft: #f4f4f6;
+  --surface-soft: #f5f5f6; --success: #303137;
+}
+.organization-view:has(.source-connections) .organization-scope-card {
+  background: #f5f5f6; border-color: transparent; color: #242529;
+}
+.organization-view:has(.source-connections) .organization-scope-card :is(span, small, strong) { color: #3b3c40; }
+.panel.source-connections {
+  width: 100%; max-width: 720px; margin-inline: auto; background: #fff; box-shadow: none;
+  border: 0; padding: clamp(6px, 2vw, 24px); color: #222329;
+}
+.source-connections .data-sources-card, .source-connections .data-sources-form,
+.source-connections .data-sources-confirm {
+  min-width: 0; border: 0; box-shadow: none; padding: 0; background: white; gap: 14px;
+}
+.source-connections .data-sources-card { padding-block: 14px; }
+.gps-setup-from-imports .panel.source-connections {
+  max-width: 568px; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px;
+}
+.gps-setup-from-imports .source-connections > :not(.gps-import-return,.gps-source-club) { grid-column: 1 / -1; }
+.gps-setup-from-imports .source-connections .data-sources-card { padding-top: 0; }
+.gps-setup-from-imports .source-connections .gps-import-return {
+  justify-self: start; background: white; padding-inline: 0; text-align: left; white-space: normal; overflow-wrap: anywhere;
+}
+.gps-setup-from-imports .gps-source-club {
+  font-size: 14px; font-weight: 600; max-width: min(30vw, 160px); margin: 0; text-align: right; overflow-wrap: anywhere;
+}
+.source-connections .data-sources-card + .data-sources-card { border-top: 1px solid #dedee0; }
+.source-connections .source-connections-credential { width: 100%; max-width: 520px; margin-inline: auto; }
+.source-connections .data-sources-card:has(.source-connections-credential) { max-width: 520px; width: 100%; margin-inline: auto; }
+.source-connections .source-connections-credential .data-sources-form-title { font-size: 21px; letter-spacing: -.03em; }
+.source-connections .gps-host-hint { margin-top: -6px; font-size: 13px; color: #52535a; }
+.source-connections .gps-server input[aria-invalid="true"] { box-shadow: inset 0 0 0 2px #8b3b28; }
+.source-connections:has(.gps-server input[aria-invalid="true"]) .gps-host-hint { color: #8b3b28; font-weight: 600; }
+.source-connections .gps-server input { font-variant-numeric: tabular-nums; }
+.source-connections .data-sources-form .search-field { margin: 0; }
+.source-connections .data-sources-form .search-field > span { font-size: 14px; font-weight: 600; color: #202126; }
+.source-connections :is(.source-connections-credential input,select) {
+  min-height: 48px; background: #f3f3f5; border: 0; border-radius: 12px; width: 100%;
+  min-width: 0; padding: 10px 14px; color: #202126; box-sizing: border-box; font-size: 16px;
+}
+.source-connections :is(.gps-account-info,.gps-account-label) { margin: 0; padding: 0; font-size: 14px; }
+.source-connections :is(.gps-account-info,.gps-account-label) summary {
+  cursor: pointer; min-height: 44px; line-height: 1.4; color: #4d4e55; padding-block: 10px;
+}
+.gps-account-label summary { justify-content: space-between; }
+.gps-account-label summary strong { color: #242529; margin-left: auto; max-width: 60%; overflow-wrap: anywhere; }
+.gps-account-label summary::after { content: "⌄"; flex: none; }
+.gps-account-label[open] summary::after { transform: rotate(180deg); }
+.gps-account-label[open] summary strong { display: none; }
+.source-connections .plain-button { border: 0; min-height: 44px; background: #f1f1f3; color: #242529; border-radius: 11px; }
+.source-connections .data-sources-primary, .source-connections-team-list .plain-button:not(.ghost),
+body:not(.athlete-mode):not(.login-mode) .gpexe-imports .primary-button:not(:disabled) {
+  color: white; background: #242529; border-color: #242529;
+}
+.source-connections .source-connections-check { margin: 0; color: #4d4e54; font-size: 14px; }
+.source-connections :is(.data-sources-state,.data-sources-state.is-on,.data-sources-notice,.gps-verified) {
+  padding: 9px 12px; border: none; background: #f3f3f5; color: #232428; border-radius: 10px;
+}
+.source-connections .gps-verified { display: block; font-size: 16px; }
+.source-connections .gps-import-next { width: 100%; white-space: normal; scroll-margin-block: 112px; }
+.source-connections .source-connections-teams, .source-connections .source-connections-team-list > li {
+  background: #fff; padding: 0; border: 0; border-radius: 0;
+}
+.source-connections .source-connections-team-list > li { padding-block: 12px; border-block-end: 1px solid #e7e7e8; }
+.source-connections .source-connections-team-list .plain-button { min-width: 120px; }
+.source-connections .source-connections-actions { column-gap: 8px; }
+.source-connections .source-connections-actions .plain-button:not(.data-sources-primary) { background: #fff; }
+.source-connections .source-connections-actions .plain-button:disabled { opacity: .55; }
+body:not(.athlete-mode):not(.login-mode) .gpexe-imports .imports-tabs .om-tab[aria-current="page"] { color: #242529; }
+.gpexe-imports .gps-chosen-head > .plain-button { background: #f3f3f5; border: 0; border-radius: 10px; }
+.gpexe-imports .gps-chosen .period-daylist li + li { border-top: 1px solid #e8e8ec; }
+.source-connections :focus-visible, .gpexe-imports :focus-visible { outline: 3px solid #303139; outline-offset: 2px; }
+.gpexe-imports .gps-chosen {
+  box-sizing: border-box; width: 100%; max-width: 860px; margin-inline: 0; padding: 6px 14px; border-radius: 10px;
+  background: white; color: #242529; border-bottom: 1px solid #e6e6e8;
+}
+.gps-chosen-head { justify-content: space-between; flex-wrap: wrap; }
+.gps-chosen-head h3 { font-size: 16px; min-width: 0; margin: 0; }
+.gps-chosen .period-daylist { margin: 0; padding: 0; border: 0; background: white; }
+.gps-chosen .period-daylist ul { padding: 0; list-style: none; margin: 0; }
+.gps-chosen .period-daylist-open {
+  display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 6px;
+  align-items: center; padding: 12px 6px; text-align: left; border: 0; width: 100%; border-radius: 8px;
+  white-space: normal; overflow-wrap: anywhere; background: white; color: #242529; font-size: 15px;
+}
+.gps-chosen .period-daylist-open:hover { background: #f6f6f7; }
+.gps-chosen .period-daylist-open small { display: block; font-weight: 450; color: #55565a; font-size: 13px; margin-top: 4px; }
+.gps-chosen .period-daylist-state { font-size: 13px; color: #35363b; }
+.gps-chosen .gpexe-button { min-height: 44px; }
+.gpexe-map-confirm .gpexe-link-pair { padding-block: 6px; border-bottom: 1px solid #e6e6e8; }
+.gpexe-map-confirm .gps-defer { min-height: 44px; margin-left: 8px; border-radius: 10px; background: #f4f4f6; color: #242529; border: 0; }
+.gpexe-imports .gps-review-target { flex-basis: 100%; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+body:not(.athlete-mode):not(.login-mode) .gpexe-imports :is(.imports-banner,.imports-row-pill.is-ready,.gpexe-success,.imports-batch-results li.is-imported) {
+  background: #f4f4f6; border-color: #dddddf; color: #292a30;
+}
+@media (max-width: 600px) {
+  .gps-source-steps { width: 100%; justify-content: space-between; font-size: 12px; gap: 4px; }
+  .gps-source-steps li + li::before { width: 9px; }
+  .gps-source-steps li { gap: 3px; }
+  .gps-source-mark { width: 84px; height: 26px; }
+  .source-connections .data-sources-form-actions > button { flex: 1 0 100%; width: 100%; }
+  .source-connections .source-connections-credential { gap: 9px; }
+  .gps-chosen .period-daylist-open { font-size: 14px; }
+  .gpexe-imports .gps-review-target { font-size: 12px; }
+}

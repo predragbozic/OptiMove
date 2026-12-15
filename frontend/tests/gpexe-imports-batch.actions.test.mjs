@@ -143,6 +143,24 @@ function result(summary = {}, results = []) {
   return { status: 200, body: { results, summary: { requested: results.length, imported: 0, alreadyImported: 0, refused: 0, unknown: 0, notAttempted: 0, ...summary } } };
 }
 
+test("A selected evening match cannot be expanded to include the morning training", async () => {
+  resetState();
+  installFetchMock(gpexeServer({ teamStatus: { [TEAM_A]: {} }, candidates: [
+    ready(1, { label: "Training", sessionStartedAt: "2026-12-06T09:00:00Z" }),
+    ready(2, { label: "Match", sessionStartedAt: "2026-12-06T17:00:00Z" }),
+  ] }));
+  await openImports();
+  await pick("cand-2");
+  assert.doesNotMatch(html(), /data-action="training-load-gpexe-import-ready"/);
+  gx().chooseOpen = false;
+  assert.match(html(), /Review 1 selected session/);
+  await act("training-load-gpexe-import-ready");
+  assert.equal(gx().batch.confirming, true);
+  assert.deepEqual(Object.keys(gx().batch.selected), ["cand-2"]);
+  await act("training-load-gpexe-batch-back");
+  assert.deepEqual(Object.keys(gx().batch.selected), ["cand-2"]);
+});
+
 test("1. nothing is chosen before the coach chooses: every Ready checkbox is empty, 0 selected, Review disabled", async () => {
   resetState();
   installFetchMock(gpexeServer({ teamStatus: { [TEAM_A]: {} }, candidates: [ready(1), ready(2), ready(3)] }));

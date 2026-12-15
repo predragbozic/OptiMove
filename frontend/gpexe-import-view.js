@@ -26,7 +26,8 @@ import { renderTimezoneFixHtml, timezoneAskSentence } from "./gpexe-timezone-vie
 import { importedActivityOf, renderEstimateTargetsHtml, renderImportedActivityLink } from "./gpexe-estimate-link.js";
 import { renderTeamSwitchLineHtml, renderTeamSwitchPanelHtml } from "./team-import-switch-view.js";
 import { escapeAttr, escapeHtml, formatDate, renderOption } from "./utils.js";
-import { lastImportedDay, monthCounts, periodText, renderPeriodHtml, shownMonth } from "./gpexe-period-view.js";
+import { sourceIdentityHtml } from "./gps-source-ui.js";
+import { chosenSessionsHtml, lastImportedDay, monthCounts, periodText, renderPeriodHtml, shownMonth } from "./gpexe-period-view.js";
 import { periodOf, sessionDay } from "./gpexe-period-data.js";
 import { calendarTime, calendarDay } from "./calendar-clock.js";
 import { renderImportsHelpHtml } from "./gpexe-help-view.js";
@@ -454,6 +455,13 @@ function niceSessionName(c) {
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
+// The same display rules as the review, including a different UTC search day.
+export function importConfirmationTitle(c, gx) {
+  const team = gpexeTeamOptions().find((t) => String(t.id) === String(gx.teamId));
+  const when = importClock(c).full;
+  return [team?.club_name, team?.name, niceSessionName(c), when].filter(Boolean).join(" · ");
+}
+
 function athleteName(candidate, athleteId, gpexeAthleteId) {
   const name = athleteId ? candidate.athletes?.[athleteId]?.name : "";
   if (name) return name;
@@ -533,6 +541,8 @@ export function renderGpexeImportsHtml() {
     `;
   }
   const status = gx.status;
+  const chosen = status?.settings ? chosenSessionsHtml(gx, niceSessionName, (_, c) => importClock(c).period) : "";
+  const selectedOnly = chosen && !periodOf(gx).browseAll;
   return `
     <div class="gpexe-imports">
       <div class="imports-head">
@@ -550,7 +560,8 @@ export function renderGpexeImportsHtml() {
       ${status ? renderNextStepHtml(gx, status, IMPORT_SOURCES[0]) : ""}
       ${gx.notice && !gx.detail ? `<p class="gpexe-notice" role="status">${escapeHtml(gx.notice)}</p>` : ""}
       ${!gx.detail ? renderLastLinkHtml(gx) : ""}
-      ${status ? renderImportsTabsHtml(gx, status) : ""}
+      ${chosen}
+      ${status && !selectedOnly ? renderImportsTabsHtml(gx, status) : ""}
       ${status ? renderSourcePeriodHtml(gx, status) : ""}
       ${gx.detail ? (gx.detail.fix ? renderFixHtml(gx, status) : renderCandidateDetailHtml(gx, status)) : ""}
       ${!gx.detail && gx.mapping?.open && gx.status?.viewer?.canLink !== false ? renderTeamMappingHtml(gx, teams) : ""}
@@ -631,11 +642,14 @@ function renderSourceCardHtml(source, gx, status) {
   gx.periodSuggested = suggested;
   return `
     <section class="gpexe-panel imports-source imports-banner" aria-label="Data source ${escapeAttr(source.name)}">
+      ${sourceIdentityHtml(source, { compact: true })}
       <div class="imports-statusbar" role="group" aria-label="Import state">
         ${connected
           ? `<p class="imports-facts imports-lastsearch">${escapeHtml(bannerText(gx, check))}</p>
              ${status.viewer?.canCheck === false ? `<p class="muted">Ask your club administrator to find new sessions.</p>` : `<div class="imports-actions"><button type="button" class="${groupLeads(gx, status) ? "plain-button" : "primary-button"} gpexe-button imports-find-phone" data-action="training-load-gpexe-period-toggle" aria-expanded="${open ? "true" : "false"}" aria-controls="imports-period" ${canFind ? "" : "disabled"}>${running ? "Finding..." : "Find new sessions"}</button></div>`}`
-          : `<p class="gpexe-warning">This team is not connected to a data source yet. A platform admin connects it in Settings &gt; Data sources.</p>`}
+          : status.viewer?.identityAdmin && gx.guide?.conn?.status === "ready"
+            ? `<p class="muted">Complete the setup above to find this team’s sessions.</p>`
+            : `<p class="gpexe-warning">This team is not connected to a data source yet. Ask a club or platform admin to open Settings &gt; Source connections.</p>`}
       </div>
       ${gx.checkError ? renderCheckErrorHtml(gx.checkError, status, running) : ""}
       ${check && check.status !== "succeeded" ? renderCheckSummaryHtml(check, source) : ""}
@@ -963,7 +977,7 @@ function renderNextStepHtml(gx, status, source = IMPORT_SOURCES[0]) {
   const unlinkedAthletes = (gx.sourceAthletes || []).filter((a) => a.status === "unlinked").length;
   const reviewOnly = reviewOnlyText(status);
   let text;
-  if (!status.settings) text = "A platform admin needs to connect this team to a data source (Settings > Data sources).";
+  if (!status.settings) text = ""; // The source banner already gives the next step.
   else if (gx.checkStarting || check?.status === "running") text = "Finding new sessions...";
   // U6a / U6a-2: what the state bar and the attention groups below already say is not repeated here.
   else if (stale.length || unlinkedAthletes || attention) text = "";
@@ -1016,6 +1030,7 @@ function renderBucketsHtml(gx, status, tab = "ready") {
     const pickable = batchAllowed(gx);
     const daily = dailyImportState(gx, status);
     const choosing = pickable && chooseOpen(gx);
+    const selected = Object.keys(gx.batch?.selected || {}).length;
     return `
       <section class="gpexe-panel gpexe-group imports-bucket" aria-label="Ready to import">
         <div class="gpexe-panel-head imports-tab-title"><h3>Ready to import (${ready.length})</h3></div>
@@ -1025,7 +1040,8 @@ function renderBucketsHtml(gx, status, tab = "ready") {
         ${gx.batch?.error && !gx.batch.confirming ? `<div class="gpexe-refused" role="alert"><p>${escapeHtml(batchRefusalText(gx.batch.error))}</p>${errorTech(gx.batch.error)}</div>` : ""}
         ${laterNoticeHtml(gx)}
         ${ready.length ? rows(ready, "ready", "", choosing) : `<p class="muted">${laterOf(list, gx).length ? "Nothing else is ready to import." : "Nothing is ready to import."}</p>`}
-        ${daily.n ? `<div class="imports-import-row"><button type="button" class="primary-button gpexe-button" data-action="training-load-gpexe-import-ready" ${gx.batch?.sending ? "disabled" : ""}>${escapeHtml(daily.label)}</button></div>` : ""}
+        ${daily.n && !selected ? `<div class="imports-import-row"><button type="button" class="primary-button gpexe-button" data-action="training-load-gpexe-import-ready" ${gx.batch?.sending ? "disabled" : ""}>${escapeHtml(daily.label)}</button></div>` : ""}
+        ${pickable && selected && !choosing ? `<div class="imports-import-row"><button type="button" class="primary-button gpexe-button" data-action="training-load-gpexe-batch-review" ${gx.batch.sending ? "disabled" : ""}>Review ${plural(selected, "selected session", "selected sessions")}</button></div>` : ""}
         ${renderDailyStripHtml(gx, daily.ready, status)}
         ${laterListHtml(list, gx)}
         ${pickable && (ready.some((c) => batchSelectable(c, gx)) || Object.keys(gx.batch?.selected || {}).length > 0) ? `
@@ -1825,13 +1841,14 @@ function mapOutcomeText(r, label = gpexeAthleteLabel(r.gpexeAthleteId)) {
 // One pair of the final confirmation. With a GPEXE name loaded, the id stays
 // in Technical details; when the name cannot tell two athletes apart (a
 // duplicate, or no name) the last session is named too.
-function renderPairHtml(p, gx, list, duplicates) {
+function renderPairHtml(p, gx, list, duplicates, off) {
   const who = identityOf(p.gpexeAthleteId, gx);
   // A U3 pair keeps the suggestion's date of birth for a coach, whose names carry no date (the same line as in the box).
   const sug = who && identityViewer(gx) && who.birthDate !== undefined ? null : suggestedIdentity(p.gpexeAthleteId, p.athleteId, gx);
   const unclear = (!who || !who.name || duplicates.has(identityNameKey(who.name)));
   const a = unclear ? list.find((x) => x.gpexeAthleteId === p.gpexeAthleteId) : null;
-  return `<li class="gpexe-link-pair"><strong>${escapeHtml(sug ? (sug.name || "Name not provided") : gpexeLabel(p.gpexeAthleteId, gx))}</strong>${who && identityViewer(gx) && who.birthDate !== undefined ? ` <span class="muted">(${escapeHtml(bornText(who.birthDate))})</span>` : sug ? ` <span class="muted">(${escapeHtml(bornText(sug.birthDate))})</span>` : ""} → <strong>${escapeHtml(p.athleteName)}</strong>${who && who.name && duplicates.has(identityNameKey(who.name)) ? `<span class="gpexe-map-caution" role="note">Check: another GPEXE athlete has the same name.</span>` : ""}${a ? `<span class="muted gpexe-map-born">${escapeHtml(mapLastSeenText(a))} · ${escapeHtml(mapValuesText(a))}</span>` : ""}${conflictHtml(p.gpexeAthleteId, p.athleteId, gx)}${idTechHtml(p.gpexeAthleteId)}</li>`;
+  return `<li class="gpexe-link-pair"><strong>${escapeHtml(sug ? (sug.name || "Name not provided") : gpexeLabel(p.gpexeAthleteId, gx))}</strong>${who && identityViewer(gx) && who.birthDate !== undefined ? ` <span class="muted">(${escapeHtml(bornText(who.birthDate))})</span>` : sug ? ` <span class="muted">(${escapeHtml(bornText(sug.birthDate))})</span>` : ""} → <strong>${escapeHtml(p.athleteName)}</strong>${who && who.name && duplicates.has(identityNameKey(who.name)) ? `<span class="gpexe-map-caution" role="note">Check: another GPEXE athlete has the same name.</span>` : ""}${a ? `<span class="muted gpexe-map-born">${escapeHtml(mapLastSeenText(a))} · ${escapeHtml(mapValuesText(a))}</span>` : ""}${conflictHtml(p.gpexeAthleteId, p.athleteId, gx)}${idTechHtml(p.gpexeAthleteId)}
+    <button type="button" class="plain-button gpexe-button gps-defer" data-action="training-load-gpexe-map-defer" data-gpexe-athlete-id="${escapeAttr(p.gpexeAthleteId)}" aria-label="Not now · ${escapeAttr(p.athleteName)}" ${off}>Not now</button></li>`;
 }
 
 // U3: suggested pairs on the Link athletes screen (the team's coach and the
@@ -1932,8 +1949,9 @@ function renderTeamMappingHtml(gx, teams) {
   } else if (m.confirming && staged?.pairs) {
     body = `
       <section class="gpexe-link-confirm gpexe-map-confirm" role="group" aria-label="Confirm the links">
-        <p><strong>Link ${plural(staged.pairs.length, "athlete", "athletes")}?</strong></p>
-        <ul>${staged.pairs.map((p) => renderPairHtml(p, gx, list, duplicates)).join("")}</ul>
+        <p role="status"><strong>Link ${plural(staged.pairs.length, "athlete", "athletes")}?</strong></p>
+        <p class="muted">Choose Not now for any match you’re unsure of. Only the pairs below will be linked.</p>
+        <ul>${staged.pairs.map((p) => renderPairHtml(p, gx, list, duplicates, off)).join("")}</ul>
         ${identityViewer(gx) && gx.identity?.list ? `<p class="muted">OptiMove warns only when both dates of birth are known and differ. No warning does not mean they match.</p>` : ""}
         ${unlinked.length > staged.pairs.length ? `<p class="muted">${escapeHtml(plural(unlinked.length - staged.pairs.length, "other GPEXE athlete stays", "other GPEXE athletes stay"))} not linked (Not now); their sessions keep needing attention until they are linked.</p>` : ""}
         <p>Once you find new sessions and approve an import, each GPEXE athlete's results are imported as the athlete chosen here — in the sessions already found and in every session found later.</p>
@@ -2906,6 +2924,16 @@ function renderReviewTableHtml(preview, c, detail = state.trainingLoad.gpexe.det
   const rows = reviewRowsOf(preview, c);
   if (!rows.length) return "";
   markShortRecordings(rows, c, leaveOutOf(detail));
+  // Even after approval this is the original preview, not the saved roster.
+  const recorded = c.status === "imported" || detail?.outcome?.kind === "imported" || detail?.outcome?.verified === "imported";
+  const uncertain = !recorded && detail?.outcome?.kind === "unknown";
+  if (recorded || uncertain) {
+    for (const row of rows) {
+      if (row.status !== "importable") continue;
+      row.label = "GPS preview";
+      row.note = recorded ? "See the activity for saved results." : "Waiting for the import result.";
+    }
+  }
   const choices = unlinkedChoicesFor(preview, c);
   const lo = { offered: leaveOutOffered(c, detail), chosen: leaveOutOf(detail) };
   // J20-C: the attendance chooser, on the same rows and under the same conditions as Leave out.
@@ -2941,9 +2969,9 @@ function renderReviewTableHtml(preview, c, detail = state.trainingLoad.gpexe.det
   const bulk = lo.states && eligible.size ? `<div class="gpexe-attendance-bulk"><button type="button" class="plain-button compact-button" data-action="training-load-gpexe-attendance-all" ${lo.statesLocked || selectedCount === eligible.size ? "disabled" : ""}>Select all ${eligible.size} eligible in this session</button><button type="button" class="plain-button compact-button" data-action="training-load-gpexe-attendance-clear" ${lo.statesLocked || !selectedCount ? "disabled" : ""}>Clear selection</button><span role="status">${selectedCount} selected for attendance${hiddenCount ? ` · ${hiddenCount} outside this filter` : ""}</span>
     <label>Attendance for selected <select class="gpexe-select" data-action="training-load-gpexe-attendance-bulk" ${!selectedCount || lo.statesLocked ? "disabled" : ""}>
     <option value="">Choose status</option><option value="clear">Not set</option>${attendanceOptions(lo.reasons)}</select></label></div>` : "";
-  const attendanceHint = detail?.outcome?.kind === "unknown" && detail.outcome.verified !== "imported"
+  const attendanceHint = uncertain
     ? "Attendance is locked while the import result is pending."
-    : c.status === "imported" || detail?.outcome?.kind === "imported" || detail?.outcome?.verified === "imported"
+    : recorded
       ? "To change attendance after import, open the activity’s Roster."
       : lo.statesLocked || detail?.approving
         ? "Attendance is locked while this import is processed."
@@ -2958,7 +2986,7 @@ function renderReviewTableHtml(preview, c, detail = state.trainingLoad.gpexe.det
   return `
     <section class="gpexe-review-table${filter === "all" ? " is-all-athletes" : ""}" aria-label="Session review">
       <h4>Session review (${plural(rows.length, "athlete", "athletes")})</h4>
-      <p class="muted">${n ? `${plural(n - Math.min(n, leaveOutIds(c, detail).length), "athlete is", "athletes are")} ready to import${partOnly ? ` (${partOnly} participation only)` : ""}${leaveOutIds(c, detail).length ? `, ${leaveOutIds(c, detail).length} left out` : ""}.` : "No athlete can be imported yet."}${needLink ? ` ${plural(needLink, "athlete needs", "athletes need")} a link first.` : ""}</p>
+      <p class="muted">${recorded ? "Original preview. Open the activity to see the saved results." : uncertain ? "Original preview. Check the result before continuing." : n ? `${plural(n - Math.min(n, leaveOutIds(c, detail).length), "athlete is", "athletes are")} ready to import${partOnly ? ` (${partOnly} participation only)` : ""}${leaveOutIds(c, detail).length ? `, ${leaveOutIds(c, detail).length} left out` : ""}.` : "No athlete can be imported yet."}${needLink && !recorded && !uncertain ? ` ${plural(needLink, "athlete needs", "athletes need")} a link first.` : ""}</p>
       ${manualValueAthletes(c).length && c?.status === "pending" && !!renderApproveHtml(c, detail, state.trainingLoad.gpexe.status)?.body?.includes('id="gpexe-manual-choice"') ? manualSummaryHtml(c) : ""}
       ${updating}${updateError}
       ${lo.offered && rows.some((r) => r.status === "importable" || r.status === "participation") ? `<p class="muted">To import without someone, tick Leave out on their row${fine.length && shown.length && filter !== "all" ? ` (open "${escapeHtml(plural(fine.length, "athlete is fine", "athletes are fine"))}" below)` : ""}.</p>` : ""}
@@ -2994,7 +3022,8 @@ function renderReviewScopeSummary(c, detail, preview, excluded = []) {
   const eligible = [...new Set(reviewRowsOf(c.preview,c).map(row => stateAthleteOf(row,lo)).filter(Boolean))];
   const attendance = chosenStateCount(detail, eligible);
   const drafts = eligible.filter(id => detail.estimateDrafts?.has(id)).length;
-  return `<ul class="gpexe-review-scope" aria-label="Staged import" aria-live="polite">
+  return `<div class="gps-review-target">${escapeHtml(importConfirmationTitle(c, state.trainingLoad.gpexe))}</div>
+  <ul class="gpexe-review-scope" aria-label="Staged import" aria-live="polite">
     <li><strong>${gps}</strong> GPS athletes</li>
     <li><strong>${participation}</strong> participation only</li>
     <li><strong>${attendance}</strong> attendance statuses</li>
@@ -3036,7 +3065,7 @@ function renderOutcomeHtml(detail) {
     return `
       <div class="gpexe-unknown" role="alert">
         <p><strong>We can't tell yet whether this session was imported.</strong> Don't enter the data by hand and don't assume either way - check the result first.</p>
-        ${verified === "not_visible_yet" ? `<p>The import is not visible yet; we are still checking the result.</p>` : ""}
+        ${verified === "not_visible_yet" ? `<p>The import is not visible yet. Check again to read the result without resending the import.</p>` : ""}
         ${verified === "still_unknown" ? `<p>Still not clear. Check again in a moment.</p>` : ""}
         ${(o.checks || 0) >= GIVE_UP_AFTER_CHECKS ? `<p><strong>Still not confirmed after ${o.checks} checks.</strong> ${platformViewer() ? "Ask a platform admin" : AskWho()} to check this import${giveTech()}. Until then, don't enter the data by hand.</p>` : ""}
         ${reviewTechHtml([["HTTP status", o.error?.status || "no answer"], ["Code", o.error?.code], ["Server message", o.error?.message], ["Approval id", o.verify?.approvalId], ["Check error", o.verifyError ? `${o.verifyError.status || "no answer"} ${o.verifyError.code || ""}`.trim() : undefined]])}
@@ -3198,7 +3227,7 @@ function renderSubsetApproveHtml(c, detail, leave, importN, changes, replace = [
         </label>
       ` : ""}
         ${ready
-    ? `<button type="button" class="primary-button gpexe-button" data-action="training-load-gpexe-approve" ${detail.approving || after <= 0 ? "disabled" : ""}>${detail.approving ? "Importing..." : `Import ${plural(after, "athlete", "athletes")}`}</button>`
+    ? `<button type="button" class="primary-button gpexe-button" data-candidate-id="${escapeAttr(c.id)}" data-action="training-load-gpexe-approve" ${detail.approving || after <= 0 ? "disabled" : ""}>${detail.approving ? "Importing..." : `Import ${plural(after, "athlete", "athletes")}`}</button>`
     : failed && STALE_SET_CODES.has(sub.error?.code) && state.trainingLoad.gpexe.status?.viewer?.canCheck === false
       ? `<p class="muted">Ask your club administrator to update the review.</p>`
     : failed && STALE_SET_CODES.has(sub.error?.code)
@@ -3304,7 +3333,7 @@ function renderTypeChoiceApproveHtml(c, detail, importN, changes, typeKey) {
         </label>
       ` : ""}
         ${ready
-    ? `<button type="button" class="primary-button gpexe-button" data-action="training-load-gpexe-approve" ${detail.approving || n === 0 ? "disabled" : ""}>${detail.approving ? "Importing..." : `Import ${plural(n, "athlete", "athletes")}`}</button>`
+    ? `<button type="button" class="primary-button gpexe-button" data-candidate-id="${escapeAttr(c.id)}" data-action="training-load-gpexe-approve" ${detail.approving || n === 0 ? "disabled" : ""}>${detail.approving ? "Importing..." : `Import ${plural(n, "athlete", "athletes")}`}</button>`
     : `<button type="button" class="primary-button gpexe-button" data-action="training-load-gpexe-subset-review" ${loading ? "disabled" : ""}>${loading ? "Checking..." : failed ? "Try again" : "Check and continue"}</button>`}
       </div>` };
 }
@@ -3424,6 +3453,6 @@ function renderApproveHtml(c, detail, status) {
           <span>I accept the ${escapeHtml(plural(changes, "change", "changes"))} to results that were already imported.</span>
         </label>
       ` : ""}
-        <button type="button" class="primary-button gpexe-button" data-action="training-load-gpexe-approve" ${detail.approving || importN === 0 ? "disabled" : ""}>${detail.approving ? "Importing..." : `Import ${plural(importN, "athlete", "athletes")}`}</button>
+        <button type="button" class="primary-button gpexe-button" data-candidate-id="${escapeAttr(c.id)}" data-action="training-load-gpexe-approve" ${detail.approving || importN === 0 ? "disabled" : ""}>${detail.approving ? "Importing..." : `Import ${plural(importN, "athlete", "athletes")}`}</button>
       </div>` };
 }

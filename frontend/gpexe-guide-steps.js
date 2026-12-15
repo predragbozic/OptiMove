@@ -53,8 +53,8 @@ export function guideSteps(f) {
     add(1, s1, unreadable ? (failed ? "Could not be checked." : "Checking...")
       : s1 === "done" ? "The GPEXE account is connected."
         : conn.reconnect ? "The GPEXE account needs to be connected again: open Source connections and choose Reconnect."
-          : "Connect the club's GPEXE account: open Source connections and choose Connect account.",
-    failed ? { kind: "retry", label: "Try again" } : s1 === "next" ? settings : null);
+          : "Check the GPEXE server and sign in with the club account.",
+    failed ? { kind: "retry", label: "Try again" } : s1 === "next" ? { ...settings, label: conn.reconnect ? "Restore GPEXE access" : "Connect GPEXE" } : null);
     add(2, s2, unreadable ? (failed ? "Could not be checked - see step 1." : "") : s2 === "done" ? `${team} uses its GPEXE team.`
       : s2 === "next" ? `Choose the GPEXE team for ${team}: open Source connections, test the connection, approve the GPEXE team and bind it.`
         : "Waiting for step 1.",
@@ -79,7 +79,7 @@ export function guideSteps(f) {
     steps.push({ id: 1, title: "Connect, team and variables", state, text: evidence ? "An administrator has connected GPEXE for this team." : "An administrator connects GPEXE for this team and chooses its variables.", action: null, merged: true });
     s1 = state; s2 = state;
   }
-  const setupDone = f.admin ? s2 === "done" : s2 === "done";
+  const setupDone = s2 === "done";
 
   // Step 4: athletes. OptiMove sees the GPEXE athletes only after a first search, so the search is this step's first action.
   let s4;
@@ -132,10 +132,11 @@ export function guideSteps(f) {
   let s5;
   if (imported) s5 = "done";
   else if (list === null) s5 = "unknown";
-  else s5 = s4 === "done" ? "next" : "waiting";
+  else s5 = setupDone && s4 === "done" ? "next" : "waiting";
   const off = switchOn === false;
   add(5, s5, s5 === "done" ? "At least one session has been imported."
     : s5 === "unknown" ? "Could not be checked."
+      : !setupDone ? (f.admin ? "Connect the account and choose a team first." : "Waiting for the administrator to connect this team.")
       : s5 === "next" ? (off ? "Importing is switched off for this team. An administrator switches it on first." : "Review the sessions below and import them.")
         : "Link athletes first for the sessions that need it. Sessions that are already ready can be imported below.", null, { checklist: check });
 

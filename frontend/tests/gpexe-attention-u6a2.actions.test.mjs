@@ -189,9 +189,16 @@ test("2. (D4) the state bar counts 'Ready: N' and 'Needs you: N' from the whole 
   const banner = () => html().match(/<div class="imports-statusbar"[\s\S]*?<div class="imports-actions">/)[0];
   assert.match(tabs(), /data-import-tab="attention">Needs you \(1\)<[\s\S]*data-import-tab="ready">Ready \(2\)</);
   assert.match(banner(), /2 ready · 1 needs you/);
-  // P4: choosing days in the period chooser filters nothing (the old day filter is gone).
+  // The selected day is a separate view. All dates restores the same counts.
   await act("training-load-gpexe-period-day", { day: ready(1).sessionStartedAt.slice(0, 10) });
+  assert.match(html(), /class="gps-chosen"/);
+  assert.doesNotMatch(html(), /data-action="training-load-gpexe-import-ready"/);
+  const day = state.trainingLoad.gpexe.period.from;
+  await act("training-load-gpexe-period-scope");
   assert.match(tabs(), /Needs you \(1\)<[\s\S]*Ready \(2\)</, "choosing days does not change the counts");
+  assert.equal(state.trainingLoad.gpexe.period.from, day);
+  await act("training-load-gpexe-period-scope");
+  assert.match(html(), /class="gps-chosen"/);
   assert.match(banner(), /2 ready · 1 needs you/, "nor the banner's");
   resetState();
   installFetchMock(gpexeServer({ teamStatus: { [TEAM_A]: {} }, candidates: [ready(1)] }));
