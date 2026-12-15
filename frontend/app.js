@@ -1,5 +1,6 @@
 import { beginAthleteEditor, athleteEditorProps, athleteManagerProps, returnFromAthleteEditor } from './athlete-dashboard-drafts.js';
 import { captureRecordedMetricsScroll, restoreRecordedMetricsScroll } from "./activity-recorded-metrics-scroll.js";
+import { disposeGpsSources, mountGpsSources } from "./gps-source-ui.js";
 import { activityCalendarFocus, restoreActivityCalendarFocus, bindActivityCalendarSwipe, disposeActivityMetricsControls, mountActivityMetricsControls } from "./training-load-calendar-view.js";
 import { disposeDataConfigSearch, mountDataConfigSearch } from "./data-config-home-view.js";
 import { mountReferenceIslands, disposeReferenceIslands } from "./dashboard-references.js";
@@ -58,7 +59,7 @@ import { handleSourceFieldsAction, handleSourceFieldsInput, sourceFieldsThreshol
 import { handleMappingsAction, handleMappingsInput } from "./metric-mappings-actions.js";
 import { closeBoardOverlay, dropFieldOnVariable, handleBoardAction, handleBoardInput, boardBeforeSwitch, boardSwitchFailed, metricBoardParkedToggled } from "./metric-board-actions.js";
 import { endSourceFieldDrag, dropSourceFieldDrag, leaveSourceFieldDrag, overSourceFieldDrag, startSourceFieldDrag } from "./metric-board-drag.js";
-import { enterSourceConnectionsSection, loadSourceConnections, sourceConnectionsNeedLoad } from "./source-connections-data.js";
+import { enterSourceConnectionsSection, importSourceEntry, loadSourceConnections, setImportSourceEntry, sourceConnectionsNeedLoad } from "./source-connections-data.js";
 import { endTestsCalendarDrag, extendTestsCalendarDrag, handleTestsAction, handleTestsScheduleAthleteSearchInput, handleTestsScheduleFormField, handleTestsSliderInput, isTestsCalendarDragging, openAssignment as openTestAssignmentForm, resetTestsScheduleFormForWorkspaceChange, startTestsCalendarDrag, submitTestsForm } from "./tests-actions.js";
 import { loadPendingCount as loadTestsPendingCount, loadTests, reportDeviceTimezone } from "./tests-data.js";
 import { handleTestsLibraryInput, renderTests, renderTestsBadge } from "./tests-view.js";
@@ -2184,6 +2185,7 @@ async function handleGlobalClick(event) {
   if (tab) {
     const nextTab = tab.dataset.tab;
     if (!confirmLeaveTrainingLoad(nextTab)) return;
+    setImportSourceEntry(state.activeTab === "training-load" && nextTab === "organization" && tab.dataset.settingsSection === "sourceConnections");
     if (state.activeTab !== nextTab) pushAppHistory();
     state.activeTab = nextTab;
     state.selectedProgramId = null;
@@ -2664,6 +2666,8 @@ function notInViewWorkspace(open) {
 }
 
 async function loadActiveTab() {
+  if (state.activeTab !== "organization" || state.organization.section !== "sourceConnections") setImportSourceEntry(false);
+  disposeGpsSources();
   disposeAthleteReportIsland();
   if (state.activeTab !== "weekly") unmountWeeklyLayout();
   if (isAthleteMode() && state.activeTab === "coach-home") state.activeTab = "athlete-home";
@@ -3546,7 +3550,9 @@ function renderTrainingLoad() {
   disposeDashboardControls();
   disposeDataConfigSearch();
   disposeActivityMetricsControls();
+  disposeGpsSources();
   els.content.innerHTML = renderTrainingLoadCoachHtml();
+  if (state.trainingLoad.section === "imports") detached(mountGpsSources(els.content), "gps_source");
   restoreRecordedMetricsScroll(els.content, recordedScroll);
   const editorAfter = els.content.querySelector(".tl-analysis-editor");
   if (editorBefore && editorAfter) {
@@ -4523,8 +4529,13 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
   state.navStack = [];
   renderAthleteListState();
   renderLibraryNav();
-  els.context.textContent = "Workspace settings";
-  els.title.textContent = "Settings";
+  if (!importSourceEntry()) {
+    els.title.textContent = "Settings";
+    els.context.textContent = "Workspace settings";
+  } else {
+    els.title.textContent = "GPS connection";
+    els.context.textContent = "Training load · imports";
+  }
   els.toolbar.innerHTML = "";
 
   const paintOrganizationPanel = async () => {
@@ -4591,6 +4602,7 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     const keptFields = captureChangedFields(els.content);
     const previousCalendarDefaults = els.content.querySelector("[data-calendar-defaults]");
     const previousNewAccountScope = els.content.querySelector("[data-new-account-scope]");
+    disposeGpsSources();
     els.content.innerHTML = renderOrganizationPanelHtml({
       currentUser: state.currentUser,
       data,
@@ -4635,6 +4647,7 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     // The Settings tab row scrolls sideways when it does not fit: keep the active tab in view.
     revealActiveTab(els.content);
     void syncSettingsNavigation(els.content);
+    if (state.organization.section === "sourceConnections") detached(mountGpsSources(els.content), "gps_source");
     // Roles R4-4: the Club licence island of a chosen club (a platform administrator), mounted after the paint, and
     // the role-layer islands (Club roles in Roles, Access in this club in Users).
     void syncClubLicence(els.content);

@@ -135,6 +135,20 @@ async function openReview(opts = {}) {
   await act("training-load-gpexe-open", { candidateId: "cand-1" });
 }
 
+test("Leave out and restore one recording without writing or assigning attendance", async () => {
+  await openReview();
+  const before = fetchCalls.length;
+  const review = gx().detail;
+  const initial = JSON.stringify(review.states);
+  await tick("103");
+  assert.deepEqual(review.leaveOut, ["103"]);
+  assert.equal(JSON.stringify(review.states), initial);
+  await tick("103", false);
+  assert.deepEqual(review.leaveOut, []);
+  assert.equal(JSON.stringify(review.states), initial);
+  assert.equal(fetchCalls.length, before);
+});
+
 test("1. a 'Leave out' box on each row the import would write, for a viewer who may approve; none for a viewer who may not, and none on a session that is not pending", async () => {
   await openReview();
   assert.deepEqual(boxes(), [["101", false], ["102", false], ["103", false]]);

@@ -25,7 +25,7 @@ function installFetch(responder) {
 }
 
 const { confirmLeaveSourceConnections, handleSourceConnectionsAction, handleSourceConnectionsBeforeUnload, submitSourceConnectionsForm } = await import("../source-connections-actions.js");
-const { loadSourceConnections, newRequestKey, sourceConnectionsAdminContext, sourceConnectionsNeedLoad, writeInFlight } = await import("../source-connections-data.js");
+const { sourceHostProfile, setImportSourceEntry, importSourceEntry, loadSourceConnections, newRequestKey, sourceConnectionsAdminContext, sourceConnectionsNeedLoad, writeInFlight } = await import("../source-connections-data.js");
 const { connectionMessage, renderSourceConnectionsPanelHtml } = await import("../source-connections-view.js");
 const { checkErrorText, renderCheckSummaryHtml } = await import("../gpexe-import-view.js");
 const { renderSettingsNavHtml } = await import("../navigation.js");
@@ -134,6 +134,110 @@ async function openClub(options = {}, { who = asPlatformAdmin } = {}) {
   else await (await import("../source-connections-data.js")).loadSourceConnections(render);
   return r;
 }
+
+test("Server input resolves an exact approved profile only and never submits an unrecognised address", async () => {
+  for (const value of ["server3", " SERVER3.gpexe.com ", "https://SERVER3.gpexe.com/"]) {
+    assert.equal(sourceHostProfile(value)?.hostKey, "server3");
+  }
+  await openClub({ list: [] }, { who: asClubAdmin });
+  await act("source-connections-create-open");
+  for (const hostKey of ["", "server4", "server3.gpexe.com.example", "http://server3.gpexe.com", "https://other.example/", "https://server3.gpexe.com/login", "https://server3.gpexe.com/?x=1"]) {
+    await submit("create", { hostKey, accountLabel: "Club", username: USERNAME, password: PASSWORD });
+    assert.equal(state.sourceConnections.createError.code, "host_not_allowed");
+    assert.equal(state.sourceConnections.createDraft.hostKey, "");
+    assert.equal(calls().length, 1);
+  }
+});
+
+test("Imports shortcut reuses the club form, sends no writes and expires when team or user changes", async () => {
+  const old = { trainingLoad: state.trainingLoad, activeTab: state.activeTab };
+  try {
+    await openClub({ list: [] }, { who: asClubAdmin });
+    state.currentUser.id = "admin-a";
+    state.trainingLoad = { section: "imports", gpexe: { teamId: TEAM, status: { viewer: { identityAdmin: true } }, guide: { conn: { clubId: CLUB } } } };
+    setImportSourceEntry(true);
+    state.activeTab = "organization";
+    await loadSourceConnections(() => {});
+    assert.match(html(), /Back to Imports · First team/);
+    assert.match(html(), /data-source-connections-form="create"/);
+    assert.ok(fetchCalls.every((c) => c.method === "GET"));
+    const { enterSourceConnectionsSection } = await import("../source-connections-data.js");
+    const d = state.sourceConnections;
+    Object.assign(d, { pairReview: { teamId: TEAM }, bindReview: { teamId: TEAM }, unbindOpen: { teamId: TEAM }, credentialOpen: { connectionId: CONN } });
+    state.trainingLoad.gpexe.teamId = TEAM_2;
+    assert.equal(importSourceEntry(), null);
+    setImportSourceEntry(true);
+    enterSourceConnectionsSection();
+    assert.equal(importSourceEntry().teamId, TEAM_2);
+    for (const key of ["bindReview", "pairReview", "unbindOpen", "credentialOpen"]) assert.equal(d[key], null);
+    assert.equal(d.createOpen, false);
+    await loadSourceConnections(() => {});
+    assert.ok(fetchCalls.every((c) => c.method === "GET"));
+    state.trainingLoad.gpexe.teamId = TEAM;
+    setImportSourceEntry(true);
+    state.currentUser.id = "admin-b";
+    assert.equal(importSourceEntry(), null);
+    state.trainingLoad.gpexe.status.viewer.identityAdmin = false;
+    setImportSourceEntry(true);
+    assert.equal(importSourceEntry(), null);
+  } finally {
+    setImportSourceEntry(false);
+    Object.assign(state, old);
+  }
+});
+
+test("Only a confirmed binding for the Imports team offers a dated return, without importing", async () => {
+  const old = { trainingLoad: state.trainingLoad, activeTab: state.activeTab };
+  try {
+    for (const scenario of ["same", "other", "retry", "unverified", "inactive", "no date"]) {
+      let binds = 0;
+      const bound = { ...BOUND, state: scenario === "inactive" ? "ended" : "active" };
+      await openClub({ list: [verified()], writes: {
+        [`POST /${CONN}/bindings`]: () => {
+          if (++binds === 1 && scenario === "retry") return new TypeError("Failed to fetch");
+          return { status: 200, body: { result: { outcome: "ok", binding: bound },
+            connection: verified({ state: scenario === "unverified" ? "needs_reconnect" : "verified", boundTeams: [bound] }) } };
+        },
+      } }, { who: asClubAdmin });
+      state.currentUser.id = "admin-a";
+      state.trainingLoad = { section: "imports", gpexe: {
+        teamId: scenario === "other" ? TEAM_2 : TEAM, status: { viewer: { identityAdmin: true } },
+        guide: { conn: { clubId: CLUB } }, period: scenario === "no date" ? {} : { from: "2026-12-06", to: "2026-12-06" },
+      } };
+      setImportSourceEntry(true);
+      state.activeTab = "organization";
+      assert.doesNotMatch(html(), /Continue to Imports/);
+      await act("source-connections-bind-open", { connectionId: CONN, teamId: TEAM, teamName: "First team", sourceTeamId: "980", sourceTeamName: "First squad" });
+      assert.doesNotMatch(html(), /Continue to Imports/);
+      await act("source-connections-bind-confirm");
+      if (scenario === "retry") {
+        assert.doesNotMatch(html(), /Continue to Imports/);
+        await act("source-connections-check-result");
+      }
+      if (["same", "retry", "no date"].includes(scenario)) {
+        assert.match(html(), /First team is connected\. No sessions were imported during setup\./);
+        assert.match(html(), scenario === "no date" ? /Continue to Imports<\/button>/ : /Continue to Imports · 06\.12\.2026<\/button>/);
+      } else assert.doesNotMatch(html(), /Continue to Imports/, scenario);
+      assert.ok(fetchCalls.every((call) => call.method === "GET" || call.url.endsWith("/bindings")));
+      setImportSourceEntry(false);
+    }
+  } finally {
+    setImportSourceEntry(false);
+    Object.assign(state, old);
+  }
+});
+
+test("First connection identifies GPEXE and proposes the active club name without a sign-in", async () => {
+  await openClub({ list: [] }, { who: asClubAdmin });
+  await act("source-connections-create-open");
+  const page = html();
+  assert.match(page, /data-gps-source="gpexe"[^>]+data-step="Account"/);
+  assert.match(page, /name="accountLabel"[^>]*value="FK Borac · GPEXE"/);
+  assert.match(page, /<span>GPEXE server<\/span>\s*<input name="hostKey"[^>]+value="server3\.gpexe\.com">/);
+  assert.equal(calls().length, 1);
+  await act("source-connections-cancel");
+  assert.doesNotMatch(html(), /name="password"/);
+});
 
 test("1. the tab is offered to a platform admin (platform or club workspace) and to the owning club's admin in that club's workspace only; a coach, a club admin in another workspace and an account without the facts never see it, and the section falls back to Athletes for a coach", () => {
   asPlatformAdmin();
@@ -404,11 +508,11 @@ test("6. Test: a refused credential moves the badge to Needs reconnect with the 
   assert.match(out, /class="plain-button data-sources-primary" type="button" data-action="source-connections-reconnect-open"/);
   assert.match(out, /class="plain-button " type="button" data-action="source-connections-test"/);
   for (const [status, code, pattern] of [[429, "source_auth_throttled", /Too many attempts reached GPEXE/], [409, "try_again", /another change of this connection or of one of its teams may be running/], [403, "forbidden", /administrator right your account does not hold/]]) {
-    installFetch(responder({ list: [verified()], writes: { [`POST /${CONN}/test`]: () => ({ status, body: { error: code, message: "server text with host https://server3.gpexe.com/ and token abc" } }) } }).handler);
+    installFetch(responder({ list: [verified()], writes: { [`POST /${CONN}/test`]: () => ({ status, body: { error: code, message: "server text with host https://unexpected.example/ and token abc" } }) } }).handler);
     await act("source-connections-test", { connectionId: CONN });
     out = html();
     assert.match(out, pattern, code);
-    assert.doesNotMatch(out.replace(/<details class="data-sources-tech">[^]*?<\/details>/g, ""), /server3\.gpexe\.com|token abc/, "the server's text stays inside Technical details");
+    assert.doesNotMatch(out.replace(/<details class="data-sources-tech">[^]*?<\/details>/g, ""), /server text with host|unexpected\.example|token abc/, "the server's text stays inside Technical details");
   }
 });
 
@@ -557,7 +661,14 @@ test("9a. a write's outcome is never claimed when it is unknown: an uncoded 5xx 
   assert.equal(state.sourceConnections.lastAttempt[CONN]?.action, "connect");
   assert.equal(state.sourceConnections.staleAfterWrite, CONN);
   let out = html();
-  assert.match(out, /The request was settled, but the connection could not be read again afterwards, so the facts below may be out of date/);
+  assert.match(out, /The request finished\. Refresh to see the current connection/);
+  assert.match(out, /data-action="source-connections-reload"/);
+  assert.doesNotMatch(out, /data-action="source-connections-(?:test|connect-open|reconnect-open|toggle-teams)"/);
+  const beforeRefresh = fetchCalls.length;
+  await act("source-connections-reload");
+  assert.equal(state.sourceConnections.staleAfterWrite, "");
+  assert.equal(fetchCalls.length, beforeRefresh + 1);
+  assert.equal(fetchCalls.at(-1).method, "GET");
   // A coded 5xx the service writes for a credential it cannot read is a refusal with its own sentence, not a lost answer.
   await openClub({ list: [verified()], writes: { [`POST /${CONN}/test`]: () => ({ status: 503, body: { error: "credential_unreadable", message: "x" } }) } });
   await act("source-connections-test", { connectionId: CONN });
@@ -591,7 +702,8 @@ test("9b. (S2) a lost Create: the form closes and the pair is dropped; no second
   assert.match(out, /Result not confirmed/);
   assert.match(out, /data-action="source-connections-check-result"/);
   assert.doesNotMatch(out, /data-action="source-connections-acknowledge"/, "the idempotent Check result replaces the acknowledgement");
-  assert.match(out, /data-action="source-connections-create-open"[^>]*disabled/, "no new create while the outcome is unconfirmed");
+  assert.doesNotMatch(out, /has no GPEXE connection yet/);
+  assert.doesNotMatch(out, /data-action="source-connections-create-open"/, "no new create while the outcome is unconfirmed");
   await submit("create", { hostKey: "server3", accountLabel: "Club account", username: USERNAME, password: PASSWORD });
   await act("source-connections-create-open");
   assert.equal(fetchCalls.filter((c) => c.method === "POST").length, 1, "exactly one POST");
@@ -618,7 +730,7 @@ test("9b2. (S2, code review HIGH) a lost Create whose Check result answers 500 i
     assert.equal(state.sourceConnections.unconfirmed?.action, "create", `${answer.status}: the marker stays`);
     assert.equal(state.sourceConnections.unconfirmed?.requestKey, key);
     assert.doesNotMatch(html(), /Nothing was changed/);
-    assert.match(html(), /data-action="source-connections-create-open"[^>]*disabled/, "no new create (no new key) is offered");
+    assert.doesNotMatch(html(), /data-action="source-connections-create-open"/, "no new create (no new key) is offered");
   }
   installFetch(responder({ list: [], writes: { "POST ": () => ({ status: 200, body: { connection: connection(), replayed: true } }) } }).handler);
   await act("source-connections-check-result");

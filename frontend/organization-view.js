@@ -6,7 +6,7 @@ import { renderDataSourcesPanelHtml } from "./data-sources-view.js";
 import { renderAppHealthPanelHtml } from "./app-health-view.js";
 import { storageAdminContext } from "./media-storage-admin-data.js";
 import { renderManageAccountStorageSection, renderStorageAdminPanelHtml } from "./media-storage-admin-view.js";
-import { sourceConnectionsAdminContext } from "./source-connections-data.js";
+import { importSourceEntry, sourceConnectionsAdminContext } from "./source-connections-data.js";
 import { rolesContext, rolesUsersAvailable } from "./roles-data.js";
 import { assignScopeOptions, renderRolesAssignHtml, renderRolesPanelHtml, renderRolesWhoHtml } from "./roles-view.js";
 import { renderSourceConnectionsPanelHtml } from "./source-connections-view.js";
@@ -132,6 +132,9 @@ export function renderOrganizationPanelHtml({ currentUser, data, error, role, sc
   if (coach && !coachSettingsSections().includes(state.organization.section)) state.organization.section = "athletes";
   // A section the held permissions do not give (Settings tabs by word) falls back to the first one that stays.
   if (!coach && !permissionTabAllowed(state.organization.section)) state.organization.section = permissionTabAllowed("overview") ? "overview" : "athletes";
+  if (state.organization.section === "sourceConnections" && importSourceEntry() && !error) {
+    return `<section class="content-section organization-view gps-setup-from-imports">${renderSourceConnectionsPanelHtml()}</section>`;
+  }
   const privateCoach = state.currentUser?.activeWorkspace?.type === "private_coach";
   const hero = coach ? `
       <section class="panel organization-hero organization-hero-coach">

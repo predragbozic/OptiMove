@@ -7,8 +7,9 @@
 // storage or a log); a second click while a write runs does nothing; Cancel
 // only clears the screen; a lost answer is never resent blindly.
 import {
-  HOST_PROFILES,
+  sourceHostProfile,
   ACCOUNT_LABEL_MAX,
+  startSourceCreation,
   UNBIND_REASON_MAX,
   acknowledgeQuestion,
   acknowledgeUncertainty,
@@ -58,7 +59,26 @@ export async function handleSourceConnectionsAction(action, ctx = {}) {
   return handled;
 }
 
-export { handleZoneInput as handleSourceConnectionsInput };
+export function handleSourceConnectionsInput(target) {
+  if (target?.name === "hostKey" && target.closest?.('[data-source-connections-form="create"]')) {
+    const profile = sourceHostProfile(target.value);
+    const message = !target.value.trim() ? "Enter your GPEXE server."
+      : profile ? "" : "Unknown server. Choose a supported GPEXE server before signing in.";
+    target.setCustomValidity(message);
+    target.setAttribute("aria-invalid", String(Boolean(message)));
+    const hint = target.form?.querySelector(".gps-host-hint");
+    if (hint) hint.textContent = message || "Server selected · " + profile.hostname;
+    return true;
+  }
+  if (target?.name === "accountLabel") {
+    const summary = target.closest?.(".gps-account-label")?.querySelector("summary strong");
+    if (summary) {
+      summary.textContent = target.value.trim();
+      return true;
+    }
+  }
+  return handleZoneInput(target);
+}
 
 async function handleSourceConnectionsActionInner(action, { render, openDataSources } = {}) {
   const type = action.dataset.action;
@@ -89,7 +109,7 @@ async function handleSourceConnectionsActionInner(action, { render, openDataSour
     if (writeInFlight()) return true;
     resetSourceConnectionsForms();
     clearNotice(d);
-    d.createOpen = true;
+    startSourceCreation();
     render();
     return true;
   }
@@ -147,6 +167,7 @@ async function handleSourceConnectionsActionInner(action, { render, openDataSour
   }
   if (type === "source-connections-bind-confirm") {
     await bindTeam(render);
+    globalThis.document?.querySelector?.(".gps-import-next")?.focus?.();
     return true;
   }
   if (type === "source-connections-unbind-open") {
@@ -165,6 +186,7 @@ async function handleSourceConnectionsActionInner(action, { render, openDataSour
   if (type === "source-connections-check-result") {
     // Bind / Unbind only: the same request again, answered idempotently.
     await checkUnconfirmed(render);
+    globalThis.document?.querySelector?.(".gps-import-next")?.focus?.();
     return true;
   }
   if (type === "source-connections-read-state") {
@@ -247,13 +269,13 @@ async function submitSourceConnectionsFormInner(form, { render }) {
     // S2, "Connect and test": the label and host go to Create (with its own request key); the pair lives in these two
     // locals only, for the one Connect that follows a confirmed Create - never in state, never in the Create request.
     if (writeInFlight()) return;
-    const hostKey = fieldValue(form, "hostKey");
+    const hostKey = sourceHostProfile(fieldValue(form, "hostKey"))?.hostKey || "";
     const accountLabel = fieldValue(form, "accountLabel");
     let username = fieldValue(form, "username");
     let password = fieldValue(form, "password", { trim: false });
     d.createDraft = { hostKey, accountLabel };
     let refusal = null;
-    if (!HOST_PROFILES.some((host) => host.hostKey === hostKey)) refusal = "host_not_allowed";
+    if (!hostKey) refusal = "host_not_allowed";
     else if (!accountLabel) refusal = "account_label_required";
     else if (accountLabel.length > ACCOUNT_LABEL_MAX) refusal = "account_label_too_long";
     else if (!username || !password) refusal = "credentials_required";

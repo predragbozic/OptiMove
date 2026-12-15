@@ -551,7 +551,7 @@ test("B1c. a cut list and D older than its oldest row: the entry reads D's sessi
   const outcome = await enterImportsOnDay({ teamId: U17, day: OLD, phone: false });
   assert.equal(outcome, "chosen");
   assert.ok(calls.some((call) => call.url === `/api/training-load/gpexe/teams/${U17}/candidates?from=${OLD}&to=${OLD}`), "D's own read");
-  assert.match(periodSection(), /Already found on these days[\s\S]*data-candidate-id="cand-7"/, "D's sessions are listed");
+  assert.match(importsHtml().split('<section class="gps-chosen"')[1].split("</section>")[0], /Sessions already found on these days[\s\S]*data-candidate-id="cand-7"/, "D's sessions are listed");
 });
 
 test("B2. with anything of Imports in flight or not confirmed, the entry chooses no day, opens no sheet and leaves Imports as it is", async () => {
