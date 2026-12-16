@@ -40,7 +40,7 @@ import {
 } from "./gpexeImportPreview.js";
 import { nativeSourceConnectionStanding, recordNativeSourceConnectUse, sourceProviderCutoverState } from "./sourceConnectionService.js";
 import { lockClubCeiling } from "./clubCeilingLock.js";
-import { lockTeamForImport } from "./gpexeImportWriter.js";
+import { lockTeamForImport, tryLockTeamForImport } from "./gpexeImportWriter.js";
 import { prepareImportCheckLinkStanding } from "./gpexeImportCheckLinkAccess.js";
 import { ImportBindingNotActiveError, ImportMappingChangedError, prepareImportMapping, readImportBinding } from "./gpexeImportMapping.js";
 import { recordImportObservations } from "./activitySourceObservations.js";
@@ -2132,8 +2132,23 @@ export async function unlinkAthlete(teamId, { linkId, userId, staffAccess = null
 }
 
 // ---------------------------------------------------------------------------
-// Approver grants (platform admin only; checked by the route AND the trigger)
+// Individual approval rights. Both club actions use the same team and actor locks.
 // ---------------------------------------------------------------------------
+
+// Intersect with the live club directory in the route, without returning
+// any audit or account details.
+export async function activeClubApprovers(teamId, clubId, checkId, actor) {
+  // The optional receipt and the active set are from the same snapshot.
+  // Return no audit information about other people or earlier grants.
+  const result = await query(
+    `select g.id, g.user_id, g.revoked_at is null as active
+       from training_load.gpexe_import_approvers g
+       join public.teams t on t.id = g.owner_team_id and t.club_id = $2 and coalesce(t.is_active,true)
+      where g.owner_team_id = $1 and (g.revoked_at is null or (g.id = $3 and g.revoked_by_user_id = $4))`,
+    [teamId, clubId, checkId ?? null, actor],
+  );
+  return result.rows.map(row => ({ id: row.id, userId: row.user_id, active: row.active }));
+}
 
 export async function listApprovers(teamId) {
   return (await query(
@@ -2153,30 +2168,124 @@ function requireReason(reason) {
   return reason.trim();
 }
 
-export async function grantApprover(teamId, { userId, grantedByUserId, reason }) {
-  const why = requireReason(reason);
+let clubCommitForTests;
+export function setClubApprovalCommitForTests(commit, timeoutMs) {
+  clubCommitForTests = commit ? { commit, timeoutMs } : null;
+}
+
+async function changeClubApproval(teamId, coachId, actor, authority, write) {
+  const { access } = authority;
+  if (access.teamId !== teamId || access.platformAdmin || access.workspace?.type !== "club"
+      || coachId.toLowerCase() === String(actor).toLowerCase()) throw new ApprovalTeamGoneError();
+  const client = await pool.connect();
+  let broken = false;
   try {
-    const row = (await query(
-      `insert into training_load.gpexe_import_approvers (owner_team_id, user_id, granted_by_user_id, grant_reason) values ($1,$2,$3,$4) returning id`,
-      [teamId, userId, grantedByUserId, why],
-    )).rows[0];
-    return { id: row.id };
+    await client.query("begin");
+    await client.query(`set local lock_timeout = '${SETTINGS_LOCK_TIMEOUT_MS}ms'`);
+    // v92 place zero. A first custom permission layer has no row to
+    // lock yet. Its writer takes shared, so serialize this brief change
+    // against it. Never wait for a running import under the club lock.
+    await lockClubCeiling(client, [access.clubId], "exclusive");
+    const confirm = await lockFencedGpexeTeamAuthority(client, { ...authority, userId: actor });
+    if (!await tryLockTeamForImport(client, teamId)) {
+      throw new GpexeImportServiceError(409, "gpexe_change_busy", "Refresh team access and try again.");
+    }
+    await confirm();
+    const person = await client.query("select 1 from public.users where id=$1 and is_active for share", [coachId]);
+    if (!person.rowCount) throw new ApprovalTeamGoneError();
+    const coach = await client.query(
+      `select 1 from public.user_team_roles where user_id=$1 and team_id=$2 and role='team_coach' and is_active
+        for share`, [coachId, teamId],
+    );
+    await client.query("select set_config('optimove.permission_actor', $1 || ':' || pg_current_xact_id()::text, true)", [actor]);
+    const result = await write(client, coach.rowCount > 0);
+    await confirm();
+    try {
+      const committing = clubCommitForTests ? clubCommitForTests.commit(client) : client.query("commit");
+      await withinBound(committing, clubCommitForTests?.timeoutMs ?? COMMIT_ANSWER_TIMEOUT_MS);
+    } catch {
+      // This connection cannot prove whether COMMIT succeeded. Discard
+      // it and let GPS systems reconcile the exact change by reading.
+      broken = true;
+      throw new GpexeImportServiceError(503, "right_outcome_unknown", "Check the individual import right before trying again.");
+    }
+    return result;
   } catch (error) {
+    if (broken) throw error;
+    await withinBound(client.query("rollback"), 2000).catch(() => { broken = true; });
+    if (error.code === "55P03" || error.code === "40P01") {
+      throw new GpexeImportServiceError(409, "gpexe_change_busy", "Refresh team access and try again.");
+    }
+    throw error;
+  } finally {
+    client.release(broken);
+  }
+}
+
+async function grantForClub(teamId, params, authority) {
+  const [, coachId, actor] = params;
+  return changeClubApproval(teamId, coachId, actor, authority, async (client, coaching) => {
+    if (!coaching) throw new ApprovalTeamGoneError();
+    // A grant supplies the pilot basis only. Do not give someone an Undo
+    // basis when their current team permissions cannot approve imports.
+    const permitted = await client.query(
+      "select public.user_has_permission($1, 'import.approve', 'team', $2) as allowed", [coachId, teamId],
+    );
+    if (permitted.rows[0]?.allowed !== true) {
+      throw new GpexeImportServiceError(409, "coach_approval_unavailable", "This coach's team permissions do not allow import approval.");
+    }
+    // Same lock as v56, even before the first switch row exists.
+    await client.query("select pg_advisory_xact_lock(hashtextextended('team_import_switch:' || $1::uuid::text, 0))", [teamId]);
+    const mode = await client.query(
+      "select mode from training_load.gpexe_team_import_switch where owner_team_id = $1 for share", [teamId],
+    );
+    if (mode.rows[0]?.mode === "team" || await otherTeamGpsActive(client, teamId, "gpexe")) {
+      throw new GpexeImportServiceError(409, "team_access_changed", "Review the current team's GPS and approval settings.");
+    }
+    return client.query(INSERT_APPROVER, params);
+  });
+}
+
+const INSERT_APPROVER = `insert into training_load.gpexe_import_approvers
+  (owner_team_id, user_id, granted_by_user_id, grant_reason) values ($1,$2,$3,$4) returning id`;
+
+export async function grantApprover(teamId, { userId, grantedByUserId, reason, clubAuthority = null }) {
+  const params = [teamId, userId, grantedByUserId, requireReason(reason)];
+  try {
+    const result = clubAuthority
+      ? await grantForClub(teamId, params, clubAuthority)
+      : await query(INSERT_APPROVER, params);
+    return { id: result.rows[0].id };
+  } catch (error) {
+    if (error instanceof ApprovalTeamGoneError) throw new GpexeImportServiceError(404, "notFound", "Not found.");
     if (error.code === "23505") throw new GpexeImportServiceError(409, "already_granted", "This coach already holds an active grant for this team.");
     throw mapTriggerError(error, "grantee_not_team_coach");
   }
 }
 
-export async function revokeApprover(teamId, { grantId, revokedByUserId, reason }) {
-  const why = requireReason(reason);
+export async function revokeApprover(teamId, { grantId, revokedByUserId, reason, clubAuthority = null }) {
+  const params = [grantId, teamId, revokedByUserId, requireReason(reason)];
+  const update = `update training_load.gpexe_import_approvers set revoked_at = now(), revoked_by_user_id = $3, revoke_reason = $4
+        where id = $1 and owner_team_id = $2 and revoked_at is null returning id`;
   try {
-    const r = await query(
-      `update training_load.gpexe_import_approvers set revoked_at = now(), revoked_by_user_id = $3, revoke_reason = $4
-        where id = $1 and owner_team_id = $2 and revoked_at is null returning id`,
-      [grantId, teamId, revokedByUserId, why],
-    );
-    return r.rowCount === 1;
+    if (!clubAuthority) return (await query(update, params)).rowCount === 1;
+    const { coachId, onTeam, visible } = clubAuthority;
+    return await changeClubApproval(teamId, coachId, revokedByUserId, clubAuthority, async (client, coaching) => {
+      // A replacement grant has its own id. Never revoke it on a stale
+      // confirmation, even when the user and the team still match.
+      if (coaching !== onTeam) throw new ApprovalTeamGoneError();
+      const grant = await client.query(
+        `select 1 from training_load.gpexe_import_approvers
+          where id=$1 and owner_team_id=$2 and user_id=$3 and revoked_at is null for update`,
+        [grantId, teamId, coachId],
+      );
+      if (!grant.rowCount || !await visible(client)) throw new ApprovalTeamGoneError();
+      return (await client.query(update, params)).rowCount === 1;
+    });
   } catch (error) {
+    if (error instanceof ApprovalTeamGoneError || (clubAuthority && error.code === "42501")) {
+      throw new GpexeImportServiceError(404, "notFound", "Not found.");
+    }
     throw mapTriggerError(error, "revoke_refused");
   }
 }

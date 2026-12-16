@@ -28,3 +28,5 @@ export { AthleteCalendar } from "./athlete-calendar.jsx";
 export { AthleteReportEntry, AthleteTrainingReport, AthleteReportManager, AthleteSystemTemplate } from "./athlete-training-report.jsx";
 export { WeatherHydration } from "./weather-hydration.jsx";
 export { HomeWeather } from "./home-weather.jsx";
+
+export { GpsCoach } from "./gps-coach.jsx";

@@ -100,7 +100,7 @@ function whichTeam(s) {
   if (s.teams.error?.code === "notFound") return `<div class="om-empty" role="status"><p class="om-empty__title">${BOARD_ERROR.notFound}</p></div>`;
   if (s.teams.error) return `<div class="om-empty" role="status"><p class="om-empty__title">The teams could not be read.</p><div class="om-empty__actions"><button type="button" class="om-btn" data-action="metric-board-reload">Try again</button></div></div>`;
   if (s.teams.items.length === 0) {
-    return `<div class="om-empty" role="status"><p class="om-empty__title">${onPlatform() ? "No team is linked to GPEXE yet." : "No team of your club is linked to GPEXE yet."}</p><p class="om-empty__text">Link one in Settings &gt; Source connections.</p></div>`;
+    return `<div class="om-empty" role="status"><p class="om-empty__title">${onPlatform() ? "No team is linked to GPEXE yet." : "No team of your club is linked to GPEXE yet."}</p><p class="om-empty__text">Link one in Settings &gt; GPS systems.</p></div>`;
   }
   return `
     <section class="om-card" aria-labelledby="mb-which-team">

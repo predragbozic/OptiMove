@@ -12,10 +12,7 @@ import { escapeAttr, escapeHtml } from "./utils.js";
 // what this renders. See backend/src/workspace.js for the same boundary
 // documented server-side.
 
-function sameWorkspace(a, b) {
-  if (!a || !b) return false;
-  return a.type === b.type && String(a.scopeId || "") === String(b.scopeId || "");
-}
+import { sameWorkspace, signalWorkspaceChange } from "./workspace-sync.js";
 
 function workspaceLabel(workspace) {
   if (!workspace) return "";
@@ -129,6 +126,7 @@ export async function handleWorkspaceAction(action, handlers = {}) {
     // A link that switches and then opens a screen of the new workspace (the boards' own switch, S) says so here.
     handlers.beforeSwitch?.(action);
     state.workspaceSwitcher.pending = true;
+    if (els.content) els.content.inert = true;
     state.workspaceSwitcher.error = "";
     renderWorkspaceSwitcher();
     try {
@@ -144,6 +142,7 @@ export async function handleWorkspaceAction(action, handlers = {}) {
         activeWorkspace: data.activeWorkspace,
         availableWorkspaces: data.availableWorkspaces,
       };
+      signalWorkspaceChange();
       try {
         const me = await api("/api/auth/me");
         const same = sameWorkspace(state.currentUser?.activeWorkspace, me?.user?.activeWorkspace);
@@ -180,6 +179,8 @@ export async function handleWorkspaceAction(action, handlers = {}) {
         ? "That workspace is no longer available."
         : (error?.message || "Could not switch workspace.");
       renderWorkspaceSwitcher();
+    } finally {
+      if (els.content) els.content.inert = false;
     }
     return true;
   }

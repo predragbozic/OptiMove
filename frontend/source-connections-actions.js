@@ -8,6 +8,7 @@
 // only clears the screen; a lost answer is never resent blindly.
 import {
   sourceHostProfile,
+  activeClubId,
   clubGpsTeams,
   gpsBindingAllowed,
   importSourceEntry,
@@ -258,7 +259,7 @@ async function handleSourceConnectionsActionInner(action, { render, openDataSour
     // "No approved OptiMove team yet".
     if (connectionId) delete d.lastAttempt[connectionId];
     d.teamsOpen = "";
-    if (typeof openDataSources === "function") openDataSources();
+    if (typeof openDataSources === "function") openDataSources(activeClubId(), selectedGpsTeamId());
     return true;
   }
   return false;

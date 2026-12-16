@@ -1,4 +1,4 @@
-// Settings -> Data sources (phase F3b): what a platform admin sees.
+// Settings -> GPS systems. Club grants and platform administration.
 //
 // An administrative screen, not a technical panel: one primary action per
 // section, plain language, and every error code hidden inside "Technical
@@ -8,7 +8,9 @@
 // Carbon informs the structure (one card per source, status first, the
 // destructive step behind a named confirmation) - it is a design reference
 // only, nothing from Carbon runs here.
-import { dataSourcesTeamOptions, SETTINGS_HISTORY_LIMIT, selectedTeam, teamCoachOptions, timezoneOptions } from "./data-sources-data.js";
+import { sourceConnectionsAdminContext } from "./source-connections-data.js";
+import { gpsBusy } from "./gps-coach-actions.js";
+import { approvalMode, approvalName, revokeTarget, canManageCoaches, coachUsers, dataSourcesTeamOptions, SETTINGS_HISTORY_LIMIT, selectedTeam, teamCoachOptions, timezoneOptions } from "./data-sources-data.js";
 import { renderFilterableSelect } from "./organization-select.js";
 import { state } from "./state.js";
 import { escapeAttr, escapeHtml } from "./utils.js";
@@ -33,6 +35,7 @@ export function adminMessage(info) {
   if (code === "change_reason_required") return "Changing a connection that already exists needs a reason.";
   if (code === "change_reason_too_long") return "The reason is too long (at most 500 characters).";
   if (code === "reason_required") return "A reason is required.";
+  if (code === "team_access_changed") return "GPS settings changed. Refresh team access.";
   if (code === "invalid_timezone") return "Choose a time zone from the list.";
   if (code === "timezone_unchanged") return "That is already the team's session time zone. Nothing to save.";
   if (code === "already_granted") return "This coach already has approval rights for this team.";
@@ -76,14 +79,15 @@ export function renderDataSourcesPanelHtml() {
   const d = state.dataSources;
   const team = selectedTeam();
   return `
-    <section class="panel data-sources">
+    <section class="panel data-sources gps-access" aria-busy="${Boolean(gpsBusy(d))}">
+      <header class="gps-access-header">
+      ${sourceConnectionsAdminContext() ? `<button type="button" class="plain-button ghost gps-access-back" data-action="organization-section" data-section="sourceConnections" ${gpsBusy(d) ? "disabled" : ""}>← GPS systems</button>` : ""}
       <div class="data-sources-head">
-        <p class="eyebrow">Platform</p>
-        <h3>Data sources</h3>
-        <p class="muted">Connect a team to the system its training data comes from, and decide which coaches may approve what that system sends. Only a platform admin sees this screen.</p>
+        ${d.gpsClubId && team ? `<p class="eyebrow">${escapeHtml(team.clubName)}</p><h3 tabindex="-1">${escapeHtml(team.name)}</h3>` : "<h3>GPS systems</h3>"}
       </div>
-      ${renderTeamPickerHtml(d, team)}
-      ${team ? renderTeamHtml(d, team) : ""}
+      </header>
+      ${d.gpsClubId && !(d.pairingOnly && !team) ? "" : renderTeamPickerHtml(d, team)}
+      ${team ? renderTeamHtml(d, team) : d.gpsClubId && d.teamId ? '<p role="alert">Team no longer available. Reopen GPS systems.</p>' : ""}
     </section>
   `;
 }
@@ -103,11 +107,12 @@ function renderTeamPickerHtml(d, team) {
 }
 
 function renderTeamHtml(d, team) {
-  if (d.loading && !d.status) return `<p class="muted">Loading...</p>`;
+  if (d.loading && !d.status && !d.coachBusy) return `<p class="muted">Loading...</p>`;
   // A read that failed says exactly that. If a write had just succeeded,
   // its answer stays on screen and the sentence says what is stale - a
   // change that was saved must never be reported as "nothing was changed".
-  if (d.error) {
+  if (d.error || d.reviewRequired) {
+    if (d.gpsClubId) return `<div class="data-sources-error" role="alert"><p>${escapeHtml(d.notice || "Could not load team access.")}</p><button type="button" class="plain-button" data-action="data-sources-reload">Refresh team access</button></div>`;
     return `
       <div class="data-sources-error" role="alert">
         <p>${d.notice
@@ -118,10 +123,14 @@ function renderTeamHtml(d, team) {
       </div>
     `;
   }
+  if (d.gpsClubId && !state.organization.data?.isPlatformAdmin) return canManageCoaches() ? renderApproversCardHtml(d, team) : "";
   if (!d.status) return "";
   return `
-    ${renderGpexeCardHtml(d, team)}
-    ${renderApproversCardHtml(d, team)}
+    ${d.pairingOnly ? "" : renderApproversCardHtml(d, team)}
+    <details class="gps-advanced" ${d.pairingOnly || !d.gpsClubId || d.tzOpen || d.connectOpen || d.connectConfirm || d.historyOpen || ["timezone", "connect"].includes(d.noticeFor) ? "open" : ""}>
+      <summary>GPEXE team ID &amp; time zone</summary>
+      ${renderGpexeCardHtml(d, team)}
+    </details>
   `;
 }
 
@@ -299,41 +308,62 @@ function renderHistoryHtml(d) {
 // Who may approve an import
 // ---------------------------------------------------------------------------
 
+function coachEditorHtml(d, team, coaches, teamMode) {
+  if (d.coachOpen || d.coachConfirm) return '<div data-gps-coach>Loading coach form…</div>';
+  if (d.revokeConfirm) return renderRevokeConfirmHtml(d, team);
+  if (!teamMode && d.grantConfirm) return renderGrantConfirmHtml(d, team);
+  if (!teamMode && d.grantOpen) return renderGrantFormHtml(d, coaches);
+  return `<div class="gps-coach-buttons">
+    ${!teamMode && coaches.length ? '<button class="plain-button data-sources-primary" type="button" data-action="data-sources-grant-open">Give import rights</button>' : ""}
+    ${canManageCoaches() ? `<button type="button" class="plain-button ${!teamMode && coaches.length ? "ghost" : "data-sources-primary"}" data-action="data-sources-coach-open">
+      <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="9" cy="7" r="3.5"/><path d="M2 20v-2a7 6 0 0 1 14 0v2M19 8v6m-3-3h6"/></svg>
+      Add coach to ${escapeHtml(team.name)}</button>` : ""}
+  </div>${errorHtml(d.grantError)}${errorHtml(d.revokeError)}`;
+}
+
 function renderApproversCardHtml(d, team) {
+  const platform = Boolean(state.organization.data?.isPlatformAdmin);
   const rows = d.approvers || [];
-  const active = rows.filter((row) => row.active);
-  const past = rows.filter((row) => !row.active);
+  const staff = new Set(coachUsers(true).map(row => row.value));
+  const visible = new Set([...staff, ...coachUsers(false).map(row => row.value)]);
+  const active = rows.filter(row => row.active && (platform || visible.has(String(row.userId))));
+  const past = platform ? rows.filter(row => !row.active) : [];
   const coaches = teamCoachOptions();
+  const listed = platform ? coaches : coachUsers(true).filter(person => !active.some(row => String(row.userId) === person.value));
+  const teamMode = d.status?.teamImportSwitch?.mode === "team";
+  const paused = d.status?.teamImportSwitch?.enabled === false || d.status?.importSwitch?.enabled === false;
+  const info = teamMode ? "Approval by role · Team coaches and club admins. Club rules also apply."
+    : "Choose who can approve GPEXE imports for this team.";
+  const unavailable = d.gpsClubId && !approvalMode(d.status);
+  const editing = d.revokeConfirm || (!unavailable && (d.coachOpen || d.coachConfirm || d.grantOpen || d.grantConfirm));
   return `
-    <section class="data-sources-card">
-      <div class="data-sources-card-head">
-        <h4>Who may approve imports</h4>
-        <span class="data-sources-state ${active.length ? "is-on" : "is-off"}">${active.length ? `${active.length} ${active.length === 1 ? "coach" : "coaches"} with rights` : "No coach yet"}</span>
-      </div>
+    <section class="data-sources-card gps-team-rights">
+      <h4>Import rights</h4>
+      ${unavailable ? `<p role="alert">${d.status?.gpsBlock === "other_gps" ? "This team now uses another GPS system." : "Could not confirm the team’s GPS settings."}</p>
+        <button type="button" class="plain-button" data-action="data-sources-reload">Refresh team access</button>` : !editing || teamMode ? `<p class="muted">${info}</p>` : ""}
+      ${paused ? '<p class="data-sources-warn">Imports are off. Changing rights will not turn them on.</p>' : ""}
       ${d.notice && d.noticeFor === "approvers" ? `<p class="data-sources-notice" role="status">${escapeHtml(d.notice)}</p>` : ""}
-      <p class="muted">A platform admin can always approve. A coach of this team needs to be given the right here.</p>
-      ${active.length ? `
+      ${!editing ? `
+        ${platform && active.length > 1 ? `<span class="muted">Individual grants · ${active.length}</span>` : ""}
         <ul class="data-sources-people">
-          ${active.map((row) => `
-            <li>
-              <div>
-                <strong>${escapeHtml(row.userName)}</strong>
-                <span class="muted">Since ${escapeHtml(fmtDateTime(row.grantedAt))}</span>
-                ${row.grantReason ? `<span class="muted">${escapeHtml(row.grantReason)}</span>` : ""}
-              </div>
-              <button class="plain-button ghost" type="button" data-action="data-sources-revoke-open" data-grant-id="${escapeAttr(row.id)}" data-user-name="${escapeAttr(row.userName)}">Remove rights</button>
-            </li>
-          `).join("")}
+          ${active.map(row => `<li>
+            <div><strong>${escapeHtml(approvalName(row))}</strong>
+              <span class="muted">${d.gpsClubId && !staff.has(String(row.userId))
+                ? "Individual right · No active team role" : "Individual import right"}</span>
+            </div>
+            ${platform ? `<details><summary>Details</summary>
+              <p class="muted">${escapeHtml(fmtDateTime(row.grantedAt))} ${escapeHtml(row.grantReason || "")}</p>
+              ${revokeTarget(String(row.id)) ? `<button class="plain-button ghost" type="button" data-action="data-sources-revoke-open" data-grant-id="${escapeAttr(row.id)}">Remove rights</button>` : '<p>Confirm the account in Users before removing rights.</p>'}
+            </details>` : revokeTarget(String(row.id)) ? `
+              <button class="plain-button ghost gps-remove-right" type="button" data-action="data-sources-revoke-open"
+                data-grant-id="${escapeAttr(row.id)}" aria-label="Remove import right for ${escapeAttr(approvalName(row))}">
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>
+                Remove right</button>` : ""}
+          </li>`).join("")}
+          ${listed.map(person => `<li><div><strong>${escapeHtml(person.label)}</strong><span class="muted">${teamMode ? "Team coach · By role" : "Team coach · No individual right"}</span></div></li>`).join("")}
         </ul>
-      ` : `<p class="muted">No coach of this team can approve an import yet.</p>`}
-      ${d.revokeConfirm ? renderRevokeConfirmHtml(d, team) : ""}
-      ${d.grantConfirm ? renderGrantConfirmHtml(d, team) : d.grantOpen ? renderGrantFormHtml(d, coaches) : `
-        <button class="plain-button data-sources-primary" type="button" data-action="data-sources-grant-open" ${coaches.length ? "" : "disabled"}>Give approval rights</button>
-        ${coaches.length ? "" : (active.length
-          ? `<p class="muted">Every active coach of this team already has the right.</p>`
-          : `<p class="muted">This team has no active coach yet. Add one under Settings &gt; Users first.</p>`)}
-      `}
-      ${!d.grantOpen && !d.grantConfirm && !d.revokeConfirm ? `${errorHtml(d.grantError)}${errorHtml(d.revokeError)}` : ""}
+        ${!active.length && !listed.length ? '<p class="muted">No active coaches listed for this team.</p>' : ""}` : ""}
+      ${gpsBusy(d) ? '<p role="status">Checking team access…</p>' : unavailable && !d.revokeConfirm ? "" : coachEditorHtml(d, team, coaches, teamMode)}
       ${past.length ? `
         <details class="data-sources-history">
           <summary>Rights removed earlier (${past.length})</summary>
@@ -352,21 +382,30 @@ function renderApproversCardHtml(d, team) {
   `;
 }
 
-// No coach is preselected: the first option is an empty one, so a mistaken
-// submit cannot name somebody.
+function importRightReasonHtml(reason = "") {
+  return `
+    <label class="search-field">
+      <span id="gps-reason-label">Why?</span>
+      <small id="gps-reason-visibility">Authorized coaches on this team can see this reason.</small>
+      <textarea name="reason" required maxlength="500" rows="2" aria-labelledby="gps-reason-label"
+        aria-describedby="gps-reason-visibility" placeholder="Short note for the record">${escapeHtml(reason)}</textarea>
+    </label>
+  `;
+}
+
+// Starting from the team directory requires a choice. Continuing a named
+// assignment offers only the coach whose membership was just verified.
 function renderGrantFormHtml(d, coaches) {
   return `
     <form class="data-sources-form" data-data-sources-form="grant">
-      <p class="data-sources-form-title">Give approval rights</p>
+      <p class="data-sources-form-title">Give import rights</p>
       <label class="search-field"><span>Coach</span>
         <select name="userId" required>
           <option value="">Choose a coach</option>
-          ${coaches.map((coach) => `<option value="${escapeAttr(coach.value)}">${escapeHtml(coach.label)}</option>`).join("")}
+          ${coaches.filter(coach => !d.addedCoachId || coach.value === d.addedCoachId).map((coach) => `<option value="${escapeAttr(coach.value)}"${coach.value === d.addedCoachId ? " selected" : ""}>${escapeHtml(coach.label)}</option>`).join("")}
         </select>
       </label>
-      <label class="search-field"><span>Why?</span>
-        <textarea name="reason" required maxlength="500" rows="2" placeholder="Short note for the record"></textarea>
-      </label>
+      ${importRightReasonHtml()}
       ${errorHtml(d.grantError)}
       <div class="data-sources-form-actions">
         <button class="plain-button" type="submit">Review</button>
@@ -382,7 +421,8 @@ function renderGrantConfirmHtml(d, team) {
   return `
     <div class="data-sources-confirm">
       <p class="data-sources-confirm-line"><strong>${escapeHtml(confirm.userName)}</strong> → <strong>${escapeHtml(teamName)}</strong></p>
-      <p>${escapeHtml(confirm.userName)} will be able to approve GPEXE imports for ${escapeHtml(teamName)}. An approved session is written into the team's results.</p>
+      <p>Allow GPEXE imports for this team only. Club rules still apply.</p>
+      <p>Existing Undo permission can also take effect when imports are off.</p>
       <p class="muted">Reason: ${escapeHtml(confirm.reason)}</p>
       ${errorHtml(d.grantError)}
       <div class="data-sources-form-actions">
@@ -398,11 +438,12 @@ function renderRevokeConfirmHtml(d, team) {
   const teamName = team.clubName ? `${team.clubName} · ${team.name}` : team.name;
   return `
     <form class="data-sources-confirm" data-data-sources-form="revoke">
-      <p class="data-sources-confirm-line">Remove approval rights from <strong>${escapeHtml(confirm.userName)}</strong> for <strong>${escapeHtml(teamName)}</strong></p>
-      <p>${escapeHtml(confirm.userName)} will no longer be able to approve GPEXE imports for this team. Sessions already imported stay as they are, and you can give the right again later.</p>
-      <label class="search-field"><span>Why?</span>
-        <textarea name="reason" required maxlength="500" rows="2" placeholder="Short note for the record">${escapeHtml(confirm.reason || "")}</textarea>
-      </label>
+      <p class="data-sources-confirm-line" tabindex="-1">Remove approval rights from <strong>${escapeHtml(confirm.userName)}</strong> for <strong>${escapeHtml(teamName)}</strong></p>
+      <p>Only the individual right is removed. The coach’s role and imported sessions stay unchanged.</p>
+      ${confirm.onTeam === false ? '<p>This right will no longer take effect if the coach returns.</p>' : ""}
+      ${d.status?.teamImportSwitch?.mode === "team" ? '<p class="data-sources-warn">Team rules may still allow imports and Undo.</p>'
+        : '<p class="muted">Any access through other roles still applies.</p>'}
+      ${importRightReasonHtml(confirm.reason || "")}
       ${errorHtml(d.revokeError)}
       <div class="data-sources-form-actions">
         <button class="plain-button data-sources-primary" type="submit" ${d.revokeBusy ? "disabled" : ""}>${d.revokeBusy ? "Removing..." : "Remove rights"}</button>

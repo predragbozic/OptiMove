@@ -23,10 +23,23 @@ export function disposeGpsSources() {
 export async function mountGpsSources(container) {
   const hosts = [...(container?.querySelectorAll?.("[data-gps-source]") || [])];
   const overview = container?.querySelector?.("[data-gps-teams]");
-  if (!hosts.length && !overview) return;
+  const editor = container?.querySelector?.("[data-gps-coach]");
+  if (!hosts.length && !overview && !editor) return;
   const ticket = generation;
-  const { mountIsland, GpsSourceIdentity, GpsTeamList } = await import("./react-build/islands.js");
+  const { mountIsland, GpsSourceIdentity, GpsTeamList, GpsCoach } = await import("./react-build/islands.js");
   if (ticket !== generation) return;
+  if (editor?.isConnected && container.contains(editor)) {
+    const [{ canManageCoaches, coachUsers, selectedTeam }, { state }] = await Promise.all([import("./data-sources-data.js"), import("./state.js")]);
+    if (ticket !== generation || !canManageCoaches() || !editor.isConnected) return;
+    const { coachConfirm, coachOpen } = state.dataSources;
+    mounted.add(mountIsland(editor, GpsCoach, {
+      team: selectedTeam().label,
+      canCreate: state.organization.data.canCreateUser,
+      users: coachOpen === true ? coachUsers(false) : [],
+      target: coachConfirm,
+      newAccount: coachOpen === "new",
+    }, { name: "gps_coach" }));
+  }
   if (overview?.isConnected && container.contains(overview)) {
     const teams = JSON.parse(overview.dataset.gpsTeams);
     mounted.add(mountIsland(overview, GpsTeamList, { teams, logo: marks.get("gpexe") }, { name: "gps_teams" }));

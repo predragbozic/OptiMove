@@ -256,7 +256,7 @@ test("stated outcomes: an abandoned load, a refused credential and an unusable c
     [{ status: 409, body: { error: "identity_load_abandoned", message: "x" } }, /The last load did not finish and saved nothing/],
     [{ status: 409, body: { error: "identity_load_running", message: "x" } }, /Another load of GPEXE names is running for this team, possibly started by another administrator\. Nothing was started\./],
     [{ status: 409, body: { error: "source_auth_rejected", message: "x" } }, /GPEXE refused the connection(&#039;|')s credential/],
-    [{ status: 409, body: { error: "source_connection_unavailable", reason: "connection_not_usable", message: "x" } }, /test or reconnect it in Settings &gt; Source connections/],
+    [{ status: 409, body: { error: "source_connection_unavailable", reason: "connection_not_usable", message: "x" } }, /test or reconnect it in Settings &gt; GPS systems/],
     [{ status: 503, body: { error: "outcome_unknown", message: "x" } }, /Result not confirmed/],
     [{ status: 502, body: "<html>" }, /Result not confirmed/],
   ]) {

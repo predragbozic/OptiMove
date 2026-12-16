@@ -997,7 +997,7 @@ test("data setup (9-B): an administrator reads each mapping block's precise sent
   // UX M1 (9-B): no_mapped_values also covers "every mapped value left out", so the step names both.
   assert.match(steps.no_mapped_values, /Check which mappings are switched on for this team and the levels they cover .*, and any reasons under Left out; then find new sessions\./);
   // UX M2: mapping_not_usable is a catch-all - the step names the binding too and the way out.
-  assert.match(steps.mapping_not_usable, /Settings &gt; Source connections/);
+  assert.match(steps.mapping_not_usable, /Settings &gt; GPS systems/);
   // Phase 7h (J14 section 8) and 7h-F (decision 1 at 7h-B's GO: the
   // ux-design-reviewer's wording): who fixes what - the club's admin its own
   // mappings there, a platform administrator system mappings and field
@@ -1006,7 +1006,7 @@ test("data setup (9-B): an administrator reads each mapping block's precise sent
   // UX L3: a shape or instance problem is a platform administrator's step, never a screen where nothing is wrong.
   assert.match(steps.source_shape_mismatch, /ask a platform administrator to check that GPEXE field/);
   assert.match(steps.source_instance_held, /Ending a held source instance is a platform administrator(?:'|&#039;)s step/);
-  for (const code of ["source_instance_held", "source_instance_changed"]) assert.match(steps[code], /Settings &gt; Source connections/, code);
+  for (const code of ["source_instance_held", "source_instance_changed"]) assert.match(steps[code], /Settings &gt; GPS systems/, code);
   // UX re-review LOW-c: ending an instance never lifts this one, so its step sends nobody there.
   assert.match(steps.session_imported_under_another_instance, /OptiMove never imports one GPEXE session twice, so this session stays out; ending or changing a source instance does not change that\./);
   assert.ok(!/Ending a held source instance/.test(steps.session_imported_under_another_instance));
@@ -1439,7 +1439,7 @@ test("check: a refused start says what to do - wrong dates, no GPEXE access, no 
   const cases = [
     { status: 400, error: "invalid_window", text: /Check the dates: From must not be after To, To must not be in the future, and at most 31 days can be searched at once\./ },
     { status: 503, error: "gpexe_token_missing", text: /OptiMove has no access to GPEXE set up yet\. Ask a platform admin to set it up\./ },
-    { status: 409, error: "gpexe_team_not_configured", text: /This team is not connected to a GPEXE team yet\. Ask a platform admin to connect it in Settings &gt; Data sources\./ },
+    { status: 409, error: "gpexe_team_not_configured", text: /This team is not connected to a GPEXE team yet\. Ask a platform admin to connect it in Settings &gt; GPS systems\./ },
   ];
   for (const k of cases) {
     resetState();
@@ -1712,7 +1712,7 @@ test("a team with no GPEXE connection points the coach at the tab that actually 
   installFetchMock(gpexeServer({ teamStatus: { [TEAM_A]: { settings: null } } }));
   await openImports();
   const html = renderTrainingLoadCoachHtml();
-  assert.match(html, /Ask a club or platform admin to open Settings &gt; Source connections\./);
+  assert.match(html, /Ask a club or platform admin to open Settings &gt; GPS systems\./);
   assert.doesNotMatch(html, /A platform admin connects it in Settings &gt; Data sources\./);
 });
 
@@ -1908,7 +1908,7 @@ test("Imports: a team with no connection shows neither the dates nor a search hi
   const card = sourceCard(html);
   assert.match(card, /imports-state is-off">Not connected</);
   assert.ok(!/Choose dates|last 14 days|data-gpexe-field/.test(card), "no search controls for an unconnected team");
-  assert.match(html, /This team is not connected to a data source yet\. Ask a club or platform admin to open Settings &gt; Source connections\./);
+  assert.match(html, /This team is not connected to a data source yet\. Ask a club or platform admin to open Settings &gt; GPS systems\./);
   assert.ok(!/Nothing is ready to import\. Find new sessions/.test(html), "no second, impossible instruction");
 });
 
@@ -3118,13 +3118,13 @@ test("P2 1: the Search tab's Technical details are the platform admin's only - t
   }
 });
 
-test("P2 4: a refused start or a failed search with a precise connection reason sends the club admin to Settings > Source connections, the coach to their club administrator", async () => {
+test("P2 4: a refused start or a failed search with a precise connection reason sends the club admin to Settings > GPS systems, the coach to their club administrator", async () => {
   const { checkErrorText, renderCheckSummaryHtml } = await import("../gpexe-import-view.js");
   const refused = { code: "source_connection_unavailable", message: "server words", data: { error: "source_connection_unavailable", reason: "binding_ended" } };
   const failed = { status: "failed", startedAt: "2026-11-13T10:00:00Z", error: { code: "binding_ended", message: "server words" } };
   const cases = [
     ["coach", () => {}, /Ask your club administrator\./],
-    ["club admin", adminView, /Check it in Settings > Source connections\./],
+    ["club admin", adminView, /Check it in Settings > GPS systems\./],
   ];
   for (const [who, setUp, expected] of cases) {
     resetState();

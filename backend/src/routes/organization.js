@@ -10,7 +10,7 @@ import { can, clubScope, GLOBAL_SCOPE, teamScope } from "../permissions.js";
 import { athleteViewScopes, canViewAthletesAt } from "../access.js";
 import { destroySessionsForUser, hashPassword } from "../auth.js";
 import { createNotification } from "../notifications.js";
-import { resolveActiveWorkspace, VIEW_WORKSPACE_TYPES } from "../workspace.js";
+import { resolveActiveWorkspace, resolveActiveWorkspaceReadOnly, VIEW_WORKSPACE_TYPES } from "../workspace.js";
 import { canCreateInviteInContext, canRevokeInvite, INVITE_CONTEXT_TYPES, inviteContextShapeValid, lockAthleteInviteActions } from "../inviteContext.js";
 import {
   canCreateJoinLinkInContext,
@@ -344,6 +344,8 @@ async function loadJoinApplicationsForWorkspace(req, activeWorkspace, links) {
 
 router.get("/", async (req, res, next) => {
   try {
+    const expectedActor = req.get("X-OptiMove-Actor");
+    if (expectedActor && expectedActor !== String(req.user.id)) return res.status(409).json({ error: "workspace_changed" });
     const workspacePromise = resolveActiveWorkspace(req.user.id, req.authz);
     // Roles R4-2: an account that does not pass requireCoach reached this route only through the entry gate
     // (organizationEntry.js) with a view workspace; it is decided again here on the workspace this request resolves,
@@ -355,7 +357,7 @@ router.get("/", async (req, res, next) => {
     }
     const [clubs, teams, athletes, users, accessRequests, { workspace: activeWorkspace }, archivedTeams] = await Promise.all([
       loadClubs(req),
-      loadTeams(req),
+      loadTeams(req, workspacePromise),
       loadManagedAthletes(req),
       loadUsers(req, workspacePromise),
       loadProgramAccessRequests(req),
@@ -588,6 +590,42 @@ router.get("/clubs-summary", async (req, res, next) => {
   }
 });
 
+// A team picked in GPS systems must still belong to the same workspace
+// when the write reaches the server. This only narrows staff.assign. The
+// general account editor has its own cross-workspace assignment workflow.
+async function matchesTeamContext(client, req, teamId, targetId = null) {
+  const expected = req.body?.teamContext;
+  if (expected === undefined) return true;
+  if (!expected || expected.actor !== String(req.user.id) || expected.teamId !== teamId || !UUID_TEXT.test(teamId) || !UUID_TEXT.test(expected.clubId)) return false;
+  // The caller holds the target user first for existing accounts. Lock
+  // the team and its current parent before checking the team context.
+  const run = (sql, args) => client.query(sql, args);
+  const team = await run(
+    `select t.id from public.teams t join public.clubs c on c.id = t.club_id
+     where t.id = $1 and c.id = $2 and coalesce(t.is_active, true) and coalesce(c.is_active, true)
+     for share of t, c`,
+    [teamId, expected.clubId],
+  );
+  if (!team.rowCount) return false;
+  const pref = (await run(
+    "select workspace_type, scope_id from public.user_workspace_preferences where user_id = $1 for share", [req.user.id],
+  )).rows[0];
+  if (!pref || pref.workspace_type !== expected.type || String(pref.scope_id || "") !== (expected.type === "club" ? expected.clubId : "")) return false;
+  const snapshot = resolveActiveWorkspaceReadOnly(req.user.id, req.authz, run);
+  const { workspace } = await snapshot;
+  if (!workspace || workspace.type !== expected.type) return false;
+  if (workspace.type === "club" ? String(workspace.scopeId) !== expected.clubId : workspace.type !== "platform") return false;
+  if (!targetId) return true;
+
+  // Use the same account visibility, current membership and active team
+  // filters as GET /. Do not expose roles from a second club in the reply.
+  const users = await loadUsers(req, snapshot, run, targetId);
+  const teams = (await run("select id, club_id from public.teams where club_id = $1 and coalesce(is_active, true)", [expected.clubId])).rows;
+  const scoped = filterOrganizationDataForWorkspace(workspace, { teams, users, clubs: [], athletes: [], accessRequests: [] }, req.user.id);
+  const club = clubMembersViewClubId(req, workspace);
+  return scoped.users.some(row => row.loginActive && String(row.id) === targetId && (!club || clubMemberRowVisible(row, club, req.user.id)));
+}
+
 router.post("/users", async (req, res, next) => {
   try {
     // Frontend hides this form from anyone without club/platform scope, but
@@ -614,6 +652,9 @@ router.post("/users", async (req, res, next) => {
     if (requestedScope && (!basicScope || requestedRole !== roleHint || req.body.scopeType !== basicScope.type || !UUID_TEXT.test(scopeId))) {
       return res.status(400).json({ error: "Choose a valid club or team for this role." });
     }
+    if (req.body?.teamContext !== undefined && basicScope?.type !== "team") {
+      return res.status(404).json({ error: "Team not found." });
+    }
     if (basicScope && !can(req.authz, "staff.assign", basicScope.scopeOf(scopeId))) {
       return res.status(404).json({ error: "Club or team not found." });
     }
@@ -625,7 +666,7 @@ router.post("/users", async (req, res, next) => {
           `select id from public.${basicScope.table} where id = $1 and coalesce(is_active, true) for share`,
           [scopeId],
         );
-        if (!scope.rowCount) {
+        if (!scope.rowCount || !await matchesTeamContext(client, req, scopeId)) {
           await client.query("rollback");
           return res.status(404).json({ error: "Club or team not found." });
         }
@@ -3191,6 +3232,10 @@ async function grantTeamCoachRole(req, targetUserId, teamId) {
     // Users first (LO-2), FOR NO KEY UPDATE, as grantClubAdminRole: a grant to a user waits for an R4-3 custom-role writer that
     // holds that user's row FOR SHARE (a new holding row is then seen by the writer's next read, never beside it).
     const target = await client.query(`select id from public.users where id = $1 for no key update`, [targetUserId]);
+    if (req.body?.teamContext !== undefined && (!target.rowCount || !await matchesTeamContext(client, req, teamId, targetUserId))) {
+      await client.query("rollback");
+      return { status: 404, body: { error: "User not found." } };
+    }
     const team = await client.query(`select id from public.teams where id = $1 limit 1`, [teamId]);
     if (!team.rows[0]) {
       await client.query("rollback");
@@ -3218,6 +3263,7 @@ async function grantTeamCoachRole(req, targetUserId, teamId) {
   } finally {
     client.release();
   }
+  if (req.body?.teamContext !== undefined) return { status: 200, body: { ok: true } };
   return { status: 200, body: { ok: true, teamRoles: await loadTeamRolesForUser(targetUserId) } };
 }
 
@@ -3479,7 +3525,7 @@ export async function loadArchivedTeams(req) {
   return [];
 }
 
-async function loadTeams(req) {
+async function loadTeams(req, workspacePromise) {
   const authz = req.authz;
   if (isPlatformAdministrator(authz)) {
     const result = await query(
@@ -3491,7 +3537,13 @@ async function loadTeams(req) {
     );
     return result.rows;
   }
-  if (authz.clubRoles.length) {
+  // A club admin may coach in another club. In that team's workspace
+  // the club-only branch would drop the very team we need to display.
+  const workspace = authz.clubRoles.length && authz.teamRoles.length ? (await workspacePromise).workspace : null;
+  const coaching = workspace?.type === "team" && authz.teamRoles.some(
+    role => role.role === "team_coach" && String(role.teamId) === String(workspace.scopeId),
+  );
+  if (authz.clubRoles.length && !coaching) {
     const result = await query(
       `select t.id, t.club_id, t.name, t.short_name, t.logo_url, c.name as club_name, coalesce(c.is_active, true) as club_active
        from public.user_club_roles ucr
@@ -3510,8 +3562,9 @@ async function loadTeams(req) {
        join public.teams t on t.id = utr.team_id
        left join public.clubs c on c.id = t.club_id
        where utr.user_id = $1 and utr.is_active = true and coalesce(t.is_active, true)
+         and ($2::uuid is null or (t.id = $2 and utr.role = 'team_coach' and coalesce(c.is_active, true)))
        order by c.name nulls last, t.name`,
-      [req.user.id],
+      [req.user.id, coaching ? workspace.scopeId : null],
     );
     return result.rows;
   }
@@ -3559,8 +3612,8 @@ function clubMembersViewClubId(req, workspace) {
 // assignments never make a member, whatever CLUB_MEMBERS_ACTIVE_ROLES_ONLY says.
 const CLUB_ASSIGNMENT_MEMBER = Symbol("clubAssignmentMember");
 
-async function loadClubAssignmentMemberIds(clubId) {
-  const result = await query(
+async function loadClubAssignmentMemberIds(clubId, run = query) {
+  const result = await run(
     `select distinct a.user_id
        from public.user_role_assignments a
        join public.permission_roles pr on pr.id = a.role_id and pr.archived_at is null
@@ -3595,13 +3648,22 @@ function narrowUserRowToClub(row, clubId) {
   };
 }
 
-async function loadUsers(req, workspacePromise) {
+// Reuse the directory policy for GPS grants, including an account created
+// by this admin which lost its last role, and live assignment-only members.
+export async function visibleClubGrantUsers(req, workspace, clubId, ids, run = query) {
+  if (!clubId || clubMembersViewClubId(req, workspace) !== clubId) return null;
+  if (!ids.length) return [];
+  const users = await loadUsers(req, { workspace }, run, ids);
+  return users.filter(row => row.loginActive && clubMemberRowVisible(row, clubId, req.user.id)).map(row => row.id);
+}
+
+async function loadUsers(req, workspacePromise, run = query, targetId = null) {
   const actorIsPlatformAdmin = isPlatformAdministrator(req.authz);
   const { workspace } = await workspacePromise;
   const memberClubId = clubMembersViewClubId(req, workspace);
-  const assignmentMemberIds = memberClubId ? await loadClubAssignmentMemberIds(memberClubId) : [];
+  const assignmentMemberIds = memberClubId ? await loadClubAssignmentMemberIds(memberClubId, run) : [];
   const assignmentMembers = new Set(assignmentMemberIds.map(String));
-  const result = await query(
+  const result = await run(
     `select distinct
        u.id, u.email, coalesce(u.display_name, u.full_name, u.email) as name,
        u.role_hint, u.created_by_user_id,
@@ -3647,7 +3709,7 @@ async function loadUsers(req, workspacePromise) {
        join public.teams t on t.id = utr.team_id
        where utr.user_id = u.id
      ) team_roles on true
-     where (
+     where ($6::uuid[] is null or u.id = any($6::uuid[])) and (
          -- Excludes only accounts whose SOLE real identity is an athlete
          -- profile with no staff-ish role of any kind - never role_hint. A
          -- multi-role athlete+staff account (any active global/club/team
@@ -3702,7 +3764,7 @@ async function loadUsers(req, workspacePromise) {
          )
        )
      order by name`,
-    [req.user.id, actorIsPlatformAdmin, memberClubId, CLUB_MEMBERS_ACTIVE_ROLES_ONLY, assignmentMemberIds],
+    [req.user.id, actorIsPlatformAdmin, memberClubId, CLUB_MEMBERS_ACTIVE_ROLES_ONLY, assignmentMemberIds, targetId == null ? null : [targetId].flat()],
   );
   return result.rows.map((row) => {
     const mapped = mapUserRow(req, actorIsPlatformAdmin, row);

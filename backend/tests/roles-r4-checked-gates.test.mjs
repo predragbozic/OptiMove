@@ -144,6 +144,7 @@ const REVIEWED = Object.freeze({
   "dashboardSimple/platformPilot.js": 1,
   "gpexeAthleteIdentityService.js": 3,
   "gpexeImportAccess.js": 5,
+  "gpexeImportService.js": 1, // GPS grant requires the live owning club admin and matching locked workspace.
   "inviteContext.js": 6,
   "joinLinkContext.js": 5,
   "mediaStorage.js": 2,
@@ -169,8 +170,8 @@ const REVIEWED = Object.freeze({
   "programRpeSettingsAccess.js": 4, // revalidates an existing native workspace for an RPE write
   "routes/builder.js": 10, // existing visibility plus scoped direct and indirect RPE effects
   "routes/calendar.js": 1,
-  "routes/gpexeImport.js": 3,
-  "routes/organization.js": 22, // R4-2: the view branch of GET /, its fail-closed filter and the members rule (+3)
+  "routes/gpexeImport.js": 4, // GPS (+1): require the confirmed context for scoped grant and revoke.
+  "routes/organization.js": 27, // GPS (+5): team-scoped account/role checks only narrow writes, dual-role GET uses the active coaching team.
   "routes/taxonomy.js": 1, // V-1: viewScopeSql reads the gate's view scope (club or team), never an offered workspace
   "routes/tests.js": 1,
   "routes/trainingActivity.js": 9,

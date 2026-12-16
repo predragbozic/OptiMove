@@ -49,14 +49,14 @@ export function guideSteps(f) {
       s1 = conn.connected || conn.bound ? "done" : "next";
       s2 = conn.bound ? "done" : s1 === "done" ? "next" : "waiting";
     }
-    const settings = { kind: "settings", label: "Open Source connections" };
+    const settings = { kind: "settings", label: "Open GPS systems" };
     add(1, s1, unreadable ? (failed ? "Could not be checked." : "Checking...")
       : s1 === "done" ? "The GPEXE account is connected."
-        : conn.reconnect ? "The GPEXE account needs to be connected again: open Source connections and choose Reconnect."
+        : conn.reconnect ? "The GPEXE account needs to be connected again: open GPS systems and choose Reconnect."
           : "Check the GPEXE server and sign in with the club account.",
     failed ? { kind: "retry", label: "Try again" } : s1 === "next" ? { ...settings, label: conn.reconnect ? "Restore GPEXE access" : "Connect GPEXE" } : null);
     add(2, s2, unreadable ? (failed ? "Could not be checked - see step 1." : "") : s2 === "done" ? `${team} uses its GPEXE team.`
-      : s2 === "next" ? `Choose the GPEXE team for ${team}: open Source connections, test the connection, approve the GPEXE team and bind it.`
+      : s2 === "next" ? `Choose the GPEXE team for ${team}: open GPS systems, test the connection, approve the GPEXE team and bind it.`
         : "Waiting for step 1.",
     s2 === "next" ? settings : null);
 

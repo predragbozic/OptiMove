@@ -26,10 +26,10 @@
   --accent: #25262a; --accent-strong: #202126; --accent-soft: #f4f4f6;
   --surface-soft: #f5f5f6; --success: #303137;
 }
-.organization-view:has(.source-connections) .organization-scope-card {
+.organization-view:has(.source-connections, .gps-access) .organization-scope-card {
   background: #f5f5f6; border-color: transparent; color: #242529;
 }
-.organization-view:has(.source-connections) .organization-scope-card :is(span, small, strong) { color: #3b3c40; }
+.organization-view:has(.source-connections, .gps-access) .organization-scope-card :is(span, small, strong) { color: #3b3c40; }
 .panel.source-connections {
   width: 100%; max-width: 720px; margin-inline: auto; background: #fff; box-shadow: none;
   border: 0; padding: clamp(6px, 2vw, 24px); color: #222329;
@@ -282,3 +282,99 @@ body:not(.athlete-mode):not(.login-mode) .gpexe-imports :is(.imports-banner,.imp
 
 .gps-other-reviews .gps-reviews-more { min-height: 44px; margin-bottom: 10px; width: 100%; }
 .gps-other-reviews button { scroll-margin-block: 18px 90px; }
+
+/* Per-team import rights stay adjacent to the GPS selection. */
+.gps-team-item {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center;
+  gap: 14px; border-top: 1px solid #e7e8ed;
+}
+.source-connections .gps-team-item .gps-team-row { border-top: 0; }
+.gps-coach-link, .gps-team-rights details > summary {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  font: inherit; font-weight: 600; font-size: 13px; min-height: 44px;
+  border: 0; border-radius: 11px; padding: 6px 12px;
+  background: #f1f3f6; color: #243445; cursor: pointer;
+}
+.gps-coach-link:hover, .gps-team-rights details > summary:hover { background: #e7ebf0; }
+@container (max-width: 585px) {
+  .gps-team-item { grid-template-columns: minmax(0,1fr); gap: 0; padding-bottom: 12px; }
+  .gps-team-item .gps-coach-link { justify-self: start; padding: 7px 16px; }
+  .source-connections .gps-team-item .gps-team-row { min-height: 66px; }
+}
+.panel.gps-access {
+  background: transparent; color: #202934; padding: 0; gap: 14px; max-width: 810px;
+  box-shadow: none; border: 0; width: 100%; margin-inline: auto;
+  overflow-wrap: anywhere; container-type: inline-size; scroll-margin-top: 94px;
+}
+.gps-access .gps-access-back { justify-self: start; min-height: 44px; }
+.gps-access .data-sources-head { padding: 0 4px; }
+.gps-access .data-sources-head h3 { font-size: 24px; letter-spacing: -.025em; }
+.gps-access .gps-team-rights, .gps-access .gps-advanced, .gps-access .data-sources-team-form {
+  background: white; padding: 20px; border: 0; border-radius: 17px;
+}
+.gps-access .gps-team-rights { display: grid; gap: 12px; grid-template-columns: minmax(0,1fr); }
+.gps-access .gps-team-rights h4 { margin: 0; font-size: 19px; letter-spacing: -.02em; }
+.gps-team-rights :is(p, ul) { margin: 0; }
+.gps-access .gps-advanced > summary { min-height: 44px; cursor: pointer; font-weight: 650; line-height: 1.5; padding: 10px 0; }
+.gps-access .gps-advanced { padding-block: 8px; }
+.gps-access .gps-advanced > section { border: 0; padding: 12px 0; }
+.gps-access .data-sources-people > li {
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+  gap: 10px; border: 0; border-top: 1px solid #e6e9ee; border-radius: 0; padding: 12px 0; background: transparent;
+}
+.gps-access .data-sources-people li > div { min-width: 0; flex: 1 1 128px; }
+.gps-access .data-sources-people details[open] { flex: 1 1 100%; }
+.gps-access .data-sources-people details p { margin-block: 10px; }
+.gps-access .data-sources-people li span { display: block; font-size: 13px; padding-top: 4px; }
+.gps-access .data-sources-notice, .gps-access .data-sources-state.is-on { color: #263b50; background: #eef2f6; }
+.gps-access .data-sources-form, .gps-access .data-sources-confirm { background: #f6f7f9; border: 0; min-width: 0; }
+.gps-access :is(label, input, select, textarea, button) { min-width: 0; max-width: 100%; }
+.gps-access :is(input, select, button) { min-height: 44px; }
+.gps-access #gps-reason-visibility { display: block; margin-bottom: 8px; font-size: 13px; line-height: 1.4; color: #46566b; }
+.gps-access :is(button, select) { white-space: normal; }
+.gps-access .data-sources-primary, .workspace-conflict .plain-button { background: #213144; border-color: #213144; color: #fff; }
+.gps-coach-buttons { display: flex; gap: 10px; flex-wrap: wrap; }
+.gps-coach-buttons > button { gap: 8px; display: inline-flex; align-items: center; justify-content: center; }
+.gps-coach-buttons svg { flex: none; }
+@container (max-width: 520px) {
+  .gps-access .gps-team-rights, .gps-access .data-sources-team-form { padding: 16px; }
+  .gps-access .gps-coach-buttons button, .gps-access .data-sources-form-actions > button { flex: 1 0 100%; width: 100%; }
+  .gps-access .data-sources-form, .gps-access .data-sources-confirm { padding: 10px; }
+  .gps-access :is(input, select, textarea) { font-size: 16px; width: 100%; }
+}
+.workspace-conflict {
+  width: min(400px, 92vw); margin: auto; padding: 24px; border: none; border-radius: 18px; color: #213144;
+}
+.workspace-conflict::backdrop { background: #edf0f4; }
+.workspace-conflict h2 { margin: 0; font-size: 22px; }
+.workspace-conflict .plain-button { min-height: 44px; width: 100%; }
+
+@media (max-width: 760px) {
+  .organization-view:has(.gps-access, .gps-home) > .organization-hero {
+    background: transparent; border: 0; padding: 0 4px; box-shadow: none; gap: 5px;
+  }
+  .organization-view:has(.gps-access, .gps-home) > .organization-hero > div:first-child { display: none; }
+  .organization-view:has(.gps-access, .gps-home) .organization-scope-card {
+    display: flex; gap: 6px; flex-wrap: wrap; background: transparent;
+    padding: 0; min-height: 0; align-items: baseline; border: 0;
+  }
+  .organization-view:has(.gps-access, .gps-home) .organization-scope-card :is(span, strong, small) { font-size: 13px; margin: 0; }
+  .gps-access .data-sources-form-actions > .plain-button { scroll-margin-bottom: 96px; }
+}
+
+.gps-access-header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.gps-access-header .data-sources-head { flex: 1 1 110px; min-width: 0; }
+.gps-access .gps-team-rights { scroll-margin-block: 70px 96px; }
+.gps-access [data-gps-coach] { min-width: 0; }
+.gps-access .gps-team-rights p.muted { line-height: 1.45; font-size: 14px; }
+
+button[data-action="retry-organization"] { min-height: 44px; }
+
+.gps-access .gps-remove-right {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 44px; color: #374b60; background: #f3f5f7;
+}
+.gps-access .gps-remove-right:hover { background: #e7ebef; }
+@media (max-width: 480px) {
+  .gps-access .gps-remove-right { flex: 1 0 100%; }
+}

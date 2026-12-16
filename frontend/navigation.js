@@ -316,15 +316,9 @@ export function renderSettingsNavHtml(data = {}, section = state.organization.se
     // Roles (R3): a platform admin, or the club's admin in that club's workspace, from today's /me facts. Every
     // route behind it decides again and answers everyone else the one 404.
     ...(rolesContext(data) ? [["roles", "Roles"]] : []),
-    // Administering a data source is a platform-admin job (F3b). Hiding the
-    // tab is not the protection - every route behind it checks the active
-    // platform_admin role again on the server.
-    ...(data.isPlatformAdmin ? [["dataSources", "Data sources"]] : []),
-    // The club's source account (F3c3): a platform admin, or the owning
-    // club's admin inside that club's workspace. Hiding the tab is not the
-    // protection either - every route behind it resolves the same two bases
-    // again and answers 404 to everyone else.
-    ...(sourceConnectionsAdminContext() ? [["sourceConnections", "Source connections"]] : []),
+    // Pairing and coach access live under the same team in GPS systems.
+    ...(sourceConnectionsAdminContext() ? [["sourceConnections", "GPS systems"]]
+      : data.isPlatformAdmin ? [["dataSources", "GPS systems"]] : []),
     // Media storage limits (R2, PR 5): a platform administrator in the
     // platform workspace, like application blocks. Every route behind it
     // checks the active platform_admin role again.
@@ -332,5 +326,6 @@ export function renderSettingsNavHtml(data = {}, section = state.organization.se
     // App health (A2): the recorded errors, a platform administrator only; the route answers everyone else the unknown-route 404.
     ...(data.isPlatformAdmin ? [["appHealth", "App health"]] : []),
   ].filter(([value]) => permissionTabAllowed(value));
+  if (section === "dataSources" && sourceConnectionsAdminContext()) section = "sourceConnections";
   return renderSettingsGroups(items, section);
 }
