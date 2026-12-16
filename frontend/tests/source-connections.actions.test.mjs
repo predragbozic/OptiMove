@@ -1558,3 +1558,32 @@ test("5c. (J19 U2a) an unnamed GPEXE team cannot be approved by the club admin: 
   await act("source-connections-pair-confirm");
   assert.equal(puts, 0, "nothing is sent for an unnamed team");
 });
+
+test("Settings separates club accounts from teams, using scoped roster counts and verified GPS names only", async () => {
+  asClubAdmin();
+  const d = state.sourceConnections;
+  const active = { status: "active", teamId: TEAM };
+  state.organization.data.athletes = [
+    { id: "a", has_active_access: true, memberships: [active, active] },
+    { id: "b", has_active_access: false, memberships: [active] },
+    { id: "c", has_active_access: true, is_active: false, memberships: [active] },
+    { id: "d", has_active_access: true, memberships: [{ ...active, status: "archived" }] },
+    { id: "e", has_active_access: true, memberships: [{ ...active, teamId: TEAM_2 }] },
+  ];
+  const conn = verified({ boundTeams: [BOUND] });
+  installFetch(() => ({ status: 200, body: { connections: [conn] } }));
+  await loadSourceConnections(render);
+  const rows = () => JSON.parse(html().match(/data-gps-teams="([^"]+)"/)[1].replaceAll("&quot;", '"'));
+  assert.match(html(), /GPS systems[\s\S]+GPS by team[\s\S]+Club GPS accounts[\s\S]+<details class="gps-club-account" >[\s\S]+Details/);
+  assert.deepEqual(rows().map(t => [t.athletes, t.squad]), [[1, ""], [1, ""]]);
+  d.lastAttempt[CONN] = { action: "test", at: conn.lastVerifiedAt, result: okResult("test") };
+  assert.equal(rows()[0].squad, "First squad");
+  assert.equal(rows()[1].squad, "");
+  d.lastAttempt[CONN].result.sourceTeams = [{ ...TEAMS[0], sourceTeamId: "999" }];
+  assert.equal(rows()[0].squad, "");
+  await act("source-connections-gps-team", { teamId: TEAM_2 });
+  assert.doesNotMatch(html(), /gps-dashboard/);
+  await act("source-connections-gps-all");
+  assert.doesNotMatch(html(), /<details class="gps-club-account" open/);
+  assert.ok(fetchCalls.every(c => c.method === "GET"));
+});

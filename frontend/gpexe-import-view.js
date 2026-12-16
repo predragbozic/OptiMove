@@ -18,7 +18,7 @@ import { state } from "./state.js";
 import { choiceValue, chosenStateCount, statesLockedOf, statesSummary } from "./gpexe-import-states-data.js";
 import { guideFacts, renderGuideHtml } from "./gpexe-guide-view.js";
 import { guideSteps } from "./gpexe-guide-steps.js";
-import { ATTENTION_TEXT, attentionGroups, nextInGroup, reviewMustStay } from "./gpexe-attention-groups.js";
+import { ATTENTION_TEXT, attentionGroups, attentionKind, nextInGroup, reviewMustStay } from "./gpexe-attention-groups.js";
 import { renderUndoHtml, renderUndoneNoteHtml } from "./gpexe-undo-view.js";
 import { undoBusy } from "./gpexe-undo-data.js";
 import { timezoneAdmin, timezoneBusy, timezoneSet } from "./gpexe-timezone-data.js";
@@ -27,7 +27,7 @@ import { importedActivityOf, renderEstimateTargetsHtml, renderImportedActivityLi
 import { renderTeamSwitchLineHtml, renderTeamSwitchPanelHtml } from "./team-import-switch-view.js";
 import { escapeAttr, escapeHtml, formatDate, renderOption } from "./utils.js";
 import { sourceIdentityHtml } from "./gps-source-ui.js";
-import { chosenSessionsHtml, lastImportedDay, monthCounts, periodText, renderPeriodHtml, shownMonth } from "./gpexe-period-view.js";
+import { chosenSessionsHtml, otherReviewsHtml, lastImportedDay, monthCounts, periodText, renderPeriodHtml, shownMonth } from "./gpexe-period-view.js";
 import { periodOf, sessionDay } from "./gpexe-period-data.js";
 import { calendarTime, calendarDay } from "./calendar-clock.js";
 import { renderImportsHelpHtml } from "./gpexe-help-view.js";
@@ -546,8 +546,23 @@ export function renderGpexeImportsHtml() {
     `;
   }
   const status = gx.status;
-  const chosen = status?.settings ? chosenSessionsHtml(gx, niceSessionName, (_, c) => importClock(c).period) : "";
+  const clock = (_, c) => importClock(c).period;
+  const issue = c => {
+    const kind = attentionKind(c, gx);
+    if (kind === "unknown") return "Result not confirmed";
+    if (kind === "data") {
+      if (c.blockedSourceCode === "mixed_timezones") return timezoneSet() ? "Search again" : "Check team time zone";
+      if (c.blockedCode === "data_setup_incomplete") return "Check data setup";
+      if (c.blockedCode === "earlier_import_left_behind") return "Review earlier results";
+      return rowReasons(c).map(reasonFact).find(Boolean) || "Check GPS data";
+    }
+    if (kind === "fresh") return "Search again";
+    if (kind === "stale") return "Update the review";
+    return rowReasons(c).map(reasonFact).find(Boolean) || "Open for details";
+  };
+  const chosen = status?.settings ? chosenSessionsHtml(gx, niceSessionName, clock, issue) : "";
   const selectedOnly = chosen && !periodOf(gx).browseAll;
+  const period = status ? renderSourcePeriodHtml(gx, status) : "";
   return `
     <div class="gpexe-imports">
       <div class="imports-head">
@@ -566,10 +581,10 @@ export function renderGpexeImportsHtml() {
       ${gx.notice && !gx.detail ? `<p class="gpexe-notice" role="status">${escapeHtml(gx.notice)}</p>` : ""}
       ${!gx.detail && !status?.gpsBlock ? renderLastLinkHtml(gx) : ""}
       ${status?.gpsBlock && !gx.detail && !gx.batch?.unknown ? renderPendingResultsHtml(gx) : ""}
-      ${chosen}
+      ${selectedOnly ? `<div class="gps-date-focus">${period}${chosen}</div>` : period + chosen}
+      ${selectedOnly ? otherReviewsHtml(gx, niceSessionName, clock, issue) : ""}
       ${status && !selectedOnly && !status.gpsBlock ? renderImportsTabsHtml(gx, status) : ""}
       ${status?.gpsBlock && !selectedOnly && listsAllStates(status) ? renderBucketsHtml(gx, status, "imported") : ""}
-      ${status ? renderSourcePeriodHtml(gx, status) : ""}
       ${gx.detail ? (gx.detail.fix ? renderFixHtml(gx, status) : renderCandidateDetailHtml(gx, status)) : ""}
       ${!status?.gpsBlock && !gx.detail && gx.mapping?.open && gx.status?.viewer?.canLink !== false ? renderTeamMappingHtml(gx, teams) : ""}
       ${!gx.detail && (!status?.gpsBlock ? !gx.mapping?.open : gx.batch?.unknown || gx.batch?.results) ? renderBatchOverlayHtml(gx) : ""}
@@ -616,11 +631,17 @@ function bannerText(gx, check) {
   // IMP3 (the sketch's "Everything from GPEXE is imported."): only after a search that succeeded, with nothing ready,
   // nothing that needs the person and at least one session imported - never after a failed, stopped or unknown search,
   // and never from a list read before that search ended.
-  const imported = list.filter((c) => inboxBucket(c, gx) === "imported").length;
+  const done = list.filter((c) => inboxBucket(c, gx) === "imported");
   // The list must have been read after that search ended (a failed re-read keeps an older list).
   const searchOk = check?.status === "succeeded" && gx.candidatesCheckId === check.id && !gx.error
     && !gx.checkStarting && !gx.checkError && !gx.pollStopped;
-  if (gx.candidates && searchOk && !readyAll.length && !needs && imported) return `Everything from GPEXE is imported · ${head}`;
+  const scope = periodOf(gx);
+  // A partial list cannot rule out older ready sessions or unresolved reviews.
+  if (gx.candidatesTruncated || (scope.from && scope.to && !scope.browseAll)) return head;
+  if (gx.candidates && searchOk && !readyAll.length && !needs && done.length) {
+    const allImported = done.every(c => candidateGroup(c) === "imported");
+    return `${allImported ? "Everything from GPEXE is imported" : "GPS is up to date"} · ${head}`;
+  }
   const parts = [head];
   if (gx.candidates) {
     parts.push(`${ready} ready`);
@@ -641,7 +662,7 @@ function renderSourceCardHtml(source, gx, status) {
   const check = gx.check || status.lastCheck;
   const running = searchRunning(gx, status);
   const canFind = connected && !running;
-  // P4 (manager, 2026-11-13): on a computer the period chooser is always on the page, after the work list (owner, 2026-11-16); on a phone
+  // The chooser comes before the lists on a computer. On a phone
   // "Find new sessions" opens it as a full-screen sheet (the button is the phone's only, CSS imports-find-phone).
   const open = connected && periodOf(gx).open;
   const suggested = status.gpsBlock ? null : datesNeededFor(gx.candidates || [], gx);
@@ -678,20 +699,26 @@ function renderSourceCardHtml(source, gx, status) {
 
 // P4c: a coach and a club admin get no Imported or Stays out list - those sessions live in the calendar. One quiet line
 // counts the month the calendar shows (it follows paging); on a phone it opens the calendar sheet.
+function monthSummary(n, compact = false) {
+  const done = n.unknown
+    ? [`${n.imported + n.unchanged + n.unknown} imported or up to date`]
+    : [n.imported && `${n.imported} imported`, n.unchanged && `${n.unchanged} with no changes`];
+  const out = n.out && `${n.out} ${n.out === 1 ? "stays" : "stay"} out${compact ? "" : " (not imported)"}`;
+  return [...done, out].filter(Boolean).join(" · ");
+}
+
 // The month the calendar shows, by state, said inside the calendar under its month name (so the month is the subject).
 // An empty month names the last import, so "nothing" never reads as "nothing ever imported" (UX review).
 function monthFactsText(gx, suggestedTo) {
   const { month } = shownMonth(gx, new Date(), suggestedTo);
-  const n = monthCounts(gx, month);
-  const facts = [n.imported ? `${n.imported} imported` : "", n.out ? `${n.out} ${n.out === 1 ? "stays" : "stay"} out (not imported)` : ""].filter(Boolean).join(" · ");
+  const facts = monthSummary(monthCounts(gx, month));
   if (facts) return `${facts} · pick a day to open one`;
   const last = lastImportedDay(gx);
   return `Nothing imported this month${last && !last.startsWith(month) ? ` · the last import is on ${periodText(last, last)}` : ""}`;
 }
 
-// The period chooser. Owner, 2026-11-16 (Imports item 3): on a computer the work list comes first and the calendar below it,
-// so the page draws it after the tabs. On a phone it is the full-screen sheet "Find new sessions" opens (fixed, hidden while
-// closed), so its place in the page changes nothing there; the month line that opens it stays under the banner.
+// One chooser before the work lists, including when they are expanded (owner, 2026-12-16).
+// The phone still opens this same chooser as a sheet from the banner.
 function renderSourcePeriodHtml(gx, status) {
   const connected = Boolean(status.settings);
   if (!connected) return "";
@@ -716,8 +743,7 @@ function renderPendingResultsHtml(gx) {
 // On a phone, the month summary also opens the calendar.
 function renderMonthLineHtml(gx, suggestedTo, open) {
   const { month, name } = shownMonth(gx, new Date(), suggestedTo);
-  const n = monthCounts(gx, month);
-  const facts = [n.imported ? `${n.imported} imported` : "", n.out ? `${n.out} ${n.out === 1 ? "stays" : "stay"} out` : ""].filter(Boolean).join(" · ");
+  const facts = monthSummary(monthCounts(gx, month), true);
   return `
     <p class="muted imports-month-line">
       <button type="button" class="plain-button gpexe-button imports-month-phone" data-action="training-load-gpexe-period-toggle" aria-expanded="${open ? "true" : "false"}" aria-controls="imports-period">${escapeHtml(`Open the calendar · ${name}: ${facts || "nothing imported"}`)}</button>
@@ -2986,7 +3012,7 @@ function renderReviewTableHtml(preview, c, detail = state.trainingLoad.gpexe.det
   const n = importableAthleteCount(preview);
   const partOnly = rows.filter((r) => r.status === "participation").length;
   const needLink = counts.not_linked;
-  const chip = ([k, label]) => `<button type="button" class="gpexe-chip${filter === k ? " is-active" : ""}" data-action="training-load-gpexe-review-filter" data-filter="${k}" aria-pressed="${filter === k}">${escapeHtml(label)} <span class="gpexe-chip-count">${counts[k]}</span></button>`;
+  const chip = ([k, label]) => `<button type="button" class="gpexe-chip${filter === k ? " is-active" : ""}" data-action="training-load-gpexe-review-filter" data-filter="${k}" aria-pressed="${filter === k}">${escapeHtml(recorded && k === "needs" ? "GPS flags" : label)} <span class="gpexe-chip-count">${counts[k]}</span></button>`;
   const primaryChips = REVIEW_CHIPS.filter(([k]) => ["needs", "no_data", "all"].includes(k)).map(chip).join("");
   const otherChips = REVIEW_CHIPS.filter(([k]) => !["needs", "no_data", "all"].includes(k) && (counts[k] || k === filter)).map(chip).join("");
   const eligible = new Set(stateAthleteIds(c, detail).map(String));

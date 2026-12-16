@@ -447,3 +447,17 @@ test("open activity respects active attendance work and a declined exit", async 
     confirmAnswer = true;
   }
 });
+
+test("Attendance counts are from the authorized roster only and never inferred from the GPS preview", async () => {
+  const roster = linkedRoster();
+  roster.counts = { needsState: 2, needsReview: 1 };
+  await openImportedReview({ roster });
+  assert.match(html(), /gps-roster-next[\s\S]*2 missing attendance · 1 to review on the roster/);
+  assert.doesNotMatch(html(), /eligible for estimates/);
+  roster.activity.ownerTeamId = "another-team";
+  await openImportedReview({ roster });
+  assert.doesNotMatch(html(), /gps-roster-next|2 missing attendance/);
+  await openImportedReview({ roster: linkedRoster() });
+  assert.doesNotMatch(html(), /missing attendance|eligible for estimates/);
+  assert.ok(html().includes(openActivity));
+});

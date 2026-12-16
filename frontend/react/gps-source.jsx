@@ -2,24 +2,43 @@ import { useState } from "react";
 
 const steps = ["Account", "Team", "Confirm"];
 
+function Shirt() {
+  return <span className="gps-shirt" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round">
+      <path d="M8 3a4 4 0 0 0 8 0l5 2 2 5-4 2-1-2v10a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V10l-1 2-4-2 2-5z"/>
+    </svg>
+  </span>;
+}
+
+function Edit() {
+  return <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
+    <path d="m4 16 13-13a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L8 20l-5 1zM15 5l4 4M4 16l4 4"/>
+  </svg>;
+}
+
 export function GpsTeamList({ teams, logo }) {
   const linked = teams.filter(t => t.provider).length;
   return <>
     <div className="gps-team-title"><h4>GPS by team</h4><span>{linked} of {teams.length} assigned</span></div>
+    <p>Coaches see sessions from their team’s GPS.</p>
     {teams.map(team => {
-      const action = team.provider ? "Manage" : "Assign GPS";
       const contents = <>
-        <strong>{team.name}</strong>
-        {team.provider && <span className="gps-team-system">
-          {team.other ? team.provider : <GpsSourceIdentity name={team.provider} logo={logo} />}
-          {team.warning && <small>{team.warning}</small>}
-        </span>}
+        <span className="gps-team-label"><Shirt/><span><strong>{team.name}</strong>
+          {Number.isInteger(team.athletes) && <small>{team.athletes} {team.athletes === 1 ? "athlete" : "athletes"}</small>}
+        </span></span>
+        <span className="gps-team-system">
+          {team.other ? team.provider : team.provider
+            ? <GpsSourceIdentity name={team.provider} logo={logo}/>
+            : <span className="gps-assign"><span aria-hidden="true">＋</span> Assign GPS</span>}
+          {team.warning ? <small className="gps-team-warning">{team.warning}</small>
+            : team.squad && <small>{team.squad}</small>}
+        </span>
       </>;
       return team.other
         ? <div className="gps-team-row" key={team.id}>{contents}<small>Assigned</small></div>
         : <button className="gps-team-row" key={team.id} type="button" data-action="source-connections-gps-team" data-team-id={team.id}>
           {contents}
-          <span className="gps-team-action">{action}<svg viewBox="0 0 20 20" aria-hidden="true" width="18" height="18"><path d="m7 4 6 6-6 6" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"/></svg></span>
+          <span className="gps-team-action"><span className="visually-hidden">{team.provider ? "Manage GPS" : "Edit"}</span><Edit/></span>
         </button>;
     })}
   </>;

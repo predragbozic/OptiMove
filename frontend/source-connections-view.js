@@ -151,16 +151,19 @@ export function renderSourceConnectionsPanelHtml() {
   const clubId = activeClubId();
   const clubName = clubNameOf(clubId);
   const entry = importSourceEntry();
+  const target = selectedGpsTeam();
+  const overview = !entry && !d.loading && !writeInFlight() && !d.staleAfterWrite && !gpsEditing(d) && !target
+    ? clubGpsTeams() : [];
   return `
-    <section class="panel data-sources source-connections" ${writeInFlight() ? 'aria-busy="true"' : ""}>
+    <section class="panel data-sources source-connections${overview.length ? " gps-home" : ""}" ${writeInFlight() ? 'aria-busy="true"' : ""}>
       ${entry ? `<button class="plain-button gps-import-return" data-tab="training-load" type="button" ${writeInFlight() ? "disabled" : ""}>← Back to Imports${teamNameOf(entry.teamId) ? " · " + escapeHtml(teamNameOf(entry.teamId)) : ""}</button>` : ""}
-      ${entry ? `<p class="gps-source-club">${escapeHtml(clubName || "Club")}</p>` : `<div class="data-sources-head">
+      ${entry || target ? `<p class="gps-source-club">${escapeHtml(clubName || "Club")}</p>` : `<div class="data-sources-head">
         <p class="eyebrow">${escapeHtml(ctx.workspaceType === "platform" ? "Platform" : clubName || "Club")}</p>
-        <h3>Source connections</h3>
-        <p class="muted">Connect your club account, check access and match each team. No sessions are imported here.</p>
+        ${overview.length ? "<h3>GPS systems</h3>" : `<h3>Source connections</h3>
+        <p class="muted">Connect your club account, check access and match each team. No sessions are imported here.</p>`}
       </div>`}
       ${ctx.workspaceType === "platform" ? renderClubPickerHtml(d, clubId, clubName) : ""}
-      ${clubId ? renderClubHtml(d, ctx, clubId, clubName) : ""}
+      ${clubId ? renderClubHtml(d, ctx, clubId, clubName, overview) : ""}
     </section>
   `;
 }
@@ -177,9 +180,86 @@ function renderClubPickerHtml(d, clubId, clubName) {
   `;
 }
 
-function gpsOverviewHtml(d) {
+// Match the roster shown in Settings > Teams. Count visible, active profiles once
+// per team, never an archived membership or a legacy single-team field.
+function rosterCounts() {
+  const athletes = state.organization?.data?.athletes;
+  if (!Array.isArray(athletes)) return null;
+  const counts = new Map();
+  for (const athlete of athletes) {
+    if (athlete.is_active === false || !athlete.has_active_access) continue;
+    const seen = new Set();
+    for (const membership of athlete.memberships || []) {
+      if (membership.status !== "active" || !membership.teamId) continue;
+      const id = String(membership.teamId);
+      if (!seen.has(id)) counts.set(id, (counts.get(id) || 0) + 1);
+      seen.add(id);
+    }
+  }
+  return counts;
+}
+
+// The list API gives the provider team ID, not its name. Use the name only
+// if the latest successful check of this very account confirms the binding.
+function gpsSquadName(d, team) {
+  if (team.state !== "verified") return "";
+  const connection = d.connections.find(c => String(c.id) === team.connectionId);
+  const binding = connection?.boundTeams?.find(b => b.state === "active" && String(b.teamId) === team.id);
+  const result = d.lastAttempt?.[team.connectionId]?.result;
+  if (!binding || result?.outcome !== "ok") return "";
+  return result.sourceTeams?.find(t => String(t.approvedTeamId) === team.id
+    && String(t.sourceTeamId) === String(binding.sourceTeamId))?.name || "";
+}
+
+function gpsAccountHtml(d, connection, content) {
+  const id = String(connection.id);
+  const count = (connection.boundTeams || []).filter(b => b.state === "active" && b.teamActive !== false).length;
+  const badge = stateBadge(connection.state);
+  const attempt = d.lastAttempt?.[id];
+  const zoneResult = (connection.boundTeams || []).some(b => {
+    const zone = teamZone(String(b.teamId));
+    return b.teamActive !== false && (zone?.notice || ["lost", "unknown", "checking"].includes(zone?.step));
+  });
+  const showResult = zoneResult || (attempt && !attempt.reviewed) || d.noticeFor === id
+    || d.testError?.connectionId === id || d.unbindError?.connectionId === id;
+  return `<details class="gps-club-account" ${showResult ? "open" : ""}>
+    <summary>
+      <span class="gps-account-info">
+        ${sourceIdentityHtml(source, { compact: true })}
+        <span>${escapeHtml(connection.accountLabel || SOURCE_NAME)}</span>
+        <small>${escapeHtml(badge.label)} · ${escapeHtml(plural(count, "team", "teams"))}</small>
+      </span>
+      <span class="gps-details-label">Details</span>
+    </summary>
+    ${content}
+  </details>`;
+}
+
+function gpsDashboardHtml(d, ctx, clubName, teams) {
+  const counts = rosterCounts();
+  const rows = teams.map(team => ({
+    id: team.id, name: team.name, provider: team.provider, other: team.other,
+    athletes: counts ? counts.get(team.id) || 0 : null,
+    squad: gpsSquadName(d, team),
+    warning: team.state && team.state !== "verified" ? stateBadge(team.state).label : "",
+  }));
+  return `<div class="gps-dashboard">
+    <section class="gps-team-overview" tabindex="-1" aria-label="GPS by team" data-gps-teams="${escapeAttr(JSON.stringify(rows))}"></section>
+    <section class="gps-club-accounts">
+      <h4>Club GPS accounts</h4>
+      <p>${escapeHtml(clubName || "Club")}</p>
+      ${d.connections.length ? d.connections.map(c => gpsAccountHtml(d, c, renderConnectionCardHtml(d, ctx, c, clubName))).join("") : renderEmptyHtml(d, clubName)}
+    </section>
+  </div>`;
+}
+
+function gpsEditing(d) {
+  return zoneFormOpen() || d.createOpen || d.credentialOpen || d.bindReview || d.pairReview || d.unbindOpen;
+}
+
+function selectedTeamHtml(d) {
   if (d.loading || writeInFlight() || d.staleAfterWrite || importSourceEntry()) return "";
-  const editing = zoneFormOpen() || d.createOpen || d.credentialOpen || d.bindReview || d.pairReview || d.unbindOpen;
+  const editing = gpsEditing(d);
   const target = selectedGpsTeam();
   if (target) {
     return `<div class="gps-team-selected" tabindex="-1">
@@ -187,14 +267,10 @@ function gpsOverviewHtml(d) {
       ${editing ? "" : '<button type="button" class="plain-button ghost" data-action="source-connections-gps-all">All teams</button>'}
     </div>`;
   }
-  if (editing) return "";
-  const teams = clubGpsTeams().map(({ id, name, provider, other, state }) => ({
-    id, name, provider, other, warning: state && state !== "verified" ? stateBadge(state).label : "",
-  }));
-  return teams.length ? `<section class="gps-team-overview" tabindex="-1" aria-label="GPS by team" data-gps-teams="${escapeAttr(JSON.stringify(teams))}"></section>` : "";
+  return "";
 }
 
-function renderClubHtml(d, ctx, clubId, clubName) {
+function renderClubHtml(d, ctx, clubId, clubName, overview) {
   // After a workspace switch the loaded list may belong to the previous club:
   // nothing of it is shown, and the panel's one-shot read brings this club's -
   // once an outcome of the previous club that is not confirmed yet has been
@@ -256,8 +332,8 @@ function renderClubHtml(d, ctx, clubId, clubName) {
   }
   return `
     ${d.notice && !d.noticeFor ? `<p class="data-sources-notice" role="status">${escapeHtml(d.notice)}</p>` : ""}
-    ${gpsOverviewHtml(d)}
-    ${d.connections.length ? d.connections.filter(c => {
+    ${selectedTeamHtml(d)}
+    ${overview.length ? gpsDashboardHtml(d, ctx, clubName, overview) : d.connections.length ? d.connections.filter(c => {
       return !selected?.connectionId || selected.connectionId === String(c.id) || d.unconfirmed?.connectionId === String(c.id);
     }).map((connection) => renderConnectionCardHtml(d, ctx, connection, clubName)).join("") : renderEmptyHtml(d, clubName)}
   `;
@@ -395,17 +471,19 @@ function renderActionsHtml(d, connection, attempt, busy) {
   const id = String(connection.id);
   const hasCredential = connection.hasCredential === true;
   const testing = d.testBusy === id;
+  const target = selectedGpsTeam();
+  const chooseTeam = target && !target.provider && !attempt && connection.state === "verified";
   return `
     <div class="data-sources-form-actions source-connections-actions">
       ${hasCredential ? `
-        <button class="plain-button ${connection.state === "needs_reconnect" ? "" : "data-sources-primary"}" type="button" data-action="source-connections-test" data-connection-id="${escapeAttr(id)}" ${busy ? "disabled" : ""}>${testing ? "Testing..." : "Test connection"}</button>
+        <button class="plain-button ${connection.state === "needs_reconnect" ? "" : "data-sources-primary"}" type="button" data-action="source-connections-test" data-connection-id="${escapeAttr(id)}" ${busy ? "disabled" : ""}>${testing ? "Testing..." : chooseTeam ? "Find GPEXE teams" : "Test connection"}</button>
         <button class="plain-button ${connection.state === "needs_reconnect" ? "data-sources-primary" : ""}" type="button" data-action="source-connections-reconnect-open" data-connection-id="${escapeAttr(id)}" ${busy ? "disabled" : ""}>Reconnect</button>
         ${attempt?.result?.sourceTeams && connection.state === "verified" ? `<button class="plain-button" type="button" data-action="source-connections-toggle-teams" data-connection-id="${escapeAttr(id)}" aria-expanded="${d.teamsOpen === id ? "true" : "false"}" aria-controls="source-connections-teams-${escapeAttr(id)}">${d.teamsOpen === id ? `Hide ${escapeHtml(SOURCE_NAME)} teams` : `Show ${escapeHtml(SOURCE_NAME)} teams`}</button>` : ""}
       ` : `
         <button class="plain-button data-sources-primary" type="button" data-action="source-connections-connect-open" data-connection-id="${escapeAttr(id)}" ${busy ? "disabled" : ""}>Connect account</button>
       `}
     </div>
-    ${hasCredential && !attempt ? `<p class="muted">Test the connection to list the ${escapeHtml(SOURCE_NAME)} teams this account can see; a team is bound from that list.</p>` : ""}
+    ${hasCredential && !attempt && !chooseTeam ? `<p class="muted">Test the connection to list the ${escapeHtml(SOURCE_NAME)} teams this account can see; a team is bound from that list.</p>` : ""}
   `;
 }
 
@@ -550,7 +628,7 @@ function renderAttemptHtml(d, ctx, connection, attempt, busy) {
                         : ctx.basis === "platform_admin"
                           ? `<button class="plain-button ghost" type="button" data-action="source-connections-open-pair" data-connection-id="${escapeAttr(id)}" ${busy ? "disabled" : ""}>Set the pair for ${escapeHtml(SOURCE_NAME)} team ${escapeHtml(sourceTeamId)} in Data sources</button>`
                           : ctx.basis === "club_admin"
-                            ? `<button class="plain-button" type="button" data-action="source-connections-pair-open" data-connection-id="${escapeAttr(id)}" data-source-team-id="${escapeAttr(sourceTeamId)}" data-source-team-name="${escapeAttr(team.name || "")}" ${busy || connection.state !== "verified" ? "disabled" : ""}>Approve pair</button>`
+                            ? `<button class="plain-button" type="button" data-action="source-connections-pair-open" data-connection-id="${escapeAttr(id)}" data-source-team-id="${escapeAttr(sourceTeamId)}" data-source-team-name="${escapeAttr(team.name || "")}" ${busy || connection.state !== "verified" ? "disabled" : ""}>Review pair</button>`
                             : ""}
                   </li>
                 `;

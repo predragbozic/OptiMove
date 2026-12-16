@@ -121,6 +121,10 @@ async function handleSourceConnectionsActionInner(action, { render, openDataSour
     const team = clubGpsTeams().find(t => t.id === action.dataset.teamId);
     if (type === "source-connections-gps-team" && (!team || team.other)) return true;
     d.gpsTeamId = type === "source-connections-gps-team" ? team.id : "";
+    // Returning to the overview keeps verified names without expanding every account.
+    if (!d.gpsTeamId) {
+      for (const attempt of Object.values(d.lastAttempt)) attempt.reviewed = true;
+    }
     clearNotice(d);
     if (d.gpsTeamId && !d.connections.length) startSourceCreation();
     render();
@@ -153,6 +157,7 @@ async function handleSourceConnectionsActionInner(action, { render, openDataSour
   }
   if (type === "source-connections-toggle-teams") {
     d.teamsOpen = d.teamsOpen === connectionId ? "" : connectionId;
+    if (d.lastAttempt[connectionId]) d.lastAttempt[connectionId].reviewed = false;
     render();
     return true;
   }

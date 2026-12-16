@@ -50,6 +50,7 @@ export async function loadEstimateTargets(detail, render) {
       : [];
     detail.estimateTargets = {
       activityId, date: data?.activity?.occurredLocalDate ?? null, athletes,
+      needsState: data.counts?.needsState, needsReview: data.counts?.needsReview,
       // The roster echoes the requested id and resolves a merged session on the server.
       canonicalId: data?.activity?.id === activityId ? data?.canonicalActivityId : null,
       teamId: data?.activity?.ownerTeamId, generation, seq,
@@ -92,9 +93,17 @@ export function importedActivityTarget(detail) {
 }
 
 export function renderImportedActivityLink(detail) {
-  return importedActivityTarget(detail)
-    ? '<button type="button" class="plain-button gpexe-button" data-action="training-load-open-imported-activity">Open activity</button>'
-    : "";
+  if (!importedActivityTarget(detail)) return "";
+  const { needsState, needsReview, athletes } = detail.estimateTargets;
+  const estimates = (athletes || []).filter(a => !a.estimated).length;
+  const notes = [];
+  if (Number.isInteger(needsState) && needsState > 0) notes.push(`${needsState} missing attendance`);
+  if (Number.isInteger(needsReview) && needsReview > 0) notes.push(`${needsReview} to review on the roster`);
+  if (estimates) notes.push(`${estimates} eligible for estimates`);
+  return `<div class="gps-roster-next">
+    <span><strong>${estimates ? "Attendance and estimates" : "Attendance"}</strong><small>${escapeHtml(notes.join(" · ") || "View the roster in Activities")}</small></span>
+    <button type="button" class="plain-button gpexe-button" data-action="training-load-open-imported-activity">Open activity</button>
+  </div>`;
 }
 
 export function renderEstimateTargetsHtml(detail) {
