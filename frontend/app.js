@@ -46,7 +46,8 @@ import { renderSessionTypesPanelHtml } from "./session-types-view.js";
 import { PASTEL_COLORS, selectTaxonomyCategory } from "./taxonomy-view.js";
 import { taxonomyReadOnly } from "./taxonomy-view.js";
 import { detached, guardHandler, installAppErrorCapture } from "./app-errors-capture.js";
-import { enterDataSourcesSection, loadDataSources } from "./data-sources-data.js";
+import { observeWorkspaceChanges, readOrganization, verifyWorkspace } from "./workspace-sync.js";
+import { enterDataSourcesSection, loadDataSources, resetGpsTeam } from "./data-sources-data.js";
 import { handleStorageAdminAction, submitStorageAdminForm } from "./media-storage-admin-actions.js";
 import { ensureDriveImportStatus, handleDriveImportAction, handleDriveImportBeforeUnload, handleDriveImportChange, handleDriveImportPointer, handleDriveImportToggle } from "./drive-import-actions.js";
 import { resetDriveImportForWorkspaceChange } from "./drive-import-data.js";
@@ -366,7 +367,7 @@ import { invalidateProgramsCache, loadPrograms as loadProgramsData } from "./pro
 import { renderUserControls } from "./user-controls.js";
 import { startRealtimeInbox, stopRealtimeInbox } from "./realtime.js";
 import { closeWorkspaceSwitcherIfOutside, handleWorkspaceAction, renderWorkspaceSwitcher } from "./workspace-actions.js";
-import { buildContextKey, clearAllViewCache, dedupeRequest, loadCachedView, setCacheData, setCacheError } from "./view-cache.js";
+import { buildContextKey, clearAllViewCache, dedupeRequest, getCacheRevision, invalidateCacheEntry, loadCachedView, setCacheData, setCacheError } from "./view-cache.js";
 import { createContentSwipe } from "./content-swipe.js";
 import { installExerciseHeaderReveal } from "./exercise-header-reveal.js";
 import { markCurrentTab, revealActiveTab } from "./om-tabs.js";
@@ -877,6 +878,7 @@ async function loadSession() {
 }
 
 async function handleContentSubmit(event) {
+  if (state.workspaceConflict || state.workspaceSwitcher.pending) { event.preventDefault(); return; }
   // Dashboards UX H1: the "New dashboard"/"Rename" dialog is a real <form>
   // so Enter submits it - routed to the same training-load-* handler as a
   // click would be, never a page navigation.
@@ -974,7 +976,7 @@ async function handleContentSubmit(event) {
   const dataSourcesForm = event.target.closest("[data-data-sources-form]");
   if (dataSourcesForm) {
     event.preventDefault();
-    await submitDataSourcesForm(dataSourcesForm, { render: renderDataSourcesSurface });
+    await submitDataSourcesForm(dataSourcesForm, { render: renderDataSourcesSurface, refresh: checkGpsOrganization });
     return;
   }
 
@@ -2693,6 +2695,8 @@ async function loadActiveTab() {
   // switch - see onWorkspaceChanged) call renderOrganizationPanel()/
   // refreshOrganizationData() directly and are untouched by this.
   if (state.activeTab === "organization") {
+    try { await verifyWorkspace(); } catch { return; }
+    if (state.activeTab !== "organization" || state.workspaceConflict) return;
     // Coming back to Settings is the other way into Data sources (the first
     // is its sub-tab button): read the chosen team again. This belongs on
     // the entry event, never in renderOrganizationPanel itself - that one is
@@ -3868,6 +3872,7 @@ function renderCoaches() {
 }
 
 async function handleContentClick(event) {
+  if (state.workspaceConflict || state.workspaceSwitcher.pending) return;
   const action = event.target.closest("[data-action]");
   if (!action) return;
 
@@ -4315,7 +4320,8 @@ async function handleContentClick(event) {
   }
   if (handleCoachProfileAction(action, { renderCoachContext, renderCurrentNode })) return;
   if (handleTemplateLibraryAction(action, { loadTemplates, renderCoachContext, renderTemplateLibrary })) return;
-  if (await handleDataSourcesAction(action, { render: renderDataSourcesSurface })) return;
+  if (action.dataset.action === "retry-organization") return renderOrganizationPanel();
+  if (await handleDataSourcesAction(action, { render: renderDataSourcesSurface, refresh: checkGpsOrganization })) return;
   if (await handleAppHealthAction(action, { render: renderDataSourcesSurface })) return;
   if (await handleSessionTypesAction(action, { render: renderSessionTypesSurface })) return;
   // The team <select> of "Approve pair" acts on its change event only: a click that opens the native list
@@ -4426,6 +4432,60 @@ function renderAthleteListState() {
 
 const ORGANIZATION_CACHE_NAMESPACE = "organization";
 
+function forgetOrganization() {
+  resetGpsTeam();
+  state.organization.data = null;
+  state.organization.error = "";
+  state.organizationEditor = { open: false, type: "", row: null };
+  state.organizationUserManage = { open: false, userId: "", pending: false, error: "" };
+  state.organizationInvite = { open: false, athleteId: "", pending: false, error: "", inviteUrl: "", mailtoUrl: "", copied: false };
+  state.athleteAccountManage = { open: false, athleteId: "", userId: "", loading: false, data: null, error: "", message: "", pending: false };
+  state.organizationJoinLinks = { pending: false, error: "", justCreatedId: "", justCreatedUrl: "", copiedId: "", reviewPendingId: "" };
+  state.organization.selectedClubId = "";
+  state.organization.selectedTeamId = "";
+  state.organization.addFormOpen = false;
+  delete state.organization.teamDirectoryClubId;
+  state.organizationUserSelection = { active: false, ids: new Map(), note: "" };
+  if (state.organization.section === "dataSources") state.organization.section = "sourceConnections";
+}
+
+observeWorkspaceChanges(reason => {
+  clearAllViewCache();
+  forgetOrganization();
+  disposeGpsSources();
+  state.sourceConnections.generation++;
+  state.sourceConnections.connections = null;
+  // Never reload automatically: the user might have unsaved work.
+  const dialog = document.createElement("dialog");
+  dialog.className = "workspace-conflict";
+  dialog.setAttribute("aria-labelledby", "workspace-conflict-heading");
+  dialog.innerHTML = `<h2 id="workspace-conflict-heading">${reason === "unverified" ? "Could not verify this workspace" : "Workspace changed"}</h2>
+    <p>This tab is out of date. Reload to see the current workspace and its teams.</p>
+    <p>Check any pending changes before trying again.</p>
+    <button class="plain-button" type="button">Reload workspace</button>`;
+  dialog.addEventListener("cancel", event => event.preventDefault());
+  dialog.querySelector("button").onclick = () => window.location.reload();
+  if (state.activeTab === "organization") els.content.replaceChildren();
+  document.body.append(dialog);
+  dialog.showModal();
+});
+
+// Before a GPS role or right changes, read the current actor and staff
+// without joining a potentially older cached read. Also used after a PUT.
+async function checkGpsOrganization() {
+  const key = organizationContextKey();
+  const generation = workspaceRosterGeneration;
+  await verifyWorkspace();
+  const data = await readOrganization();
+  if (key !== organizationContextKey() || generation !== workspaceRosterGeneration || state.workspaceConflict) {
+    throw new Error("Workspace changed.");
+  }
+  invalidateCacheEntry(ORGANIZATION_CACHE_NAMESPACE, key);
+  setCacheData(ORGANIZATION_CACHE_NAMESPACE, key, data);
+  state.organization.data = data;
+  state.organization.error = "";
+}
+
 // The /api/organization payload differs per account and per active
 // workspace only - never per Settings sub-tab (Overview/Users/Clubs/Teams/
 // Athletes/Tags & Presets/Join links all read the exact same payload, just
@@ -4517,13 +4577,18 @@ function renderRolesUsersSurface() {
 
 // From Source connections to the approved pair: the existing Data sources
 // tab (platform admin only), where the GPEXE Team ID of a team is set.
-function openDataSourcesFromSourceConnections() {
+function openDataSourcesFromSourceConnections(clubId, teamId) {
+  resetGpsTeam(teamId, clubId, true);
   state.organization.section = "dataSources";
   enterDataSourcesSection();
   void renderOrganizationPanel({ refresh: false });
 }
 
 async function renderOrganizationPanel({ refresh = true } = {}) {
+  if (state.workspaceConflict || state.workspaceSwitcher.pending) return;
+  const context = organizationContextKey();
+  const stillHere = () => !state.workspaceConflict && !state.workspaceSwitcher.pending
+    && context === organizationContextKey() && state.activeTab === "organization";
   state.athletesExpanded = false;
   state.weekSelectorOpen = false;
   state.navStack = [];
@@ -4539,6 +4604,14 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
   els.toolbar.innerHTML = "";
 
   const paintOrganizationPanel = async () => {
+    if (!stillHere()) return;
+    if (state.organization.error && !state.organization.data) {
+      disposeGpsSources();
+      els.content.innerHTML = `<section class="panel" role="alert"><h3>Could not load this workspace</h3>
+        <p>Users and teams are unavailable right now.</p>
+        <button class="plain-button" type="button" data-action="retry-organization">Try again</button></section>`;
+      return;
+    }
     if (state.organization.section === "presets" && !state.taxonomy.loaded) {
       await loadTaxonomyData();
     }
@@ -4558,7 +4631,7 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     // again after a workspace or Settings reload): read it once. Every write
     // on the screen reloads the team itself, so this never repeats.
     const dataSources = state.dataSources;
-    if (state.organization.section === "dataSources" && dataSources.teamId && !dataSources.status && !dataSources.loading && !dataSources.error) {
+    if (state.organization.section === "dataSources" && state.organization.data?.isPlatformAdmin && dataSources.teamId && !dataSources.status && !dataSources.loading && !dataSources.error) {
       void loadDataSources(renderDataSourcesSurface);
     }
     // Source connections (F3c3): the same one-shot read of the club on
@@ -4602,6 +4675,7 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     const keptFields = captureChangedFields(els.content);
     const previousCalendarDefaults = els.content.querySelector("[data-calendar-defaults]");
     const previousNewAccountScope = els.content.querySelector("[data-new-account-scope]");
+    if (!stillHere()) return;
     disposeGpsSources();
     els.content.innerHTML = renderOrganizationPanelHtml({
       currentUser: state.currentUser,
@@ -4647,18 +4721,18 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     // The Settings tab row scrolls sideways when it does not fit: keep the active tab in view.
     revealActiveTab(els.content);
     void syncSettingsNavigation(els.content);
-    if (state.organization.section === "sourceConnections") detached(mountGpsSources(els.content), "gps_source");
+    if (["sourceConnections", "dataSources"].includes(state.organization.section)) detached(mountGpsSources(els.content), "gps_source");
     // Roles R4-4: the Club licence island of a chosen club (a platform administrator), mounted after the paint, and
     // the role-layer islands (Club roles in Roles, Access in this club in Users).
     void syncClubLicence(els.content);
     syncRolesLayers(els.content, { renderRoles: renderRolesSurface, renderUsers: renderRolesUsersSurface });
   };
 
-  await loadCachedView({
+  const result = await loadCachedView({
     namespace: ORGANIZATION_CACHE_NAMESPACE,
     contextKey: organizationContextKey(),
     forceRefresh: refresh,
-    fetcher: () => api("/api/organization"),
+    fetcher: readOrganization,
     showLoading: () => setLoading("Loading organization..."),
     applyData: (data) => {
       state.organization.data = data;
@@ -4672,6 +4746,10 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     },
     getCurrentContextKey: organizationContextKey,
   });
+  if (result.outcome === "background-refresh-failed" && stillHere()) {
+    state.organization.error = "Could not refresh this workspace. The list below may be out of date.";
+    await paintOrganizationPanel();
+  }
 }
 
 // A switch between two non-athlete workspaces (e.g. club A -> club B) never
@@ -4685,9 +4763,10 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
 // workspace this account happened to already visit earlier in the session
 // is re-verified against the server rather than trusted purely from cache.
 async function onWorkspaceChanged() {
+  forgetOrganization();
+  invalidateCacheEntry(ORGANIZATION_CACHE_NAMESPACE, organizationContextKey());
   resetExercisesForWorkspaceChange();
   resetDriveImportForWorkspaceChange();
-  state.organizationUserSelection = { active: false, ids: new Map(), note: "" };
   clearAthleteFilters();
   const generation = ++workspaceRosterGeneration;
   state.selectedTemplateId = null;
@@ -4787,8 +4866,12 @@ async function onWorkspaceChanged() {
 // it immediately instead of triggering yet another fetch.
 async function refreshOrganizationData({ silent = false } = {}) {
   const contextKey = organizationContextKey();
+  const revision = getCacheRevision(ORGANIZATION_CACHE_NAMESPACE, contextKey);
+  const outdated = () => state.workspaceConflict || organizationContextKey() !== contextKey
+    || revision !== getCacheRevision(ORGANIZATION_CACHE_NAMESPACE, contextKey);
   try {
-    const data = await dedupeRequest(ORGANIZATION_CACHE_NAMESPACE, contextKey, () => api("/api/organization"));
+    const data = await dedupeRequest(ORGANIZATION_CACHE_NAMESPACE, contextKey, readOrganization);
+    if (outdated()) return;
     setCacheData(ORGANIZATION_CACHE_NAMESPACE, contextKey, data);
     // The cache write above is always correct (it's keyed by the context this
     // request was actually issued for), but this function also writes
@@ -4803,6 +4886,7 @@ async function refreshOrganizationData({ silent = false } = {}) {
     state.organization.data = data;
     state.organization.error = "";
   } catch (error) {
+    if (outdated()) return;
     setCacheError(ORGANIZATION_CACHE_NAMESPACE, contextKey, error);
     if (organizationContextKey() !== contextKey) return;
     state.organization.error = error.message || "Could not load organization.";

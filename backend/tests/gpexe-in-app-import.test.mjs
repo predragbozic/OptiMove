@@ -682,14 +682,14 @@ test("settings history: a platform admin reads every earlier value with its reas
   assert.deepEqual(Object.keys(coachStatus.body.settings).sort(), ["configuredAt", "gpexeTeamId"]);
 });
 
-test("approver grants: only a platform admin grants and revokes, only to an active coach of the team, and the right follows the role", async () => {
+test("approver grants: platform administration, coach self-grant refused, right follows the active team role", async () => {
   const team = await setupTeam();
   const status = async (who) => (await api(`/teams/${team.teamId}/status`, { cookie: who.cookie })).body.viewer;
   assert.deepEqual(await status(team.coach), { canApprove: false, approvalBasis: null, hasApprovalRight: false, isPlatformAdmin: false, identityNames: true }, "the coach role alone gives no right (the GPEXE names of the unlinked athletes are the team coach's, plan coach-gpexe-name)");
 
   const selfGrant = await api(`/teams/${team.teamId}/approvers`, { method: "POST", cookie: team.coach.cookie, body: { userId: team.coach.id, reason: "me" } });
   // Refused by the route itself (the database would refuse it too, see below).
-  assert.deepEqual([selfGrant.status, selfGrant.body.message], [403, "Only a platform admin may do this."]);
+  assert.deepEqual([selfGrant.status, selfGrant.body.error], [403, "forbidden"]);
   const noReason = await api(`/teams/${team.teamId}/approvers`, { method: "POST", cookie: team.padmin.cookie, body: { userId: team.coach.id, reason: " " } });
   assert.deepEqual([noReason.status, noReason.body.error], [400, "reason_required"]);
   const notCoach = await makeUser("not a coach");

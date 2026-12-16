@@ -74,7 +74,7 @@ export function renderSystemNotesHtml(item, actions, sys) {
   let seeTeams = "";
   if (facts.admin && !facts.hidden) {
     if (!facts.hasDataSource) lines.push("OptiMove has not connected a data source to it yet.");
-    else if (!facts.usedByTeams && !actions.includes("use")) lines.push("Link a team to GPEXE first (Settings → Source connections).");
+    else if (!facts.usedByTeams && !actions.includes("use")) lines.push("Link a team to GPEXE first (Settings → GPS systems).");
     if (facts.usedByTeams && !actions.includes("hide")) {
       lines.push("Hide is off while teams use it. Switch it off for your teams first.");
       const rows = sys?.variableId === item.id && sys.state === "ready" ? sys.rows : [];

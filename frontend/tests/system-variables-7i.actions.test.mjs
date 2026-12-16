@@ -256,7 +256,7 @@ test("the detail offers one primary act by state, and says why an act is not off
   db.detail[SYS] = sys({ actions: ["copy", "hide"] });
   await openDetail(SYS);
   assert.ok(!buttons().includes("Use for your teams"));
-  assert.match(text(), /Link a team to GPEXE first \(Settings → Source connections\)\./);
+  assert.match(text(), /Link a team to GPEXE first \(Settings → GPS systems\)\./);
   assert.match(text(), /OptiMove changes this variable; your club cannot edit it\./);
 });
 

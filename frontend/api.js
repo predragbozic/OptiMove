@@ -7,7 +7,24 @@ const API_BASE = "";
 const reportable = (path) => !String(path).startsWith("/api/app-errors");
 const codeOf = (data, status) => (typeof data?.error === "string" && /^[a-z0-9_.-]{1,60}$/.test(data.error) ? data.error : `http_${status}`);
 
+// After a confirmed cross-tab switch the old page can only be reloaded.
+// This also fences a delayed continuation waiting on a read or a dialog.
+let writesSuspended = false;
+let checkingWorkspace = false;
+export function checkingWorkspaceIdentity(value) {
+  checkingWorkspace = value;
+}
+export function suspendWorkspaceWrites() {
+  writesSuspended = true;
+}
+
 export async function api(path, options = {}) {
+  // Settings also writes through shared modules (for example exercise
+  // collection grants). A path allowlist would miss those actions.
+  if ((writesSuspended || checkingWorkspace)
+      && !["GET", "HEAD"].includes(String(options.method || "GET").toUpperCase())) {
+    throw new Error("Workspace changed. Reload before saving.");
+  }
   // Which request it was, for a failure report: the method and the path (reduced to a route pattern by the capture).
   const failed = (code, status) => reportApiFailure({ code, status, method: options.method || "GET", path });
   let response;

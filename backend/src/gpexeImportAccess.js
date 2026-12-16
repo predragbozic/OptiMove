@@ -6,7 +6,11 @@
 //     team, and only while the team is active. Anything else - an archived
 //     team included - gets the same 404 as a team that does not exist
 //     (ADR-006).
-//   * Configure the GPEXE team, grant and revoke approver rights, read the
+//   * Grant an individual right: platform admin or the owning club’s admin
+//     in its club workspace, for another active coach of this team.
+//   * Revoke an individual right: platform admin or that club's admin
+//     in its club workspace, for another visible current or former coach.
+//   * Configure the GPEXE team, read the
 //     retention status: an active platform admin only.
 //   * Approve an import (F2): an active platform admin, or a coach holding an
 //     active, explicit approver grant for that team while still actively

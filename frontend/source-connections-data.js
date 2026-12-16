@@ -476,7 +476,7 @@ async function createAndConnect(render, { pair, retry }) {
         }
       } catch {
         if (generation === d.generation) {
-          d.notice = "The club's connections could not be read just now. Open Source connections again before creating a connection, so the club does not get a second one.";
+          d.notice = "The club's connections could not be read just now. Open GPS systems again before creating a connection, so the club does not get a second one.";
           d.noticeFor = "";
         }
       }
@@ -910,7 +910,7 @@ export function acknowledgeUncertainty() {
     d.notice = "The original result is unknown. No new link was requested. Test the connection and review the team before binding.";
     return true;
   }
-  d.notice = `You continued without knowing whether the ${ACK_NOUN[pending.action] || pending.action} went through; its outcome stays unknown. A new Connect or Reconnect can change the stored credential. What is shown may be out of date: before the next change, choose Source connections again in Settings to read it.`;
+  d.notice = `You continued without knowing whether the ${ACK_NOUN[pending.action] || pending.action} went through; its outcome stays unknown. A new Connect or Reconnect can change the stored credential. What is shown may be out of date: before the next change, choose GPS systems again in Settings to read it.`;
   return true;
 }
 

@@ -330,7 +330,7 @@ const CONNECTION_FACT = /^(binding_|connection_|team_setting_)|^(host_not_allowe
 // connection's owner, F3c2e) with a precise fact gets their own step; everyone else is told who to ask.
 function connectionUnusableText(fact, extra = "") {
   const clubAdmin = state.trainingLoad.gpexe?.status?.viewer?.identityAdmin === true;
-  if (clubAdmin && typeof fact === "string" && CONNECTION_FACT.test(fact)) return `The team's GPEXE connection can't be used right now.${extra} Check it in Settings > Source connections.`;
+  if (clubAdmin && typeof fact === "string" && CONNECTION_FACT.test(fact)) return `The team's GPEXE connection can't be used right now.${extra} Check it in Settings > GPS systems.`;
   return `The team's GPEXE connection can't be used right now.${extra} ${AskWho()}.`;
 }
 
@@ -674,7 +674,7 @@ function renderSourceCardHtml(source, gx, status) {
     return `<section class="gpexe-panel imports-source imports-banner" aria-label="Team GPS">
       <strong>${other ? "This team uses another GPS system." : "This team’s GPS was disconnected."}</strong>
       <p class="muted">Previous GPEXE imports are unchanged. ${connected && gx.candidates && !listsAllStates(status) ? "Open a date in the calendar to see them. " : ""}${admin ? "" : "Ask your club administrator about new sessions."}</p>
-      ${admin && !other ? '<button type="button" class="plain-button gpexe-button" data-tab="organization" data-settings-section="sourceConnections">Open Source connections</button>' : ""}
+      ${admin && !other ? '<button type="button" class="plain-button gpexe-button" data-tab="organization" data-settings-section="sourceConnections">Open GPS systems</button>' : ""}
     </section>
     ${connected && gx.candidates && !listsAllStates(status) ? renderMonthLineHtml(gx, suggested?.to || "", open) : ""}`;
   }
@@ -687,7 +687,7 @@ function renderSourceCardHtml(source, gx, status) {
              ${status.viewer?.canCheck === false ? `<p class="muted">Ask your club administrator to find new sessions.</p>` : `<div class="imports-actions"><button type="button" class="${groupLeads(gx, status) ? "plain-button" : "primary-button"} gpexe-button imports-find-phone" data-action="training-load-gpexe-period-toggle" aria-expanded="${open ? "true" : "false"}" aria-controls="imports-period" ${canFind ? "" : "disabled"}>${running ? "Finding..." : "Find new sessions"}</button></div>`}`
           : status.viewer?.identityAdmin && gx.guide?.conn?.status === "ready"
             ? `<p class="muted">Complete the setup above to find this team’s sessions.</p>`
-            : `<p class="gpexe-warning">This team is not connected to a data source yet. Ask a club or platform admin to open Settings &gt; Source connections.</p>`}
+            : `<p class="gpexe-warning">This team is not connected to a data source yet. Ask a club or platform admin to open Settings &gt; GPS systems.</p>`}
       </div>
       ${gx.checkError ? renderCheckErrorHtml(gx.checkError, status, running) : ""}
       ${check && check.status !== "succeeded" ? renderCheckSummaryHtml(check, source) : ""}
@@ -919,7 +919,7 @@ export function checkErrorText(error) {
   if (error.code === "source_connection_unavailable") return platformViewer() ? error.message || "The team's source connection cannot be used right now; contact an administrator." : connectionUnusableText(error.data?.reason);
   if (error.code === "invalid_window") return "Check the dates: From must not be after To, To must not be in the future, and at most 31 days can be searched at once.";
   if (error.code === "gpexe_token_missing") return "OptiMove has no access to GPEXE set up yet. Ask a platform admin to set it up.";
-  if (error.code === "gpexe_team_not_configured") return "This team is not connected to a GPEXE team yet. Ask a platform admin to connect it in Settings > Data sources.";
+  if (error.code === "gpexe_team_not_configured") return "This team is not connected to a GPEXE team yet. Ask a platform admin to connect it in Settings > GPS systems.";
   return "Finding new sessions could not start. Try again in a moment.";
 }
 
@@ -951,7 +951,7 @@ export function renderCheckSummaryHtml(check, source = IMPORT_SOURCES[0]) {
   const next = connection
     ? (platformViewer() ? "The team's source connection cannot be used right now; contact an administrator." : connectionUnusableText(check.error?.reason))
     : connectionFact
-      ? (platformViewer() ? "The team's source connection could not be used (the code is under Technical details); an administrator acts under Settings > Source connections."
+      ? (platformViewer() ? "The team's source connection could not be used (the code is under Technical details); an administrator acts under Settings > GPS systems."
         // The club admin's own step (O1 exception: Source connections keeps what its step needs); a coach never gets a precise code.
         : connectionUnusableText(code))
       : "Try again in a moment.";
@@ -1805,11 +1805,11 @@ function identityErrorText(error) {
   const reason = error?.data?.reason;
   if (error?.status === 404) return "GPEXE names are not available for this team any more (the team is no longer bound, or your access changed). Nothing was saved.";
   if (code === "source_connection_unavailable") return reason === "connection_not_usable" || reason === "connection_credential_changed"
-    ? "The team's GPEXE connection needs attention first: test or reconnect it in Settings > Source connections. Nothing was read."
+    ? "The team's GPEXE connection needs attention first: test or reconnect it in Settings > GPS systems. Nothing was read."
     : platformViewer() ? "The team's GPEXE connection cannot be used right now (the code is under Technical details). Nothing was read." : connectionUnusableText(reason, " Nothing was read.");
   if (code === "identity_load_abandoned") return "The last load did not finish and saved nothing. You can load the names again.";
   if (code === "identity_load_running") return "Another load of GPEXE names is running for this team, possibly started by another administrator. Nothing was started. Load again when it has finished.";
-  if (code === "source_auth_rejected") return "GPEXE refused the connection's credential, so nothing was saved. Until it is reconnected in Settings > Source connections, no search or load can run for this team.";
+  if (code === "source_auth_rejected") return "GPEXE refused the connection's credential, so nothing was saved. Until it is reconnected in Settings > GPS systems, no search or load can run for this team.";
   if (code === "try_again") return "OptiMove is busy right now (another change of this team's GPEXE connection, or the server itself). Nothing was saved; try again in a moment.";
   return errorText(error, "The names could not be loaded; nothing was saved.");
 }
@@ -1820,7 +1820,7 @@ function identityErrorText(error) {
 export function identityCheckRefusalText(refusal) {
   const busy = refusal.code === "try_again" || refusal.code === "database_busy" || refusal.code === "roster_busy";
   if (refusal.code === "source_connection_unavailable") {
-    return "Check result could not run: the team's GPEXE connection needs attention (test or reconnect it in Settings > Source connections). The result is still not confirmed.";
+    return "Check result could not run: the team's GPEXE connection needs attention (test or reconnect it in Settings > GPS systems). The result is still not confirmed.";
   }
   if (busy) return "Check result could not run because OptiMove or the server is busy. The result is still not confirmed; try Check result again in a moment.";
   return platformViewer() ? "Check result could not run (the code is under Technical details). The result is still not confirmed; try Check result again in a moment." : "Check result could not run. The result is still not confirmed; try Check result again in a moment.";
@@ -2218,8 +2218,8 @@ const SETUP_COACH_TEXT = Object.freeze({
 });
 // 7h-F (decision 1 at 7h-B's GO): the ux-design-reviewer's wording, for the
 // club's admin who usually reads it.
-const SETUP_MAPPINGS_STEP = "Check the mappings switched on for this team (Training Load > Data configuration > Mappings) and the team's GPEXE binding (Settings > Source connections), then find new sessions. The club's admin changes the club's own mappings there. If both look right, ask a platform administrator, who handles system mappings and field confirmations{TECH}.";
-const SETUP_CONNECTION_STEP = "Check this team's GPEXE binding and the binding of the team that holds this GPEXE team (Settings > Source connections). Ending a held source instance is a platform administrator's step (docs/runbooks/source-instance-end-v50.md); then find new sessions.";
+const SETUP_MAPPINGS_STEP = "Check the mappings switched on for this team (Training Load > Data configuration > Mappings) and the team's GPEXE binding (Settings > GPS systems), then find new sessions. The club's admin changes the club's own mappings there. If both look right, ask a platform administrator, who handles system mappings and field confirmations{TECH}.";
+const SETUP_CONNECTION_STEP = "Check this team's GPEXE binding and the binding of the team that holds this GPEXE team (Settings > GPS systems). Ending a held source instance is a platform administrator's step (docs/runbooks/source-instance-end-v50.md); then find new sessions.";
 const SETUP_ADMIN_TEXT = Object.freeze({
   mapping_not_usable: { reason: "This session can't be imported through the team's mappings and GPEXE binding as they stand.", step: SETUP_MAPPINGS_STEP },
   source_threshold_contract_mismatch: { reason: "GPEXE's team thresholds or zones for this session are not the ones a mapping is defined for.", step: "Check the team's thresholds and zones in GPEXE against the mapping, then find new sessions." },
@@ -2229,7 +2229,7 @@ const SETUP_ADMIN_TEXT = Object.freeze({
   source_shape_mismatch: { reason: "GPEXE sent a mapped value in another shape than its field has.", step: "Find new sessions again later. If it stays like this, ask a platform administrator to check that GPEXE field{TECH}." },
   no_mapped_values: { reason: "No value of this session can be imported: either no mapping switched on for this team gives a value for this session, or every mapped value was left out (see Left out under each athlete).", step: "Check which mappings are switched on for this team and the levels they cover (Training Load > Data configuration > Mappings), and any reasons under Left out; then find new sessions." },
   source_instance_held: { reason: "Another team's GPEXE source instance holds this GPEXE team.", step: SETUP_CONNECTION_STEP },
-  source_instance_changed: { reason: "This team's GPEXE source instance names another GPEXE team.", step: "Check that this team's GPEXE binding names the right GPEXE team (Settings > Source connections). If it does, ending this team's earlier source instance is a platform administrator's step (an ended instance stays ended; docs/runbooks/source-instance-end-v50.md); then find new sessions." },
+  source_instance_changed: { reason: "This team's GPEXE source instance names another GPEXE team.", step: "Check that this team's GPEXE binding names the right GPEXE team (Settings > GPS systems). If it does, ending this team's earlier source instance is a platform administrator's step (an ended instance stays ended; docs/runbooks/source-instance-end-v50.md); then find new sessions." },
   session_imported_under_another_instance: { reason: "This session was imported earlier under another GPEXE source instance.", step: "The earlier import stays as it is. OptiMove never imports one GPEXE session twice, so this session stays out; ending or changing a source instance does not change that." },
 });
 

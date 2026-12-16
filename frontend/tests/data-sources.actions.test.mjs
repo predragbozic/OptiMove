@@ -240,7 +240,7 @@ test("11. only an active coach of this team, without a grant already, can be off
   assert.deepEqual(teamCoachOptions().map((option) => option.label), ["Marko Ilic"]);
   const html = renderDataSourcesPanelHtml();
   assert.match(html, /Ana Kovac/);
-  assert.match(html, /1 coach with rights/);
+  assert.match(html, /Individual import right/);
   assert.match(html, /Remove rights/);
 });
 
@@ -267,7 +267,7 @@ test("12. no coach is preselected, the confirmation names the coach and the team
   const post = fetchCalls.find((call) => call.method === "POST");
   assert.equal(post.url, `/api/training-load/gpexe/teams/${TEAM}/approvers`);
   assert.deepEqual(post.body, { userId: COACH, reason: "needs to approve while I am away" });
-  assert.match(renderDataSourcesPanelHtml(), /Ana Kovac can now approve GPEXE imports for this team/);
+  assert.match(renderDataSourcesPanelHtml(), /Individual import right saved for Ana Kovac/);
 });
 
 test("13. removing a right names the coach and the team, needs a reason, and sends it once", async () => {
@@ -275,7 +275,7 @@ test("13. removing a right names the coach and the team, needs a reason, and sen
   await handleDataSourcesAction({ dataset: { action: "data-sources-revoke-open", grantId: GRANT, userName: "Ana Kovac" } }, { render });
   const html = renderDataSourcesPanelHtml();
   assert.match(html, /Remove approval rights from <strong>Ana Kovac<\/strong> for <strong>FK Borac · First team/);
-  assert.match(html, /no longer be able to approve GPEXE imports/);
+  assert.match(html, /Only the individual right is removed/);
 
   const reads = fetchCalls.length;
   await submit("revoke", { reason: "" });
@@ -284,7 +284,7 @@ test("13. removing a right names the coach and the team, needs a reason, and sen
   const post = fetchCalls.find((call) => call.method === "POST");
   assert.equal(post.url, `/api/training-load/gpexe/teams/${TEAM}/approvers/${GRANT}/revoke`);
   assert.deepEqual(post.body, { reason: "left the club" });
-  assert.match(renderDataSourcesPanelHtml(), /Ana Kovac can no longer approve GPEXE imports for this team/);
+  assert.match(renderDataSourcesPanelHtml(), /Individual import right removed for Ana Kovac/);
 });
 
 test("14. a second click while a write is running sends nothing more", async () => {
@@ -391,7 +391,7 @@ test("21. the answer to a write is shown inside the card it belongs to", async (
   await submit("connect", { gpexeTeamId: "1500", reason: "typo" });
   await act("data-sources-connect-save");
   const html = renderDataSourcesPanelHtml();
-  const gpexeCard = html.split("<h4>Who may approve imports</h4>")[0];
+  const gpexeCard = html.split("<h4>GPEXE</h4>")[1];
   assert.match(gpexeCard, /The GPEXE team is changed/, "the connection's answer is in the GPEXE card");
   assert.equal(state.dataSources.noticeFor, "connect");
 });

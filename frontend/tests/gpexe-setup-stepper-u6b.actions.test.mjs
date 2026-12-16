@@ -306,7 +306,7 @@ test("10. Variables (S4): two athletes' values for a variable already on, a coun
   assert.match(openStep(guideHtml()), /2 athletes have a value/);
 });
 
-test("11. Connect and Choose team open Settings > Source connections (navigation only, nothing sent); the open step's name carries its number", async () => {
+test("11. Connect and Choose team open Settings > GPS systems (navigation only, nothing sent); the open step's name carries its number", async () => {
   const r = guideSteps(facts({ conn: { status: "ready", connected: true, bound: false } }));
   assert.equal(r.steps[1].action.kind, "settings");
   assert.match(r.steps[1].text, /Choose the GPEXE team for First/);
@@ -314,7 +314,7 @@ test("11. Connect and Choose team open Settings > Source connections (navigation
   reset({ bound: false, athletes: [] });
   await open();
   const html = guideHtml();
-  assert.match(openStep(html), /data-tab="organization" data-settings-section="sourceConnections"[^>]*>Open Source connections</);
+  assert.match(openStep(html), /data-tab="organization" data-settings-section="sourceConnections"[^>]*>Open GPS systems</);
   assert.match(html, /<span class="visually-hidden">Step 1: <\/span><strong>Connect GPEXE/);
   assert.doesNotMatch(html, /server3/, "no host name in the stepper");
 });

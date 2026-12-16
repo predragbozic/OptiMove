@@ -36,10 +36,18 @@ export function GpsTeamList({ teams, logo }) {
       </>;
       return team.other
         ? <div className="gps-team-row" key={team.id}>{contents}<small>Assigned</small></div>
-        : <button className="gps-team-row" key={team.id} type="button" data-action="source-connections-gps-team" data-team-id={team.id}>
+        : <div className="gps-team-item" key={team.id}>
+          <button className="gps-team-row" type="button" data-action="source-connections-gps-team" data-team-id={team.id}>
           {contents}
           <span className="gps-team-action"><span className="visually-hidden">{team.provider ? "Manage GPS" : "Edit"}</span><Edit/></span>
-        </button>;
+          </button>
+          {team.access && <button className="gps-coach-link" type="button" data-action="data-sources-coaches"
+            data-team-id={team.id} aria-label={team.access + " · " + team.name}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+              <circle cx="9" cy="7" r="3.5"/><path d="M2 20v-2a7 6 0 0 1 14 0v2M17 9l2 2 4-5"/>
+            </svg>{team.access}
+          </button>}
+        </div>;
     })}
   </>;
 }

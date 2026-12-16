@@ -57,8 +57,8 @@ export function connectionMessage(info, context = "") {
   const BY_CODE = {
     try_again: "OptiMove is busy right now: another change of this connection or of one of its teams may be running (a test, a reconnect, a bind, an unbind, a check or an import), or the server is under load. Nothing was changed. Try again in a moment.",
     rights_changed: "Your administrator rights changed while the request ran. Nothing was stored. Reload the app.",
-    team_setting_missing: "That OptiMove team has no approved GPEXE Team ID yet. A platform admin sets the pair under Settings > Data sources first.",
-    team_setting_mismatch: "The chosen GPEXE team is not the one approved for that OptiMove team under Data sources. Nothing was bound.",
+    team_setting_missing: "That OptiMove team has no approved GPEXE Team ID yet. A platform admin sets the pair under Settings > GPS systems first.",
+    team_setting_mismatch: "The chosen GPEXE team is not the one approved for that OptiMove team under GPS systems. Nothing was bound.",
     team_already_bound: "This team already has a GPS system. Refresh the club and review its existing assignment first.",
     source_team_already_bound: "That GPEXE team already feeds another OptiMove team. One GPEXE team feeds one OptiMove team.",
     host_not_allowed: "That source host is not approved for new connections.",
@@ -159,7 +159,7 @@ export function renderSourceConnectionsPanelHtml() {
       ${entry ? `<button class="plain-button gps-import-return" data-tab="training-load" type="button" ${writeInFlight() ? "disabled" : ""}>← Back to Imports${teamNameOf(entry.teamId) ? " · " + escapeHtml(teamNameOf(entry.teamId)) : ""}</button>` : ""}
       ${entry || target ? `<p class="gps-source-club">${escapeHtml(clubName || "Club")}</p>` : `<div class="data-sources-head">
         <p class="eyebrow">${escapeHtml(ctx.workspaceType === "platform" ? "Platform" : clubName || "Club")}</p>
-        ${overview.length ? "<h3>GPS systems</h3>" : `<h3>Source connections</h3>
+        ${overview.length ? "<h3>GPS systems</h3>" : `<h3>GPS systems</h3>
         <p class="muted">Connect your club account, check access and match each team. No sessions are imported here.</p>`}
       </div>`}
       ${ctx.workspaceType === "platform" ? renderClubPickerHtml(d, clubId, clubName) : ""}
@@ -239,6 +239,8 @@ function gpsDashboardHtml(d, ctx, clubName, teams) {
   const counts = rosterCounts();
   const rows = teams.map(team => ({
     id: team.id, name: team.name, provider: team.provider, other: team.other,
+    access: !team.other && (ctx.basis === "platform_admin"
+      || state.organization.data.manageableTeamIds?.some(id => String(id) === team.id)) ? "Import rights" : "",
     athletes: counts ? counts.get(team.id) || 0 : null,
     squad: gpsSquadName(d, team),
     warning: team.state && team.state !== "verified" ? stateBadge(team.state).label : "",
@@ -604,7 +606,7 @@ function renderAttemptHtml(d, ctx, connection, attempt, busy) {
         <div class="source-connections-teams" id="source-connections-teams-${escapeAttr(id)}">
           <p class="data-sources-form-title">${target ? "Match " + escapeHtml(target.name) + " to GPEXE" : escapeHtml(SOURCE_NAME) + " teams this account can see"}${!target && typeof result.sourceTeamCount === "number" ? ` (${result.sourceTeamCount})` : ""}${result.sourceTeamsTruncated ? " - first page only" : ""}</p>
           <p class="muted">${target ? "Review the matching team before binding. Previous imports stay unchanged." : ctx.basis === "platform_admin"
-            ? "Every team the account sees, with the approved OptiMove team where a pair exists under Data sources. Nothing is preselected; a team is bound only from here, after a review."
+            ? "Every team the account sees, with the approved OptiMove team where a pair exists under GPS systems. Nothing is preselected; a team is bound only from here, after a review."
             : "Every team your club's own GPEXE account sees. Approve the match, then press Bind. Nothing is preselected."}</p>
           ${teams.length ? `
             <ul class="source-connections-team-list">
@@ -626,7 +628,7 @@ function renderAttemptHtml(d, ctx, connection, attempt, busy) {
                       : team.approvedTeamId
                         ? `<button class="plain-button" type="button" data-action="source-connections-bind-open" data-connection-id="${escapeAttr(id)}" data-team-id="${escapeAttr(String(team.approvedTeamId))}" data-team-name="${escapeAttr(team.approvedTeamName || "")}" data-source-team-id="${escapeAttr(sourceTeamId)}" data-source-team-name="${escapeAttr(team.name || "")}" ${busy || connection.state !== "verified" ? "disabled" : ""}>Bind</button>`
                         : ctx.basis === "platform_admin"
-                          ? `<button class="plain-button ghost" type="button" data-action="source-connections-open-pair" data-connection-id="${escapeAttr(id)}" ${busy ? "disabled" : ""}>Set the pair for ${escapeHtml(SOURCE_NAME)} team ${escapeHtml(sourceTeamId)} in Data sources</button>`
+                          ? `<button class="plain-button ghost" type="button" data-action="source-connections-open-pair" data-connection-id="${escapeAttr(id)}" ${busy ? "disabled" : ""}>Set the pair for ${escapeHtml(SOURCE_NAME)} team ${escapeHtml(sourceTeamId)} in GPS systems</button>`
                           : ctx.basis === "club_admin"
                             ? `<button class="plain-button" type="button" data-action="source-connections-pair-open" data-connection-id="${escapeAttr(id)}" data-source-team-id="${escapeAttr(sourceTeamId)}" data-source-team-name="${escapeAttr(team.name || "")}" ${busy || connection.state !== "verified" ? "disabled" : ""}>Review pair</button>`
                             : ""}
@@ -635,10 +637,10 @@ function renderAttemptHtml(d, ctx, connection, attempt, busy) {
               }).join("")}
             </ul>
           ` : `<p class="muted">${target ? "No matching team is available here. Check the club account or ask a platform administrator." : ctx.basis === "platform_admin" ? "The account sees no team." : "This GPEXE account sees no team. Check with GPEXE that the account has access to your teams, then run Test connection again."}</p>`}
-          <p class="muted">${ctx.basis === "club_admin" ? "If the list looks out of date, run Test connection again." : "After a pair is set or changed under Data sources, run Test connection again to refresh this list."}</p>
+          <p class="muted">${ctx.basis === "club_admin" ? "If the list looks out of date, run Test connection again." : "After a pair is set or changed under GPS systems, run Test connection again to refresh this list."}</p>
         </div>
       ` : ""}
-      ${result.sourceTeamsUnavailable ? `<p class="data-sources-warn">The ${escapeHtml(SOURCE_NAME)} team list is withheld right now: the approved pairs under Data sources name the same ${escapeHtml(SOURCE_NAME)} team twice. A platform admin has to settle that first.</p>` : ""}
+      ${result.sourceTeamsUnavailable ? `<p class="data-sources-warn">The ${escapeHtml(SOURCE_NAME)} team list is withheld right now: the approved pairs under GPS systems name the same ${escapeHtml(SOURCE_NAME)} team twice. A platform admin has to settle that first.</p>` : ""}
     </div>
   `;
 }
@@ -646,8 +648,8 @@ function renderAttemptHtml(d, ctx, connection, attempt, busy) {
 // J19 U2a: the club admin names the OptiMove team a GPEXE team belongs to; one confirmation, both sides named.
 const PAIR_ERRORS = {
   team_already_bound: "This team already has a GPS system. Review its existing assignment first.",
-  pair_change_requires_platform_admin: "This team already has an approved GPEXE team. Changing it is done by a platform administrator under Settings > Data sources. Nothing was changed.",
-  gpexe_team_taken: "This GPEXE team is already connected to another OptiMove team. A platform administrator can look into it under Settings > Data sources. Nothing was changed.",
+  pair_change_requires_platform_admin: "This team already has an approved GPEXE team. Changing it is done by a platform administrator under Settings > GPS systems. Nothing was changed.",
+  gpexe_team_taken: "This GPEXE team is already connected to another OptiMove team. A platform administrator can look into it under Settings > GPS systems. Nothing was changed.",
   source_connection_required: "Your club has no verified GPEXE connection. Connect and test it first. Nothing was changed.",
   pair_not_available: "This pair could not be approved. Ask a platform administrator. Nothing was changed.",
   gpexe_team_bound: "This team is bound to its GPEXE team; end the binding first. Nothing was changed.",

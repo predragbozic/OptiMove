@@ -4,7 +4,8 @@ import { CALENDAR_SETTINGS_ICON_HOST } from "./calendar-settings-actions.js";
 import { enterCalendarSettingsSection } from "./calendar-settings-data.js";
 import { enterRolesSection, loadRolesOfClub, markRolesUsersStale, rolesContext } from "./roles-data.js";
 import { person, writeOpen } from "./roles-layers-data.js";
-import { enterDataSourcesSection } from "./data-sources-data.js";
+import { gpsBusy } from "./gps-coach-actions.js";
+import { enterDataSourcesSection, resetGpsTeam } from "./data-sources-data.js";
 import { enterAppHealthSection } from "./app-health-data.js";
 import { closeIconPicker, iconPickerOpenFor } from "./icon-picker.js";
 import { enterIconGallery } from "./icon-gallery.js";
@@ -450,6 +451,10 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
     // Leaving Source connections while a write runs or its answer is not
     // confirmed asks first; declined changes nothing.
     if (state.organization.section === "sourceConnections" && next !== "sourceConnections" && !confirmLeaveSourceConnections()) return true;
+    if (state.organization.section === "dataSources" && state.dataSources.gpsClubId && next !== "dataSources") {
+      if (gpsBusy(state.dataSources)) return true;
+      resetGpsTeam();
+    }
     const directoryScope = action.dataset.directoryScope;
     if (directoryScope === "all") state.organization.selectedClubId = "";
     if (directoryScope === "all" || directoryScope === "club") {

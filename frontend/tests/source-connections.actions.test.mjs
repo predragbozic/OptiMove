@@ -589,9 +589,9 @@ test("4. Connect: the username and password travel in exactly one request (a dou
   assert.match(out, /Approved for First team/);
   assert.match(out, /No approved OptiMove team yet/);
   assert.equal((out.match(/data-action="source-connections-bind-open"/g) || []).length, 1);
-  assert.match(out, /data-action="source-connections-open-pair"[^>]*>Set the pair for GPEXE team 981 in Data sources/);
+  assert.match(out, /data-action="source-connections-open-pair"[^>]*>Set the pair for GPEXE team 981 in GPS systems/);
   await act("source-connections-open-pair", { connectionId: CONN });
-  assert.equal(state.organization.section, "dataSources", "the approved pair is set through the existing Data sources tab");
+  assert.equal(state.organization.section, "dataSources", "the approved pair is set through the existing GPS systems tab");
   assert.equal(state.sourceConnections.lastAttempt[CONN], undefined, "the team list read before the pair changes is dropped");
   state.organization.section = "sourceConnections";
   assert.match(html(), /Test the connection to list the GPEXE teams/, "on return the card asks for a new Test instead of a stale list");
@@ -609,7 +609,7 @@ async function clubAdminWithList(pairWrite) {
   await act("source-connections-test", { connectionId: CONN });
 }
 
-test("5. (J19 U2a) the club admin sees the whole list the club's own account sees; a team without a pair offers Approve pair, a paired one Bind, and the platform admin's hop to Data sources is not offered", async () => {
+test("5. (J19 U2a) the club admin sees the whole list the club's own account sees; a team without a pair offers Approve pair, a paired one Bind, and the platform admin's hop to GPS systems is not offered", async () => {
   await clubAdminWithList(() => ({ status: 200, body: { settings: {} } }));
   const out = html();
   assert.match(out, /Every team your club's own GPEXE account sees/);
@@ -748,7 +748,7 @@ test("7. Approve and bind: the review names the source, the host, the club, the 
   installFetch(responder({ list: [verified({ boundTeams: bound })], writes: { [`POST /${CONN}/bindings`]: () => ({ status: 409, body: { error: "team_setting_mismatch", message: "x" } }) } }).handler);
   await act("source-connections-bind-open", { connectionId: CONN, teamId: TEAM_2, teamName: "U19", sourceTeamId: "981" });
   await act("source-connections-bind-confirm");
-  assert.match(html(), /not the one approved for that OptiMove team under Data sources/);
+  assert.match(html(), /not the one approved for that OptiMove team under GPS systems/);
   assert.ok(state.sourceConnections.bindReview, "the review stays open with the refusal");
 });
 
@@ -1533,7 +1533,7 @@ test("13. the coach's Imports screen: a check refused or failed through the team
   // An administrator sees the precise connection code on the row: the advice is Settings > Source connections, not "try again".
   // P2 (owner 2026-11-13, O1): the platform admin with the pointer to the code, the club admin with its own step only.
   const viewerBefore = state.trainingLoad.gpexe.status;
-  for (const [viewer, words] of [[{ isPlatformAdmin: true, identityAdmin: true }, /an administrator acts under Settings &gt; Source connections|an administrator acts under Settings > Source connections/], [{ identityAdmin: true }, /Check it in Settings &gt; Source connections|Check it in Settings > Source connections/]]) {
+  for (const [viewer, words] of [[{ isPlatformAdmin: true, identityAdmin: true }, /an administrator acts under Settings &gt; GPS systems|an administrator acts under Settings > GPS systems/], [{ identityAdmin: true }, /Check it in Settings &gt; GPS systems|Check it in Settings > GPS systems/]]) {
     state.trainingLoad.gpexe.status = { viewer };
     const admin = renderCheckSummaryHtml({ id: "c3", status: "failed", startedAt: "2026-10-05T10:00:00.000Z", window: {}, sessionsSeen: 0, candidatesNew: 0, candidatesChanged: 0, candidatesUnchanged: 0, error: { code: "binding_ended", message: "x" } });
     assert.match(admin, words);

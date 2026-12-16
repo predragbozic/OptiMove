@@ -12,6 +12,7 @@ import { canApproveGpexeImport, importAudienceOf, resolveGpexeTeamAccess } from 
 import { resolveVariableEditor } from "../canonicalVariableAdminService.js";
 import { previewHasClubVariable } from "../gpexeImportAudience.js";
 import { holdsClubAdminRole } from "../authz.js";
+import { visibleClubGrantUsers } from "./organization.js";
 import * as service from "../gpexeImportService.js";
 import * as identity from "../gpexeAthleteIdentityService.js";
 import { legacySourceStoreClosed } from "../sourceConnectionService.js";
@@ -784,25 +785,71 @@ router.post("/teams/:teamId/athlete-links/:linkId/unlink", handle(async (req, re
 router.get("/teams/:teamId/approvers", handle(async (req, res) => {
   const access = await teamAccess(req, res);
   if (!access) return;
+  if (req.query.view === "team") {
+    if (req.gpexeImportAudience !== "club_admin") return notFound(res);
+    const check = req.query.checkGrantId;
+    if (check !== undefined && (typeof check !== "string" || !UUID.test(check))) return notFound(res);
+    const rows = await service.activeClubApprovers(access.teamId, access.clubId, check, req.user.id);
+    const removed = rows.find(row => !row.active)?.userId;
+    const ids = rows.map(row => row.userId);
+    const visible = await visibleClubGrantUsers(req, access.workspace, access.clubId, ids);
+    if (!visible) return notFound(res);
+    const allowed = new Set(visible);
+    return res.json({
+      approvers: rows.filter(row => row.active && allowed.has(row.userId)),
+      ...(removed && allowed.has(removed) ? { removed: { id: check, userId: removed } } : {}),
+    });
+  }
   res.json({ approvers: await service.listApprovers(access.teamId) });
 }));
+
+// The named confirmation is required for a club change. Legacy platform
+// clients may omit it.
+// It never supplies an identity or a right; teamAccess resolves both.
+function sameApprovalContext(req, access) {
+  const expected = req.body?.teamContext;
+  return expected === undefined || (expected?.actor === String(req.user.id)
+    && expected.clubId === access.clubId && expected.teamId === access.teamId && expected.type === access.workspace.type);
+}
 
 router.post("/teams/:teamId/approvers", handle(async (req, res) => {
   const access = await teamAccess(req, res);
   if (!access) return;
-  if (!access.platformAdmin) return forbidden(res);
+  if (!access.platformAdmin && (req.gpexeImportAudience !== "club_admin" || !req.body?.teamContext)) {
+    return res.status(403).json({ error: "forbidden", message: "Confirm import rights from GPS systems in the club workspace." });
+  }
+  if (!sameApprovalContext(req, access)) return notFound(res);
   const userId = req.body?.userId;
   if (typeof userId !== "string" || !UUID.test(userId)) return res.status(400).json({ error: "invalid_user_id" });
-  const grant = await service.grantApprover(access.teamId, { userId, grantedByUserId: req.user.id, reason: req.body?.reason });
+  const grant = await service.grantApprover(access.teamId, {
+    userId, grantedByUserId: req.user.id, reason: req.body?.reason,
+    clubAuthority: access.platformAdmin ? null : { access, sessionToken: req.sessionToken },
+  });
   res.status(201).json({ grant });
 }));
 
 router.post("/teams/:teamId/approvers/:grantId/revoke", handle(async (req, res) => {
   const access = await teamAccess(req, res);
   if (!access) return;
-  if (!access.platformAdmin) return forbidden(res);
-  if (!UUID.test(req.params.grantId)) return notFound(res);
-  const ok = await service.revokeApprover(access.teamId, { grantId: req.params.grantId, revokedByUserId: req.user.id, reason: req.body?.reason });
+  let clubAuthority = null;
+  if (!access.platformAdmin) {
+    if (req.gpexeImportAudience !== "club_admin" || !req.body?.teamContext) {
+      return res.status(403).json({ error: "forbidden", message: "Confirm removal from GPS systems in the club workspace." });
+    }
+    const { coachId, onTeam } = req.body;
+    if (typeof coachId !== "string" || !UUID.test(coachId) || typeof onTeam !== "boolean") return notFound(res);
+    clubAuthority = {
+      access, sessionToken: req.sessionToken, coachId, onTeam,
+      visible: async client => {
+        const users = await visibleClubGrantUsers(req, access.workspace, access.clubId, [coachId], (sql, args) => client.query(sql, args));
+        return users?.includes(coachId) === true;
+      },
+    };
+  }
+  if (!sameApprovalContext(req, access) || !UUID.test(req.params.grantId)) return notFound(res);
+  const ok = await service.revokeApprover(access.teamId, {
+    grantId: req.params.grantId, revokedByUserId: req.user.id, reason: req.body?.reason, clubAuthority,
+  });
   if (!ok) return notFound(res);
   res.json({ ok: true });
 }));

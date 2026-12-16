@@ -1249,6 +1249,8 @@ export const createInitialState = () => ({
   // `sending` / `unconfirmed` = the one write in flight / whose answer was lost; `unavailable` = the account may not read it.
   sessionTypes: { loaded: false, loading: false, error: "", unavailable: false, types: [], canAdd: null, newLabel: "", editing: null, sending: null, unconfirmed: null, notice: null, generation: 0 },
   dataSources: {
+    gpsClubId: "", pairingOnly: false, coachOpen: false, coachConfirm: null, coachBusy: false, addedCoachId: "",
+    verifying: false, reviewRequired: false,
     teamId: "", loading: false, error: null, status: null, history: null, approvers: null, generation: 0, notice: "", noticeFor: "",
     connectOpen: false, connectDraft: { gpexeTeamId: "", reason: "" }, connectConfirm: null, connectBusy: false, connectError: null,
     grantOpen: false, grantConfirm: null, grantBusy: false, grantError: null,
