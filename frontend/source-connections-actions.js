@@ -8,6 +8,11 @@
 // only clears the screen; a lost answer is never resent blindly.
 import {
   sourceHostProfile,
+  clubGpsTeams,
+  gpsBindingAllowed,
+  importSourceEntry,
+  selectedGpsTeam,
+  selectedGpsTeamId,
   ACCOUNT_LABEL_MAX,
   startSourceCreation,
   UNBIND_REASON_MAX,
@@ -32,7 +37,7 @@ import {
   writeInFlight,
 } from "./source-connections-data.js";
 import { validateFilterableSelects } from "./organization-select.js";
-import { cancelZoneForm, checkZone, handleZoneInput, loadTeamZones, openZoneForm, retryZone, saveZone } from "./source-connections-timezone.js";
+import { cancelZoneForm, checkZone, handleZoneInput, loadTeamZones, openZoneForm, retryZone, saveZone, zoneFormOpen } from "./source-connections-timezone.js";
 import { state } from "./state.js";
 
 function sc() {
@@ -85,6 +90,12 @@ async function handleSourceConnectionsActionInner(action, { render, openDataSour
   if (!type || !type.startsWith("source-connections-")) return false;
   const d = sc();
   const connectionId = action.dataset.connectionId || "";
+  const entry = importSourceEntry();
+  if (entry && !d.unconfirmed && !d.staleAfterWrite && type !== "source-connections-reload") {
+    const target = selectedGpsTeam();
+    if (!target || target.other || type === "source-connections-gps-team" || type === "source-connections-gps-all") return true;
+    if (action.dataset.teamId && action.dataset.teamId !== entry.teamId) return true;
+  }
 
   // The session time zone of a bound team (source-connections-timezone.js; the server decides on every request).
   if (type === "source-connections-zone-change" || type === "source-connections-zone-clear") {
@@ -103,6 +114,18 @@ async function handleSourceConnectionsActionInner(action, { render, openDataSour
   }
   if (type === "source-connections-zone-retry") {
     await retryZone(action.dataset.teamId, render);
+    return true;
+  }
+  if (type === "source-connections-gps-team" || type === "source-connections-gps-all") {
+    if (writeInFlight() || d.loading || zoneFormOpen() || d.createOpen || d.credentialOpen || d.pairReview || d.bindReview || d.unbindOpen) return true;
+    const team = clubGpsTeams().find(t => t.id === action.dataset.teamId);
+    if (type === "source-connections-gps-team" && (!team || team.other)) return true;
+    d.gpsTeamId = type === "source-connections-gps-team" ? team.id : "";
+    clearNotice(d);
+    if (d.gpsTeamId && !d.connections.length) startSourceCreation();
+    render();
+    const target = globalThis.document?.querySelector?.(d.gpsTeamId ? ".gps-team-selected" : ".gps-team-overview");
+    target?.focus?.();
     return true;
   }
   if (type === "source-connections-create-open") {
@@ -137,7 +160,7 @@ async function handleSourceConnectionsActionInner(action, { render, openDataSour
     if (writeInFlight() || !connectionById(connectionId)) return true;
     const teamId = action.dataset.teamId || "";
     const sourceTeamId = action.dataset.sourceTeamId || "";
-    if (!teamId || !sourceTeamId) return true;
+    if (!teamId || !sourceTeamId || !gpsBindingAllowed(connectionId, teamId, sourceTeamId)) return true;
     resetSourceConnectionsForms();
     clearNotice(d);
     d.bindReview = { connectionId, teamId, teamName: action.dataset.teamName || "the OptiMove team", sourceTeamId, sourceTeamName: action.dataset.sourceTeamName || "" };
@@ -151,7 +174,9 @@ async function handleSourceConnectionsActionInner(action, { render, openDataSour
     if (!sourceTeamId) return true;
     resetSourceConnectionsForms();
     clearNotice(d);
-    d.pairReview = { connectionId, sourceTeamId, sourceTeamName: action.dataset.sourceTeamName || "", teamId: "" };
+    const selected = selectedGpsTeamId();
+    const target = pairableTeams(connectionById(connectionId)).find(t => String(t.id) === selected);
+    d.pairReview = { connectionId, sourceTeamId, sourceTeamName: action.dataset.sourceTeamName || "", teamId: target ? String(target.id) : "" };
     render();
     return true;
   }
@@ -184,7 +209,7 @@ async function handleSourceConnectionsActionInner(action, { render, openDataSour
     return true;
   }
   if (type === "source-connections-check-result") {
-    // Bind / Unbind only: the same request again, answered idempotently.
+    // Read back a bind. Only Create and Unbind may replay a request key.
     await checkUnconfirmed(render);
     globalThis.document?.querySelector?.(".gps-import-next")?.focus?.();
     return true;
@@ -207,6 +232,7 @@ async function handleSourceConnectionsActionInner(action, { render, openDataSour
   }
   if (type === "source-connections-cancel") {
     // Closing a form never unlocks a write that is still running.
+    if (d.createOpen && !entry) d.gpsTeamId = "";
     resetSourceConnectionsForms();
     render();
     return true;
@@ -257,6 +283,10 @@ export async function submitSourceConnectionsForm(form, { render }) {
 async function submitSourceConnectionsFormInner(form, { render }) {
   const kind = form.dataset.sourceConnectionsForm;
   const d = sc();
+  if (importSourceEntry()) {
+    const target = selectedGpsTeam();
+    if (!target || target.other || kind === "club") return;
+  }
 
   if (kind === "club") {
     if (form.querySelectorAll && !validateFilterableSelects(form)) return;

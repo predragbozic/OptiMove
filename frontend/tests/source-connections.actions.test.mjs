@@ -77,7 +77,7 @@ function freshSlice() {
     testBusy: "", testError: null, lastAttempt: {}, teamsOpen: "",
     bindReview: null, bindBusy: false, bindError: null,
     unbindOpen: null, unbindBusy: false, unbindError: null,
-    checkBusy: false, unconfirmed: null,
+    checkBusy: false, unconfirmed: null, gpsTeamId: "", otherGpsTeams: [],
   };
 }
 function asPlatformAdmin() {
@@ -135,6 +135,150 @@ async function openClub(options = {}, { who = asPlatformAdmin } = {}) {
   return r;
 }
 
+test("GPS by team stays in the active club and preserves the selected unassigned team", async () => {
+  const { clubGpsTeams, pairableTeams } = await import("../source-connections-data.js");
+  asClubAdmin();
+  const d = state.sourceConnections;
+  state.organization.data.teams.push(
+    { id: "foreign", name: "Another club", club_id: OTHER_CLUB },
+    { id: "old", name: "Archived", club_id: CLUB, is_active: false },
+  );
+  const conn = verified({ boundTeams: [BOUND] });
+  installFetch(() => ({ status: 200, body: { connections: [conn] } }));
+  await loadSourceConnections(render);
+  assert.deepEqual(clubGpsTeams().map(t => [t.id, t.provider]), [[TEAM, "GPEXE"], [TEAM_2, undefined]]);
+  assert.match(html(), /data-gps-teams=/);
+  assert.doesNotMatch(html(), /Another club|Archived/);
+  assert.deepEqual(pairableTeams(conn).map(t => t.id), [TEAM_2]);
+  await act("source-connections-gps-team", { teamId: "foreign" });
+  assert.equal(d.gpsTeamId, "");
+  await act("source-connections-gps-team", { teamId: TEAM_2 });
+  assert.equal(d.gpsTeamId, TEAM_2);
+  assert.doesNotMatch(html(), /source-connections-unbind-open/);
+  await act("source-connections-pair-open", { connectionId: CONN, sourceTeamId: "981", sourceTeamName: "Youth" });
+  assert.equal(d.pairReview.teamId, TEAM_2);
+  assert.match(html(), /GPS · U19/);
+  await act("source-connections-cancel");
+  await act("source-connections-gps-all");
+  assert.equal(d.gpsTeamId, "");
+  await act("source-connections-bind-open", { connectionId: CONN, teamId: TEAM, sourceTeamId: "989" });
+  assert.equal(d.bindReview, null);
+  assert.ok(fetchCalls.every(c => c.method === "GET"));
+  asCoach();
+  assert.deepEqual(clubGpsTeams(), []);
+  assert.equal(html(), "");
+});
+
+test("other active GPS prevents pairing and binding, including attempts from an old review", async () => {
+  const { clubGpsTeams, pairableTeams } = await import("../source-connections-data.js");
+  asClubAdmin();
+  installFetch(() => ({ status: 200, body: { connections: [verified()], otherGpsTeams: [{ teamId: TEAM, sourceSystem: "catapult" }] } }));
+  await loadSourceConnections(render);
+  const d = state.sourceConnections;
+  assert.equal(clubGpsTeams()[0].provider, "Catapult");
+  assert.deepEqual(pairableTeams(d.connections[0]).map(t => t.id), [TEAM_2]);
+  await act("source-connections-gps-team", { teamId: TEAM });
+  assert.equal(d.gpsTeamId, "");
+  d.bindReview = { teamId: TEAM, connectionId: CONN, sourceTeamId: "980" };
+  await act("source-connections-bind-confirm");
+  d.pairReview = { teamId: TEAM, connectionId: CONN, sourceTeamName: "First", sourceTeamId: "980" };
+  await act("source-connections-pair-confirm");
+  assert.equal(fetchCalls.filter(c => c.method !== "GET").length, 0);
+  asPlatformAdmin();
+  await submit("club", { clubId: OTHER_CLUB });
+  assert.deepEqual(clubGpsTeams(), []);
+});
+
+test("a disconnected or replaced GPS keeps the old results while blocking new GPEXE reads and approvals", async () => {
+  const { renderGpexeImportsHtml } = await import("../gpexe-import-view.js");
+  const { startGpexeCheck, batchAllowed, approveGpexeCandidate } = await import("../gpexe-import-data.js");
+  asCoach();
+  const previous = state.trainingLoad;
+  state.trainingLoad = (await import("../state.js")).emptyTrainingLoadState();
+  try {
+    installFetch(() => { throw new Error("No new request expected"); });
+    state.trainingLoad.orgPickerData = orgData();
+    const gx = state.trainingLoad.gpexe;
+    gx.teamId = TEAM;
+    const session = { sessionStartedAt: "2026-12-06T10:00:00Z", label: "Training", sessionType: "FULL TRAINING" };
+    gx.candidates = [
+      { ...session, id: "saved-session", status: "imported", importedAt: "2026-12-06T14:00:00Z" },
+      { ...session, id: "stale-session", status: "pending", previewStatus: "ready" },
+    ];
+    gx.period = { from: "2026-12-06", to: "2026-12-06" };
+    for (const gpsBlock of ["other_gps", "ended"]) {
+      gx.status = { gpsBlock, settings: { gpexeTeamId: "980" }, viewer: { canCheck: true, canApprove: true }, importSwitch: { enabled: true } };
+      const view = renderGpexeImportsHtml();
+      assert.match(view, /Previous GPEXE imports are unchanged/);
+      assert.match(view, /data-candidate-id="saved-session"/);
+      assert.doesNotMatch(view, /stale-session|needs you|stays out/);
+      assert.equal(gx.candidates.length, 2);
+      assert.doesNotMatch(view, /data-action="training-load-gpexe-check"|Ready \(|Find new sessions|Open Source connections/);
+      assert.equal(batchAllowed(gx), false);
+      await startGpexeCheck({}, render);
+      await approveGpexeCandidate({ acceptChanges: false }, render);
+    }
+    assert.equal(fetchCalls.length, 0);
+  } finally { state.trainingLoad = previous; }
+});
+
+test("a lost bind reply cannot reconnect a link ended by a second administrator", async () => {
+  for (const missing of [[], [{ ...BOUND, state: "ended" }], [{ ...BOUND, sourceTeamId: "991" }]]) {
+    const club = await openClub({ list: [verified()], writes: {
+      [`POST /${CONN}/bindings`]: () => new TypeError("Lost response"),
+    } }, { who: asClubAdmin });
+    await act("source-connections-bind-open", { connectionId: CONN, teamId: TEAM, teamName: "First team", sourceTeamId: "980" });
+    await act("source-connections-bind-confirm");
+    assert.equal(state.sourceConnections.unconfirmed?.action, "bind");
+    await act("source-connections-acknowledge");
+    assert.equal(state.sourceConnections.unconfirmed?.action, "bind");
+    club.set([verified({ boundTeams: missing })]);
+    await act("source-connections-check-result");
+    await act("source-connections-check-result");
+    assert.match(html(), /This GPS link is not active/);
+    assert.doesNotMatch(html(), /Continue to Imports/);
+    assert.match(html(), /Close without binding/);
+    await act("source-connections-acknowledge");
+    assert.equal(state.sourceConnections.unconfirmed, null);
+    assert.match(html(), /No new link was requested/);
+    assert.deepEqual(calls().filter(s => !s.startsWith("GET ")), [`POST ${BASE}/${CONN}/bindings`]);
+    assert.equal(calls().filter(s => s === `GET ${BASE}/${CONN}`).length, 2);
+  }
+});
+
+test("an unconfirmed import can still be verified after a GPS change without sending the import again", async () => {
+  const { renderGpexeImportsHtml } = await import("../gpexe-import-view.js");
+  const { openGpexeCandidate, closeGpexeCandidate, verifyGpexeApproval } = await import("../gpexe-import-data.js");
+  const { emptyTrainingLoadState } = await import("../state.js");
+  asCoach();
+  const previous = state.trainingLoad;
+  try {
+    for (const gpsBlock of ["ended", "other_gps"]) {
+      state.trainingLoad = emptyTrainingLoadState();
+      state.trainingLoad.orgPickerData = orgData();
+      const gx = state.trainingLoad.gpexe;
+      gx.teamId = TEAM;
+      gx.status = { gpsBlock, settings: { gpexeTeamId: "980" }, viewer: { canCheck: true, canApprove: true }, importSwitch: { enabled: true } };
+      const candidate = { id: "uncertain", status: "pending", label: "Training", sessionStartedAt: "2026-12-06T10:00:00Z", previewStatus: "ready", preview: { athletes: [], counts: {} } };
+      gx.candidates = [candidate];
+      gx.uncertain[candidate.id] = { kind: "unknown", checks: 0, error: { code: "import_outcome_unknown", status: 503 } };
+      installFetch(c => ({ status: 200, body: c.url.endsWith("/uncertain") ? { candidate } : { candidates: [candidate] } }));
+      await openGpexeCandidate(candidate.id, render);
+      closeGpexeCandidate();
+      const view = renderGpexeImportsHtml();
+      assert.match(view, /data-action="training-load-gpexe-open" data-candidate-id="uncertain"/);
+      assert.doesNotMatch(view, /How importing works|training-load-gpexe-approve/);
+      await openGpexeCandidate(candidate.id, render);
+      assert.match(renderGpexeImportsHtml(), /data-action="training-load-gpexe-verify"/);
+      assert.doesNotMatch(renderGpexeImportsHtml(), /data-action="training-load-gpexe-approve"/);
+      await verifyGpexeApproval(render);
+      assert.equal(gx.detail.outcome.verified, "not_visible_yet");
+      assert.equal(fetchCalls.filter(c => c.url.endsWith("/uncertain")).length, 3);
+      assert.ok(fetchCalls.every(c => c.method === "GET"));
+    }
+  } finally { state.trainingLoad = previous; }
+});
+
 test("Server input resolves an exact approved profile only and never submits an unrecognised address", async () => {
   for (const value of ["server3", " SERVER3.gpexe.com ", "https://SERVER3.gpexe.com/"]) {
     assert.equal(sourceHostProfile(value)?.hostKey, "server3");
@@ -159,6 +303,7 @@ test("Imports shortcut reuses the club form, sends no writes and expires when te
     state.activeTab = "organization";
     await loadSourceConnections(() => {});
     assert.match(html(), /Back to Imports · First team/);
+    assert.equal(state.sourceConnections.gpsTeamId, TEAM);
     assert.match(html(), /data-source-connections-form="create"/);
     assert.ok(fetchCalls.every((c) => c.method === "GET"));
     const { enterSourceConnectionsSection } = await import("../source-connections-data.js");
@@ -172,6 +317,7 @@ test("Imports shortcut reuses the club form, sends no writes and expires when te
     for (const key of ["bindReview", "pairReview", "unbindOpen", "credentialOpen"]) assert.equal(d[key], null);
     assert.equal(d.createOpen, false);
     await loadSourceConnections(() => {});
+    assert.equal(d.gpsTeamId, TEAM_2);
     assert.ok(fetchCalls.every((c) => c.method === "GET"));
     state.trainingLoad.gpexe.teamId = TEAM;
     setImportSourceEntry(true);
@@ -186,17 +332,65 @@ test("Imports shortcut reuses the club form, sends no writes and expires when te
   }
 });
 
+test("Imports cannot drift to another team when its team changed GPS or disappeared before the club read", async () => {
+  const old = { trainingLoad: state.trainingLoad, activeTab: state.activeTab };
+  const { pairableTeams, enterSourceConnectionsSection } = await import("../source-connections-data.js");
+  try {
+    for (const other of [true, false]) for (const account of [true, false]) {
+      asClubAdmin();
+      state.currentUser.id = "admin-a";
+      state.trainingLoad = { section: "imports", gpexe: { teamId: TEAM, status: { viewer: { identityAdmin: true } }, guide: { conn: { clubId: CLUB } } } };
+      setImportSourceEntry(true);
+      state.activeTab = "organization";
+      if (!other) state.organization.data.teams = state.organization.data.teams.filter(t => t.id !== TEAM);
+      const conn = verified();
+      const body = { connections: account ? [conn] : [], otherGpsTeams: other ? [{ teamId: TEAM, sourceSystem: "statsports" }] : [] };
+      installFetch(() => ({ status: 200, body }));
+      await loadSourceConnections(render);
+      const d = state.sourceConnections;
+      assert.equal(d.gpsTeamId, TEAM);
+      assert.equal(d.createOpen, false);
+      assert.match(html(), /Back to Imports/);
+      assert.match(html(), other ? /already uses another GPS/ : /no longer available/);
+      assert.doesNotMatch(html(), /U19|Approve the pair|Test connection|Connect and test|name="username"/);
+      assert.deepEqual(pairableTeams(conn), []);
+      await act("source-connections-gps-team", { teamId: TEAM_2 });
+      await act("source-connections-pair-open", { connectionId: CONN, sourceTeamId: "982", sourceTeamName: "Youth" });
+      await act("source-connections-bind-open", { connectionId: CONN, teamId: TEAM_2, sourceTeamId: "982" });
+      await submit("create", { hostKey: "server3", accountLabel: "Club", username: USERNAME, password: PASSWORD });
+      assert.equal(d.gpsTeamId, TEAM);
+      assert.equal(d.bindReview, null);
+      assert.equal(d.pairReview, null);
+      setImportSourceEntry(false);
+      enterSourceConnectionsSection();
+      await loadSourceConnections(render);
+      await act("source-connections-gps-team", { teamId: TEAM_2 });
+      assert.equal(d.gpsTeamId, TEAM_2);
+      assert.deepEqual(pairableTeams(conn).map(t => t.id), [TEAM_2]);
+      assert.ok(fetchCalls.every(c => c.method === "GET"));
+    }
+  } finally {
+    setImportSourceEntry(false);
+    Object.assign(state, old);
+  }
+});
+
 test("Only a confirmed binding for the Imports team offers a dated return, without importing", async () => {
   const old = { trainingLoad: state.trainingLoad, activeTab: state.activeTab };
   try {
     for (const scenario of ["same", "other", "retry", "unverified", "inactive", "no date"]) {
       let binds = 0;
       const bound = { ...BOUND, state: scenario === "inactive" ? "ended" : "active" };
-      await openClub({ list: [verified()], writes: {
+      const both = [bound, { ...BOUND, bindingId: "bid-u19", teamId: TEAM_2, teamName: "U19", sourceTeamId: "990" }];
+      const club = await openClub({ list: [verified()], writes: {
         [`POST /${CONN}/bindings`]: () => {
-          if (++binds === 1 && scenario === "retry") return new TypeError("Failed to fetch");
+          binds += 1;
+          if (scenario === "retry") {
+            club.set([verified({ boundTeams: both })]);
+            return new TypeError("Failed to fetch");
+          }
           return { status: 200, body: { result: { outcome: "ok", binding: bound },
-            connection: verified({ state: scenario === "unverified" ? "needs_reconnect" : "verified", boundTeams: [bound] }) } };
+            connection: verified({ state: scenario === "unverified" ? "needs_reconnect" : "verified", boundTeams: both }) } };
         },
       } }, { who: asClubAdmin });
       state.currentUser.id = "admin-a";
@@ -216,6 +410,8 @@ test("Only a confirmed binding for the Imports team offers a dated return, witho
       }
       if (["same", "retry", "no date"].includes(scenario)) {
         assert.match(html(), /First team is connected\. No sessions were imported during setup\./);
+        assert.doesNotMatch(html(), /U19|source-connections-(unbind-open|pair-open|test)/);
+        assert.equal(binds, 1);
         assert.match(html(), scenario === "no date" ? /Continue to Imports<\/button>/ : /Continue to Imports · 06\.12\.2026<\/button>/);
       } else assert.doesNotMatch(html(), /Continue to Imports/, scenario);
       assert.ok(fetchCalls.every((call) => call.method === "GET" || call.url.endsWith("/bindings")));
@@ -919,7 +1115,7 @@ test("9d. newRequestKey is a v4 UUID even without crypto.randomUUID (an insecure
   }
 });
 
-test("10. a lost answer is never resent blindly: after a lost Connect, Check result reads the connection (the pair is not sent again); after a lost Unbind it repeats the same requestKey; after an outcome_unknown bind it repeats the same pair; the screen says the result is not confirmed meanwhile", async () => {
+test("10. a lost answer is never resent blindly: after a lost Connect, Check result reads the connection (the pair is not sent again); after a lost Unbind it repeats the same requestKey; after an outcome_unknown bind it only reads the current pair; the screen says the result is not confirmed meanwhile", async () => {
   const lost = () => new TypeError("Failed to fetch");
   await openClub({ list: [connection()], writes: { [`POST /${CONN}/connect`]: () => lost() } });
   await act("source-connections-connect-open", { connectionId: CONN });
@@ -959,17 +1155,17 @@ test("10. a lost answer is never resent blindly: after a lost Connect, Check res
   assert.equal(keys[0], keys[1], "the same requestKey");
   assert.match(html(), /no longer reads from GPEXE team 980/);
 
-  // bind: outcome_unknown, then the same pair again.
+  // bind: outcome_unknown, then the current connection, without another bind.
   let binds = 0;
-  await openClub({
+  const club = await openClub({
     list: [verified()],
     writes: {
       [`POST /${CONN}/test`]: () => ({ status: 200, body: { result: okResult("test"), connection: verified() } }),
       [`POST /${CONN}/bindings`]: (call) => {
         binds += 1;
         assert.deepEqual(call.body, { teamId: TEAM, sourceTeamId: "980" });
-        if (binds === 1) return { status: 503, body: { error: "outcome_unknown", message: "x", connectionId: CONN } };
-        return { status: 200, body: { result: { connectionId: CONN, action: "bind", outcome: "ok", idempotent: true, binding: BOUND }, connection: verified({ boundTeams: [BOUND] }) } };
+        club.set([verified({ boundTeams: [BOUND] })]);
+        return { status: 503, body: { error: "outcome_unknown", message: "x", connectionId: CONN } };
       },
     },
   });
@@ -978,11 +1174,12 @@ test("10. a lost answer is never resent blindly: after a lost Connect, Check res
   await act("source-connections-bind-confirm");
   assert.equal(state.sourceConnections.unconfirmed?.action, "bind");
   await act("source-connections-check-result");
-  assert.equal(binds, 2);
-  assert.match(html(), /First team reads from GPEXE team 980 \(the earlier request had gone through\)/);
+  assert.equal(binds, 1);
+  assert.equal(calls().filter(s => s === `GET ${BASE}/${CONN}`).length, 1);
+  assert.match(html(), /First team has an active link to GPEXE team 980\. Nothing was sent again/);
 });
 
-test("14. a lost Connect, Reconnect, Test or create is never confirmed by a read: a lost Reconnect on a verified connection followed by an identical verified row keeps the marker and every write locked; a lost Connect followed by not_connected keeps it; a lost create (idempotent since S2) offers only Check result; only the explicit acknowledgement - asked first, sending nothing - lifts the lock; a bind and an Unbind keep the idempotent Check result", async () => {
+test("14. a lost Connect, Reconnect, Test or create is never confirmed by a read: a lost Reconnect on a verified connection followed by an identical verified row keeps the marker and every write locked; a lost Connect followed by not_connected keeps it; a lost create (idempotent since S2) offers only Check result; only the explicit acknowledgement - asked first, sending nothing - lifts the lock; a bind and an Unbind keep Check result", async () => {
   // (a) lost Reconnect on a verified connection; the GET answers the identical verified row.
   await openClub({ list: [verified({ boundTeams: [BOUND] })], writes: { [`POST /${CONN}/reconnect`]: () => new TypeError("Failed to fetch") } });
   await act("source-connections-reconnect-open", { connectionId: CONN });
@@ -1036,7 +1233,7 @@ test("14. a lost Connect, Reconnect, Test or create is never confirmed by a read
   assert.equal(state.sourceConnections.unconfirmed?.action, "connect", "not_connected now does not mean the lost Connect will not land");
   assert.match(html(), /Read current state: the connection is Not connected/);
   assert.ok(writeInFlight());
-  // (c) since S2 a lost create is idempotent like a bind: no Read current state and no acknowledgement (both send and
+  // (c) since S2 a lost create is idempotent like an Unbind: no Read current state and no acknowledgement (both send and
   // change nothing), only Check result with the same key; the marker and the lock stay meanwhile.
   await openClub({ list: [], writes: { "POST ": () => new TypeError("Failed to fetch") } });
   await act("source-connections-create-open");
@@ -1092,7 +1289,7 @@ test("15. doc-lint: the credential form carries the agreed sentence and autocomp
   assert.match(contract, /OptiMove\s+does not retain the username or password after this request\. Your browser or password manager\s+may handle them according to its own settings\./);
 });
 
-test("16. a marker of another club is never read, repeated or acknowledged from this club's context; the acknowledgement is not asked while a read runs and keeps the lock when the browser cannot ask; a repeated bind or Unbind refused as try_again keeps the marker and Check result", async () => {
+test("16. a marker of another club is never read, repeated or acknowledged from this club's context; the acknowledgement is not asked while a read runs and keeps the lock when the browser cannot ask; a bind readback or Unbind refused as try_again keeps the marker and Check result", async () => {
   const toOtherClub = () => {
     state.currentUser.activeWorkspace = { type: "club", scopeId: OTHER_CLUB };
     state.organization.data = orgData({ isPlatformAdmin: false, manageableClubIds: [OTHER_CLUB], clubs: [{ id: OTHER_CLUB, name: "FK Drugi" }] });
@@ -1188,7 +1385,7 @@ test("16. a marker of another club is never read, repeated or acknowledged from 
   assert.equal(state.sourceConnections.unconfirmed, null);
   assert.match(html(), /no longer reads from GPEXE team 980/);
 
-  // (e) a repeated bind refused as try_again: the same.
+  // (e) a bind readback refused as try_again: the same.
   let binds = 0;
   await openClub({
     list: [verified()],
@@ -1196,16 +1393,17 @@ test("16. a marker of another club is never read, repeated or acknowledged from 
       [`POST /${CONN}/test`]: () => ({ status: 200, body: { result: okResult("test"), connection: verified() } }),
       [`POST /${CONN}/bindings`]: () => {
         binds += 1;
-        if (binds === 1) return { status: 503, body: { error: "outcome_unknown", message: "x", connectionId: CONN } };
-        return { status: 409, body: { error: "try_again", message: "x", connectionId: CONN } };
+        return { status: 503, body: { error: "outcome_unknown", message: "x", connectionId: CONN } };
       },
     },
   }, { who: asClubAdmin });
   await act("source-connections-test", { connectionId: CONN });
   await act("source-connections-bind-open", { connectionId: CONN, teamId: TEAM, teamName: "First team", sourceTeamId: "980" });
   await act("source-connections-bind-confirm");
+  installFetch(() => ({ status: 409, body: { error: "try_again", message: "x", connectionId: CONN } }));
   await act("source-connections-check-result");
-  assert.equal(binds, 2);
+  assert.equal(binds, 1);
+  assert.deepEqual(calls(), [`GET ${BASE}/${CONN}`]);
   assert.equal(state.sourceConnections.unconfirmed?.action, "bind");
   out = html();
   assert.match(out, /Check result could not run: another change of this connection or of one of its teams may be in progress/);

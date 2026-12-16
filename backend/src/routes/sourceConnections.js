@@ -81,7 +81,8 @@ router.get("/:source/connections", handle(async (req, res) => {
   if (!ctx) return;
   const list = await service.listConnections({ ctx, sourceSystem: req.params.source, clubId: typeof req.query.clubId === "string" ? req.query.clubId : null });
   if (!list) return notFound(res);
-  res.json({ connections: list });
+  const otherGpsTeams = req.params.source === "gpexe" ? await service.otherClubGpsTeams({ ctx, clubId: req.query.clubId }) : [];
+  res.json({ connections: list, ...(otherGpsTeams.length ? { otherGpsTeams } : {}) });
 }));
 
 router.get("/:source/connections/:id", handle(async (req, res) => {

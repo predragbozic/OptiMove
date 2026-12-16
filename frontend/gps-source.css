@@ -129,3 +129,40 @@ body:not(.athlete-mode):not(.login-mode) .gpexe-imports :is(.imports-banner,.imp
   .gps-chosen .period-daylist-open { font-size: 14px; }
   .gpexe-imports .gps-review-target { font-size: 12px; }
 }
+
+.source-connections .gps-team-overview, .source-connections .gps-team-selected {
+  background: white; color: #24262c; padding: 16px 18px; border-radius: 16px;
+  margin: 0 0 16px; scroll-margin-top: 100px; overflow-wrap: anywhere;
+}
+.gps-team-title, .gps-team-selected, .gps-team-action, .gps-team-system {
+  display: flex; align-items: center; gap: 6px;
+}
+.gps-team-title, .gps-team-selected { justify-content: space-between; flex-wrap: wrap; }
+.gps-team-title { padding: 0 0 12px; }
+.gps-team-title h4 { font-size: 18px; margin: 0; }
+.gps-team-title span, .gps-team-system small, .gps-team-row small { font-size: 13px; color: #575b64; }
+.source-connections .gps-team-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(80px, .95fr) auto; gap: 10px;
+  width: 100%; align-items: center; font: inherit; font-size: 15px; color: inherit;
+  background: transparent; text-align: left; border: 0; border-top: 1px solid #e7e8ed;
+  padding: 10px 0; min-height: 62px; border-radius: 0; box-shadow: none;
+}
+.source-connections button.gps-team-row { cursor: pointer; }
+.source-connections button.gps-team-row:hover { background: #f6f7f9; }
+.gps-team-row:focus-visible, .gps-team-selected:focus-visible, .gps-team-overview:focus-visible {
+  outline: 2px solid #526cab; outline-offset: 2px;
+}
+.gps-team-row .gps-team-action { grid-column: 2 / 4; justify-content: flex-end; font-size: 14px; font-weight: 600; }
+.gps-team-system + .gps-team-action { grid-column: 3; }
+.gps-team-system { align-items: flex-start; flex-direction: column; gap: 2px; }
+.gps-team-system .gps-source-mark { width: 78px; height: 28px; }
+.gps-team-system .gps-source-mark img { width: 146%; max-width: none; max-height: none; height: auto; }
+.gps-team-system small { color: #824311; }
+.gps-team-selected button { min-height: 44px; }
+@media (max-width: 480px) {
+  .source-connections .gps-team-overview, .source-connections .gps-team-selected { padding: 12px; }
+  .source-connections .gps-team-row { gap: 5px; font-size: 14px; grid-template-columns: minmax(0,1fr) minmax(70px,1fr) auto; }
+  .gps-team-system .gps-source-mark { width: 65px; }
+  .gps-team-row .gps-team-action { font-size: 13px; gap: 2px; }
+  .gps-team-title h4 { font-size: 16px; }
+}

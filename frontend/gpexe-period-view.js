@@ -54,7 +54,7 @@ function sessionsByDay(gx) {
     const day = sessionDay(c.sessionStartedAt);
     if (!day) continue;
     const bucket = inboxBucket(c, gx);
-    if (bucket === "hidden") continue;
+    if (bucket === "hidden" || (gx.status?.gpsBlock && bucket !== "imported")) continue;
     if (!CHIP[bucket]) continue;
     if (!byDay.has(day)) byDay.set(day, []);
     byDay.get(day).push({ c, chip: CHIP[bucket] });
@@ -77,7 +77,7 @@ function sessionsByDay(gx) {
       if (olderRead && !olderRead.truncated && sd.day === olderFrom) continue;
       // A day the list holds only in part keeps its listed sessions; the server adds a mark for each one it does not hold.
       const listed = byDay.get(sd.day) || [];
-      const missing = serverItems(sd);
+      const missing = serverItems(sd).filter(item => !gx.status?.gpsBlock || item.chip === CHIP.imported);
       for (const x of listed) {
         // By the server's own word (code review): the screen's mark may carry the browser's facts (a link change).
         const mark = x.c && SERVER_WORD[x.c.state] ? CHIP[SERVER_WORD[x.c.state]] : x.chip;
@@ -233,24 +233,24 @@ export function renderPeriodHtml(gx, status, { nameOf, timeOf, running = false, 
     : "";
   const search = range && status?.viewer?.canCheck !== false ? `<button type="button" class="${quiet ? "plain-button" : "primary-button"} gpexe-button" data-action="training-load-gpexe-check" data-from="${escapeAttr(range.from)}" data-to="${escapeAttr(range.to)}" ${off}>${escapeHtml(`${chosen ? "Search selected dates" : "Search suggested dates"} · ${periodText(range.from, range.to, now)}`)}</button>` : "";
   return `
-    <section class="gpexe-panel imports-period${s.open ? " is-open" : ""}" id="imports-period" ${s.open ? 'role="dialog" aria-modal="true" aria-labelledby="imports-period-title"' : 'aria-label="Find new sessions"'}>
+    <section class="gpexe-panel imports-period${s.open ? " is-open" : ""}" id="imports-period" ${s.open ? 'role="dialog" aria-modal="true" aria-labelledby="imports-period-title"' : status?.gpsBlock ? 'aria-label="Previous GPS imports"' : 'aria-label="Find new sessions"'}>
       <div class="period-head">
-        <h3 id="imports-period-title">Find new sessions</h3>
+        <h3 id="imports-period-title">${status?.gpsBlock ? "Previous GPS imports" : "Find new sessions"}</h3>
         <button type="button" class="plain-button gpexe-button period-close" data-action="training-load-gpexe-period-toggle" aria-label="Close">×</button>
       </div>
-      <div class="period-first">${first}<p class="muted period-days">Search dates use UTC. Session times show their own time zone.</p></div>
+      <div class="period-first">${first}<p class="muted period-days">${status?.gpsBlock ? "Calendar" : "Search"} dates use UTC. Session times show their own time zone.</p></div>
       <div class="period-cal">
         ${gridHtml(gx, byDay, now, range, suggestedRange?.to || "", monthFacts)}
         <ul class="period-legend" aria-hidden="true">
-          <li><i class="period-chip is-needs">!</i> needs you</li>
-          <li><i class="period-chip is-ready">→</i> ready</li>
+          ${status?.gpsBlock ? "" : `<li><i class="period-chip is-needs">!</i> needs you</li>
+          <li><i class="period-chip is-ready">→</i> ready</li>`}
           <li><i class="period-chip is-done">✓</i> imported</li>
-          <li><i class="period-chip is-out">–</i> stays out (not imported)</li>
+          ${status?.gpsBlock ? "" : '<li><i class="period-chip is-out">–</i> stays out (not imported)</li>'}
         </ul>
         ${capped ? `<p class="muted period-cap">Older sessions may not be shown.</p>` : ""}
       </div>
       <div class="period-side">
-        ${s.anchor
+        ${s.anchor && !status?.gpsBlock
           ? `<p class="period-wait" role="status">${escapeHtml(`Find new sessions for ${periodText(s.anchor, s.anchor, now)}, or tap another day to make the period longer (at most ${PERIOD_MAX_DAYS} days).`)}</p>`
           : s.mode !== "period"
             ? `<p class="muted period-note">Choose one day. Switch to Period to select up to 31 days.</p>`

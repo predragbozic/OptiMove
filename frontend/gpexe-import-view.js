@@ -512,7 +512,12 @@ function renderImportSettingsHtml(gx) {
 }
 
 export function renderGpexeImportsHtml() {
-  const gx = state.trainingLoad.gpexe;
+  const current = state.trainingLoad.gpexe;
+  // Keep the stored view and any pending outcome intact. When the team has
+  // switched GPS, offer only the history of this provider, never an old queue.
+  const gx = current.status?.gpsBlock ? {
+    ...current, status: { ...current.status, viewer: { ...current.status.viewer, canCheck: false, canApprove: false } },
+  } : current;
   const teams = gpexeTeamOptions();
   if (!state.trainingLoad.orgPickerData && gx.loading) return `<div class="gpexe-imports"><p class="muted">Loading...</p></div>`;
   if (!teams.length && !gx.loading) {
@@ -547,25 +552,27 @@ export function renderGpexeImportsHtml() {
     <div class="gpexe-imports">
       <div class="imports-head">
         ${renderTeamRowHtml(teams, gx.teamId)}
-        ${status ? `<button type="button" class="plain-button gpexe-button imports-help-open" data-action="training-load-gpexe-help" aria-haspopup="dialog" aria-expanded="${gx.helpOpen ? "true" : "false"}" aria-controls="imports-help">How importing works</button>` : ""}
+        ${status && !status.gpsBlock ? `<button type="button" class="plain-button gpexe-button imports-help-open" data-action="training-load-gpexe-help" aria-haspopup="dialog" aria-expanded="${gx.helpOpen ? "true" : "false"}" aria-controls="imports-help">How importing works</button>` : ""}
       </div>
-      ${status && gx.helpOpen ? renderImportsHelpHtml({
+      ${status && !status.gpsBlock && gx.helpOpen ? renderImportsHelpHtml({
         ask: platformViewer() ? "" : `Something you can't fix here? ${AskWho()}.`,
         findBy: identityViewer(gx) && gx.identity?.list ? "the GPEXE name, date of birth and last-session values" : gx.identity?.list ? "the GPEXE name and the last session's values" : "the values of the last session",
       }) : ""}
       ${gx.error ? `<p class="gpexe-error" role="alert">${escapeHtml(errorText(gx.error, "Could not load the imports."))}</p>` : ""}
       ${gx.loading && !status ? `<p class="muted">Loading...</p>` : ""}
-      ${status && setupOpen(gx, status) ? renderGuideHtml(gx, status) : ""}
+      ${status && !status.gpsBlock && setupOpen(gx, status) ? renderGuideHtml(gx, status) : ""}
       ${status ? renderSourceCardHtml(IMPORT_SOURCES[0], gx, status) : ""}
-      ${status ? renderNextStepHtml(gx, status, IMPORT_SOURCES[0]) : ""}
+      ${status && !status.gpsBlock ? renderNextStepHtml(gx, status, IMPORT_SOURCES[0]) : ""}
       ${gx.notice && !gx.detail ? `<p class="gpexe-notice" role="status">${escapeHtml(gx.notice)}</p>` : ""}
-      ${!gx.detail ? renderLastLinkHtml(gx) : ""}
+      ${!gx.detail && !status?.gpsBlock ? renderLastLinkHtml(gx) : ""}
+      ${status?.gpsBlock && !gx.detail && !gx.batch?.unknown ? renderPendingResultsHtml(gx) : ""}
       ${chosen}
-      ${status && !selectedOnly ? renderImportsTabsHtml(gx, status) : ""}
+      ${status && !selectedOnly && !status.gpsBlock ? renderImportsTabsHtml(gx, status) : ""}
+      ${status?.gpsBlock && !selectedOnly && listsAllStates(status) ? renderBucketsHtml(gx, status, "imported") : ""}
       ${status ? renderSourcePeriodHtml(gx, status) : ""}
       ${gx.detail ? (gx.detail.fix ? renderFixHtml(gx, status) : renderCandidateDetailHtml(gx, status)) : ""}
-      ${!gx.detail && gx.mapping?.open && gx.status?.viewer?.canLink !== false ? renderTeamMappingHtml(gx, teams) : ""}
-      ${!gx.detail && !gx.mapping?.open ? renderBatchOverlayHtml(gx) : ""}
+      ${!status?.gpsBlock && !gx.detail && gx.mapping?.open && gx.status?.viewer?.canLink !== false ? renderTeamMappingHtml(gx, teams) : ""}
+      ${!gx.detail && (!status?.gpsBlock ? !gx.mapping?.open : gx.batch?.unknown || gx.batch?.results) ? renderBatchOverlayHtml(gx) : ""}
     </div>
   `;
 }
@@ -637,9 +644,19 @@ function renderSourceCardHtml(source, gx, status) {
   // P4 (manager, 2026-11-13): on a computer the period chooser is always on the page, after the work list (owner, 2026-11-16); on a phone
   // "Find new sessions" opens it as a full-screen sheet (the button is the phone's only, CSS imports-find-phone).
   const open = connected && periodOf(gx).open;
-  const suggested = datesNeededFor(gx.candidates || [], gx);
+  const suggested = status.gpsBlock ? null : datesNeededFor(gx.candidates || [], gx);
   // #540: the reads beyond a cut list follow the days the chooser shows (the view only notes them; it reads nothing).
   gx.periodSuggested = suggested;
+  if (status.gpsBlock) {
+    const other = status.gpsBlock === "other_gps";
+    const admin = status.viewer?.identityAdmin === true;
+    return `<section class="gpexe-panel imports-source imports-banner" aria-label="Team GPS">
+      <strong>${other ? "This team uses another GPS system." : "This team’s GPS was disconnected."}</strong>
+      <p class="muted">Previous GPEXE imports are unchanged. ${connected && gx.candidates && !listsAllStates(status) ? "Open a date in the calendar to see them. " : ""}${admin ? "" : "Ask your club administrator about new sessions."}</p>
+      ${admin && !other ? '<button type="button" class="plain-button gpexe-button" data-tab="organization" data-settings-section="sourceConnections">Open Source connections</button>' : ""}
+    </section>
+    ${connected && gx.candidates && !listsAllStates(status) ? renderMonthLineHtml(gx, suggested?.to || "", open) : ""}`;
+  }
   return `
     <section class="gpexe-panel imports-source imports-banner" aria-label="Data source ${escapeAttr(source.name)}">
       ${sourceIdentityHtml(source, { compact: true })}
@@ -679,13 +696,24 @@ function renderSourcePeriodHtml(gx, status) {
   const connected = Boolean(status.settings);
   if (!connected) return "";
   const running = searchRunning(gx, status);
-  const suggested = datesNeededFor(gx.candidates || [], gx);
+  const suggested = status.gpsBlock ? null : datesNeededFor(gx.candidates || [], gx);
   return `
     ${renderPeriodHtml(gx, status, { nameOf: niceSessionName, timeOf: (_stamp, c) => importClock(c).period, running, suggested, quiet: groupLeads(gx, status), capped: !periodMonthComplete(gx, shownMonth(gx, new Date(), suggested?.to || "").month), monthFacts: gx.candidates && !listsAllStates(status) ? monthFactsText(gx, suggested?.to || "") : "" })}
   `;
 }
 
-// A phone hides the calendar until "Find new sessions" opens it: one quiet button whose subject is the calendar.
+// A change of source can hide pending sessions, never an unresolved import.
+// Opening a marked row restores its existing read-only verification workflow.
+function renderPendingResultsHtml(gx) {
+  const rows = (gx.candidates || []).filter(c => isUncertain(c, gx) && c.status !== "superseded");
+  if (!rows.length) return "";
+  return `<section class="gpexe-panel" aria-label="Unconfirmed GPS imports">
+    <h3>Check the result</h3>
+    <ul class="gpexe-candidate-list">${rows.map(c => renderSessionRowHtml(c, gx.status, "unknown")).join("")}</ul>
+  </section>`;
+}
+
+// On a phone, the month summary also opens the calendar.
 function renderMonthLineHtml(gx, suggestedTo, open) {
   const { month, name } = shownMonth(gx, new Date(), suggestedTo);
   const n = monthCounts(gx, month);
@@ -707,7 +735,7 @@ function listsAllStates(status) {
 function renderSearchTabHtml(source, gx, status) {
   const sw = status.importSwitch || {};
   const viewer = status.viewer || {};
-  const connected = Boolean(status.settings);
+  const connected = Boolean(status.settings && !status.gpsBlock);
   const check = gx.check || status.lastCheck;
   const list = gx.candidates || [];
   const importOn = Boolean(sw.enabled) && status.teamImportSwitch?.enabled !== false;
@@ -738,7 +766,7 @@ function renderSearchTabHtml(source, gx, status) {
       ])}
     </section>
     ${renderImportSettingsHtml(gx)}
-    ${setupOpen(gx, status) ? "" : renderGuideHtml(gx, status)}
+    ${status.gpsBlock || setupOpen(gx, status) ? "" : renderGuideHtml(gx, status)}
   `;
 }
 

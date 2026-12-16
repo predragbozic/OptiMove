@@ -24,7 +24,9 @@ import {
   importSourceEntry,
   teamNameOf,
   pairableTeams,
-  isIdempotentPending,
+  clubGpsTeams,
+  selectedGpsTeam,
+  canCheckPending,
   loadedForActiveClub,
   sourceConnectionsAdminContext,
   writeInFlight,
@@ -57,7 +59,7 @@ export function connectionMessage(info, context = "") {
     rights_changed: "Your administrator rights changed while the request ran. Nothing was stored. Reload the app.",
     team_setting_missing: "That OptiMove team has no approved GPEXE Team ID yet. A platform admin sets the pair under Settings > Data sources first.",
     team_setting_mismatch: "The chosen GPEXE team is not the one approved for that OptiMove team under Data sources. Nothing was bound.",
-    team_already_bound: "That OptiMove team is already bound to a GPEXE team. End that binding first.",
+    team_already_bound: "This team already has a GPS system. Refresh the club and review its existing assignment first.",
     source_team_already_bound: "That GPEXE team already feeds another OptiMove team. One GPEXE team feeds one OptiMove team.",
     host_not_allowed: "That source host is not approved for new connections.",
     binding_refused: "The database refused the binding. Nothing was bound; reload and try again.",
@@ -175,6 +177,23 @@ function renderClubPickerHtml(d, clubId, clubName) {
   `;
 }
 
+function gpsOverviewHtml(d) {
+  if (d.loading || writeInFlight() || d.staleAfterWrite || importSourceEntry()) return "";
+  const editing = zoneFormOpen() || d.createOpen || d.credentialOpen || d.bindReview || d.pairReview || d.unbindOpen;
+  const target = selectedGpsTeam();
+  if (target) {
+    return `<div class="gps-team-selected" tabindex="-1">
+      <strong>GPS · ${escapeHtml(target.name)}</strong>
+      ${editing ? "" : '<button type="button" class="plain-button ghost" data-action="source-connections-gps-all">All teams</button>'}
+    </div>`;
+  }
+  if (editing) return "";
+  const teams = clubGpsTeams().map(({ id, name, provider, other, state }) => ({
+    id, name, provider, other, warning: state && state !== "verified" ? stateBadge(state).label : "",
+  }));
+  return teams.length ? `<section class="gps-team-overview" tabindex="-1" aria-label="GPS by team" data-gps-teams="${escapeAttr(JSON.stringify(teams))}"></section>` : "";
+}
+
 function renderClubHtml(d, ctx, clubId, clubName) {
   // After a workspace switch the loaded list may belong to the previous club:
   // nothing of it is shown, and the panel's one-shot read brings this club's -
@@ -187,7 +206,7 @@ function renderClubHtml(d, ctx, clubId, clubName) {
       // or create can only be read or acknowledged there - never "checked".
       const reloadExit = " If you can no longer open that workspace, reloading the page removes this warning; the outcome stays unknown.";
       return d.unconfirmed
-        ? `<p class="data-sources-warn" role="status">A change made for ${escapeHtml(previous)} is not confirmed yet. ${isIdempotentPending(d.unconfirmed)
+        ? `<p class="data-sources-warn" role="status">A change made for ${escapeHtml(previous)} is not confirmed yet. ${canCheckPending(d.unconfirmed)
           ? `Open ${escapeHtml(previous)}'s workspace to check its result (from here the server answers only for this club); this club is read after that.`
           : `Open ${escapeHtml(previous)}'s workspace to read the current state or acknowledge the uncertainty there (a read cannot confirm whether that change went through; from here the server answers only for this club); this club is read after that.`}${reloadExit}</p>`
         : `<p class="muted" role="status">A change for ${escapeHtml(previous)} is still running; this club is read when it has finished.</p>`;
@@ -216,9 +235,31 @@ function renderClubHtml(d, ctx, clubId, clubName) {
     return sourceIdentityHtml(source, { host: sourceHostProfile(pending.draft?.hostKey)?.hostname || "" })
       + renderUnconfirmedHtml(d, pending);
   }
+  // On the way back to Imports, keep the confirmation about this team only.
+  const selected = selectedGpsTeam();
+  const entry = importSourceEntry();
+  if (entry && !pending && !d.staleAfterWrite && (!selected || selected.other)) {
+    const message = selected?.other
+      ? "This team already uses another GPS system."
+      : "This team is no longer available in this club.";
+    return `<p class="data-sources-notice" role="status">${message} Return to Imports to review the team.</p>`;
+  }
+  const success = entry?.bound && !writeInFlight() && !d.staleAfterWrite && !zoneFormOpen()
+    && d.connections.find(c => String(c.id) === entry.bound.connectionId);
+  const next = success && continueToImportsHtml(success);
+  if (next) {
+    return `<section class="data-sources-card source-connection" data-connection-id="${escapeAttr(success.id)}">
+      ${sourceIdentityHtml(source, { host: sourceHostProfile(success.hostKey)?.hostname || hostLabelOf(success) })}
+      <h4>${escapeHtml(success.accountLabel || SOURCE_NAME)}</h4>
+      ${next}
+    </section>`;
+  }
   return `
     ${d.notice && !d.noticeFor ? `<p class="data-sources-notice" role="status">${escapeHtml(d.notice)}</p>` : ""}
-    ${d.connections.length ? d.connections.map((connection) => renderConnectionCardHtml(d, ctx, connection, clubName)).join("") : renderEmptyHtml(d, clubName)}
+    ${gpsOverviewHtml(d)}
+    ${d.connections.length ? d.connections.filter(c => {
+      return !selected?.connectionId || selected.connectionId === String(c.id) || d.unconfirmed?.connectionId === String(c.id);
+    }).map((connection) => renderConnectionCardHtml(d, ctx, connection, clubName)).join("") : renderEmptyHtml(d, clubName)}
   `;
 }
 
@@ -323,7 +364,7 @@ function renderConnectionCardHtml(d, ctx, connection, clubName) {
         <h4>${escapeHtml(connection.accountLabel || SOURCE_NAME)}</h4>
         <span class="data-sources-state ${pending ? "is-pending" : badge.cls}">${pending ? "Result not confirmed" : escapeHtml(badge.label)}</span>
       </div>
-      ${d.notice && d.noticeFor === id && !pending ? (!busy && continueToImportsHtml(connection)) || `<p class="data-sources-notice" role="status">${escapeHtml(d.notice)}</p>` : ""}
+      ${d.notice && d.noticeFor === id && !pending ? `<p class="data-sources-notice" role="status">${escapeHtml(d.notice)}</p>` : ""}
       ${connection.state === "needs_reconnect" && !formOpen && !pending ? `<p class="muted">Reconnect with your club’s ${escapeHtml(SOURCE_NAME)} sign-in to restore access.</p>` : ""}
       <details class="gps-account-info" ${connection.lastErrorCode && connection.state !== "needs_reconnect" && !formOpen ? "open" : ""}>
         <summary>Account details</summary>
@@ -409,11 +450,9 @@ function renderCredentialFormHtml(d, connection, clubName) {
   `;
 }
 
-// A lost answer. A bind or an Unbind is asked of the server again with the
-// same pair / key, which it answers idempotently (Check result). A Connect,
-// Reconnect or Test cannot be settled that way (a create can, since S2: it carries a request key): Read current state
-// refreshes what is shown and keeps the marker; only the administrator's
-// explicit acknowledgement lifts it (locally, nothing sent).
+// Unbind and Create have replay keys. A lost bind is read back. For a
+// Connect, Reconnect or Test a read refreshes the view but keeps the
+// marker until the administrator acknowledges the uncertainty.
 function unconfirmedTextHtml(pending) {
   const name = pending.action === "reconnect" ? "Reconnect" : "Connect";
   const tail = "Other changes stay locked so that none crosses it.";
@@ -424,22 +463,25 @@ function unconfirmedTextHtml(pending) {
 }
 
 function renderUnconfirmedHtml(d, pending) {
-  const idempotent = isIdempotentPending(pending);
+  const checkable = canCheckPending(pending);
   const what = pending.action === "unbind" ? "Unbind" : pending.action === "create" ? "creation of the connection" : "binding";
   // The result of the last read / check is shown here, beside the buttons
   // that produced it (the card's own notice line is left out meanwhile).
   const noticeHere = d.notice && (pending.action === "create" ? !d.noticeFor : d.noticeFor === String(pending.connectionId))
     ? `<p class="data-sources-notice" role="status">${escapeHtml(d.notice)}</p>`
     : "";
-  if (idempotent) {
+  if (checkable) {
     return `
       <div class="data-sources-error source-connections-unconfirmed" role="alert">
         <p>${pending.action === "create"
           ? `<strong>Result not confirmed.</strong> No reply arrived. Check the same request without creating a duplicate. Your ${escapeHtml(SOURCE_NAME)} password was not saved. Sign in again once the connection is confirmed.`
+          : pending.action === "bind"
+          ? `<strong>Result not confirmed.</strong> Check whether ${escapeHtml(pending.teamName)} is linked to GPEXE team ${escapeHtml(pending.body.sourceTeamId)}. Checking only reads the current link.`
           : `<strong>Result not confirmed.</strong> The answer to the ${escapeHtml(what)} was lost, so this screen cannot say whether it was made. Check result asks the server for the same request again - it is never done twice.`}</p>
         ${noticeHere}
         <div class="data-sources-form-actions">
           <button class="plain-button data-sources-primary" type="button" data-action="source-connections-check-result" ${d.checkBusy ? "disabled" : ""}>${d.checkBusy ? "Checking..." : "Check result"}</button>
+          ${pending.action === "bind" && pending.noMatch ? `<button class="plain-button ghost" type="button" data-action="source-connections-acknowledge" ${d.checkBusy ? "disabled" : ""}>Close without binding</button>` : ""}
         </div>
       </div>
     `;
@@ -459,7 +501,11 @@ function renderUnconfirmedHtml(d, pending) {
 function renderAttemptHtml(d, ctx, connection, attempt, busy) {
   const id = String(connection.id);
   const result = attempt.result || {};
-  const teams = Array.isArray(result.sourceTeams) ? result.sourceTeams : null;
+  const target = selectedGpsTeam();
+  const available = Array.isArray(result.sourceTeams) ? result.sourceTeams : null;
+  const approved = target && available?.find(t => String(t.approvedTeamId) === target.id);
+  const occupied = new Set(clubGpsTeams().filter(t => t.provider).map(t => t.id));
+  const teams = !target ? available : approved ? [approved] : available?.filter(t => !t.approvedTeamId && !target.provider);
   const bound = connection.boundTeams || [];
   const open = d.teamsOpen === id;
   const verb = attempt.action === "test" ? "test" : attempt.action === "reconnect" ? "reconnect" : "connect";
@@ -474,12 +520,12 @@ function renderAttemptHtml(d, ctx, connection, attempt, busy) {
   return `
     <div class="source-connections-attempt">
       ${result.outcome === "ok" && connection.state === "verified" && !d.unconfirmed && d.staleAfterWrite !== id
-        ? `<strong class="gps-verified">${!bound.length ? "Choose the matching team" : escapeHtml(plural(bound.length, "team bound", "teams bound"))}</strong>` : ""}
+        ? `<strong class="gps-verified">${!bound.length || (target && !target.provider) ? "Choose the matching team" : escapeHtml(plural(bound.length, "team bound", "teams bound"))}</strong>` : ""}
       <p class="${result.outcome === "ok" ? "muted" : "data-sources-warn"}">${escapeHtml(outcomeText)}</p>
       ${teams && open ? `
         <div class="source-connections-teams" id="source-connections-teams-${escapeAttr(id)}">
-          <p class="data-sources-form-title">${escapeHtml(SOURCE_NAME)} teams this account can see${typeof result.sourceTeamCount === "number" ? ` (${result.sourceTeamCount})` : ""}${result.sourceTeamsTruncated ? " - first page only" : ""}</p>
-          <p class="muted">${ctx.basis === "platform_admin"
+          <p class="data-sources-form-title">${target ? "Match " + escapeHtml(target.name) + " to GPEXE" : escapeHtml(SOURCE_NAME) + " teams this account can see"}${!target && typeof result.sourceTeamCount === "number" ? ` (${result.sourceTeamCount})` : ""}${result.sourceTeamsTruncated ? " - first page only" : ""}</p>
+          <p class="muted">${target ? "Review the matching team before binding. Previous imports stay unchanged." : ctx.basis === "platform_admin"
             ? "Every team the account sees, with the approved OptiMove team where a pair exists under Data sources. Nothing is preselected; a team is bound only from here, after a review."
             : "Every team your club's own GPEXE account sees. Approve the match, then press Bind. Nothing is preselected."}</p>
           ${teams.length ? `
@@ -497,6 +543,8 @@ function renderAttemptHtml(d, ctx, connection, attempt, busy) {
                     </div>
                     ${boundRow
                       ? `<span class="data-sources-state is-on">Bound${boundRow.teamName ? ` · ${escapeHtml(boundRow.teamName)}` : ""}</span>`
+                      : team.approvedTeamId && occupied.has(String(team.approvedTeamId))
+                        ? '<span class="data-sources-state">GPS already assigned</span>'
                       : team.approvedTeamId
                         ? `<button class="plain-button" type="button" data-action="source-connections-bind-open" data-connection-id="${escapeAttr(id)}" data-team-id="${escapeAttr(String(team.approvedTeamId))}" data-team-name="${escapeAttr(team.approvedTeamName || "")}" data-source-team-id="${escapeAttr(sourceTeamId)}" data-source-team-name="${escapeAttr(team.name || "")}" ${busy || connection.state !== "verified" ? "disabled" : ""}>Bind</button>`
                         : ctx.basis === "platform_admin"
@@ -508,7 +556,7 @@ function renderAttemptHtml(d, ctx, connection, attempt, busy) {
                 `;
               }).join("")}
             </ul>
-          ` : `<p class="muted">${ctx.basis === "platform_admin" ? "The account sees no team." : "This GPEXE account sees no team. Check with GPEXE that the account has access to your teams, then run Test connection again."}</p>`}
+          ` : `<p class="muted">${target ? "No matching team is available here. Check the club account or ask a platform administrator." : ctx.basis === "platform_admin" ? "The account sees no team." : "This GPEXE account sees no team. Check with GPEXE that the account has access to your teams, then run Test connection again."}</p>`}
           <p class="muted">${ctx.basis === "club_admin" ? "If the list looks out of date, run Test connection again." : "After a pair is set or changed under Data sources, run Test connection again to refresh this list."}</p>
         </div>
       ` : ""}
@@ -519,6 +567,7 @@ function renderAttemptHtml(d, ctx, connection, attempt, busy) {
 
 // J19 U2a: the club admin names the OptiMove team a GPEXE team belongs to; one confirmation, both sides named.
 const PAIR_ERRORS = {
+  team_already_bound: "This team already has a GPS system. Review its existing assignment first.",
   pair_change_requires_platform_admin: "This team already has an approved GPEXE team. Changing it is done by a platform administrator under Settings > Data sources. Nothing was changed.",
   gpexe_team_taken: "This GPEXE team is already connected to another OptiMove team. A platform administrator can look into it under Settings > Data sources. Nothing was changed.",
   source_connection_required: "Your club has no verified GPEXE connection. Connect and test it first. Nothing was changed.",
@@ -545,15 +594,15 @@ function renderPairReviewHtml(d, connection, clubName) {
     <div class="data-sources-confirm">
       <p class="data-sources-form-title">Approve the pair</p>
       <label class="data-sources-field"><span>OptiMove team</span>
-        <select data-action="source-connections-pair-team" ${d.pairBusy ? "disabled" : ""}>
+        <select data-action="source-connections-pair-team" ${d.pairBusy || chosen && selectedGpsTeam() ? "disabled" : ""}>
           <option value="">Choose a team</option>
           ${teams.map((t) => `<option value="${escapeAttr(String(t.id))}" ${String(t.id) === String(review.teamId) ? "selected" : ""}>${escapeHtml(t.name || "Team")}</option>`).join("")}
         </select>
       </label>
-      ${teams.length ? "" : `<p class="data-sources-warn">Every active team of ${escapeHtml(clubName || "your club")} already has an approved GPEXE team, so this GPEXE team cannot be paired here. Create the team first, or ask a platform administrator.</p>`}
+      ${teams.length ? "" : `<p class="data-sources-warn">No active team is available for this match. Check existing assignments or ask a platform administrator.</p>`}
       <p class="data-sources-confirm-line"><strong>${escapeHtml(chosen?.name || "OptiMove team")}</strong> ↔ <strong>${escapeHtml(sourceLabel)}</strong> <span class="muted">${escapeHtml(SOURCE_NAME)} team number ${escapeHtml(review.sourceTeamId)}</span></p>
       ${named ? "" : `<p class="data-sources-warn">This GPEXE team has no name, so you cannot check what you are approving. Ask your GPEXE administrator to name it, then run Test connection again.</p>`}
-      <p>This says which ${escapeHtml(SOURCE_NAME)} team belongs to which OptiMove team of ${escapeHtml(clubName || "your club")}. It does not import anything and binds nothing yet; you bind the pair next. <strong>Check the name: you cannot undo this yourself</strong> - only a platform administrator can change it afterwards.</p>
+      ${selectedGpsTeam() ? "<p>Check both team names. Only a platform administrator can change this match later. Bind the team in the next step.</p>" : `<p>This says which ${escapeHtml(SOURCE_NAME)} team belongs to which OptiMove team of ${escapeHtml(clubName || "your club")}. It does not import anything and binds nothing yet; you bind the pair next. <strong>Check the name: you cannot undo this yourself</strong> - only a platform administrator can change it afterwards.</p>`}
       ${info ? `<p class="data-sources-warn" role="alert">${escapeHtml(pairErrorText(info))}</p>` : ""}
       <div class="data-sources-form-actions">
         <button class="plain-button data-sources-primary" type="button" data-action="source-connections-pair-confirm" ${d.pairBusy || !chosen || !named ? "disabled" : ""}>${d.pairBusy ? "Approving..." : "Approve pair"}</button>
@@ -588,7 +637,9 @@ function renderBindReviewHtml(d, connection, clubName) {
 }
 
 function renderBoundTeamsHtml(d, connection, busy, formOpen, writing = busy) {
-  const bound = connection.boundTeams || [];
+  // Reconnect affects every linked team. Keep the complete impact visible.
+  const target = d.credentialOpen ? null : selectedGpsTeam();
+  const bound = (connection.boundTeams || []).filter(b => !target || String(b.teamId) === target.id);
   if (!bound.length) return "";
   return `
     <div class="source-connections-bound">

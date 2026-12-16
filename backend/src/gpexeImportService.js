@@ -15,6 +15,7 @@ import { beginApprovalScope, finishApprovalScope, readWithApprovalScope } from "
 // docs/runbooks/gpexe-in-app-import.md); nothing here checks or claims a
 // backup.
 import { isPoolCheckoutTimeout, pool, query } from "./db.js";
+import { otherTeamGpsActive, TEAM_GPS_SYSTEMS } from "./teamGps.js";
 import { assertSourceTeamUnfenced, DurableSourceWriteBusy, waitForSourceTeam } from "./sourceLocalWriteFence.js";
 import { ApprovalTeamGoneError, canApproveGpexeImport, lockApprovalTeam, lockFencedGpexeTeamAuthority } from "./gpexeImportAccess.js";
 import { createGpexeClient, GpexeClientError } from "./gpexeClient.js";
@@ -147,6 +148,20 @@ export function resolveCheckWindow({ from, to } = {}, now = new Date()) {
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
+
+// A settings row is an approved pair, not proof that it is still the
+// assigned GPS. A never-bound legacy team keeps its existing path.
+export async function gpexeAssignmentBlock(teamId, executor = pool) {
+  const { rows } = await executor.query(
+    `select source_system, state from training_load.source_team_bindings
+      where team_id = $1 and source_system = any($2::text[])
+      order by (state = 'active') desc limit 1`, [teamId, TEAM_GPS_SYSTEMS],
+  );
+  const link = rows[0];
+  if (!link) return null;
+  if (link.state !== "active") return "ended";
+  return link.source_system === "gpexe" ? null : "other_gps";
+}
 
 export async function getTeamSettings(teamId, executor = pool) {
   const row = (await executor.query(
@@ -324,6 +339,9 @@ async function setTeamSettingsOnce(teamId, { gpexeTeamId, reason, userId, clubAd
     }
     if (clubAdminClubId && current && canonicalGpexeId(current.gpexe_team_id) !== canonicalGpexeId(gpexeTeamId)) {
       throw new GpexeImportServiceError(409, "pair_change_requires_platform_admin", "This team already has an approved GPEXE team. Changing it is done by a platform administrator (Settings > Data sources). Nothing was changed.");
+    }
+    if (await otherTeamGpsActive(client, teamId, "gpexe")) {
+      throw new GpexeImportServiceError(409, "team_already_bound", "This team already has an active GPS system. Nothing was changed.");
     }
     // F3c2e (owner decision 2026-10-04): the settings row is the approved
     // pair a source binding is made of. While the team has an active gpexe

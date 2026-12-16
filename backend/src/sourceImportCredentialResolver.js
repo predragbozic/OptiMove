@@ -42,6 +42,7 @@ import crypto from "node:crypto";
 import { pool } from "./db.js";
 import { decryptCredential, keyringFromEnv } from "./sourceCredentialCrypto.js";
 import { resolveApprovedSourceHost } from "./sourceHosts.js";
+import { exclusiveTeamSources } from "./teamGps.js";
 import { createSourceAdapter, SourceAdapterError, DIAGNOSTIC_MARK, projectStoredDetails, DRILL_FAILURE_REASONS, drillParameterEffectOfFullBundle } from "./sourceAdapters.js";
 import { NOOP_CHECK_METER } from "./gpexeCheckTiming.js";
 import { IMPORT_RATE_LIMIT_MAX_WAIT_MS, IMPORT_RATE_LIMIT_WAIT_TICK_MS, rateLimitDiagnostic } from "./gpexeCheckRateLimit.js";
@@ -192,6 +193,9 @@ const factsSql = (withParts) => `
          coalesce(cl.is_active, true) as club_active,
          coalesce(tc.is_active, true) as team_club_active,
          exists (select 1 from training_load.source_team_bindings e where e.team_id = t.id and e.source_system = $2 and e.state <> 'active') as has_ended_binding,
+         exists (select 1 from training_load.source_team_bindings e
+                  where e.team_id = t.id and e.source_system = any($3::text[])
+                    and e.source_system <> $2) as has_other_gps_history,
          h.source_system as catalog_source_system, h.host_key as catalog_host_key, h.state as catalog_state
     from public.teams t
     left join public.clubs tc on tc.id = t.club_id
@@ -222,10 +226,9 @@ function judge(rows, { teamId, sourceSystem, expected = null, expectLegacy = nul
   const bindings = rows.filter((r) => r.binding_id !== null);
   if (bindings.length === 0) {
     if (expected) throw fail("binding_ended", { facts: { bindingId: expected.bindingId } });
-    // The legacy path is open only to a team that never had a binding for
-    // this source: after an Unbind the team needs a new binding, and the
-    // environment token is never read for it again.
-    if (rows[0].has_ended_binding === true) throw fail("binding_ended");
+    // A new or ended GPS assignment must not resurrect a legacy credential.
+    // Other kinds of measurements are outside this decision.
+    if (rows[0].has_ended_binding === true || rows[0].has_other_gps_history === true) throw fail("binding_ended");
     return issue({ path: PATH_LEGACY_ENV, teamId, sourceSystem, teamClubId });
   }
   if (expectLegacy) throw fail("binding_started");
@@ -282,7 +285,7 @@ function checkArguments(teamId, sourceSystem) {
 // closed facts of the binding path.
 export async function resolveImportSourceFacts(executor, { teamId, sourceSystem = IMPORT_SOURCE_SYSTEM, captureProviderWitness = false } = {}) {
   checkArguments(teamId, sourceSystem);
-  const rows = (await executor.query(FACTS_SQL, [teamId, sourceSystem])).rows;
+  const rows = (await executor.query(FACTS_SQL, [teamId, sourceSystem, exclusiveTeamSources(sourceSystem)])).rows;
   const facts = judge(rows, { teamId, sourceSystem });
   if (captureProviderWitness && facts.path === PATH_SOURCE_CONNECTION) {
     const { rows: [{ witness, captured_at: capturedAt }] } = await executor.query(`
@@ -442,7 +445,7 @@ export async function assertImportSourceStillUsable(source, executor = pool) {
   requireIssued(source);
   if (source.path !== PATH_SOURCE_CONNECTION) return;
   if (revalidateHold) await revalidateHold();
-  const rows = (await executor.query(FACTS_LITE_SQL, [source.teamId, source.sourceSystem])).rows;
+  const rows = (await executor.query(FACTS_LITE_SQL, [source.teamId, source.sourceSystem, exclusiveTeamSources(source.sourceSystem)])).rows;
   judge(rows, { teamId: source.teamId, sourceSystem: source.sourceSystem, expected: { bindingId: source.bindingId, connectionId: source.connectionId, sourceTeamId: source.sourceTeamId, credentialFingerprint: source.credentialFingerprint, teamClubId: source.teamClubId } });
 }
 
@@ -453,7 +456,7 @@ export async function assertLegacyPathStillOpen(legacy, executor = pool) {
   requireIssued(legacy);
   if (legacy.path !== PATH_LEGACY_ENV) throw fail("binding_ambiguous");
   if (revalidateHold) await revalidateHold();
-  const rows = (await executor.query(FACTS_LITE_SQL, [legacy.teamId, legacy.sourceSystem])).rows;
+  const rows = (await executor.query(FACTS_LITE_SQL, [legacy.teamId, legacy.sourceSystem, exclusiveTeamSources(legacy.sourceSystem)])).rows;
   judge(rows, { teamId: legacy.teamId, sourceSystem: legacy.sourceSystem, expectLegacy: { teamClubId: legacy.teamClubId } });
 }
 
