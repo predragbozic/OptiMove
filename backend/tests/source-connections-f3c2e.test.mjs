@@ -45,7 +45,7 @@ const logLines = [];
 const originalConsole = {};
 
 before(async () => {
-  db = await createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "f3c2e", roleRead: true });
+  db = await createGpexeDisposableDb({ baseDatabaseUrl: ORIGINAL_DATABASE_URL, label: "f3c2e", roleRead: true, migrations: [...GPEXE_TEST_MIGRATIONS, "202701151302_training_load_one_gps_per_team.sql"] });
   admin = new pg.Client({ connectionString: db.url });
   await admin.connect();
   await setSourceConnectFixture(admin, true);
@@ -886,11 +886,11 @@ test("22. the unique-index backstop of the INSERT: with v30 no valid row can cla
   // A raw clash of the same source team on another team is no longer possible: team2 is approved for 982.
   const raw = await admin.query(`insert into training_load.source_team_bindings (team_id, connection_id, source_system, source_team_id, bound_by_user_id, legacy_gpexe_settings_team_id) values ($1, $2, 'gpexe', '981', $3, $1)`, [team2, b.id, ca.id]).then(() => null, (e) => e);
   assert.deepEqual([raw?.code, raw?.constraint], ["23514", "source_team_bindings_approved_pair"], "the database refuses the clashing row before any index is reached");
-  assert.deepEqual((await q(`select indexname from pg_indexes where schemaname = 'training_load' and tablename = 'source_team_bindings' and indexname like 'source_team_bindings_one_active_%' order by 1`)).map((r) => r.indexname), ["source_team_bindings_one_active_per_source_team", "source_team_bindings_one_active_per_team_source"], "the names the mapping relies on exist in the catalog");
+  assert.deepEqual((await q(`select indexname from pg_indexes where schemaname = 'training_load' and tablename = 'source_team_bindings' and indexname like 'source_team_bindings_one_active_%' order by 1`)).map((r) => r.indexname), ["source_team_bindings_one_active_gps", "source_team_bindings_one_active_per_source_team", "source_team_bindings_one_active_per_team_source"], "the names the mapping relies on exist in the catalog");
   const unique = (constraint) => Object.assign(new Error("duplicate key value violates unique constraint"), { code: "23505", constraint });
   service.setSourceConnectionClockForTests(() => new Date(Date.now() + 16 * 60 * 1000));
   try {
-    for (const [constraint, code] of [["source_team_bindings_one_active_per_source_team", "source_team_already_bound"], ["source_team_bindings_one_active_per_team_source", "team_already_bound"], ["some_other_unique_key", "binding_refused"]]) {
+    for (const [constraint, code] of [["source_team_bindings_one_active_per_source_team", "source_team_already_bound"], ["source_team_bindings_one_active_per_team_source", "team_already_bound"], ["source_team_bindings_one_active_gps", "team_already_bound"], ["some_other_unique_key", "binding_refused"]]) {
       service.setSourceBindingInsertFaultForTests(async () => { throw unique(constraint); });
       let r;
       try {
@@ -1514,6 +1514,86 @@ test("32. U2a: a club admin gets a NEUTRAL refusal for a GPEXE team that is pair
   assert.equal(rewrite.status, 200, rewrite.text);
   assert.deepEqual((await settingsOf(o.team2)).map((r) => [r.gpexe_team_id, r.configured_by_user_id]), [["986", pa.id]], "still the platform admin's row");
   assert.equal((await historyOf(o.team2)).length, 1);
+});
+
+// Reserved provider keys exercise the data contract only. No additional
+// connector is registered and no request leaves the in-process fake source.
+test("one GPS per team across providers, independent measurements and binding history", async () => {
+  const { TEAM_GPS_SYSTEMS, exclusiveTeamSources } = await import("../src/teamGps.js");
+  const { resolveImportSourceFacts, assertLegacyPathStillOpen } = await import("../src/sourceImportCredentialResolver.js");
+  const { readImportBinding } = await import("../src/gpexeImportMapping.js");
+  const { club, team, team2 } = await org();
+  const ca = await clubAdmin(club);
+  const conn = await verified(ca, club);
+  const src = useSource();
+  const slots = {};
+  for (const key of ["catapult", "statsports", "force_plate", "sleep"]) {
+    await q(`insert into training_load.source_host_catalog (source_system,host_key,label,api_family) values ($1,'demo','Fixture','api')`, [key]);
+    [slots[key]] = await q(`insert into training_load.source_credential_connections
+      (source_system, owner_scope, owner_club_id, host_key, account_label, credential_kind, created_by_user_id, updated_by_user_id)
+      values ($1,'club',$2,'demo','Fixture','exchanged_token',$3,$3) returning id`, [key, club, ca.id]);
+  }
+  const link = (client, key, tid = team) => client.query(
+    `insert into training_load.source_team_bindings (team_id, connection_id, source_system, source_team_id, bound_by_user_id)
+        values ($1,$2,$3,$4,$5) returning id`, [tid, slots[key].id, key, tid, ca.id]);
+  const index = (await q(`select indexdef from pg_indexes where schemaname='training_load' and indexname='source_team_bindings_one_active_gps'`))[0].indexdef;
+  assert.deepEqual([...index.matchAll(/'([a-z_]+)'/g)].map(m => m[1]).filter(k => k !== "active").sort(), [...TEAM_GPS_SYSTEMS].sort());
+  assert.deepEqual(exclusiveTeamSources("force_plate"), ["force_plate"]);
+  await link(admin, "force_plate");
+  await link(admin, "sleep");
+  const legacy = await resolveImportSourceFacts(admin, { teamId: team });
+  assert.equal(legacy.path, "legacy_env");
+  assert.equal(await settings.gpexeAssignmentBlock(team), null);
+  // Two independent transactions challenge the same slot. Whichever reaches
+  // the team lock first wins. The other is busy or hits the unique index.
+  const other = new pg.Client({ connectionString: db.url });
+  await other.connect();
+  try {
+    const results = await Promise.allSettled([link(admin, "catapult"), link(other, "statsports")]);
+    assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+    const failure = results.find(r => r.status === "rejected").reason;
+    assert.ok(failure.code === "P0001" || (failure.code === "23505" && failure.constraint === "source_team_bindings_one_active_gps"), failure.message);
+  } finally { await other.end(); }
+  const [winner] = await q(`select source_system from training_load.source_team_bindings where team_id=$1 and source_system=any($2) and state='active'`, [team, TEAM_GPS_SYSTEMS]);
+  const loser = winner.source_system === "catapult" ? "statsports" : "catapult";
+  await assert.rejects(link(admin, loser), { code: "23505", constraint: "source_team_bindings_one_active_gps" });
+  await link(admin, loser, team2);
+  assert.equal(await settings.gpexeAssignmentBlock(team), "other_gps");
+  const coach = await coachOf(team);
+  const teamStatus = async () => {
+    const response = await fetch(`${apiBase}/api/training-load/gpexe/teams/${team}/status`, { headers: { Cookie: coach.cookie } });
+    const body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.ok(!JSON.stringify(body).includes(winner.source_system), "no other account or provider details for coaches");
+    return body.gpsBlock;
+  };
+  assert.equal(await teamStatus(), "other_gps");
+  const pa = await platformAdmin();
+  const denied = await pairApi(team, pa.cookie, { gpexeTeamId: "987", reason: "Other GPS assigned" });
+  assert.deepEqual([denied.status, denied.body.error], [409, "team_already_bound"]);
+  const list = await api("/gpexe/connections?clubId=" + club, { cookie: ca.cookie });
+  assert.deepEqual(list.body.otherGpsTeams.find(t => t.teamId === team), { teamId: team, sourceSystem: winner.source_system });
+  const foreign = await clubAdmin((await org({ approve: false })).club);
+  assert.equal((await api("/gpexe/connections?clubId=" + club, { cookie: foreign.cookie })).status, 404);
+  const refused = await bindApi(conn.id, ca.cookie, { teamId: team, sourceTeamId: "981" });
+  assert.deepEqual([refused.status, refused.body.error, src.calls.length], [409, "team_already_bound", 0]);
+  await assert.rejects(assertLegacyPathStillOpen(legacy, admin), { code: "binding_ended" });
+  await endBindings(slots[winner.source_system].id, ca.id);
+  await assert.rejects(resolveImportSourceFacts(admin, { teamId: team }), { code: "binding_ended" });
+  assert.equal(await settings.gpexeAssignmentBlock(team), "ended");
+  assert.equal(await teamStatus(), "ended");
+  const accepted = await bindApi(conn.id, ca.cookie, { teamId: team, sourceTeamId: "981" });
+  assert.equal(accepted.status, 201, JSON.stringify(accepted.body));
+  assert.equal(await teamStatus(), undefined);
+  const bindingId = (await bindingsOf(conn.id))[0].id;
+  assert.equal((await readImportBinding(admin, { teamId: team, bindingId })).id, bindingId);
+  await assert.rejects(link(admin, loser), { code: "23505", constraint: "source_team_bindings_one_active_gps" });
+  await endBindings(conn.id, ca.id);
+  await link(admin, loser);
+  assert.equal(await readImportBinding(admin, { teamId: team, bindingId }), null);
+  const rows = await q("select state,source_system from training_load.source_team_bindings where team_id=$1", [team]);
+  assert.equal(rows.filter(r => r.state === "ended").length, 2);
+  assert.deepEqual(rows.filter(r => r.state === "active").map(r => r.source_system).sort(), [loser, "force_plate", "sleep"].sort());
 });
 
 test("20. no console line of the whole suite carries a secret marker, a source sentence or a source team name", () => {

@@ -42,6 +42,7 @@ import { resolveApprovedSourceHost, sourceExchange, sourceHost, isAllowedHostKey
 import { adapterFamilies, createSourceAdapter } from "./sourceAdapters.js";
 import { encryptCredential, decryptCredential, keyringFromEnv } from "./sourceCredentialCrypto.js";
 import { readSourceProviderQuota } from "./sourceProviderQuota.js";
+import { TEAM_GPS_SYSTEMS, otherTeamGpsActive } from "./teamGps.js";
 
 export class SourceConnectionError extends Error {
   constructor(status, code, message, details = undefined) {
@@ -354,6 +355,24 @@ export async function listConnections({ ctx, sourceSystem, clubId }) {
   const out = [];
   for (const row of rows) out.push(publicConnection(row, await bindingsOf(pool, row.id)));
   return out;
+}
+
+// Only the owning club's active team and provider keys. Never return another
+// account's label, host, external team identifier, history or credentials.
+export async function otherClubGpsTeams({ ctx, clubId }) {
+  if (typeof clubId !== "string" || !UUID.test(clubId) || !clubVisible(ctx, clubId)) return [];
+  const { rows } = await pool.query(
+    `select t.id as "teamId", b.source_system as "sourceSystem"
+       from public.teams t join public.clubs cl on cl.id = t.club_id
+       join training_load.source_team_bindings b on b.team_id = t.id
+       join training_load.source_credential_connections c on c.id = b.connection_id
+      where t.club_id = $1 and coalesce(t.is_active, true) and coalesce(cl.is_active, true)
+        and c.owner_scope = 'club' and c.owner_club_id = t.club_id
+        and b.state = 'active' and b.source_system <> 'gpexe' and b.source_system = any($2::text[])
+      order by t.id`,
+    [clubId, TEAM_GPS_SYSTEMS],
+  );
+  return rows;
 }
 
 export async function getConnection({ ctx, sourceSystem, id, executor = pool }) {
@@ -1269,6 +1288,11 @@ async function legacyAttempt({ ctx, sourceSystem, id, action, pair, confirmation
           throw error;
         }
       }
+      // Check under the same team lock as the eventual insert, before a
+      // credential is decrypted or the source is contacted. Never auto-unbind.
+      if (await otherTeamGpsActive(client, bindBody.teamId, row.source_system)) {
+        throw refusal(409, "team_already_bound", "This team already has an active GPS system. Nothing was changed.", { teamId: bindBody.teamId });
+      }
       // The approved pair (owner decision 2026-10-04): the team's existing
       // gpexe_team_settings row IS the platform-admin allowlist. It must exist
       // and name, in canonical form, exactly the chosen source team; nothing
@@ -1442,6 +1466,7 @@ async function legacyAttempt({ ctx, sourceSystem, id, action, pair, confirmation
           [bindBody.teamId, row.id, row.source_system, bindBody.sourceTeamId, ctx.userId, legacyPointer],
         )).rows[0];
       } catch (error) {
+        if (error.code === "23505" && error.constraint === "source_team_bindings_one_active_gps") throw refusal(409, "team_already_bound", "This team already has an active GPS system. Nothing was changed.", { teamId: bindBody.teamId });
         if (error.code === "23505" && error.constraint === "source_team_bindings_one_active_per_team_source") throw refusal(409, "team_already_bound", "This team is already bound for this source; nothing was changed.", { teamId: bindBody.teamId });
         if (error.code === "23505" && error.constraint === "source_team_bindings_one_active_per_source_team") throw refusal(409, "source_team_already_bound", "That source team is already bound to another team; nothing was changed.", { teamId: bindBody.teamId });
         if (error.code === "23505") throw refusal(409, "binding_refused", "The database refused this binding; nothing was changed.", { teamId: bindBody.teamId });

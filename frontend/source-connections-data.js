@@ -127,6 +127,50 @@ export function activeClubId() {
   return ctx.clubId || sc().clubId || "";
 }
 
+// Only active club teams with an actual binding have an assigned GPS.
+// Successful sign-in, a proposed pair and a connection test are not bindings.
+export function clubGpsTeams() {
+  const d = sc();
+  if (!loadedForActiveClub() || !d.connections || d.error || d.staleAfterWrite) return [];
+  const assigned = new Map();
+  for (const c of d.connections) {
+    if (String(c.ownerClubId) !== d.clubId || c.sourceSystem !== SOURCE_SYSTEM) continue;
+    for (const b of c.boundTeams || []) {
+      if (b.state !== "active" || b.teamActive === false) continue;
+      assigned.set(String(b.teamId), { provider: SOURCE_NAME, connectionId: String(c.id), state: c.state });
+    }
+  }
+  for (const b of d.otherGpsTeams || []) {
+    const name = b.sourceSystem === "catapult" ? "Catapult" : b.sourceSystem === "statsports" ? "STATSports" : "GPS";
+    assigned.set(String(b.teamId), { provider: name, other: true });
+  }
+  return (state.organization?.data?.teams || [])
+    .filter(t => String(t.club_id ?? t.clubId ?? "") === d.clubId && t.is_active !== false && t.isActive !== false)
+    .map(t => ({ id: String(t.id), name: t.name || "Team", ...assigned.get(String(t.id)) }));
+}
+
+// The Imports shortcut stays scoped even if a refreshed list no longer
+// contains the original team or another GPS was assigned in the meantime.
+export function selectedGpsTeamId() {
+  return importSourceEntry()?.teamId || sc().gpsTeamId;
+}
+
+export function selectedGpsTeam() {
+  const id = selectedGpsTeamId();
+  return id ? clubGpsTeams().find(t => t.id === id) : null;
+}
+
+// A retry of the identical pair must reach the existing idempotent endpoint.
+export function gpsBindingAllowed(connectionId, teamId, sourceTeamId) {
+  const selected = selectedGpsTeamId();
+  if (selected && selected !== teamId) return false;
+  const row = clubGpsTeams().find(t => t.id === teamId);
+  if (!row || row.other) return false;
+  if (!row.provider) return true;
+  return row.connectionId === String(connectionId) && connectionById(connectionId)?.boundTeams?.some(b =>
+    b.state === "active" && String(b.teamId) === teamId && String(b.sourceTeamId) === sourceTeamId);
+}
+
 export function hostLabelOf(connection) {
   return connection?.hostLabel || HOST_PROFILES.find((h) => h.hostKey === connection?.hostKey)?.label || connection?.hostKey || "";
 }
@@ -200,6 +244,8 @@ function resetClubState(clubId) {
   d.pairBusy = false;
   d.unbindBusy = false;
   d.checkBusy = false;
+  d.gpsTeamId = "";
+  d.otherGpsTeams = [];
   d.clubId = String(clubId || "");
   d.connections = null;
   d.error = null;
@@ -220,6 +266,8 @@ export function enterSourceConnectionsSection() {
   const d = sc();
   if (writeInFlight()) return;
   // A fresh visit may be for a different team in the same club.
+  d.gpsTeamId = "";
+  d.otherGpsTeams = [];
   resetSourceConnectionsForms();
   d.connections = null;
   d.error = null;
@@ -290,11 +338,14 @@ export async function loadSourceConnections(render) {
     if (generation !== d.generation) return;
     if (!Array.isArray(response?.connections)) throw new Error("Invalid connection list");
     d.connections = response.connections;
+    d.otherGpsTeams = Array.isArray(response.otherGpsTeams) ? response.otherGpsTeams : [];
     d.staleAfterWrite = "";
     const entry = importSourceEntry();
     if (entry?.openNew && entry.clubId === clubId) {
       entry.openNew = false;
-      if (!d.connections.length && !writeInFlight() && !d.createOpen) {
+      const target = clubGpsTeams().find(t => t.id === entry.teamId);
+      d.gpsTeamId = entry.teamId;
+      if (target && !target.provider && !d.connections.length && !writeInFlight() && !d.createOpen) {
         resetSourceConnectionsForms();
         startSourceCreation();
       }
@@ -419,7 +470,10 @@ async function createAndConnect(render, { pair, retry }) {
       d.createError = info;
       try {
         const response = await request(`${BASE}?clubId=${encodeURIComponent(d.clubId)}`);
-        if (generation === d.generation) d.connections = Array.isArray(response.connections) ? response.connections : d.connections;
+        if (generation === d.generation && Array.isArray(response.connections)) {
+          d.connections = response.connections;
+          d.otherGpsTeams = Array.isArray(response.otherGpsTeams) ? response.otherGpsTeams : [];
+        }
       } catch {
         if (generation === d.generation) {
           d.notice = "The club's connections could not be read just now. Open Source connections again before creating a connection, so the club does not get a second one.";
@@ -575,7 +629,7 @@ function rememberImportBinding(connectionId, binding) {
 export async function bindTeam(render) {
   const d = sc();
   const review = d.bindReview;
-  if (!review || d.bindBusy) return;
+  if (!review || d.bindBusy || !gpsBindingAllowed(review.connectionId, review.teamId, review.sourceTeamId)) return;
   const generation = d.generation;
   const id = String(review.connectionId);
   d.bindBusy = true;
@@ -587,6 +641,7 @@ export async function bindTeam(render) {
     await adoptAnswer(response, id);
     if (generation !== d.generation) return;
     resetSourceConnectionsForms();
+    d.gpsTeamId = importSourceEntry()?.teamId || "";
     rememberImportBinding(id, review);
     d.noticeFor = id;
     d.notice = response.result?.idempotent
@@ -596,8 +651,7 @@ export async function bindTeam(render) {
     if (generation !== d.generation) return;
     const info = errorInfo(error);
     if (lostAnswer(info)) {
-      // The same bind again is answered idempotently by the server, so
-      // "Check result" may repeat it.
+      // A bind has no request key. A later unbind must survive a lost reply.
       d.unconfirmed = { action: "bind", connectionId: id, body: { teamId: review.teamId, sourceTeamId: review.sourceTeamId }, teamName: review.teamName };
       resetSourceConnectionsForms();
     } else if (info.code === "source_auth_rejected") {
@@ -630,7 +684,9 @@ export function pairableTeams(connection) {
   const clubId = String(connection?.ownerClubId || "");
   const result = sc().lastAttempt?.[String(connection?.id)]?.result;
   const paired = new Set((result?.sourceTeams || []).filter((t) => t.approvedTeamId).map((t) => String(t.approvedTeamId)));
-  return (state.organization?.data?.teams || []).filter((t) => String(t.club_id ?? t.clubId ?? "") === clubId && t.is_active !== false && t.isActive !== false && !paired.has(String(t.id)));
+  const selected = selectedGpsTeamId();
+  const available = new Set(clubGpsTeams().filter(t => !t.provider && (!selected || t.id === selected)).map(t => t.id));
+  return (state.organization?.data?.teams || []).filter((t) => String(t.club_id ?? t.clubId ?? "") === clubId && available.has(String(t.id)) && !paired.has(String(t.id)));
 }
 
 export async function approvePair(render) {
@@ -638,6 +694,7 @@ export async function approvePair(render) {
   const review = d.pairReview;
   // An unnamed GPEXE team cannot be checked by the admin, so it is never approved from here.
   if (!review || d.pairBusy || !review.teamId || !review.sourceTeamName) return;
+  if (!pairableTeams(connectionById(review.connectionId)).some(t => String(t.id) === review.teamId)) return;
   const generation = d.generation;
   const id = String(review.connectionId);
   d.pairBusy = true;
@@ -717,7 +774,7 @@ export async function unbindTeam(render, { fromUnconfirmed = false } = {}) {
       d.unconfirmed = { action: "unbind", connectionId: id, bindingId: open.bindingId, teamId: open.teamId, teamName: open.teamName, sourceTeamId: open.sourceTeamId, reason: open.reason, requestKey: open.requestKey };
       d.unbindOpen = null;
     } else if (fromUnconfirmed && info.code === "try_again") {
-      // As for a bind: a repeat refused as "try again" (a lock held
+      // A repeat refused as "try again" (a lock held
       // elsewhere) decides nothing - the marker and Check result stay.
       d.noticeFor = id;
       d.notice = TRY_AGAIN_NOTICE;
@@ -741,24 +798,14 @@ export async function unbindTeam(render, { fromUnconfirmed = false } = {}) {
   }
 }
 
-// Which lost answers can be settled, and which cannot. A bind and an Unbind
-// are repeated with the same pair / the same requestKey, which the server
-// answers idempotently: the repeat IS the outcome. A Connect, Reconnect, Test
-// or create has no such key: a read shows the state the server holds now, but
-// cannot tell whether the lost attempt landed (a Reconnect on a verified
-// connection looks the same before and after; a list does not say which row
-// an attempt created; the server may still be finishing the request). The
-// backend returns no attempt revision to compare against, so nothing here
-// pretends to - the marker stays, every other write stays locked, until the
-// administrator acknowledges the uncertainty explicitly (a local step).
-export const IDEMPOTENT_ACTIONS = Object.freeze(["bind", "unbind", "create"]);
-export const isIdempotentPending = (pending) => Boolean(pending) && IDEMPOTENT_ACTIONS.includes(pending.action);
-// The question before the acknowledgement names the consequence of acting
-// again for that action: a new Connect / Reconnect can change the stored
-// credential; a new create can add a second connection (the create route
-// has no idempotency key and the club no uniqueness rule, and no connection
-// can be removed from this screen).
+// Unbind and create have request keys. For a bind, Check result may only
+// read the current connection. Another administrator may have ended the
+// binding after our lost reply. A repeat POST could undo that decision.
+// Connect, reconnect and test keep their separate uncertainty workflow.
+const CHECKABLE_ACTIONS = Object.freeze(["bind", "unbind", "create"]);
+export const canCheckPending = (pending) => Boolean(pending) && CHECKABLE_ACTIONS.includes(pending.action);
 export function acknowledgeQuestion(pending) {
+  if (pending.action === "bind") return "No matching GPS link was active at the last check. The original request may still finish. Close this warning without sending another request?";
   const head = "The server may still be finishing the previous request, and its outcome stays unknown. Continuing only removes this warning and unlocks the other changes on this screen - nothing is sent and nothing is checked. A new Connect or Reconnect can change the stored credential.";
   return `${head} Continue?`;
 }
@@ -766,7 +813,7 @@ const TRY_AGAIN_NOTICE = "Check result could not run: another change of this con
 const READ_FAILED_NOTICE = "The current state could not be read just now. Nothing was sent again, and the result is still not confirmed. Try Read current state again in a minute.";
 const ACK_NOUN = Object.freeze({ connect: "Connect", reconnect: "Reconnect", test: "test" });
 
-// "Check result" for a lost bind or Unbind: the same request again. A marker
+// "Check result" can only run in the original club. A marker
 // belongs to the club whose list is loaded. After a workspace switch the
 // screen shows only a sentence for it, and none of these steps (Check result,
 // Read current state, the acknowledgement) runs from another club's context:
@@ -777,7 +824,7 @@ export async function checkUnconfirmed(render) {
   const d = sc();
   const pending = d.unconfirmed;
   if (!pending || d.checkBusy || !loadedForActiveClub()) return;
-  if (!isIdempotentPending(pending)) return;
+  if (!canCheckPending(pending)) return;
   if (pending.action === "unbind") return unbindTeam(render, { fromUnconfirmed: true });
   // S2: a lost Create is settled the same way - the same request key again, answered once.
   if (pending.action === "create") return createConnection(render, { retry: pending });
@@ -785,26 +832,30 @@ export async function checkUnconfirmed(render) {
   d.checkBusy = true;
   render();
   try {
-    const response = await request(`${BASE}/${encodeURIComponent(pending.connectionId)}/bindings`, { method: "POST", body: JSON.stringify(pending.body) });
-    if (generation !== d.generation) return;
-    await adoptAnswer(response, pending.connectionId);
-    if (generation !== d.generation) return;
-    rememberImportBinding(pending.connectionId, pending.body);
-    d.noticeFor = String(pending.connectionId);
-    d.notice = `${pending.teamName} reads from ${SOURCE_NAME} team ${pending.body.sourceTeamId}${response.result?.idempotent ? " (the earlier request had gone through)" : ""}.`;
-    d.unconfirmed = null;
-  } catch (error) {
-    if (generation !== d.generation) return;
-    const info = errorInfo(error);
-    // A repeat refused as "try again" (a lock held elsewhere) decides nothing:
-    // the outcome stays unconfirmed and Check result stays offered.
-    if (info.code === "try_again") {
-      d.noticeFor = String(pending.connectionId);
-      d.notice = TRY_AGAIN_NOTICE;
-    } else if (!lostAnswer(info)) {
-      d.unconfirmed = null;
-      d.testError = { ...info, connectionId: pending.connectionId };
+    const { connection } = await request(`${BASE}/${encodeURIComponent(pending.connectionId)}`);
+    if (generation !== d.generation || d.unconfirmed !== pending || !loadedForActiveClub()) return;
+    if (connection?.id !== pending.connectionId || connection.sourceSystem !== SOURCE_SYSTEM
+        || String(connection.ownerClubId) !== d.clubId || !Array.isArray(connection.boundTeams)) {
+      throw new Error("Connection not confirmed");
     }
+    replaceConnection(connection);
+    d.noticeFor = String(pending.connectionId);
+    const matched = connection.boundTeams.some(b => b.state === "active" && b.teamActive !== false
+      && String(b.teamId) === pending.body.teamId && String(b.sourceTeamId) === pending.body.sourceTeamId);
+    if (!matched) {
+      pending.noMatch = true;
+      d.notice = "This GPS link is not active. The original request may still finish. Check again or close this warning and review the team before making a new change.";
+      return;
+    }
+    d.unconfirmed = null;
+    d.gpsTeamId = importSourceEntry()?.teamId || "";
+    rememberImportBinding(pending.connectionId, pending.body);
+    d.notice = `${pending.teamName} has an active link to ${SOURCE_NAME} team ${pending.body.sourceTeamId}. Nothing was sent again.`;
+  } catch (error) {
+    if (generation !== d.generation || d.unconfirmed !== pending || !loadedForActiveClub()) return;
+    d.noticeFor = String(pending.connectionId);
+    d.notice = errorInfo(error).code === "try_again" ? TRY_AGAIN_NOTICE
+      : "The GPS link could not be checked. Nothing was sent again. Try Check result again.";
   } finally {
     if (generation === d.generation) {
       d.checkBusy = false;
@@ -820,7 +871,7 @@ export async function checkUnconfirmed(render) {
 export async function readCurrentState(render) {
   const d = sc();
   const pending = d.unconfirmed;
-  if (!pending || d.checkBusy || isIdempotentPending(pending) || !loadedForActiveClub()) return;
+  if (!pending || d.checkBusy || canCheckPending(pending) || !loadedForActiveClub()) return;
   const generation = d.generation;
   d.checkBusy = true;
   render();
@@ -844,15 +895,21 @@ export async function readCurrentState(render) {
 }
 
 // The explicit, local step that lifts the lock after a lost Connect,
-// Reconnect, Test or create: nothing is sent, nothing is proven; the outcome
+// Reconnect, Test or unmatched bind: nothing is sent, nothing is proven; the outcome
 // of the lost attempt stays unknown, and the next Connect or Reconnect may
 // change the stored credential. The caller asks the administrator first.
 export function acknowledgeUncertainty() {
   const d = sc();
   const pending = d.unconfirmed;
-  if (!pending || isIdempotentPending(pending) || d.checkBusy || !loadedForActiveClub()) return false;
+  if (!canAcknowledgeUncertainty()) return false;
   d.unconfirmed = null;
   d.noticeFor = pending.connectionId ? String(pending.connectionId) : "";
+  if (pending.action === "bind") {
+    delete d.lastAttempt[pending.connectionId];
+    d.teamsOpen = "";
+    d.notice = "The original result is unknown. No new link was requested. Test the connection and review the team before binding.";
+    return true;
+  }
   d.notice = `You continued without knowing whether the ${ACK_NOUN[pending.action] || pending.action} went through; its outcome stays unknown. A new Connect or Reconnect can change the stored credential. What is shown may be out of date: before the next change, choose Source connections again in Settings to read it.`;
   return true;
 }
@@ -861,7 +918,9 @@ export function acknowledgeUncertainty() {
 // administrator only when it would do something).
 export function canAcknowledgeUncertainty() {
   const d = sc();
-  return Boolean(d.unconfirmed) && !isIdempotentPending(d.unconfirmed) && !d.checkBusy && loadedForActiveClub();
+  const pending = d.unconfirmed;
+  return Boolean(pending) && (!canCheckPending(pending) || (pending.action === "bind" && pending.noMatch === true))
+    && !d.checkBusy && loadedForActiveClub();
 }
 
 export function stateLabel(value) {

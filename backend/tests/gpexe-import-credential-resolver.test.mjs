@@ -367,7 +367,8 @@ test("2. a team with an active binding reads only through it: the environment to
   const candidates = await candidatesOf(o.teamId);
   assert.equal(candidates.length, 1);
   const raw = candidates[0].raw_bundle;
-  assert.deepEqual(Object.keys(raw).sort(), ["athleteSessions", "details", "more", "teamSession", "teamThresholds", "tracks"], "the F1 bundle shape, nothing of the adapter's extras");
+  assert.deepEqual(Object.keys(raw).sort(), ["athleteSessions", "details", "drillLabels", "more", "teamSession", "teamThresholds", "tracks"], "the stored bundle includes the adapter's segment labels and no unrelated fields");
+  assert.ok(Array.isArray(raw.drillLabels));
   assert.equal(String(raw.teamSession.team), o.sourceTeamId);
   assert.deepEqual(Object.keys(raw.details.drills).sort(), ["0", "1"], "both drills read");
   assert.ok(logLines.slice(logBefore).some((l) => l.includes(`check ${row.id}`) && l.includes("source_connection") && l.includes(conn.id) && l.includes(binding.bindingId)), "the path, connection and binding are logged");

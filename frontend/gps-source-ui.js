@@ -22,10 +22,15 @@ export function disposeGpsSources() {
 
 export async function mountGpsSources(container) {
   const hosts = [...(container?.querySelectorAll?.("[data-gps-source]") || [])];
-  if (!hosts.length) return;
+  const overview = container?.querySelector?.("[data-gps-teams]");
+  if (!hosts.length && !overview) return;
   const ticket = generation;
-  const { mountIsland, GpsSourceIdentity } = await import("./react-build/islands.js");
+  const { mountIsland, GpsSourceIdentity, GpsTeamList } = await import("./react-build/islands.js");
   if (ticket !== generation) return;
+  if (overview?.isConnected && container.contains(overview)) {
+    const teams = JSON.parse(overview.dataset.gpsTeams);
+    mounted.add(mountIsland(overview, GpsTeamList, { teams, logo: marks.get("gpexe") }, { name: "gps_teams" }));
+  }
   for (const host of hosts) {
     if (!host.isConnected || !container.contains(host)) continue;
     const { gpsSource, name, host: profile, step } = host.dataset;

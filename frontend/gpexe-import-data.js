@@ -392,7 +392,7 @@ export async function reloadGpexeCandidates(render) {
 // "Find new sessions": starts a background check on the server, then polls it
 // until it is no longer running.
 export async function startGpexeCheck({ from, to }, render) {
-  if (g().status?.viewer?.canCheck === false) return;
+  if (g().status?.gpsBlock || g().status?.viewer?.canCheck === false) return;
   const gx = g();
   const generation = gx.generation;
   gx.checkError = null;
@@ -703,6 +703,7 @@ export async function reviewGpexeSubset(ids, render, replace = []) {
 }
 
 export async function approveGpexeCandidate({ acceptChanges }, render) {
+  if (g().status?.gpsBlock) return;
   const gx = g();
   const detail = gx.detail;
   const candidate = detail?.candidate;
@@ -1114,7 +1115,7 @@ export function finishTeamMappingResults() {
 // ("try again", 429, a lost answer) leaves the review as it was and offers
 // "Update the review"; a find-new-sessions check stays the fallback.
 export async function recomputeGpexeReview(render) {
-  if (g().status?.viewer?.canCheck === false) return;
+  if (g().status?.gpsBlock || g().status?.viewer?.canCheck === false) return;
   const gx = g();
   const generation = gx.generation;
   const detail = gx.detail;
@@ -1357,7 +1358,7 @@ const PREVIEW_HASH = /^[0-9a-f]{64}$/;
 // only, and nothing can be chosen.
 export function batchAllowed(gx = g()) {
   const status = gx.status;
-  return Boolean(status?.importSwitch?.enabled && status?.viewer?.canApprove);
+  return Boolean(!status?.gpsBlock && status?.importSwitch?.enabled && status?.viewer?.canApprove);
 }
 
 // A session that can go into a batch: a clean Ready one whose review is

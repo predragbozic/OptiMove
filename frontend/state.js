@@ -1261,6 +1261,7 @@ export const createInitialState = () => ({
   // connection. Never a username, a password or a token: states, facts,
   // the forms that are open and the one result whose answer was lost.
   sourceConnections: {
+    gpsTeamId: "", otherGpsTeams: [],
     clubId: "", loading: false, error: null, connections: null, generation: 0, notice: "", noticeFor: "", ended: null,
     createOpen: false, createDraft: { hostKey: "server3", accountLabel: "" }, createBusy: false, createError: null,
     credentialOpen: null, credentialBusy: false, credentialError: null,

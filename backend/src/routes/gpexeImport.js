@@ -196,15 +196,17 @@ router.get("/teams/:teamId/status", handle(async (req, res) => {
   if (!access) return;
   // The change reason is an admin's own audit note (it may name another club
   // or team), so only a platform admin gets it back.
-  const [settings, lastCheck, lastSucceededCheck, approval] = await Promise.all([
+  const [settings, lastCheck, lastSucceededCheck, approval, gpsBlock] = await Promise.all([
     service.getTeamSettings(access.teamId),
     service.latestCheck(access.teamId, { adminViewer: adminViewerOf(req) }),
     service.lastSucceededCheck(access.teamId),
     canApproveGpexeImport({ query }, req.user.id, access.teamId),
+    service.gpexeAssignmentBlock(access.teamId),
   ]);
   const effectiveApproval=await effectiveApprovalStatus(query,req,access,approval);
   const effectiveUndo=await effectiveUndoStatus(query,req,access,{canUndo:Boolean(approval.basis),hasRight:Boolean(approval.basis),basis:approval.basis});
   res.json({
+    ...(gpsBlock ? { gpsBlock } : {}),
     settings: settings && (access.platformAdmin ? settings : { gpexeTeamId: settings.gpexeTeamId, configuredAt: settings.configuredAt }),
     importSwitch: service.applySwitchInfo(),
     lastCheck,
