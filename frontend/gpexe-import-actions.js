@@ -63,7 +63,7 @@ import { ensurePeriodData,
   openIdentityConfirm,
   sendIdentityLoad,
 } from "./gpexe-import-data.js";
-import { clearPeriod, periodOf, selectImportDay, setImportPeriodMode, setPeriodOpen, turnMonth } from "./gpexe-period-data.js";
+import { clearPeriod, periodOf, selectImportDay, setImportPeriodMode, setPeriodOpen, turnMonth, useSearchWindow } from "./gpexe-period-data.js";
 import { takePeriodDragClick } from "./gpexe-period-drag.js";
 import { bringBack, clearLaterNotice, isLater, laterOpen, putLater, setLaterOpen } from "./gpexe-later-data.js";
 
@@ -164,6 +164,47 @@ async function openFix(candidateId, group, groupIds, opener, renderTrainingLoad)
   if (identityNameViewer(gx)) void loadGpexeIdentities(renderTrainingLoad);
 }
 
+// A late response must not take over a different team's page, a new date,
+// or a review the coach opened while the server was searching.
+function sameSearchContext(gx) {
+  const { generation, teamId, tab } = gx;
+  const { from, to, month, anchor, mode, browseAll } = periodOf(gx);
+  return () => {
+    const s = periodOf(gx);
+    return gx === state.trainingLoad.gpexe && generation === gx.generation && teamId === gx.teamId
+      && state.activeTab === "training-load" && state.trainingLoad.section === "imports"
+      && (!tab || tab === gx.tab) && !gx.detail && !gx.helpOpen && !s.open && !gx.status?.gpsBlock && !gx.mapping?.open && !gx.batch?.confirming
+      && s.from === from && s.to === to && s.month === month && s.anchor === anchor && s.mode === mode && s.browseAll === browseAll;
+  };
+}
+
+// Recover only the original calendar interaction. A different check on the
+// same team, or a retry of an inbox action, must not replace the selection.
+// Weak keys go away with the transient refusal or interrupted check.
+const searchOrigins = new WeakMap();
+
+async function showCalendarResults(gx, origin, render) {
+  const check = gx.check;
+  if (!check?.id || !origin.current() || gx.checkError || gx.error) return;
+  if (gx.pollStopped && check.status === "running") {
+    searchOrigins.set(check, origin);
+    return;
+  }
+  if (check.status !== "succeeded" || gx.pollStopped) return;
+  // Polling normally reloads the candidates. An immediately completed check
+  // still needs that read before the list can be attributed to this search.
+  if (gx.candidatesCheckId !== check.id) await reloadGpexeCandidates(render);
+  if (!origin.current() || gx.check !== check || gx.error || gx.candidatesCheckId !== check.id
+      || !useSearchWindow(check.window, gx)) return;
+  render();
+  void ensurePeriodData(render, gx);
+  if (origin.phone) {
+    const results = globalThis.document?.querySelector?.(".gps-chosen");
+    results?.focus?.({ preventScroll: true });
+    results?.scrollIntoView?.({ block: "start" });
+  }
+}
+
 async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
   const type = action.dataset.action;
   const gx = state.trainingLoad.gpexe;
@@ -187,16 +228,20 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     return true;
   }
   if (type === "training-load-gpexe-refresh-status") {
-    // Reads the status again; never starts a search.
+    // Read only. Resume the interrupted search only if it is still the same check.
+    const check = gx.check;
+    const origin = searchOrigins.get(check);
     await refreshGpexeStatus(renderTrainingLoad);
+    if (origin && gx.check?.id === check.id) await showCalendarResults(gx, origin, renderTrainingLoad);
     return true;
   }
   if (type === "training-load-gpexe-check") {
     gx.notice = "";
-    // On a computer the calendar sits below the work list (owner, 2026-11-16) while a search's outcome (progress, a refusal)
-    // is shown in the banner at the top: a search started from the calendar brings the banner into view (code review). A
-    // phone's sheet is open here and closes, which leaves the banner where it is.
-    const fromCalendar = Boolean(action.closest?.(".imports-period")) && !periodOf(gx).open;
+    // A desktop search brings its progress or refusal into view once, even after scrolling
+    // to the end of the calendar. On a phone the sheet closes over the existing banner.
+    const calendar = Boolean(action.closest?.(".imports-period"));
+    const phone = periodOf(gx).open;
+    const fromCalendar = calendar && !phone;
     // Keep the calendar choice when starting a search. It is independent from
     // the request window (Find new, a suggestion, or an explicit date range).
     if (action.closest?.(".period-range-actions")) delete periodOf(gx).browseAll;
@@ -214,7 +259,14 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
       globalThis.document?.querySelector?.(".imports-banner")?.scrollIntoView?.({ block: "nearest" });
     };
     // P4: the days come with the button (the period chooser's "Search ..." or a step's own dates); none = the server's 14 days.
+    const previous = gx.check;
+    const origin = calendar ? { current: sameSearchContext(gx), phone }
+      : action.closest?.(".imports-banner") && gx.checkError?.retryWindow ? searchOrigins.get(gx.checkError) : null;
     await startGpexeCheck(own || {}, renderAndShowOnce);
+    if (origin && origin.current()) {
+      if (gx.checkError?.retryWindow) searchOrigins.set(gx.checkError, origin);
+      else if (gx.check !== previous) await showCalendarResults(gx, origin, renderTrainingLoad);
+    }
     return true;
   }
   if (type === "training-load-gpexe-superseded") {
@@ -380,10 +432,17 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     if (gx.undo?.step === "sending") return true;
     // PR #587: a time zone save in flight is seen to its end; a result not confirmed stays for Check.
     if (timezoneBusy(gx)) return true;
+    const returnId = periodOf(gx).otherOpen ? gx.detail?.id : null;
     const refresh = closeGpexeCandidate();
     if (gx.undo && gx.undo.step !== "unknown") gx.undo = null;
     leaveTimezoneReview(gx);
     renderTrainingLoad();
+    if (returnId) {
+      const rows = globalThis.document?.querySelectorAll?.(".gps-other-reviews [data-candidate-id]") || [];
+      const row = Array.from(rows).find(item => item.dataset.candidateId === returnId);
+      row?.focus?.({ preventScroll: true });
+      row?.scrollIntoView?.({ block: "nearest" });
+    }
     // The session was imported but the list still shows it as pending:
     // read the list again so it moves under Imported.
     if (refresh) void reloadGpexeCandidates(renderTrainingLoad);
@@ -1028,6 +1087,20 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     globalThis.document?.querySelector?.(gx.helpOpen ? ".imports-help .imports-help-close" : ".imports-help-open")?.focus?.({ preventScroll: true });
     return true;
   }
+  if (type === "training-load-gpexe-other-toggle" || type === "training-load-gpexe-other-more") {
+    const s = periodOf(gx);
+    const more = type === "training-load-gpexe-other-more";
+    const doc = globalThis.document;
+    const before = doc?.querySelectorAll?.(".gps-other-reviews [data-candidate-id]")?.length || 0;
+    if (more) s.moreReviews = !s.moreReviews;
+    else s.otherOpen = !s.otherOpen;
+    renderTrainingLoad();
+    const firstNew = more && s.moreReviews && doc?.querySelectorAll?.(".gps-other-reviews [data-candidate-id]")?.[before];
+    const target = firstNew || doc?.querySelector?.(more ? ".gps-reviews-more" : ".gps-reviews-heading");
+    target?.focus?.({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "nearest" });
+    return true;
+  }
   if (type === "training-load-gpexe-period-scope") {
     const selection = periodOf(gx);
     selection.browseAll = !selection.browseAll;
@@ -1064,8 +1137,13 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     if (takePeriodDragClick()) return true;
     const day = action.dataset.day || "";
     if (selectImportDay(day, gx)) {
-      const repaint = () => repaintPeriod(renderTrainingLoad, `[data-action="training-load-gpexe-period-day"][data-day="${day}"]`);
+      const selector = `[data-action="training-load-gpexe-period-day"][data-day="${day}"]`;
+      const repaint = () => repaintPeriod(renderTrainingLoad, selector);
       repaint();
+      const doc = globalThis.document;
+      const search = !periodOf(gx).anchor && doc?.querySelector?.(".period-first .period-range-actions [data-action=training-load-gpexe-check]:enabled");
+      if (search) search.focus?.({ preventScroll: true });
+      (search || doc?.querySelector?.(selector))?.scrollIntoView?.({ block: "nearest" });
       // #540: older chosen days the list does not hold are read on their own (GET only, only when the list was cut).
       void ensurePeriodData(repaint);
     }

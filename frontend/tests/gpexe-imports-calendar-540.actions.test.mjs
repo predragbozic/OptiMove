@@ -169,10 +169,10 @@ test("#540 3: a cut list: an older month shows the server's calendar (chips and 
   assert.deepEqual(gets("/calendar").filter((u) => u.includes(`from=${PREV}-`)), [prevRead], "the older month, its whole days");
   const cell = dayCell(panel(), D(10));
   assert.deepEqual([...cell.matchAll(/period-chip is-(\w+)">([^<]+)</g)].map((x) => x[1]), ["done", "needs", "done", "more"], "the server's first three, then +1");
-  assert.match(cell, /aria-label="[^"]*, 4 sessions: imported, needs you, imported, imported"/);
+  assert.match(cell, /aria-label="[^"]*, 4 sessions: imported or up to date, needs you, imported or up to date, imported or up to date"/);
   assert.match(dayCell(panel(), D(11)), /period-chip is-out/);
   assert.doesNotMatch(panel(), /Older sessions may not be shown/);
-  assert.match(facts(), /^3 imported · 1 stays out \(not imported\) ·/, "the calendar counts the server's month");
+  assert.match(facts(), /^3 imported or up to date · 1 stays out \(not imported\) ·/, "the calendar counts the server's month");
   await act("training-load-gpexe-period-month", { delta: "1" });
   await act("training-load-gpexe-period-month", { delta: "-1" });
   await settle();
@@ -197,8 +197,8 @@ test("#540 4: a cut list: older chosen days are read on their own (at most to th
   release();
   await settle();
   const p = selected();
-  assert.match(p, /data-action="training-load-gpexe-open" data-candidate-id="cand-51"[\s\S]*?>imported</);
-  assert.match(p, /data-action="training-load-gpexe-open" data-candidate-id="cand-52"[\s\S]*?>needs you</);
+  assert.match(p, /data-action="training-load-gpexe-open" data-candidate-id="cand-51"[\s\S]*?>GPS imported</);
+  assert.match(p, /data-action="training-load-gpexe-open" data-candidate-id="cand-52"[\s\S]*?>Review GPS</);
   assert.doesNotMatch(p, /Reading \d+ older/);
 });
 
@@ -229,7 +229,7 @@ test("#540 6 (code review): a list reload drops the answer to the older-days rea
   await settle();
   releaseA();
   await settle();
-  assert.match(selected(), /data-candidate-id="cand-52"[\s\S]*?>needs you</, "the newer answer stays");
+  assert.match(selected(), /data-candidate-id="cand-52"[\s\S]*?>Review GPS</, "the newer answer stays");
 });
 
 test("#540 7 (code review): an older read the server cut keeps the calendar's marks for the days it did not list, and says some are not listed", async () => {
@@ -300,4 +300,50 @@ test("#540 10 (code review): on the list's first day, a listed session the brows
   await settle();
   const cell = dayCell(panel(), daysAgo(5));
   assert.deepEqual([...cell.matchAll(/period-chip is-(\w+)/g)].map((x) => x[1]), ["needs"], "one session, one mark");
+});
+
+test("All dates never claims that a cut list is complete when an older day needs review", async () => {
+  const day = D(10);
+  const check = { id: "earlier", status: "succeeded", finishedAt: at(TODAY), window: { from: day, to: day } };
+  const teamStatus = { lastCheck: check, lastSucceededCheck: check };
+  const banner = () => html().match(/<p class="imports-facts imports-lastsearch">([^<]+)<\/p>/)?.[1];
+  for (const unchanged of [false, true]) {
+    resetState(); platform = false;
+    const candidates = recent().map((c) => ({
+      ...c, state: "imported", ...(unchanged ? { previewStatus: "no_changes" } : { status: "imported", importedAt: at(TODAY) }),
+    }));
+    installFetchMock(gpexeServer({ teamStatus, candidates, truncated: true,
+      calendar: () => ({ status: 200, body: { days: [{ day, chips: ["needs"], counts: { needs: 1, ready: 0, imported: 0, out: 0 } }] } }),
+      older: () => ({ status: 200, body: { candidates: [needs(60, day)], truncated: false } }),
+    }));
+    await openImports();
+    gx().period.month = PREV;
+    await act("training-load-gpexe-period-day", { day });
+    await settle();
+    assert.match(selected(), /cand-60[\s\S]*Review GPS/);
+    const lastSearch = banner();
+    assert.match(lastSearch, /^Last search /);
+    await act("training-load-gpexe-period-scope");
+    await settle();
+    assert.match(dayCell(panel(), day), /is-needs/);
+    assert.equal(banner(), lastSearch);
+    assert.doesNotMatch(banner(), /Everything from GPEXE is imported|GPS is up to date|0 ready/);
+    assert.ok(fetchCalls.every(c => c.method === "GET"));
+
+    resetState();
+    installFetchMock(gpexeServer({ teamStatus, candidates, truncated: false }));
+    await openImports();
+    assert.match(banner(), unchanged ? /GPS is up to date/ : /Everything from GPEXE is imported/);
+  }
+  resetState();
+  installFetchMock(gpexeServer({ teamStatus, candidates: [needs(1, TODAY)], truncated: true }));
+  await openImports();
+  assert.match(banner(), /^Last search /);
+  assert.doesNotMatch(banner(), /0 ready/);
+  resetState();
+  installFetchMock(gpexeServer({ teamStatus, candidates: [row(1, TODAY), needs(2, day)] }));
+  await openImports();
+  await act("training-load-gpexe-period-day", { day });
+  await act("training-load-gpexe-period-scope");
+  assert.match(banner(), /1 ready · 1 needs you/);
 });

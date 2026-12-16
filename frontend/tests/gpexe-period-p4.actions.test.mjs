@@ -164,7 +164,7 @@ test("P4 4: a day shows one chip per session in start-time order with colour and
   const cell = dayCell(p, day);
   const chips = [...cell.matchAll(/period-chip is-(\w+)">([^<]+)</g)].map((m) => `${m[1]}${m[2]}`);
   assert.deepEqual(chips, ["done\u2713", "needs!", "ready\u2192"], "colour and glyph per state, in start-time order");
-  assert.match(cell, /aria-label="[^"]*, 3 sessions: imported, needs you, ready"/);
+  assert.match(cell, /aria-label="[^"]*, 3 sessions: GPS imported, needs you, ready"/);
   const crowded = dayCell(p, many);
   assert.equal((crowded.match(/period-chip is-ready/g) || []).length, 3, "three shown");
   assert.match(crowded, /period-chip is-more">\+2</, "then +N");
@@ -270,7 +270,7 @@ test("P4 7: the chosen days list the sessions already found on them, by date, ea
   assert.match(panel(), /Already found on these days/);
   assert.doesNotMatch(html(), /class="gps-chosen"/, "one list in the open sheet");
   await act("training-load-gpexe-period-toggle");
-  assert.match(p, /data-action="training-load-gpexe-open" data-candidate-id="cand-2"[^>]*><span>Full training 2 · \d\d:\d\d UTC<\/span><span class="period-chip is-needs" aria-hidden="true">!<\/span><span class="period-daylist-state">needs you<\/span>/);
+  assert.match(p, /data-action="training-load-gpexe-open" data-candidate-id="cand-2"[^>]*><span>Full training 2 · \d\d:\d\d UTC<small>2 athletes not linked<\/small><\/span><span class="period-chip is-needs" aria-hidden="true">!<\/span><span class="period-daylist-state">Review GPS<\/span>/);
   assert.match(p, /data-candidate-id="cand-3"/);
   assert.ok(p.indexOf("cand-2") < p.indexOf("cand-3"), "by date");
   await act("training-load-gpexe-period-clear");
@@ -611,4 +611,207 @@ test("Imports: all sessions on one day, status counts and read-only controls", a
   await act("training-load-gpexe-period-expand");
   assert.equal(count(), 8);
   assert.equal(posts().length, 0);
+});
+
+test("The same session search precedes both long work lists and leads with the selected dates", async () => {
+  resetState();
+  const day = daysAgo(2);
+  const candidates = [
+    ...Array.from({ length: 17 }, (_, i) => needs(i + 1, daysAgo(i + 3))),
+    ...Array.from({ length: 21 }, (_, i) => row(i + 18, daysAgo(i + 2))),
+  ];
+  installFetchMock(gpexeServer({ candidates }));
+  await openImports();
+  const team = gx().teamId;
+  for (const tab of ["attention", "ready"]) {
+    await act("training-load-gpexe-tab", { importTab: tab });
+    const view = html();
+    assert.equal((view.match(/id="imports-period"/g) || []).length, 1);
+    assert.ok(view.indexOf('id="imports-period"') < view.indexOf('class="om-tabs imports-tabs"'));
+    assert.ok(view.includes('data-imports-tab="' + tab + '"'));
+    assert.match(view, /Needs you \(17\)[\s\S]+Ready \(21\)/);
+  }
+  await act("training-load-gpexe-period-day", { day });
+  assert.ok(html().indexOf('class="period-range-actions"') < html().indexOf('class="gps-chosen"'));
+  assert.match(panel(), /Search selected dates[\s\S]+<details class="gps-other-dates">[\s\S]+Find new sessions/);
+  assert.equal(posts().length, 0);
+  await act("training-load-gpexe-check", { from: day, to: day });
+  assert.equal(posts().length, 1);
+  assert.deepEqual(posts()[0].body, { from: day, to: day });
+  assert.equal(gx().teamId, team);
+  assert.ok(!fetchCalls.some(c => c.url.endsWith("/approve")));
+});
+
+test("A successful calendar search isolates its days, separates older reviews and distinguishes confirmed GPS from no changes", async () => {
+  resetState();
+  const day = daysAgo(1);
+  const finishedAt = new Date().toISOString();
+  const candidates = [
+    { ...imported(1, day), lastSeenAt: finishedAt },
+    row(2, day, { lastSeenAt: finishedAt }),
+    row(3, day, { state: "imported", previewStatus: "no_changes", lastSeenAt: finishedAt }),
+    needs(4, daysAgo(7)),
+    needs(5, daysAgo(9)),
+  ];
+  const check = { id: "new", status: "succeeded", finishedAt, window: { from: day, to: day } };
+  installFetchMock(gpexeServer({ candidates, onCheck: () => ({ status: 202, body: { check } }) }));
+  await openImports();
+  const calendar = { dataset: { action: "training-load-gpexe-check" }, closest: sel => sel === ".imports-period" ? {} : null };
+  await handleTrainingLoadAction(calendar, { renderTrainingLoad: render });
+  const focus = () => html().split('<section class="gps-chosen"')[1].split("</section>")[0];
+  assert.equal(posts().length, 1);
+  assert.equal(gx().period.from, day);
+  assert.match(focus(), /Last search ·/);
+  assert.match(focus(), /GPS ready/);
+  assert.match(focus(), /No changes/);
+  assert.equal((focus().match(/GPS imported/g) || []).length, 1);
+  assert.equal((focus().match(/Check attendance/g) || []).length, 1);
+  assert.doesNotMatch(focus(), /cand-4|cand-5|Needs you/);
+  await act("training-load-gpexe-period-toggle");
+  assert.match(panel(), /role="dialog"/);
+  assert.match(panel(), /1 imported · 1 with no changes/);
+  assert.match(html(), /Open the calendar · [^<]+: 1 imported · 1 with no changes</);
+  assert.match(panel(), /3 sessions: GPS imported, ready, No changes, chosen"/);
+  assert.match(panel(), /data-candidate-id="cand-1"[^>]*>.*?>GPS imported</);
+  assert.match(panel(), /data-candidate-id="cand-3"[^>]*>.*?>No changes</);
+  assert.match(panel(), /✓<\/i> imported or up to date/);
+  await act("training-load-gpexe-period-toggle");
+  const other = html().split('<section class="gps-other-reviews"')[1].split("</section>")[0];
+  assert.match(other, /Other dates[\s\S]+2 to review[\s\S]+cand-4[\s\S]+cand-5/);
+  assert.doesNotMatch(other, /cand-1|cand-2|cand-3/);
+  assert.ok(!fetchCalls.some(c => c.url.endsWith("/roster") || c.url.endsWith("/approve")));
+  gx().candidates[0].lastSeenAt = at(daysAgo(6));
+  assert.doesNotMatch(focus(), /Last search/);
+  gx().checkError = { status: 503 };
+  assert.match(focus(), /Previously listed/);
+  await act("training-load-gpexe-period-scope");
+  assert.doesNotMatch(html(), /gps-other-reviews|class="gps-chosen"/);
+  assert.match(html(), /data-import-tab="attention"/);
+});
+
+test("A no-changes session alone never counts as an import on the calendar or a previous date", async () => {
+  resetState();
+  const day = prevDay(11);
+  const candidates = [row(1, day, { state: "imported", previewStatus: "no_changes" })];
+  const check = { id: "checked", status: "succeeded", finishedAt: at(day), window: { from: day, to: day } };
+  installFetchMock(gpexeServer({ candidates, teamStatus: { lastCheck: check, lastSucceededCheck: check } }));
+  await openImports();
+  assert.doesNotMatch(panel(), /the last import is on/);
+  assert.match(html(), /GPS is up to date/);
+  await act("training-load-gpexe-period-day", { day });
+  await act("training-load-gpexe-period-toggle");
+  assert.match(panel(), /1 with no changes/);
+  assert.match(panel(), /1 session: No changes, chosen"/);
+  assert.match(panel(), /data-candidate-id="cand-1"[^>]*>.*?>No changes</);
+  assert.doesNotMatch(panel(), /1 imported|GPS imported/);
+});
+
+test("After a link change the chosen day and Other dates name the review action unless GPS is blocked", async () => {
+  resetState();
+  const blocked = { status: "blocked", previewStatus: "blocked", blockedCode: "source_data_inconsistent", blockedSourceCode: "mixed_timezones", approvalBlockers: ["blocked"] };
+  const candidates = [row(1, TODAY), row(2, daysAgo(1)), row(3, daysAgo(2), blocked), row(4, TODAY, { ...blocked, blockedCode: "data_setup_incomplete", blockedSourceCode: null })];
+  installFetchMock(gpexeServer({ candidates }));
+  await openImports();
+  gx().linkSeq = 1;
+  gx().linkCheckStartedAt = null;
+  await act("training-load-gpexe-period-day", { day: TODAY });
+  await act("training-load-gpexe-other-toggle");
+  const chosen = html().split('<section class="gps-chosen"')[1].split("</section>")[0];
+  const other = html().split('<section class="gps-other-reviews"')[1].split("</section>")[0];
+  const caption = (section, id) => section.split('data-candidate-id="cand-' + id + '"')[1].split("</button>")[0];
+  assert.match(caption(chosen, 1), /Update the review/);
+  assert.match(caption(other, 2), /Update the review/);
+  assert.match(caption(other, 3), /Check team time zone/);
+  assert.match(caption(chosen, 4), /Check data setup/);
+  assert.doesNotMatch(chosen + other, /Update athlete links/);
+  assert.equal(posts().length, 0);
+});
+
+test("A late calendar result leaves a newly chosen date in place", async () => {
+  resetState();
+  const earlier = daysAgo(8);
+  const recent = daysAgo(1);
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  installFetchMock(gpexeServer({ candidates: [row(1, recent)], onCheck: () => pending }));
+  await openImports();
+  const request = handleTrainingLoadAction({
+    dataset: { action: "training-load-gpexe-check" }, closest: s => s === ".imports-period" ? {} : null,
+  }, { renderTrainingLoad: render });
+  await act("training-load-gpexe-period-day", { day: earlier });
+  release({ status: 202, body: { check: { id: "late", status: "succeeded", window: { from: recent, to: recent } } } });
+  await request;
+  assert.equal(gx().period.from, earlier);
+  assert.equal(posts().length, 1);
+  assert.equal(period.useSearchWindow({ from: "2026-02-30", to: "2026-03-01" }), false);
+  assert.equal(period.useSearchWindow({ from: daysAgo(32), to: TODAY }), false);
+  assert.equal(gx().period.from, earlier);
+});
+
+test("Other dates expands in place beyond eight, without repeating or losing the selected day", async () => {
+  resetState();
+  const candidates = [row(1, TODAY), ...Array.from({ length: 12 }, (_, i) => needs(i + 2, daysAgo(i + 1)))];
+  installFetchMock(gpexeServer({ candidates }));
+  await openImports();
+  await act("training-load-gpexe-period-day", { day: TODAY });
+  const other = () => html().split('<section class="gps-other-reviews"')[1].split("</section>")[0];
+  assert.match(other(), /id="gps-reviews-list" hidden/);
+  await act("training-load-gpexe-other-toggle");
+  assert.match(other(), /Show 4 more/);
+  assert.equal((other().match(/data-candidate-id=/g) || []).length, 8);
+  await act("training-load-gpexe-other-more");
+  assert.match(other(), /Show fewer/);
+  assert.equal((other().match(/data-candidate-id=/g) || []).length, 12);
+  assert.doesNotMatch(other(), /data-candidate-id="cand-1"/);
+  assert.equal(gx().period.from, TODAY);
+  await act("training-load-gpexe-other-more");
+  assert.equal((other().match(/data-candidate-id=/g) || []).length, 8);
+  await act("training-load-gpexe-period-day", { day: daysAgo(1) });
+  assert.match(other(), /id="gps-reviews-list" hidden/);
+  assert.doesNotMatch(other(), /data-candidate-id="cand-2"/);
+  assert.equal(posts().length, 0);
+});
+
+test("Calendar recovery after a busy response or stopped polling shows the requested dates without a second automatic search", async () => {
+  for (const recovery of ["retry", "refresh", "changed-day", "different-check"]) {
+    resetState();
+    const win = { from: daysAgo(3), to: TODAY };
+    const earlier = daysAgo(12);
+    const finished = { id: "calendar-search", window: win, status: "succeeded", finishedAt: new Date().toISOString() };
+    const teamStatus = {};
+    let starts = 0;
+    const base = gpexeServer({ teamStatus, candidates: [row(1, daysAgo(2), { athleteCount: 12 })], onCheck: () => {
+      starts += 1;
+      if (recovery === "retry") return starts === 1
+        ? { status: 409, body: { error: "gpexe_change_busy" } }
+        : { status: 202, body: { check: finished } };
+      return { status: 202, body: { check: { ...finished, status: "running", finishedAt: null } } };
+    } });
+    installFetchMock(call => call.url.endsWith("/checks/calendar-search")
+      ? { status: 500, body: { error: "serverError" } } : base(call));
+    await openImports();
+    await act("training-load-gpexe-period-day", { day: earlier });
+    const start = parent => handleTrainingLoadAction({
+      dataset: { action: "training-load-gpexe-check", ...win }, closest: sel => sel === parent ? {} : null,
+    }, { renderTrainingLoad: render });
+    await start(".imports-period");
+    assert.equal(gx().period.from, earlier);
+    assert.equal(starts, 1);
+    if (recovery === "retry") {
+      assert.ok(gx().checkError?.retryWindow);
+      await start(".imports-banner");
+      assert.equal(starts, 2);
+    } else {
+      assert.equal(gx().pollStopped, true);
+      if (recovery === "changed-day") await act("training-load-gpexe-period-day", { day: daysAgo(10) });
+      teamStatus.lastCheck = recovery === "different-check" ? { ...finished, id: "other" } : finished;
+      const n = fetchCalls.length;
+      await act("training-load-gpexe-refresh-status");
+      assert.ok(fetchCalls.slice(n).every(c => c.method === "GET"));
+      assert.equal(starts, 1);
+    }
+    const expected = recovery === "changed-day" ? daysAgo(10) : recovery === "different-check" ? earlier : win.from;
+    assert.equal(gx().period.from, expected, recovery);
+    if (expected === win.from) assert.match(html(), /12 recorded by GPEXE/);
+  }
 });

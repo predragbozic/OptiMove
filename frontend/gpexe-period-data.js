@@ -79,6 +79,21 @@ export function dayOff(day, gx = g(), now = new Date(), { anchor = true } = {}) 
 function setDays(s, { anchor, from, to }) {
   Object.assign(s, { anchor, from, to, expanded: false });
   delete s.browseAll;
+  delete s.otherOpen;
+  delete s.moreReviews;
+}
+
+// A successful calendar request may use the automatic window rather than a
+// hand-picked date. Only use the server's actual, complete UTC day bounds.
+export function useSearchWindow(win, gx = g()) {
+  const { from, to } = win || {};
+  if (!isDay(from) || !isDay(to) || from > to || sessionDay(from) !== from || sessionDay(to) !== to
+      || daysInPeriod(from, to) > PERIOD_MAX_DAYS) return false;
+  const s = p(gx);
+  setDays(s, { anchor: "", from, to });
+  s.mode = from === to ? "day" : "period";
+  s.month = to.slice(0, 7);
+  return true;
 }
 
 // Day is the default, including older state snapshots without a mode.
@@ -95,6 +110,8 @@ export function setImportPeriodMode(mode, gx = g()) {
   s.anchor = "";
   s.expanded = false;
   if (mode === "day" && s.to) s.from = s.to;
+  delete s.otherOpen;
+  delete s.moreReviews;
   return true;
 }
 

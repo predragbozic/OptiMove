@@ -130,39 +130,155 @@ body:not(.athlete-mode):not(.login-mode) .gpexe-imports :is(.imports-banner,.imp
   .gpexe-imports .gps-review-target { font-size: 12px; }
 }
 
-.source-connections .gps-team-overview, .source-connections .gps-team-selected {
-  background: white; color: #24262c; padding: 16px 18px; border-radius: 16px;
-  margin: 0 0 16px; scroll-margin-top: 100px; overflow-wrap: anywhere;
+.panel.source-connections.gps-home {
+  max-width: 1110px; padding: 0; background: transparent;
+  container-type: inline-size; gap: 16px;
 }
-.gps-team-title, .gps-team-selected, .gps-team-action, .gps-team-system {
-  display: flex; align-items: center; gap: 6px;
+.gps-home .data-sources-head { padding: 6px 4px 2px; }
+.gps-home .data-sources-head h3 { font-size: 26px; letter-spacing: -.03em; }
+.gps-dashboard {
+  display: grid; align-items: start; gap: 16px; grid-template-columns: minmax(0,1fr);
+}
+.gps-dashboard > section, .source-connections .gps-team-selected {
+  min-width: 0; background: white; color: #24262c; padding: 18px 20px;
+  border-radius: 18px; scroll-margin-top: 100px; overflow-wrap: anywhere;
+}
+@container (min-width: 800px) {
+  .gps-dashboard { grid-template-columns: minmax(0,1.6fr) minmax(310px,1fr); gap: 22px; }
+  .gps-dashboard:has(.gps-club-account[open]) { grid-template-columns: minmax(0,1fr) minmax(402px,1fr); }
+  .gps-dashboard > section { padding: 24px; }
+}
+.gps-team-title, .gps-team-selected, .gps-team-action, .gps-team-label, .gps-team-system {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
 }
 .gps-team-title, .gps-team-selected { justify-content: space-between; flex-wrap: wrap; }
-.gps-team-title { padding: 0 0 12px; }
-.gps-team-title h4 { font-size: 18px; margin: 0; }
-.gps-team-title span, .gps-team-system small, .gps-team-row small { font-size: 13px; color: #575b64; }
+.gps-dashboard h4 { font-size: 19px; margin: 0; letter-spacing: -.025em; }
+.gps-team-title span, .gps-dashboard > section > p, .gps-dashboard small {
+  font-size: 13px; color: #595e69; font-weight: 450; line-height: 1.45;
+}
+.gps-dashboard > section > p { margin: 5px 0 16px; }
 .source-connections .gps-team-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(80px, .95fr) auto; gap: 10px;
+  display: grid; grid-template-columns: minmax(0,1fr) minmax(94px,1fr) auto; gap: 10px;
   width: 100%; align-items: center; font: inherit; font-size: 15px; color: inherit;
   background: transparent; text-align: left; border: 0; border-top: 1px solid #e7e8ed;
-  padding: 10px 0; min-height: 62px; border-radius: 0; box-shadow: none;
+  padding: 12px 0; min-height: 80px; border-radius: 0; box-shadow: none; white-space: normal;
 }
 .source-connections button.gps-team-row { cursor: pointer; }
-.source-connections button.gps-team-row:hover { background: #f6f7f9; }
+.source-connections button.gps-team-row:hover, .gps-club-account > summary:hover { background: #f6f7f9; }
 .gps-team-row:focus-visible, .gps-team-selected:focus-visible, .gps-team-overview:focus-visible {
-  outline: 2px solid #526cab; outline-offset: 2px;
+  outline: 3px solid #303139; outline-offset: 2px;
 }
-.gps-team-row .gps-team-action { grid-column: 2 / 4; justify-content: flex-end; font-size: 14px; font-weight: 600; }
-.gps-team-system + .gps-team-action { grid-column: 3; }
+.gps-team-row .gps-team-action { justify-content: flex-end; width: 26px; color: #555965; }
+.gps-shirt { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 11px; background: #f3f4f6; }
+.gps-team-label > span:last-child { display: grid; gap: 3px; min-width: 0; }
 .gps-team-system { align-items: flex-start; flex-direction: column; gap: 2px; }
 .gps-team-system .gps-source-mark { width: 78px; height: 28px; }
 .gps-team-system .gps-source-mark img { width: 146%; max-width: none; max-height: none; height: auto; }
-.gps-team-system small { color: #824311; }
+.gps-team-system .gps-team-warning { color: #824311; }
+.gps-assign { font-size: 14px; font-weight: 550; }
 .gps-team-selected button { min-height: 44px; }
-@media (max-width: 480px) {
-  .source-connections .gps-team-overview, .source-connections .gps-team-selected { padding: 12px; }
-  .source-connections .gps-team-row { gap: 5px; font-size: 14px; grid-template-columns: minmax(0,1fr) minmax(70px,1fr) auto; }
-  .gps-team-system .gps-source-mark { width: 65px; }
-  .gps-team-row .gps-team-action { font-size: 13px; gap: 2px; }
-  .gps-team-title h4 { font-size: 16px; }
+.gps-club-account { border-top: 1px solid #e7e8ed; }
+.gps-club-account > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; list-style: none;
+  padding: 14px 0; min-height: 72px; font-size: 14px;
 }
+.gps-club-account > summary::-webkit-details-marker { display: none; }
+.gps-account-info { display: grid; min-width: 0; gap: 5px; }
+.gps-account-info .gps-source-mark { width: 98px; height: 31px; }
+.gps-details-label { color: #454955; display: flex; align-items: center; gap: 10px; font-weight: 600; }
+.gps-details-label::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); margin-right: 4px; }
+.gps-club-account[open] .gps-details-label::after { transform: rotate(135deg); }
+.gps-club-account > .source-connection > .data-sources-card-head { display: none; }
+@container (max-width: 480px) {
+  .gps-dashboard > section { padding: 16px; }
+  .source-connections .gps-team-row { gap: 6px; font-size: 14px; }
+  .gps-team-title h4, .gps-club-accounts > h4 { font-size: 18px; }
+  .gps-team-system .gps-source-mark { width: 74px; }
+  .gps-team-label { gap: 6px; }
+  .gps-shirt { width: 30px; height: 34px; }
+}
+@container (max-width: 335px) {
+  .gps-dashboard > section { padding: 12px; }
+  .gps-team-row .gps-team-action { width: 18px; }
+  .gps-team-title span, .gps-team-row small { font-size: 12px; }
+  .gps-assign { font-size: 13px; }
+}
+
+/* Keep the search and calendar in front of the work queues. On phones the
+   same calendar is still the full-screen sheet opened from the banner. */
+.gps-date-focus { width: 100%; max-width: 860px; min-width: 0; }
+@media (min-width: 761px) {
+  body:not(.athlete-mode):not(.login-mode) .gpexe-imports .imports-banner {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding-block: 8px;
+  }
+  .gpexe-imports .imports-banner .imports-statusbar { flex: 1 1 300px; margin: 0; }
+  body:not(.athlete-mode):not(.login-mode) .gpexe-imports > .imports-period { margin-top: 0; }
+  .gpexe-imports .imports-period .period-first .period-missing {
+    min-height: 46px; font-weight: 700; font-size: 16px; border-color: #242529;
+  }
+  .gpexe-imports .period-cal .period-modes { margin-bottom: 0; }
+  .gpexe-imports .period-cal { gap: 5px; }
+  .gpexe-imports .period-cal .period-day { min-height: 44px; }
+}
+@media (min-width: 901px) {
+  .gps-date-focus {
+    display: grid; grid-template-columns: minmax(280px,1fr) minmax(220px,1fr);
+    grid-template-areas: "cal first" "cal side" "cal chosen"; grid-template-rows: auto auto 1fr;
+    gap: 12px 24px; background: #fff; border-radius: 12px; padding: 16px; box-sizing: border-box;
+  }
+  body:not(.athlete-mode):not(.login-mode) .gps-date-focus .gpexe-panel.imports-period { display: contents; }
+  .gps-date-focus .gps-chosen { grid-area: chosen; min-width: 0; padding: 0; align-self: start; }
+}
+
+.gps-other-dates > summary {
+  color: #454955; font-weight: 550; cursor: pointer; padding-block: 12px;
+  min-height: 44px; font-size: 14px; box-sizing: border-box;
+}
+.gpexe-imports .period-first .period-range { margin: 0; }
+.gps-club-account > .source-connection > .gps-source-identity .gps-source-mark { display: none; }
+.panel.source-connections:has(.gps-team-selected) { max-width: 580px; padding: 18px; border-radius: 18px; gap: 8px; }
+.source-connections .gps-team-selected { font-size: 21px; letter-spacing: -.02em; padding: 0 0 10px; border-radius: 0; border-bottom: 1px solid #e7e8ed; }
+.gps-team-selected > strong { min-width: 0; }
+.gps-team-selected > button { font-size: 14px; letter-spacing: 0; }
+@media (max-width: 480px) {
+  .panel.source-connections:has(.gps-team-selected) { padding: 14px; }
+}
+
+.gpexe-imports .period-chip.is-done { background: #eef0f3; color: #252830; }
+.gpexe-imports .gps-chosen { scroll-margin-block: 16px 88px; }
+.gpexe-imports .gps-chosen-head h3 { font-size: 15px; }
+.gps-chosen .period-daylist-date { font-size: 14px; font-weight: 650; margin: 12px 0 0; }
+.gpexe-imports .gps-other-reviews {
+  max-width: 860px; width: 100%; box-sizing: border-box; background: #fff; border-radius: 12px;
+  padding: 0 16px; color: #252830; margin-top: 8px;
+}
+.gps-other-reviews .gps-reviews-heading {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap; width: 100%; min-height: 60px;
+  background: #fff; color: #252830; padding-inline: 0; border: 0; font: inherit;
+  font-size: 15px; cursor: pointer; padding-block: 10px; box-sizing: border-box;
+}
+
+.gps-other-reviews .gps-reviews-heading span { margin-left: auto; font-size: 14px; color: #555962; }
+.gps-other-reviews .gps-reviews-heading::after {
+  content: ""; border: solid currentColor; border-width: 0 1.5px 1.5px 0; width: 7px; height: 7px;
+  margin: 0 4px 4px; transform: rotate(45deg);
+}
+.gps-reviews-heading[aria-expanded=true]::after { transform: rotate(225deg); margin: 4px 4px 0; }
+.gps-other-reviews ul { list-style: none; margin: 0; padding: 0; }
+.gps-other-reviews li { border-top: 1px solid #e7e8ed; }
+.gps-other-reviews .period-daylist-open {
+  display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 7px;
+  text-align: left; white-space: normal; width: 100%; font-size: 14px; padding: 12px 2px;
+  min-height: 48px; background: #fff; color: #242529; border: 0; overflow-wrap: anywhere;
+}
+.gps-other-reviews small, .gps-roster-next small { display: block; font-size: 13px; color: #515560; margin-top: 3px; font-weight: 450; }
+.gps-roster-next { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 0; }
+.gps-roster-next .gpexe-button { min-height: 44px; }
+@media (max-width: 480px) {
+  .gps-chosen .period-daylist-open, .gps-other-reviews .period-daylist-open { grid-template-columns: auto minmax(0, 1fr); row-gap: 4px; }
+  .gps-chosen .period-daylist-open > span:first-child, .gps-other-reviews .period-daylist-open > span:first-child { grid-column: 1/-1; }
+  .gps-other-reviews .gps-reviews-heading { font-size: 14px; }
+}
+
+.gps-other-reviews .gps-reviews-more { min-height: 44px; margin-bottom: 10px; width: 100%; }
+.gps-other-reviews button { scroll-margin-block: 18px 90px; }

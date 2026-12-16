@@ -180,7 +180,7 @@ test("1. the sessions that need a person are grouped by what is in the way, in a
   assert.match(html(), /<h3>Ready to import \(2\)<\/h3>/);
 });
 
-test("2. (D4) the state bar counts 'Ready: N' and 'Needs you: N' from the whole list - choosing days to search does not change them; with nothing to do there is no 'Needs you'", async () => {
+test("2. (D4) All dates keeps the full counts, while focused dates do not inherit the all-team totals", async () => {
   resetState();
   installFetchMock(gpexeServer({ teamStatus: { [TEAM_A]: {} }, candidates: [ready(1), ready(2), unlinked(3)] }));
   await openImports();
@@ -199,7 +199,9 @@ test("2. (D4) the state bar counts 'Ready: N' and 'Needs you: N' from the whole 
   assert.equal(state.trainingLoad.gpexe.period.from, day);
   await act("training-load-gpexe-period-scope");
   assert.match(html(), /class="gps-chosen"/);
-  assert.match(banner(), /2 ready · 1 needs you/, "nor the banner's");
+  assert.doesNotMatch(banner(), /2 ready · 1 needs you/, "all dates totals must not be read as the selected day's results");
+  await act("training-load-gpexe-period-scope");
+  assert.match(banner(), /2 ready · 1 needs you/, "All dates restores the same totals");
   resetState();
   installFetchMock(gpexeServer({ teamStatus: { [TEAM_A]: {} }, candidates: [ready(1)] }));
   await openImports();

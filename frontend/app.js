@@ -2906,7 +2906,7 @@ async function openImportsOnDay({ teamId, day }) {
   const outcome = await enterImportsOnDay({
     teamId, day, render: renderTrainingLoad,
     phone: Boolean(window.matchMedia?.(IMPORTS_PHONE_QUERY)?.matches),
-    scrollToChooser: () => els.content.querySelector("#imports-period")?.scrollIntoView?.({ block: "start" }),
+    scrollToChooser: () => els.content.querySelector(".gps-date-focus, #imports-period")?.scrollIntoView?.({ block: "start" }),
     stillThere: () => state.activeTab === "training-load",
   });
   // Imports opened as it was (busy, or the day refused): the band says the day was not chosen (UX review).
