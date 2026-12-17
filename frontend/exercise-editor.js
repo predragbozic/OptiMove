@@ -149,6 +149,7 @@ function uploadPercent(editor) {
 function busyLabel(editor) {
   const field = MEDIA_SLOTS.map(({ slot }) => editor.media[slot]).find((entry) => BUSY_STATES.includes(entry.state));
   if (!field) return "Save";
+  if (field.waiting && field.state === "uploading") return "Waiting...";
   if (field.state === "checking") return "Checking...";
   if (field.state === "preparing") return `Preparing... ${preparePercent(field)}%`;
   return `Uploading... ${uploadPercent(editor)}%`;
@@ -374,6 +375,7 @@ function renderFileLine(field) {
 }
 
 function progressText(field, spec = null) {
+  if (field.waiting) return "All upload slots are busy. Keep this editor open and your file will upload automatically.";
   const sent = Number(field.progress?.sent) || 0;
   const total = Number(field.progress?.total) || field.fileSize || 0;
   const bytes = `${percentOf({ sent, total })} % · ${formatBytes(sent)} of ${formatBytes(total)}`;
@@ -471,6 +473,15 @@ export async function openExerciseEditor(state, handlers, exerciseId, { copy = f
   handlers.rerender();
 }
 
+function editorStorageUsage(editor, signal) {
+  return readStorageUsage({
+    exerciseId: editor.isNew || editor.isCopy ? "" : editor.exerciseId,
+    exerciseDraft: editor.isNew || editor.isCopy,
+    copyExerciseId: editor.isCopy ? editor.exerciseId : "",
+    signal,
+  });
+}
+
 async function loadExerciseMediaStorage(state, handlers) {
   const editor = state.exerciseEditor;
   const storage = editor.media.storage;
@@ -478,11 +489,7 @@ async function loadExerciseMediaStorage(state, handlers) {
   storage.error = "";
   try {
     // An existing exercise: the server resolves the owner it would charge (Q8).
-    const data = await readStorageUsage({
-      exerciseId: editor.isNew || editor.isCopy ? "" : editor.exerciseId,
-      exerciseDraft: editor.isNew || editor.isCopy,
-      copyExerciseId: editor.isCopy ? editor.exerciseId : "",
-    });
+    const data = await editorStorageUsage(editor);
     if (state.exerciseEditor !== editor) return;
     Object.assign(storage, { loading: false, data, disabled: false, unavailable: false });
   } catch (error) {
@@ -581,7 +588,7 @@ export async function chooseExerciseMediaFile(state, handlers, slot, file, { ori
   }
   const account = chargedAccount(editor.media.storage.data, { userId: editor.viewerId });
   const check = validateFile(file, slot, editor.media.storage.data ? account : null);
-  if (!check.ok) {
+  if (!check.ok && !["parallel_upload_limit", "storage_quota_exceeded"].includes(check.code)) {
     // A file the limits refuse would be refused again: no Retry, another file.
     Object.assign(field, { state: "failed", error: { code: check.code, message: describeUploadError(check.code, { slot, file, account }) }, file: null });
     handlers.rerender();
@@ -659,7 +666,7 @@ async function uploadExerciseMedia(state, handlers, slot, { resume = false } = {
   const file = field.file;
   if (!file) return;
   const controller = new AbortController();
-  Object.assign(field, { state: "uploading", controller, progress: { sent: 0, total: Number(file.size) || 0 }, error: null, cancelOutcome: "" });
+  Object.assign(field, { state: "uploading", controller, waiting: false, progress: { sent: 0, total: Number(file.size) || 0 }, error: null, cancelOutcome: "" });
   handlers.rerender();
   const live = () => state.exerciseEditor === editor && field.controller === controller;
   const transport = handlers.upload || startUpload;
@@ -675,6 +682,17 @@ async function uploadExerciseMedia(state, handlers, slot, { resume = false } = {
       {
         signal: controller.signal,
         idempotencyKey: resume ? field.idempotencyKey : "",
+        refreshAccount: async () => {
+          const data = await editorStorageUsage(editor, controller.signal);
+          if (!live() || controller.signal.aborted) throw Object.assign(new Error(), { code: "cancelled" });
+          editor.media.storage.data = data;
+          return chargedAccount(data, { userId: editor.viewerId });
+        },
+        onWaiting: (waiting) => {
+          if (!live() || field.waiting === waiting) return;
+          field.waiting = waiting;
+          handlers.rerender();
+        },
         onProgress: (progress) => {
           if (!live()) return;
           field.progress = { sent: Number(progress?.sent) || 0, total: Number(progress?.total) || Number(file.size) || 0 };

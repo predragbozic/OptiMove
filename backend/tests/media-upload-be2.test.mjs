@@ -254,3 +254,46 @@ test('completion of an expired pending upload fences its object before releasing
  const u=await start(),r=await put(u);await pool.query("update media.uploads set expires_at=now()-interval '1 second' where id=$1",[u.uploadId]);
  await assert.rejects(uploads.complete(req,u.uploadId),e=>e.code==='upload_expired');assert.equal((await row(u.uploadId)).status,'failed');assert.equal((await store.head(r.temporary_object_key)).tombstone,true);assert.equal((await storage.getAccount(accountId)).reservedBytes,'0');
 });
+
+test('full account reclaims only its own expired reservation before retrying once',async()=>{
+  const foreign=await start(body(),otherReq);
+  const expired=await start(), live=await start();
+  await assert.rejects(start(),{code:'parallel_upload_limit'});
+  await pool.query("update media.uploads set expires_at=now()-interval '1 second' where id in ($1,$2)",[foreign.uploadId,expired.uploadId]);
+  const key=randomUUID();
+  const replacement=await start(body(),req,key);
+  assert.equal((await start(body(),req,key)).uploadId,replacement.uploadId);
+  assert.equal((await row(expired.uploadId)).status,'failed');
+  assert.equal((await row(foreign.uploadId)).status,'reserved');
+  assert.equal((await row(live.uploadId)).status,'reserved');
+  assert.equal((await storage.getAccount(accountId)).reservedBytes,'120');
+});
+
+test('failed fencing leaves a full account blocked until cleanup succeeds',async()=>{
+  const expired=await start();
+  await start();
+  await pool.query("update media.uploads set expires_at=now()-interval '1 second' where id=$1",[expired.uploadId]);
+  store.setCleanupFailure(true);
+  await assert.rejects(start(),{code:'parallel_upload_limit'});
+  assert.equal((await storage.getAccount(accountId)).reservedBytes,'120');
+  store.setCleanupFailure(false);
+  await start();
+  assert.equal((await row(expired.uploadId)).status,'failed');
+});
+
+test('parallel limit migration raises two to five and preserves other settings',async()=>{
+  const sql=await fs.readFile(new URL('../../migrations_v2/202701151304_media_parallel_uploads.sql',import.meta.url),'utf8');
+  const c=await pool.connect();
+  try {
+    await c.query('begin');
+    await c.query(sql);
+    const getCap=async()=> (await c.query('select max_parallel_uploads from media.storage_policy')).rows[0].max_parallel_uploads;
+    assert.equal(await getCap(),5);
+    await c.query('update media.storage_policy set max_parallel_uploads=7');
+    await c.query(sql);
+    assert.equal(await getCap(),7);
+  } finally {
+    await c.query('rollback');
+    c.release();
+  }
+});

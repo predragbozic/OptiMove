@@ -173,3 +173,22 @@ codec rejection, exact signed headers, immutable audit and missing configuration
 R2 network operations are faked; no full suite or frontend tests are required.
 
 Validation result: 35/35 targeted tests passed (14 BE-1 + 21 BE-2).
+
+## Exercise upload contention
+
+Migration 202701151304 changes the shared parallel upload setting from two
+to five per storage account. Other configured values are preserved. This
+policy also covers personal and platform accounts. Existing user rate
+limits, byte quotas and the scheduled cleanup command stay unchanged.
+
+When exercise initiation hits the parallel limit, the server attempts to
+clean one eligible reservation on the charged account using the scheduled
+cleaner's locking and object fencing rules. Only successful cleanup triggers
+a second reservation attempt. Both attempts use the same idempotency key.
+
+The editor refreshes usage before initiation. A full account still gets the
+first POST so the server can reclaim an expired slot. While queued, the file
+stays in the open editor for up to twelve minutes. Usage is checked every ten
+seconds. The editor retries when a slot opens or once a minute while full
+to check for expiration. These POSTs count toward the existing rate limits.
+Cancellation stops polling. After a timeout the user can retry manually.
