@@ -173,8 +173,19 @@ export function createMediaUploadService({pool,storage,store,inspect=inspectMedi
         context.sourceMediaId=sourceId;context.frameTimeSeconds=body.frameTimeSeconds;
       }
       await rate(req);
-      const u=await storage.reserveUpload({storageAccountId:accountId,uploadedByUserId:req.user.id,idempotencyKey:key,kind:body.kind,purpose:body.purpose,
+      const reserve=()=>storage.reserveUpload({storageAccountId:accountId,uploadedByUserId:req.user.id,idempotencyKey:key,kind:body.kind,purpose:body.purpose,
         sizeBytes:file.sizeBytes,mimeType:file.mimeType,context,ttlSeconds:600,precheck:resolved.scoped?c=>lockClubUpload(c,req,resolved.id):null});
+      let u;
+      try {
+        u=await reserve();
+      } catch(error) {
+        if(error.code!=='parallel_upload_limit')throw error;
+        // The reservation transaction has rolled back. Never hold its locks during R2 I/O.
+        // Recheck under lock and fence the pending object before releasing any bytes.
+        const {cleaned}=await api.cleanupExpired(1,accountId);
+        if(!cleaned)throw error;
+        u=await reserve();
+      }
       return issue(req,u,'issued');
     },
     // A Drive import: the file must be one that an exercise or a plan item names
@@ -285,11 +296,14 @@ export function createMediaUploadService({pool,storage,store,inspect=inspectMedi
       }
     },
     async cancel(req,id) {const u=await owned(req,id);if(isImport(u))await authorize(req,u);const cancelled=await cleanup(await beginCancel(u.id));return {httpStatus:200,body:dto(cancelled)};},
-    async cleanupExpired(limit=20) {
+    async cleanupExpired(limit=20,accountId=null) {
       store.assertConfigured();
       if(!Number.isInteger(limit) || limit<1 || limit>100)fail(400,'invalid_request');
-      const rows=(await pool.query(`select id from media.uploads where (status='reserved' and expires_at<=now()) or
-        (status='verifying' and verification_until<=now()) or status='cancelling' order by updated_at limit $1`,[limit])).rows;
+      const rows=(await pool.query(`select id from media.uploads where
+        ($2::uuid is null or storage_account_id=$2) and
+        ((status='reserved' and expires_at<=now()) or
+         (status='verifying' and verification_until<=now()) or status='cancelling')
+        order by updated_at limit $1`,[limit,accountId])).rows;
       let cleaned=0,failed=0;
       for(const row of rows) {
         try {

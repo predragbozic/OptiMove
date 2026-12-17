@@ -414,3 +414,57 @@ test("14. a frame whose reservation is refused (404) rejects with an empty uploa
   await assert.rejects(upload.startUpload(frame, noSleep), (error) => error.code === "resource_not_found" && error.uploadId === "up-1");
   upload.setUploadTransportEnabled(false);
 });
+
+test("busy upload polls usage, then sends the same file and key when a slot opens", async () => {
+  upload.setUploadTransportEnabled(true);
+  resetXhr();
+  let posts = 0, reads = 0, time = 0;
+  const waiting = [];
+  const calls = fakeApi([initiate(() => ++posts === 1
+    ? { status: 429, json: { code: "parallel_upload_limit" } } : session()), complete(() => completed())]);
+  FakeXHR.onSend = (xhr) => xhr.finish(200);
+  const chosen = file("a.mp4", 100, "video/mp4");
+  await upload.startUpload({ file: chosen, slot: "video", context: edit, expectedStorageAccountId: "acc-1" }, {
+    now: () => time, sleep: async (ms) => { time += ms; },
+    refreshAccount: async () => account({ activeUploads: ++reads < 4 ? 2 : 1 }),
+    onWaiting: (value) => waiting.push(value),
+  });
+  assert.equal(reads, 4);
+  assert.equal(posts, 2);
+  assert.equal(calls[0].headers["Idempotency-Key"], calls[1].headers["Idempotency-Key"]);
+  assert.equal(FakeXHR.instances.length, 1);
+  assert.equal(FakeXHR.instances[0].body, chosen);
+  assert.deepEqual(waiting.slice(-2), [true, false]);
+});
+
+test("cancel while queued stops retries and a changed owner prevents initiation", async () => {
+  upload.setUploadTransportEnabled(true);
+  resetXhr();
+  const calls = fakeApi([initiate(() => ({ status: 429, json: { code: "parallel_upload_limit" } }))]);
+  const input = { file: file("a.jpg", 100, "image/jpeg"), slot: "image", context: edit, expectedStorageAccountId: "acc-1" };
+  const controller = new AbortController();
+  await assert.rejects(upload.startUpload(input, {
+    signal: controller.signal, refreshAccount: async () => account(), sleep: async () => controller.abort(),
+  }), { code: "cancelled" });
+  await assert.rejects(upload.startUpload(input, {
+    refreshAccount: async () => account({ storageAccountId: "other" }),
+  }), { code: "state_conflict" });
+  assert.equal(calls.length, 1);
+  assert.equal(FakeXHR.instances.length, 0);
+});
+
+test("persistent contention probes once a minute and stops after twelve minutes", async () => {
+  upload.setUploadTransportEnabled(true);
+  resetXhr();
+  let time = 0;
+  const calls = fakeApi([initiate(() => ({ status: 429, json: { code: "parallel_upload_limit" } }))]);
+  await assert.rejects(upload.startUpload({
+    file: file("a.jpg", 100, "image/jpeg"), slot: "image", context: edit, expectedStorageAccountId: "acc-1",
+  }, {
+    now: () => time, sleep: async (ms) => { time += ms; },
+    refreshAccount: async () => account({ activeUploads: 5, maxParallelUploads: 5 }),
+  }), { code: "parallel_upload_limit" });
+  assert.equal(time, 720_000);
+  assert.equal(calls.length, 12);
+  assert.equal(FakeXHR.instances.length, 0);
+});

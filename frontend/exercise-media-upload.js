@@ -132,7 +132,18 @@ const toNumber = (value) => {
   return Number.isFinite(number) ? number : null;
 };
 
-const sleepFor = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function sleepFor(ms, signal) {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    if (signal?.aborted) finish();
+    else signal?.addEventListener("abort", finish, { once: true });
+  });
+}
 
 function bounded(ms, outer) {
   const controller = new AbortController();
@@ -449,7 +460,7 @@ export async function cancelUpload(uploadId, { signal } = {}) {
 // after the caller's signal aborted (the server was told); the error carries
 // `uploadId` and `idempotencyKey` so a resumable failure can continue the
 // same session.
-export async function startUpload({ file, slot, context, purpose, sourceMediaId = "", frameTimeSeconds = null, expectedStorageAccountId } = {}, { onProgress, signal, sleep = sleepFor, now = Date.now, idempotencyKey = "" } = {}) {
+export async function startUpload({ file, slot, context, purpose, sourceMediaId = "", frameTimeSeconds = null, expectedStorageAccountId } = {}, { onProgress, signal, sleep = sleepFor, now = Date.now, idempotencyKey = "", refreshAccount, onWaiting } = {}) {
   if (!uploadTransportEnabled) throw uploadError("upload_transport_disabled");
   const spec = UPLOAD_SLOTS[slot];
   if (!file || !spec) throw uploadError("invalid_file");
@@ -475,13 +486,44 @@ export async function startUpload({ file, slot, context, purpose, sourceMediaId 
   try {
     // 1. Initiation: a lost answer is retried once with the same key (the contract's recovery).
     let session;
-    for (let attempt = 0; ; attempt += 1) {
+    let networkRetry = false;
+    let lastFull = null;
+    const deadline = now() + 12 * 60_000;
+    // Always let the first POST reach the server: it can reclaim a stale reservation.
+    // Poll usage while full. Only probe for newly expired reservations once per minute.
+    for (;;) {
+      if (lastFull !== null && !networkRetry) {
+        await sleep(10_000, signal);
+        if (now() >= deadline) throw uploadError("parallel_upload_limit");
+      }
+      if (signal?.aborted) throw uploadError("cancelled");
+      if (refreshAccount && !networkRetry) {
+        const account = await refreshAccount();
+        if (signal?.aborted) throw uploadError("cancelled");
+        if (!account || account.storageAccountId !== expectedStorageAccountId) throw uploadError("state_conflict");
+        // Resuming an issued upload already owns its bytes and its slot.
+        if (!idempotencyKey) {
+          const check = validateFile(file, slot, account);
+          if (!check.ok && check.code !== "parallel_upload_limit") throw uploadError(check.code);
+          if (!check.ok && lastFull !== null && now() - lastFull < 60_000) continue;
+        }
+      }
+      onWaiting?.(false);
       try {
         // api() lets a caller's headers replace its own, so the JSON type travels with the key.
         session = await call(UPLOADS_ROUTE, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": key }, body }, CLIENT_BOUNDS.request, signal);
         break;
       } catch (error) {
-        if (attempt === 0 && (error.code === "network" || error.code === "timeout")) continue;
+        if (!networkRetry && (error.code === "network" || error.code === "timeout")) {
+          networkRetry = true;
+          continue;
+        }
+        if (refreshAccount && error.code === "parallel_upload_limit" && now() < deadline) {
+          networkRetry = false;
+          lastFull = now();
+          onWaiting?.(true);
+          continue;
+        }
         throw error;
       }
     }
