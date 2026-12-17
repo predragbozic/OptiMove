@@ -31900,11 +31900,33 @@ body.athlete-questions-prompt-open {
   border: 1px solid var(--line, #d0d5dd); border-radius: 10px; background: #fff; text-align: left; cursor: pointer;
 }
 .builder-week-tab small { color: var(--muted); font-size: 12px; }
-.builder-week-tab.is-active { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 -3px 0 var(--accent); }
+.builder-week-tab.is-active { border-color: #303841; background: #fff; box-shadow: inset 0 -3px 0 #303841; }
 .builder-week-tab.builder-week-add { border-style: dashed; }
 .builder-week-tab:disabled { opacity: 0.55; cursor: default; }
 .builder-week-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .builder-week-actions .compact-button { min-height: 44px; }
+.builder-outline .builder-template-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  max-width: 100%;
+  background: #fff;
+  color: #20262e;
+}
+.builder-template-copy .builder-icon-svg { width: 18px; height: 18px; flex: none; }
+.builder-template-copy-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.builder-template-copy-row > span { color: #4b5563; font-size: 14px; }
+.is-weekly-template .builder-copy-hint {
+  flex-flow: row wrap;
+  align-items: center;
+  color: #20262e;
+  background: #fff;
+  border-color: #d8dde3;
+  overflow-wrap: anywhere;
+}
+.is-weekly-template .builder-copy-hint .text-action { color: inherit; }
 .builder-week-confirm { border: 1px solid var(--danger); border-radius: 10px; padding: 10px 12px; background: #fff7f7; }
 .builder-week-confirm p { margin: 0 0 8px; }
 .builder-week-confirm-actions { display: flex; flex-wrap: wrap; gap: 8px; }

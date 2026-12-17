@@ -88,6 +88,141 @@ async function walkToDay(page, ext) {
   await page.locator('[data-action="builder-block-picker-drill-block"]', { hasText: "1 session" }).first().click();
 }
 
+for (const width of [390, 320, 1280]) {
+  test(`(${width} px) Weekly template copies from a template and a specific program into week two`, async () => {
+    const world = await startWorld();
+    try {
+      const { ext, weeklyId, programId, targetBlockId } = await setUp(world, false);
+      const template = ok(await call(world, "POST", "/api/builder/plans", { planType: "program", name: "Strength template" }), 201);
+      const withBlock = ok(await call(world, "POST", `/api/builder/plans/${template.plan.id}/blocks`, { name: "Strength block" }), 201);
+      const original = ok(await call(world, "GET", `/api/builder/plans/${weeklyId}`));
+      for (const [id, block] of [[programId, targetBlockId], [template.plan.id, withBlock.blocks[0].id]]) {
+        ok(await call(world, "POST", `/api/builder/blocks/${original.blocks[0].id}/copy-into/${block}`, {}));
+        ok(await call(world, "POST", `/api/builder/plans/${id}/submit`, { responseMode: "summary" }));
+      }
+      const sources = [programId, template.plan.id];
+      const snapshots = () => Promise.all(sources.map(id => weeklySnapshot(world, id)));
+      const before = await snapshots();
+      const draft = ok(await call(world, "POST", "/api/builder/plans", { planType: "program", templateKind: "weekly", weeks: 5, name: "Winter weeks" }), 201);
+      const day = draft.blocks[7].id;
+      const { context, page, pageErrors } = await openAs(browser, world, "team_coach", width);
+      try {
+        const action = name => page.locator(`[data-action="builder-${name}"]`);
+        const choose = async (source, id) => {
+          const open = action("open-block-picker");
+          assert.equal(await visibleText(open), "Copy from another plan");
+          await open.click();
+          const options = action("block-picker-choose-source-type");
+          await options.first().waitFor();
+          assert.equal(await options.count(), 3);
+          assert.equal(await overflow(page, width), 0);
+          if (source === "template" && SHOTS && !(await page.locator(".builder-copy-hint").count())) await page.screenshot({ path: `${SHOTS}/sources-${width}.png` });
+          await page.locator(`[data-source-type="${source}"]`).click();
+          if (source === "program") await page.locator(`[data-action="builder-block-picker-choose-athlete"][data-athlete-id="${ext}"]`).click();
+          await page.locator(`[data-action="builder-block-picker-choose-plan"][data-plan-id="${id}"]`).waitFor();
+          assert.equal(await page.locator(`[data-action="builder-block-picker-choose-plan"][data-plan-id="${draft.plan.id}"]`).count(), 0);
+          await page.locator(`[data-action="builder-block-picker-choose-plan"][data-plan-id="${id}"]`).click();
+          await action("block-picker-drill-block").first().click();
+        };
+        await navTo(page, '[data-library-tab="builder"]');
+        await page.getByText("Continue where you left off").first().click();
+        await page.locator(".builder-draft-row", { hasText: "Winter weeks" }).getByRole("button", { name: "Continue", exact: true }).click();
+        await action("tw-select-week").nth(4).click();
+        await action("open-block-picker").click();
+        await action("block-picker-choose-source-type").first().waitFor();
+        const close = page.locator('button[data-action="builder-close-block-picker"][aria-label="Close"]');
+        await close.focus();
+        await page.keyboard.press("Shift+Tab");
+        assert.ok(await action("block-picker-choose-source-type").last().evaluate(el => el === document.activeElement));
+        await page.keyboard.press("Tab");
+        assert.ok(await close.evaluate(el => el === document.activeElement));
+        await page.keyboard.press("Escape");
+        await page.locator(".builder-block-picker-modal").waitFor({ state: "detached" });
+        assert.ok(await action("open-block-picker").evaluate(el => el === document.activeElement));
+        await page.waitForFunction(() => {
+          const strip = document.querySelector(".builder-week-tabs").getBoundingClientRect();
+          const active = document.querySelector(".builder-week-tab.is-active");
+          const rect = active.getBoundingClientRect();
+          return active.dataset.week === "5" && rect.left >= strip.left - 1 && rect.right <= strip.right + 1;
+        });
+        await action("tw-select-week").nth(1).click();
+        await choose("template", template.plan.id);
+        await action("block-picker-copy-whole-block").click();
+        await action("paste-day").first().waitFor();
+        assert.equal(await action("paste-day").count(), 7);
+        assert.equal(await overflow(page, width), 0);
+        await action("open-block-picker").evaluate(el => el.scrollIntoView({ block: "start" }));
+        if (SHOTS) await page.screenshot({ path: `${SHOTS}/paste-${width}.png` });
+        const pasteDay = page.locator(`[data-action="builder-paste-day"][data-day-id="${day}"]`);
+        await pasteDay.click();
+        await page.locator(".builder-block").first().getByText(/Main/).first().waitFor();
+        await choose("program", programId);
+        await action("block-picker-drill-session").first().click();
+        await action("block-picker-copy-whole-session").click();
+        await page.locator(`[data-action="builder-paste-session"][data-day-id="${day}"]`).click();
+        await page.locator(".builder-block").first().getByText(/Main/).nth(1).waitFor();
+        assert.equal(await overflow(page, width), 0);
+        const saved = () => call(world, "GET", `/api/builder/plans/${draft.plan.id}`).then(res => ok(res));
+        const after = await saved();
+        assert.equal(after.blocks[7].sessions.length, 2);
+        assert.equal(sessionsOf(after).length, 2);
+        assert.equal(after.blocks[7].sessions[0].nodes.length, 3);
+        assert.equal(await page.locator(".builder-week-tab.is-active strong").textContent(), "Week 2");
+        await choose("template", template.plan.id);
+        await action("block-picker-copy-whole-block").click();
+        await pasteDay.click();
+        await page.getByRole("alertdialog", { name: "Replace sessions in Week 2, Day 1?" }).waitFor();
+        await page.keyboard.press("Shift+Tab");
+        assert.ok(await action("overwrite-day-confirm").evaluate(el => el === document.activeElement));
+        await page.keyboard.press("Tab");
+        await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+        assert.ok(await pasteDay.evaluate(el => document.activeElement === el));
+        assert.equal((await saved()).blocks[7].sessions.length, 2);
+        await pasteDay.click();
+        const release = Promise.withResolvers();
+        await page.route("**/blocks/*/copy-into/*", async route => {
+          await release.promise;
+          await route.continue();
+        }, { times: 1 });
+        try {
+          await action("overwrite-day-confirm").click();
+          const dialog = page.getByRole("alertdialog");
+          await dialog.getByRole("status").waitFor();
+          assert.equal(await action("overwrite-day-cancel").count(), 0);
+          await page.keyboard.press("Escape");
+          assert.ok(await dialog.isVisible());
+        } finally {
+          release.resolve();
+        }
+        await page.locator(".builder-overwrite-day-confirm-modal").waitFor({ state: "detached" });
+        const replaced = (await saved()).blocks[7].sessions;
+        assert.equal(replaced.length, 1);
+        // Copy just a section into the session that survived the overwrite.
+        await choose("program", programId);
+        await action("block-picker-drill-session").first().click();
+        await action("block-picker-choose-node").filter({ hasText: "Lower body" }).click();
+        const pasteSection = page.locator(`[data-action="builder-paste-node"][data-session-id="${replaced[0].id}"][data-parent-id=""]`);
+        const copied = page.waitForResponse(res => res.url().endsWith("/copy") && res.request().method() === "POST");
+        await pasteSection.click();
+        const result = await copied;
+        assert.equal(result.status(), 201, await result.text());
+        await page.locator(".builder-block").first().getByText("Lower body", { exact: true }).nth(1).waitFor();
+        const submitted = page.waitForResponse(res => res.url().endsWith(`/plans/${draft.plan.id}/submit`) && res.request().method() === "POST");
+        await action("submit-plan").first().click();
+        const response = await submitted;
+        assert.equal(response.status(), 200, await response.text());
+        const reopened = ok(await call(world, "POST", `/api/builder/plans/${draft.plan.id}/edit`, {}));
+        assert.equal(reopened.plan.templateKind, "weekly");
+        assert.equal(reopened.blocks.length, 35);
+        assert.equal(reopened.blocks[7].sessions[0].nodes.filter(n => n.name === "Lower body").length, 2);
+        assert.equal(sessionsOf(reopened).length, 1);
+        assert.deepEqual(await snapshots(), before);
+        assert.deepEqual(pageErrors, []);
+      } finally { await context.close(); }
+    } finally { await world.stop(); }
+  });
+}
+
 for (const width of [1280, 390, 375, 360]) {
   for (const template of [false, true]) {
     test(`(${width} px) ${template ? "a block template" : "a specific program"} imports a weekly plan's session and day, with the pictures button and the block wording`, async () => {

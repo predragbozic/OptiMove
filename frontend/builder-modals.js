@@ -1,4 +1,6 @@
 import { builderIconGlyph, sessionLabel } from "./builder-helpers.js";
+import { canConfirmDayPaste, dayOfBlock, isWeeklyTemplateDraft, pickerSourceLocked, weekOfBlock } from "./builder-weekly-template-view.js";
+export { pickerSourceLocked };
 import { renderStoredIconHtml } from "./icon-render.js";
 import { athleteFilterAttrs, matchingAthletes, renderAthleteFilter, sortAthletes } from "./athlete-list-tools.js";
 import { ICON_CHECK, ICON_X } from "./builder-structure.js";
@@ -118,16 +120,19 @@ export function renderCopyPlanModal(state) {
 // has sessions) - sourceType tells the retry which of those two endpoints
 // to call again with confirmOverwrite: true.
 export function renderOverwriteDayConfirmHtml(state) {
-  if (!state.builder.overwriteDayConfirm) return "";
+  if (!canConfirmDayPaste(state.builder.draft, state.builder.overwriteDayConfirm)) return "";
   // A program or a block template has blocks, not days: the target's own word.
-  const planType = state.builder.draft?.plan?.planType;
+  const draft = state.builder.draft;
+  const destination = isWeeklyTemplateDraft(draft)
+    ? draft.blocks.find(block => block.id === state.builder.overwriteDayConfirm.targetDayId) : null;
+  const planType = draft?.plan?.planType;
   const unit = planType && planType !== "weekly" ? "block" : "day";
   return `
     <div class="exit-confirm-modal builder-overwrite-day-confirm-modal">
       <div class="exit-confirm-backdrop" data-action="builder-overwrite-day-cancel"></div>
       <div class="exit-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="builderOverwriteDayTitle" aria-describedby="builderOverwriteDayText">
-        <h3 id="builderOverwriteDayTitle">Replace this ${unit}'s content?</h3>
-        <p id="builderOverwriteDayText">This ${unit} already has sessions. Pasting will remove them and put the copied ${unit === "block" ? "content" : "day"} in their place.</p>
+        <h3 id="builderOverwriteDayTitle">${destination ? `Replace sessions in Week ${weekOfBlock(destination)}, Day ${dayOfBlock(destination)}?` : `Replace this ${unit}'s content?`}</h3>
+        <p id="builderOverwriteDayText">${destination ? "This will replace all sessions on this day with the copied sessions. The original plan will stay unchanged." : `This ${unit} already has sessions. Pasting will remove them and put the copied ${unit === "block" ? "content" : "day"} in their place.`}</p>
         <div class="exit-confirm-actions">
           <button class="plain-button" type="button" data-action="builder-overwrite-day-cancel">Cancel</button>
           <button class="plain-button exit-confirm-exit-button" type="button" data-action="builder-overwrite-day-confirm">Replace</button>
@@ -155,7 +160,7 @@ export function renderBlockPickerModal(state) {
   const title = picker.sessionName || picker.blockName || picker.planName
     || (picker.sourceType === "program" ? (picker.athleteId ? "Choose a program" : "Choose an athlete")
       : picker.sourceType === "weekly" ? (picker.athleteId ? "Choose a weekly plan" : "Choose an athlete")
-      : picker.sourceType === "template" ? "Choose a template" : "Copy from another plan");
+      : picker.sourceType === "template" ? "Choose a template" : "Choose a source");
   return `
     <div class="builder-modal-overlay">
       <button class="builder-modal-backdrop" type="button" data-action="builder-close-block-picker" aria-label="Close copy from another plan"></button>
@@ -256,15 +261,12 @@ function renderPickerThumbs(node) {
   `;
 }
 
-// A program or block template takes content from a weekly plan only (the
-// server refuses any other source for it), so the dialog starts there and
-// offers no other source. A weekly plan keeps all three sources.
-export function pickerSourceLocked(state) {
-  const planType = state.builder.draft?.plan?.planType;
-  return Boolean(planType) && planType !== "weekly";
-}
-
 function renderBlockPickerBody(state, picker) {
+  if (picker.error) {
+    const step = picker.sessionId ? "sessions" : picker.blockId ? "blocks" : picker.planId ? "plans"
+      : picker.athleteId ? "athletes" : "source";
+    return `<button class="text-action" type="button" data-action="builder-block-picker-back-to-${step}">Back</button>`;
+  }
   if (picker.sessionId) {
     if (picker.nodesLoading) return `<p class="muted">Loading structure...</p>`;
     return `
@@ -277,8 +279,11 @@ function renderBlockPickerBody(state, picker) {
   }
   if (picker.blockId) {
     if (picker.sessionsLoading) return `<p class="muted">Loading sessions...</p>`;
+    const weeklyTarget = isWeeklyTemplateDraft(state.builder.draft);
+    const sourceTemplate = picker.templates?.find(t => t.plan_id === picker.planId);
+    const unit = weeklyTarget && picker.sourceType !== "weekly" && sourceTemplate?.template_kind !== "weekly" ? "block" : "day";
     return `
-      <button class="plain-button builder-block-picker-copy-whole" type="button" data-action="builder-block-picker-copy-whole-block">${ICON_CHECK}<span>Copy this whole day</span></button>
+      ${weeklyTarget && !picker.sessions.length ? "" : `<button class="plain-button builder-block-picker-copy-whole" type="button" data-action="builder-block-picker-copy-whole-block">${ICON_CHECK}<span>Copy this whole ${unit}</span></button>`}
       <div class="builder-block-picker-list">
         ${picker.sessions.length
           ? picker.sessions.map((session) => renderBlockPickerOption({
@@ -287,9 +292,9 @@ function renderBlockPickerBody(state, picker) {
               label: pickerSessionLabel(session),
               meta: `${session.itemCount} ${session.itemCount === 1 ? "exercise" : "exercises"}`,
             })).join("")
-          : `<p class="muted">This day has no sessions yet.</p>`}
+          : `<p class="muted">This ${unit} has no sessions yet.</p>`}
       </div>
-      <button class="text-action" type="button" data-action="builder-block-picker-back-to-blocks">Choose a different day</button>
+      <button class="text-action" type="button" data-action="builder-block-picker-back-to-blocks">Choose a different ${unit}</button>
     `;
   }
   if (picker.planId) {
@@ -309,7 +314,8 @@ function renderBlockPickerBody(state, picker) {
     `;
   }
   if (picker.sourceType === "template") {
-    if (picker.templatesLoading) return `<p class="muted">Loading templates...</p>`;
+    if (picker.templatesLoading) return `<p class="muted">Loading templates...</p>
+      <button class="text-action" type="button" data-action="builder-block-picker-back-to-source">Choose a different source</button>`;
     return `
       <div class="builder-block-picker-list">
         ${picker.templates.length
@@ -317,7 +323,9 @@ function renderBlockPickerBody(state, picker) {
               action: "builder-block-picker-choose-plan",
               dataAttrs: `data-plan-id="${escapeAttr(template.plan_id)}" data-plan-name="${escapeAttr(template.plan_name)}"`,
               label: template.plan_name,
-              meta: `${template.block_or_day_count || 0} blocks - ${template.item_count || 0} exercises`,
+              meta: template.template_kind === "weekly"
+                ? `${template.week_count} ${template.week_count === 1 ? "week" : "weeks"} - ${template.item_count || 0} exercises`
+                : `${template.block_or_day_count || 0} blocks - ${template.item_count || 0} exercises`,
             })).join("")
           : `<p class="muted">No templates found.</p>`}
       </div>

@@ -1,4 +1,5 @@
 import { api } from "./api.js";
+import { canConfirmDayPaste, isWeeklyTemplateDraft, pickerSourceLocked } from "./builder-weekly-template-view.js";
 import { builderRpeReviewContext, closeBuilderRpeReview, currentBuilderRpeReview, matchesBuilderRpeReview, offerBuilderRpeReview } from "./builder-rpe-review.js";
 import { matchingAthletes } from "./athlete-list-tools.js";
 import { acknowledgeBuilderItemEdit, clearBuilderItemEdits, noteBuilderItemTextSent, pendingBuilderItemEdit, preserveBuilderItemEdits, withoutUntouchedText } from "./builder-item-edits.js";
@@ -83,7 +84,23 @@ function shouldSyncBuilderBatch({ onSave = false } = {}) {
   return Boolean(state.builder.batchSync && (batchPlans.length > 1 || getBuilderBatchId()));
 }
 
+// Track switches even when the same plan is reopened (A -> B -> A).
+let pasteGeneration = 0;
+let lastDayPaste = 0;
+function pasteTarget(hasDestination = () => true) {
+  const builder = state.builder;
+  const planId = builder.draft?.plan?.id;
+  const generation = pasteGeneration;
+  return () => builder === state.builder && generation === pasteGeneration &&
+    planId === builder.draft?.plan?.id && (!planId || hasDestination(builder.draft));
+}
+
 export function setBuilderDraft(nextDraft, options = {}) {
+  if (!nextDraft || state.builder.draft?.plan?.id !== nextDraft.plan?.id) {
+    pasteGeneration++;
+    state.builder.overwriteDayConfirm = null;
+    state.builder.blockPicker = emptyBlockPicker();
+  }
   if (!nextDraft) {
     state.builder.draft = nextDraft;
     return nextDraft;
@@ -260,9 +277,10 @@ async function flushBuilderExerciseSync(planId = state.builder.draft?.plan?.id) 
 // responses -- in submission order, so nothing gets clobbered.
 let builderMutationQueue = Promise.resolve();
 let builderMutationsPending = 0;
-export function queuedBuilderApi(url, options) {
+export function queuedBuilderApi(url, options, stillCurrent) {
   builderMutationsPending += 1;
   const result = builderMutationQueue.then(async () => {
+    if (stillCurrent && !stillCurrent()) return;
     if (options?.method && localExerciseResolutions.has(state.builder.draft?.plan?.id)) {
       throw new Error("Wait for the group update to be resolved.");
     }
@@ -275,6 +293,7 @@ export function queuedBuilderApi(url, options) {
     if (options?.method && localExerciseResolutions.has(state.builder.draft?.plan?.id)) {
       throw new Error("Wait for the group update to be resolved.");
     }
+    if (stillCurrent && !stillCurrent()) return;
     return api(url, options);
   });
   builderMutationQueue = result.then(() => undefined, () => undefined).finally(() => { builderMutationsPending -= 1; });
@@ -299,12 +318,30 @@ export function builderSavesSettled() {
 // hits /blocks/:id/copy-into - both resolve to the exact same backend
 // behavior past ownership resolution (see respondCopyIntoDay in
 // backend/src/routes/builder.js), only the URL differs.
-function requestDayPaste(source, targetDayId, confirmOverwrite) {
+function requestDayPaste(source, targetDayId, confirmOverwrite, stillCurrent) {
   const segment = source.type === "cross-plan-block" ? "blocks" : "days";
   return queuedBuilderApi(`/api/builder/${segment}/${encodeURIComponent(source.id)}/copy-into/${encodeURIComponent(targetDayId)}`, {
     method: "POST",
     body: JSON.stringify(withBatchSyncPayload(confirmOverwrite ? { confirmOverwrite: true } : {})),
-  });
+  }, stillCurrent);
+}
+
+// Back, Close and a change of source replace the picker. A slow response
+// from the previous step must not populate the next one.
+async function loadPickerStep(handlers, key, url, fallback, read = result => result[key] || []) {
+  const picker = state.builder.blockPicker;
+  picker[`${key}Loading`] = true;
+  handlers.renderBuilder();
+  try {
+    const result = await api(url);
+    if (state.builder.blockPicker !== picker) return;
+    picker[key] = read(result);
+  } catch (error) {
+    if (state.builder.blockPicker !== picker) return;
+    picker.error = error.message || fallback;
+  }
+  picker[`${key}Loading`] = false;
+  handlers.renderBuilder();
 }
 
 function withBatchSyncUrl(url) {
@@ -1087,17 +1124,23 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
   if (type === "builder-paste-node") {
     const clipboard = state.builder.clipboard;
     if (!clipboard) return true;
+    const current = pasteTarget(draft => draft.blocks?.some(block =>
+      block.sessions?.some(session => session.id === action.dataset.sessionId)));
+    const tab = state.activeTab;
     action.disabled = true;
     try {
-      setBuilderDraft(await queuedBuilderApi(`/api/builder/nodes/${encodeURIComponent(clipboard.nodeId)}/copy`, {
+      const draft = await queuedBuilderApi(`/api/builder/nodes/${encodeURIComponent(clipboard.nodeId)}/copy`, {
         method: "POST",
         body: JSON.stringify(withBatchSyncPayload({ targetSessionId: action.dataset.sessionId, targetParentId: action.dataset.parentId || "" })),
-      }));
+      }, current);
+      if (!draft || !current()) return true;
+      setBuilderDraft(draft);
       state.builder.selectedSessionId = action.dataset.sessionId || "";
       state.builder.selectedNodeId = "";
-      handlers.renderBuilder();
+      if (state.activeTab === tab) handlers.renderBuilder();
     } catch (error) {
       action.disabled = false;
+      if (!current() || state.activeTab !== tab) return true;
       throw error;
     }
     return true;
@@ -1250,17 +1293,28 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
     const source = clipboard.type === "day" ? { type: "day", id: clipboard.dayId } : { type: "cross-plan-block", id: clipboard.blockId };
     const targetDayId = action.dataset.dayId || "";
     if (!targetDayId || (source.type === "day" && targetDayId === source.id)) return true;
+    const current = pasteTarget(draft => draft.blocks?.some(block => block.id === targetDayId));
+    const tab = state.activeTab;
+    const attempt = ++lastDayPaste;
     action.disabled = true;
     try {
-      setBuilderDraft(await requestDayPaste(source, targetDayId, false));
-      handlers.renderBuilder();
+      const draft = await requestDayPaste(source, targetDayId, false, current);
+      if (!draft || !current()) return true;
+      setBuilderDraft(draft);
+      if (state.activeTab === tab) handlers.renderBuilder();
     } catch (error) {
       action.disabled = false;
+      if (!current() || state.activeTab !== tab) return true;
       // 409 means the target day already has content - hand off to the
       // styled overwrite-confirm dialog (same pattern as messages.js's
       // hideConfirmOpen) instead of surfacing this as a plain error.
-      if (error?.status === 409) {
-        state.builder.overwriteDayConfirm = { sourceType: source.type, sourceId: source.id, targetDayId };
+      if (error?.status === 409 && !error.data?.code) {
+        if (attempt !== lastDayPaste || clipboard !== state.builder.clipboard || state.builder.blockPicker?.open) return true;
+        const targetPlanId = state.builder.draft?.plan?.id;
+        state.builder.overwriteDayConfirm = {
+          sourceType: source.type, sourceId: source.id, targetDayId,
+          ...(targetPlanId ? { targetPlanId } : {}),
+        };
         handlers.renderBuilder();
         return true;
       }
@@ -1276,45 +1330,69 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
     if (!clipboard || clipboard.type !== "cross-plan-session") return true;
     const targetDayId = action.dataset.dayId || "";
     if (!targetDayId) return true;
+    const current = pasteTarget(draft => draft.blocks?.some(block => block.id === targetDayId));
+    const tab = state.activeTab;
     action.disabled = true;
     try {
-      setBuilderDraft(await queuedBuilderApi(`/api/builder/sessions/${encodeURIComponent(clipboard.sessionId)}/copy-into/${encodeURIComponent(targetDayId)}`, {
+      const draft = await queuedBuilderApi(`/api/builder/sessions/${encodeURIComponent(clipboard.sessionId)}/copy-into/${encodeURIComponent(targetDayId)}`, {
         method: "POST",
         body: JSON.stringify(withBatchSyncPayload({})),
-      }));
-      handlers.renderBuilder();
+      }, current);
+      if (!draft || !current()) return true;
+      setBuilderDraft(draft);
+      if (state.activeTab === tab) handlers.renderBuilder();
     } catch (error) {
       action.disabled = false;
+      if (!current() || state.activeTab !== tab) return true;
       handlers.renderBuilderError(error);
     }
     return true;
   }
   if (type === "builder-overwrite-day-cancel") {
+    const targetId = state.builder.overwriteDayConfirm?.targetDayId;
     state.builder.overwriteDayConfirm = null;
     handlers.renderBuilder();
+    if (targetId && isWeeklyTemplateDraft(state.builder.draft)) {
+      document.querySelector(`[data-action="builder-paste-day"][data-day-id="${CSS.escape(targetId)}"]`)?.focus({ preventScroll: true });
+    }
     return true;
   }
   if (type === "builder-overwrite-day-confirm") {
     const pending = state.builder.overwriteDayConfirm;
     state.builder.overwriteDayConfirm = null;
-    if (!pending) {
+    if (!canConfirmDayPaste(state.builder.draft, pending)) {
       handlers.renderBuilder();
       return true;
     }
+    const current = pasteTarget(draft => canConfirmDayPaste(draft, pending));
+    const tab = state.activeTab;
     action.disabled = true;
+    // Once Replace is sent, dismissing the dialog cannot cancel the write.
+    const modal = action.closest?.(".builder-overwrite-day-confirm-modal");
+    if (modal) {
+      modal.querySelector(".exit-confirm-backdrop")?.removeAttribute("data-action");
+      const status = document.createElement("span");
+      status.setAttribute("role", "status");
+      status.tabIndex = -1;
+      status.textContent = "Replacing sessions…";
+      modal.querySelector(".exit-confirm-actions").replaceChildren(status);
+      status.focus({ preventScroll: true });
+    }
     try {
-      setBuilderDraft(await requestDayPaste({ type: pending.sourceType, id: pending.sourceId }, pending.targetDayId, true));
-      handlers.renderBuilder();
+      const draft = await requestDayPaste({ type: pending.sourceType, id: pending.sourceId }, pending.targetDayId, true, current);
+      if (!draft || !current()) return true;
+      setBuilderDraft(draft);
+      if (state.activeTab === tab) handlers.renderBuilder();
     } catch (error) {
       action.disabled = false;
+      if (!current() || state.activeTab !== tab) return true;
+      if (modal) handlers.renderBuilder();
       handlers.renderBuilderError(error);
     }
     return true;
   }
   if (type === "builder-open-block-picker") {
-    // A program or block template imports from weekly plans only.
-    const planType = state.builder.draft?.plan?.planType;
-    state.builder.blockPicker = emptyBlockPicker({ open: true, ...(planType && planType !== "weekly" ? { sourceType: "weekly" } : {}) });
+    state.builder.blockPicker = emptyBlockPicker({ open: true, ...(pickerSourceLocked(state) ? { sourceType: "weekly" } : {}) });
     handlers.renderBuilder();
     return true;
   }
@@ -1365,15 +1443,11 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
     const sourceType = action.dataset.sourceType || "";
     state.builder.blockPicker = { ...state.builder.blockPicker, sourceType, error: "" };
     if (sourceType === "template") {
-      state.builder.blockPicker.templatesLoading = true;
-      handlers.renderBuilder();
-      try {
-        const result = await api("/api/templates?scope=my_programs");
-        state.builder.blockPicker.templates = result.templates || [];
-      } catch (error) {
-        state.builder.blockPicker.error = error.message || "Could not load templates.";
-      }
-      state.builder.blockPicker.templatesLoading = false;
+      const draft = state.builder.draft;
+      const plan = draft?.plan;
+      await loadPickerStep(handlers, "templates", "/api/templates?scope=my_programs", "Could not load templates.", result =>
+        (result.templates || []).filter(t => !isWeeklyTemplateDraft(draft) || (t.plan_id !== plan.id && t.plan_id !== plan.editSourcePlanId)));
+      return true;
     }
     handlers.renderBuilder();
     return true;
@@ -1381,34 +1455,18 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
   if (type === "builder-block-picker-choose-athlete") {
     const athleteId = action.dataset.athleteId || "";
     if (!athleteId) return true;
-    state.builder.blockPicker = { ...state.builder.blockPicker, athleteId, athletePlansLoading: true, error: "" };
-    handlers.renderBuilder();
-    try {
-      const result = await api(`/api/athletes/${encodeURIComponent(athleteId)}/plans`);
-      state.builder.blockPicker.athletePlans = state.builder.blockPicker.sourceType === "weekly"
-        ? (result.plans || []).filter((plan) => plan.plan_type === "weekly")
-        : (result.plans || []).filter((plan) => plan.plan_type === "program" && !plan.is_template);
-    } catch (error) {
-      state.builder.blockPicker.error = error.message || "Could not load this athlete's plans.";
-    }
-    state.builder.blockPicker.athletePlansLoading = false;
-    handlers.renderBuilder();
+    state.builder.blockPicker = { ...state.builder.blockPicker, athleteId, error: "" };
+    const weekly = state.builder.blockPicker.sourceType === "weekly";
+    await loadPickerStep(handlers, "athletePlans", `/api/athletes/${encodeURIComponent(athleteId)}/plans`, "Could not load this athlete's plans.", result =>
+      (result.plans || []).filter(plan => weekly ? plan.plan_type === "weekly" : plan.plan_type === "program" && !plan.is_template));
     return true;
   }
   if (type === "builder-block-picker-choose-plan") {
     const planId = action.dataset.planId || "";
     const planName = action.dataset.planName || "";
     if (!planId) return true;
-    state.builder.blockPicker = { ...state.builder.blockPicker, planId, planName, blocksLoading: true, error: "" };
-    handlers.renderBuilder();
-    try {
-      const result = await api(`/api/builder/plans/${encodeURIComponent(planId)}/blocks`);
-      state.builder.blockPicker.blocks = result.blocks || [];
-    } catch (error) {
-      state.builder.blockPicker.error = error.message || "Could not load this plan's blocks.";
-    }
-    state.builder.blockPicker.blocksLoading = false;
-    handlers.renderBuilder();
+    state.builder.blockPicker = { ...state.builder.blockPicker, planId, planName, error: "" };
+    await loadPickerStep(handlers, "blocks", `/api/builder/plans/${encodeURIComponent(planId)}/blocks`, "Could not load this plan's blocks.");
     return true;
   }
   // Drilling into a block/day no longer sets the clipboard directly -
@@ -1419,16 +1477,8 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
     const blockId = action.dataset.blockId || "";
     const blockName = action.dataset.blockName || "Block";
     if (!blockId) return true;
-    state.builder.blockPicker = { ...state.builder.blockPicker, blockId, blockName, sessionsLoading: true, error: "" };
-    handlers.renderBuilder();
-    try {
-      const result = await api(`/api/builder/blocks/${encodeURIComponent(blockId)}/sessions`);
-      state.builder.blockPicker.sessions = result.sessions || [];
-    } catch (error) {
-      state.builder.blockPicker.error = error.message || "Could not load this day's sessions.";
-    }
-    state.builder.blockPicker.sessionsLoading = false;
-    handlers.renderBuilder();
+    state.builder.blockPicker = { ...state.builder.blockPicker, blockId, blockName, error: "" };
+    await loadPickerStep(handlers, "sessions", `/api/builder/blocks/${encodeURIComponent(blockId)}/sessions`, "Could not load this day's sessions.");
     return true;
   }
   if (type === "builder-block-picker-copy-whole-block") {
@@ -1444,18 +1494,9 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
     const sessionId = action.dataset.sessionId || "";
     const sessionName = action.dataset.sessionName || "Session";
     if (!sessionId) return true;
-    state.builder.blockPicker = { ...state.builder.blockPicker, sessionId, sessionName, nodesLoading: true, thumbSectionId: "", error: "" };
-    handlers.renderBuilder();
-    try {
-      // items=1: each section also carries its first exercises (title and
-      // media) for the section's picture button.
-      const result = await api(`/api/builder/sessions/${encodeURIComponent(sessionId)}/nodes?items=1`);
-      state.builder.blockPicker.nodes = result.nodes || [];
-    } catch (error) {
-      state.builder.blockPicker.error = error.message || "Could not load this session's structure.";
-    }
-    state.builder.blockPicker.nodesLoading = false;
-    handlers.renderBuilder();
+    state.builder.blockPicker = { ...state.builder.blockPicker, sessionId, sessionName, thumbSectionId: "", error: "" };
+    // items=1 includes the first exercises for each section's picture button.
+    await loadPickerStep(handlers, "nodes", `/api/builder/sessions/${encodeURIComponent(sessionId)}/nodes?items=1`, "Could not load this session's structure.");
     return true;
   }
   // Whole-session copy has no existing same-plan equivalent to piggyback

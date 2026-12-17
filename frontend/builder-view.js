@@ -365,7 +365,9 @@ function captureBuilderScrollState() {
   lastRenderedPlanId = currentPlanId;
   lastRenderedBlockIds = currentBlockIds;
 
-  return { vertical, horizontal };
+  const weekLeft = samePlan && isWeeklyTemplateDraft(state.builder.draft)
+    ? els.content.querySelector(".builder-week-tabs")?.scrollLeft : null;
+  return { vertical, horizontal, weekLeft };
 }
 
 function restoreBuilderScrollState(captured) {
@@ -376,6 +378,17 @@ function restoreBuilderScrollState(captured) {
       if (el) el.scrollTop = top;
     });
 
+    if (captured.weekLeft != null) {
+      const strip = els.content.querySelector(".builder-week-tabs");
+      const active = strip?.querySelector(".builder-week-tab.is-active");
+      if (active) {
+        strip.scrollLeft = captured.weekLeft;
+        const bounds = strip.getBoundingClientRect();
+        const tab = active.getBoundingClientRect();
+        if (tab.left < bounds.left) strip.scrollLeft += tab.left - bounds.left;
+        else if (tab.right > bounds.right) strip.scrollLeft += tab.right - bounds.right;
+      }
+    }
     if (!captured.horizontal) return;
     const grid = els.content.querySelector(BUILDER_BLOCK_GRID_SELECTOR);
     if (!grid) return;
@@ -483,10 +496,42 @@ function bindBuilderBlockNavigation() {
   sync();
 }
 
+function focusTemplateCopyDialog(wasPicking) {
+  const modal = els.content.querySelector(".builder-block-picker-modal, .builder-overwrite-day-confirm-modal");
+  if (!modal) {
+    if (wasPicking) {
+      els.content.querySelector('[data-action="builder-open-block-picker"]')?.focus({ preventScroll: true });
+    }
+    return;
+  }
+  const cancel = modal.querySelector('button[data-action="builder-close-block-picker"], button[data-action="builder-overwrite-day-cancel"]');
+  const first = modal.querySelector(".builder-block-picker-source-choice button, .builder-block-picker-list button, .builder-block-picker-copy-whole");
+  (first || cancel)?.focus({ preventScroll: true });
+  modal.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancel?.click();
+    } else if (event.key === "Tab") {
+      const controls = [...modal.querySelectorAll("button:enabled, input:enabled, select:enabled, a[href]")]
+        .filter(el => el.tabIndex >= 0 && el.getClientRects().length);
+      const start = controls[0];
+      const end = controls.at(-1);
+      if (start && document.activeElement === (event.shiftKey ? start : end)) {
+        event.preventDefault();
+        (event.shiftKey ? end : start).focus();
+      }
+    }
+  });
+}
+
 export function renderBuilder() {
   preserveBuilderItemEdits(state.builder.draft);
   const scrollState = captureBuilderScrollState();
+  const weeklyTemplate = isWeeklyTemplateDraft(state.builder.draft);
+  const wasPicking = weeklyTemplate && Boolean(els.content.querySelector(".builder-block-picker-modal"));
   renderBuilderInner();
+  if (weeklyTemplate) focusTemplateCopyDialog(wasPicking);
   void mountBuilderRpeReview(els.content);
   bindBuilderBlockNavigation();
   autosizeTextareas(els.content);
@@ -845,7 +890,7 @@ function renderBuilderInner() {
     return;
   }
   els.content.innerHTML = `
-    <section class="content-section builder-workspace${k3 ? " has-k3" : ""}">
+    <section class="content-section builder-workspace${k3 ? " has-k3" : ""}${isWeeklyTemplate ? " is-weekly-template" : ""}">
       ${k3 ? renderK3BandHtml(k3) : ""}
       ${k3 ? renderK3OutcomeHtml(k3) : ""}
       <header class="builder-program-bar">
@@ -879,11 +924,18 @@ function renderBuilderInner() {
           <div class="section-heading">
             <div><p class="eyebrow">Day and session structure</p><h3>${isWeekly ? "Seven-day plan" : isWeeklyTemplate ? `Week ${currentTemplateWeek(state)}` : "Blocks and sessions"}</h3></div>
             <div class="builder-outline-info-buttons">
-              ${renderImportBlockIconButton()}${isWeekly ? "" : `<button class="plain-button icon-button builder-info-button" type="button" data-action="builder-open-info" data-info="program" aria-label="Program example"><span class="button-icon" aria-hidden="true">i</span><span class="builder-info-label">Program example</span></button>`}
+              ${isWeeklyTemplate ? "" : renderImportBlockIconButton()}${isWeekly ? "" : `<button class="plain-button icon-button builder-info-button" type="button" data-action="builder-open-info" data-info="program" aria-label="Program example"><span class="button-icon" aria-hidden="true">i</span><span class="builder-info-label">Program example</span></button>`}
               <button class="plain-button icon-button builder-info-button" type="button" data-action="builder-open-info" data-info="session" aria-label="Session example"><span class="button-icon" aria-hidden="true">i</span><span class="builder-info-label">Session example</span></button>
             </div>
           </div>
-          ${isWeeklyTemplate ? renderTemplateWeekStripHtml(state) : ""}
+          ${isWeeklyTemplate ? `
+            <div class="builder-template-copy-row">
+              ${renderImportBlockIconButton(true)}
+              ${state.builder.clipboard?.type === "cross-plan-block" ? '<span>Choose a day to paste the copied sessions.</span>'
+                : state.builder.clipboard?.type === "cross-plan-session" ? '<span>Choose a day to add this session.</span>'
+                : ["domain", "category", "section"].includes(state.builder.clipboard?.type) ? '<span>Use Paste beside a session, or add a session first.</span>' : ""}
+            </div>
+            ${renderTemplateWeekStripHtml(state)}` : ""}
           ${draft.blocks.length || !isWeekly ? `
             ${renderBuilderBlockNavigation(shownBlocks, { isWeekly, isWeeklyTemplate })}
             <div class="builder-block-grid">

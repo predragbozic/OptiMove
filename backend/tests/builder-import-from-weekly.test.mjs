@@ -375,6 +375,51 @@ test("7. only a weekly plan may feed a program or template: a program or templat
   ok(await paste(s.coach.cookie, sourceProgram.blockId, emptyDay));
 });
 
+test("weekly template draft takes blocks and sessions from templates and specific programs, without moving or sharing content", async () => {
+  const s = await squad("weeklycopy");
+  const cookie = s.coach.cookie;
+  const create = async (name) => ok(await api("/api/builder/plans", { method: "POST", cookie,
+    body: { planType: "program", templateKind: "weekly", weeks: 2, name } }), 201);
+  const target = await create("Weekly destination");
+  const day = target.blocks[7].id;
+  const specific = await program(s, { items: 1 });
+  const template = await program(s, { template: true, items: 2 });
+  const original = await blockTree(template.blockId);
+  const first = ok(await pasteSession(cookie, specific.sessionId, day));
+  assert.equal(first.plan.templateKind, "weekly");
+  assert.equal(first.blocks[7].sessions.length, 1);
+  const before = await blockTree(day);
+  assert.equal(before[0].title, "Old exercise 1");
+  assert.equal((await paste(cookie, template.blockId, day)).status, 409);
+  assert.deepEqual(await blockTree(day), before);
+  const overwrite = { confirmOverwrite: true };
+  const replaced = ok(await paste(cookie, template.blockId, day, overwrite));
+  assert.deepEqual(replaced.blocks.map(b => [b.id,b.index,b.name]), target.blocks.map(b => [b.id,b.index,b.name]));
+  const copied = await blockTree(day);
+  assert.deepEqual(copied.map(r => r.title), original.map(r => r.title));
+  assert.notEqual(copied[0].logical_session_id, original[0].logical_session_id);
+  const appended = ok(await pasteSession(cookie, template.sessionId, day));
+  assert.equal(appended.blocks[7].sessions.length, 2);
+  assert.equal(appended.blocks[0].sessions.length, 0);
+  const next = await create("Another weekly destination");
+  ok(await paste(cookie, day, next.blocks[0].id));
+  assert.equal((await blockTree(next.blocks[0].id)).length, 4);
+  ok(await paste(cookie, specific.blockId, day, overwrite));
+  assert.deepEqual(await blockTree(template.blockId), original);
+  assert.equal((await blockTree(next.blocks[0].id)).length, 4);
+  const after = await blockTree(day);
+  assert.equal(after.length, 1);
+  const stranger = await program(await squad("private"), { items: 1, template: true });
+  assert.equal((await paste(cookie, stranger.blockId, day, overwrite)).status, 404);
+  assert.equal((await pasteSession(cookie, stranger.sessionId, day)).status, 404);
+  assert.equal((await paste(cookie, target.blocks[0].id, day, overwrite)).status, 400);
+  assert.equal((await paste(cookie, next.blocks[1].id, day, overwrite)).status, 400);
+  const week = await weeklyPlan(s);
+  const emptyDay = (await q("select id from plans.plan_days where plan_id = $1 and id <> $2 limit 1", [week.planId, week.dayId]))[0];
+  assert.equal((await paste(cookie, emptyDay.id, day, overwrite)).status, 400);
+  assert.deepEqual(await blockTree(day), after);
+});
+
 test("8. GET /sessions/:id/nodes?items=1 adds each section's first exercises (capped), only when asked, with the same access as the nodes", async () => {
   const s = await squad("thumbs");
   const other = await squad("thumbsstranger");
