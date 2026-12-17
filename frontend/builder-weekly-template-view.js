@@ -4,6 +4,21 @@
 import { escapeHtml } from "./utils.js";
 
 export const isWeeklyTemplateDraft = (draft) => draft?.plan?.planType === "program" && draft?.plan?.templateKind === "weekly";
+
+// A confirmation is valid only in the draft that produced it. A week may
+// have been removed while the server was checking for existing sessions.
+export function canConfirmDayPaste(draft, pending) {
+  if (!pending?.targetDayId) return false;
+  if (!pending.targetPlanId) return !draft?.plan?.id;
+  return pending.targetPlanId === draft?.plan?.id &&
+    draft.blocks?.some(block => block.id === pending.targetDayId);
+}
+
+// Only ordinary programs and block templates are restricted to dated weekly sources.
+export function pickerSourceLocked(state) {
+  const draft = state.builder.draft;
+  return Boolean(draft?.plan?.planType) && draft.plan.planType !== "weekly" && !isWeeklyTemplateDraft(draft);
+}
 export const weekOfBlock = (block) => Math.floor((Number(block.index) - 1) / 7) + 1;
 export const dayOfBlock = (block) => ((Number(block.index) - 1) % 7) + 1;
 

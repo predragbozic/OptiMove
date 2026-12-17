@@ -59,8 +59,18 @@ function renderCopyDayIconButton(dayId) {
 // not per-day - unlike Copy/Paste day, this isn't tied to any one day, so
 // showing it 7 times (once per weekly day) would just be 7 identical
 // buttons doing the exact same thing.
-export function renderImportBlockIconButton() {
+export function renderImportBlockIconButton(showLabel = false) {
+  if (showLabel) return `<button class="plain-button compact-button builder-template-copy" type="button" data-action="builder-open-block-picker">${ICON_IMPORT}<span>Copy from another plan</span></button>`;
   return `<button class="plain-button builder-icon-action builder-copy-icon" type="button" data-action="builder-open-block-picker" aria-label="Copy from another plan" title="Copy from another plan">${ICON_IMPORT}</button>`;
+}
+
+function renderTemplateDayPaste(block, context) {
+  const session = context.clipboard?.type === "cross-plan-session";
+  if (!session && context.clipboard?.type !== "cross-plan-block") return "";
+  const label = session ? "Add session" : "Paste";
+  return `<button class="plain-button compact-button builder-template-copy" type="button"
+    data-action="${session ? "builder-paste-session" : "builder-paste-day"}" data-day-id="${escapeAttr(block.id)}"
+    aria-label="${label} · ${escapeAttr(block.name)}">${ICON_PASTE}<span>${label}</span></button>`;
 }
 
 // Only rendered on days OTHER than the one currently in the clipboard when
@@ -399,7 +409,7 @@ export function renderBuilderBlock(block, selectedSessionId, selectedNodeId, isW
           ${templateDay ? "" : `<form class="builder-day-label-inline" data-builder-form="update-block" data-builder-autosave data-block-id="${escapeAttr(block.id)}"><input name="name" class="builder-block-title-input" value="${escapeAttr(block.name || "")}" placeholder="${escapeAttr(namePlaceholder)}" aria-label="${escapeAttr(nameLabel)}"></form>`}
           ${secondary ? `<span class="builder-block-secondary">${escapeHtml(secondary)}</span>` : ""}
         </div>
-        ${templateDay ? "" : isWeekly
+        ${templateDay ? renderTemplateDayPaste(block, context) : isWeekly
           ? `<div class="builder-block-head-actions">${renderCopyDayIconButton(block.id)}${renderPasteDayIconButton(block.id, context)}${renderPasteSessionIconButton(block.id, context)}</div>`
           : `<div class="builder-block-head-actions">${renderCopyBlockIconButton(block.id)}${renderPasteDayIconButton(block.id, context, { crossPlanOnly: true })}${renderPasteSessionIconButton(block.id, context, { weeklySourceOnly: true })}${renderDeleteIconButton("builder-delete-block", `data-block-id="${escapeAttr(block.id)}"`, "Delete block")}</div>`}
       </div>

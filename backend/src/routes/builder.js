@@ -1981,6 +1981,11 @@ async function lockProgramEditTarget(client, writer, planId, { deleting = false 
   } else {
     await lockCopyTargetPlan(client, planId);
   }
+  return requireLockedProgramEditTarget(client, writer, planId);
+}
+
+async function requireLockedProgramEditTarget(client, writer, planId) {
+  assertProgramEditHeld(writer);
   const current = await getEditablePlan(writer.actor, planId, client.query.bind(client));
   if (!current) throw refuseProgramEdit(404, "Draft program not found");
   await assertProgramEditOwnership(client, writer.scope, current);
@@ -2238,17 +2243,22 @@ router.post("/blocks/:blockId/copy", withBatchReuseGuard(async (req, res, next) 
 
 // Which plan kinds a paste may join. A weekly target (fixed seven calendar
 // days, each with a date) takes content from any plan the caller may copy
-// from, as before. A program or block-template target (blocks with no date
-// at all) takes content from a WEEKLY plan only: that is the one new
-// direction, kept narrow on purpose (program-to-program stays the block
-// copy within one program). Only content moves: sessions/nodes/items are
+// from. A weekly template stores its seven-day weeks as program blocks.
+// Its draft can take a block or session from another template or specific
+// program too. Ordinary program blocks still only accept a weekly plan.
+// Only content moves: sessions/nodes/items are
 // re-inserted under fresh ids (no logical_session_id is carried, so no RPE
 // result, activity link or metric event names a copy), and the day's own
 // date, note and calendar links are never touched. Rights, workspace scope
 // and the published-plan session guard are unchanged and run before this.
-function pasteKindError(targetPlan, sourcePlan, noun) {
+async function pasteKindError(targetPlan, sourcePlan, noun, allowCrossPlan, runQuery = query) {
   if (targetPlan.plan_type === "weekly") return null;
   if (sourcePlan.plan_type === "weekly") return null;
+  if (allowCrossPlan && targetPlan.plan_type === "program" && targetPlan.is_template &&
+      !targetPlan.athlete_uuid && isDraftPlanRow(targetPlan) &&
+      sourcePlan.id !== targetPlan.id && sourcePlan.id !== targetPlan.edit_source_plan_id &&
+      (sourcePlan.is_template || sourcePlan.athlete_id) &&
+      await weeklyTemplateFacts(runQuery, targetPlan.id)) return null;
   return `${noun} paste into a program or template is only available from a weekly plan.`;
 }
 
@@ -2270,11 +2280,10 @@ async function respondCopyIntoDay(req, res, next, source, target, { allowCrossPl
   try {
     // Rights first: an unreadable source and a missing one are the same 404,
     // and the plan-kind rule below runs only once both ids resolved for this
-    // caller (a program or template target may take content from a weekly
-    // plan only - see pasteKindError).
+    // caller. Recheck the same rule under the transaction's plan locks.
     if (!target) return res.status(404).json({ error: "Target day not found." });
     if (!source) return res.status(404).json({ error: "Source not found." });
-    const kindError = pasteKindError(target.plan, source.plan, "Day");
+    const kindError = await pasteKindError(target.plan, source.plan, "Day", allowCrossPlan);
     if (kindError) return res.status(400).json({ error: kindError });
     if (source.plan.id === target.plan.id && source.id === target.id) return res.status(400).json({ error: "Choose a different day to paste into." });
     if (!allowCrossPlan && source.plan.id !== target.plan.id) {
@@ -2298,10 +2307,12 @@ async function respondCopyIntoDay(req, res, next, source, target, { allowCrossPl
     }
     await lockCopyTargetPlan(client, source.plan.id, { dayId: source.id });
     await lockCopyTargetPlan(client, target.plan.id, { dayId: target.id });
-    await assertProgramEditTargets(client, writer, [target.plan]);
+    const currentTarget = await requireLockedProgramEditTarget(client, writer, target.plan.id);
     const readSource = allowCrossPlan ? getCopySourceBlock : getEditableBlock;
     const refreshedSource = await readSource(writer.sourceActor, source.id, client.query.bind(client));
     if (!refreshedSource || refreshedSource.plan.id !== source.plan.id) throw refuseProgramEdit(404, "Source not found.");
+    const blocked = await pasteKindError(currentTarget, refreshedSource.plan, "Day", allowCrossPlan, client.query.bind(client));
+    if (blocked) throw refuseProgramEdit(400, blocked);
     if (req.body?.confirmOverwrite !== true && await dayHasContentWithClient(client, target.id)) {
       await client.query("rollback");
       client.release();
@@ -2319,6 +2330,11 @@ async function respondCopyIntoDay(req, res, next, source, target, { allowCrossPl
     }
     await deleteDayContentWithClient(client, target.id);
     const copies = await copyDaySessions(client, source.id, target.id);
+    // The source could have been emptied in a different tab since it was
+    // picked. Roll back the replacement rather than clearing a template day.
+    if (!copies.size && currentTarget.is_template && await weeklyTemplateFacts(client.query.bind(client), currentTarget.id)) {
+      throw refuseProgramEdit(400, "There are no sessions to copy. Choose a different source.");
+    }
     if (recordRpeCopy) await recordBuilderRpeCopyIfTracked(client, { planId: target.plan.id, sourcePlanId: source.plan.id, copies });
     await assertExerciseReuseAllowed(client, req.user.id, { dayIds: [target.id], guard: req.exerciseReuseGuard });
     await recordProgramEditUse(client, writer.checked);
@@ -2514,7 +2530,7 @@ router.post("/sessions/:sessionId/copy-into/:targetDayId", withBatchReuseGuard(a
     if (!source) return res.status(404).json({ error: "Source session not found." });
     const target = await getEditableBlock(req, req.params.targetDayId);
     if (!target) return res.status(404).json({ error: "Target day not found." });
-    const kindError = pasteKindError(target.plan, source.plan, "Session");
+    const kindError = await pasteKindError(target.plan, source.plan, "Session", true);
     if (kindError) return res.status(400).json({ error: kindError });
 
     client = await pool.connect();
@@ -2529,9 +2545,11 @@ router.post("/sessions/:sessionId/copy-into/:targetDayId", withBatchReuseGuard(a
       if (plans.rowCount !== 2) throw Object.assign(new Error("Program not found."), { status: 404 });
     }
     await lockCopyTargetPlan(client,target.plan.id,{dayId:target.id});
-    await assertProgramEditTargets(client, writer, [target.plan]);
+    const currentTarget = await requireLockedProgramEditTarget(client, writer, target.plan.id);
     const refreshedSource = await getCopySourceSession(writer.sourceActor, source.id, client.query.bind(client));
     if (!refreshedSource || refreshedSource.plan.id !== source.plan.id) throw refuseProgramEdit(404, "Source session not found.");
+    const blocked = await pasteKindError(currentTarget, refreshedSource.plan, "Session", true, client.query.bind(client));
+    if (blocked) throw refuseProgramEdit(400, blocked);
     source = refreshedSource;
     const { rows: [currentSource] } = await client.query(
       `select ps.training_load_enabled, ps.rpe_enabled
@@ -5491,9 +5509,9 @@ async function lockCopyTargetPlan(client,planId,{dayId=null,sessionId=null}={}) 
   if(child&&!child.rowCount)throw Object.assign(new Error('Copy target not found'),{status:404});
 }
 
-async function getCopySource(req, planId) {
-  if (!(await canAccessPlan(query, req, planId))) return null;
-  const result = await query(
+async function getCopySource(req, planId, runQuery = query) {
+  if (!(await canAccessPlan(runQuery, req, planId))) return null;
+  const result = await runQuery(
     // `is_active = true` alone excludes a plan's own currently-open edit
     // draft (POST /plans/:planId/edit inserts that hidden row with
     // is_active = FALSE on purpose, so it never shows up in normal plan
