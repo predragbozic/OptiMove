@@ -35118,3 +35118,80 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
   .tl-planned-day summary span { width: 100%; padding-left: 20px; }
   .tl-day-counts { display: none; }
 }
+
+/* Exercise instructions, shared by the library and the plan editor. */
+.instruction-field {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+.instruction-field .search-field { display: contents; }
+.instruction-field .instruction-label { order: -1; }
+.instruction-field textarea { width: 100%; min-width: 0; resize: vertical; }
+.instruction-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.instruction-tools button {
+  display: inline-grid;
+  place-items: center;
+  min-width: 30px;
+  min-height: 32px;
+  padding: 3px 5px;
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 7px;
+  color: #253948;
+  font: 600 14px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+.instruction-tools button:hover, .instruction-tools button:focus-visible {
+  background: #ebf6f4;
+  border-color: #23766b;
+}
+.instruction-tools i { width: 14px; height: 14px; background: currentColor; border-radius: 50%; }
+.instruction-preview {
+  background: #f6faf9;
+  padding: 9px 12px;
+  border-left: 3px solid #87c4b9;
+  border-radius: 6px;
+  text-align: left;
+}
+.instruction-preview small {
+  display: block;
+  margin-bottom: 5px;
+  color: #536a70;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.instruction-text, .exercise-item .item-description, .detail-notes p:last-child,
+.builder-item-instruction-preview { overflow-wrap: anywhere; }
+.instruction-text, .exercise-list .exercise-item .item-description {
+  color: #324552;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.exercise-item-top .instruction-wide {
+  grid-column: 1 / -1;
+  min-width: 0;
+  width: 100%;
+  border-top: 1px solid var(--line);
+  padding: 3px 0 0;
+  text-align: left;
+}
+.exercise-list.is-vertical .instruction-wide .item-description {
+  max-height: none;
+  overflow: visible;
+}
+.exercise-item-top:has(> .instruction-wide):not(:has(.exercise-item-summary)) .exercise-media-stack {
+  grid-column: 1 / -1;
+}
+.exercise-item-top:has(> .instruction-wide) .exercise-media { max-width: 220px; }
+.instruction-teal { color: #09665a; }
+.instruction-blue { color: #1e51ac; }
+.instruction-amber { color: #905000; }
+.instruction-red { color: #ae2636; }

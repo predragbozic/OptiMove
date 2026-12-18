@@ -1,7 +1,7 @@
+import { instructionField, renderInstruction } from "./exercise-instruction.js";
 import { normalizeExerciseView, renderExerciseThumb } from "./exercise-view-modes.js";
 import { libraryDragAvailable } from "./builder-library-drag.js";
 import { exerciseMediaOf, hasAnyMedia, mediaAccessAttributes } from "./media.js";
-import { autogrowRows } from "./textarea-autosize.js";
 import { escapeAttr, escapeHtml } from "./utils.js";
 import { exerciseText, planItemText } from "./exercise-text.js";
 
@@ -23,7 +23,7 @@ export function renderCustomExerciseModal(section, dose = {}) {
         <div class="builder-modal-head"><div><p class="eyebrow">${escapeHtml(section.name)}</p><h3>Add custom exercise</h3><p class="muted">This creates a private exercise in your library and adds it to this Exercise section.</p></div><button class="plain-button icon-button" type="button" data-action="builder-close-custom-exercise" aria-label="Close"><span class="button-icon">x</span></button></div>
         <form class="builder-custom-exercise-form" data-builder-form="add-custom-exercise" data-node-id="${escapeAttr(section.id)}">
           <label class="search-field"><span>Exercise name</span><input name="name" required placeholder="e.g. Tempo running - custom"></label>
-          <label class="search-field"><span>Instruction</span><textarea name="instruction" rows="3" data-autogrow placeholder="Coaching instruction"></textarea></label>
+          ${instructionField("", "custom")}
           <div class="builder-dose-inputs"><label><span>Sets</span><input name="sets" placeholder="3" value="${escapeAttr(dose.sets || "")}"></label><label><span>Reps</span><input name="reps" placeholder="8" value="${escapeAttr(dose.reps || "")}"></label><label><span>Load</span><input name="load" placeholder="Optional" value="${escapeAttr(dose.load || "")}"></label></div>
           <label class="search-field"><span>Image URL</span><input name="imageUrl" type="url" placeholder="https://..."></label>
           <label class="search-field"><span>Video URL</span><input name="videoUrl" type="url" placeholder="https://..."></label>
@@ -144,7 +144,7 @@ export function renderBuilderItems(node) {
         <label><span>Reps</span><input name="reps" value="${escapeAttr(item.reps || "")}"></label>
         <label><span>Load</span><input name="load" value="${escapeAttr(item.load || "")}"></label>
       </div>
-      <label class="search-field"><span>Instruction</span><textarea name="description" rows="${autogrowRows(planItemText(item, "description"))}" data-autogrow placeholder="Coaching instruction for this exercise">${escapeHtml(planItemText(item, "description") || "")}</textarea></label>
+      ${instructionField(planItemText(item, "description"))}
       <small class="builder-autosave-hint">Changes save automatically.</small>
     </form>
   `).join("")}</div>`;
@@ -224,12 +224,12 @@ export function renderBuilderItemEdit(node, itemId, instructionOpen) {
         <div class="builder-item-instruction">
           <button class="builder-item-instruction-toggle" type="button" data-action="builder-toggle-item-instruction" aria-expanded="${instructionOpen ? "true" : "false"}"><span>Instruction</span><span aria-hidden="true">${instructionOpen ? "&#9652;" : "&#9662;"}</span></button>
           ${instructionOpen
-            ? `<label class="search-field"><span class="visually-hidden">Instruction</span><textarea name="description" rows="${autogrowRows(planItemText(item, "description"))}" data-autogrow placeholder="Coaching instruction for this exercise">${escapeHtml(planItemText(item, "description") || "")}</textarea></label>`
+            ? instructionField(planItemText(item, "description"), "description", true)
             // Instruction is collapsed - no textarea in the DOM. This hidden
             // input carries the instruction as shown; left unchanged, it is
             // not sent (builder-item-edits.js), and PATCH /items/:itemId keeps
             // an instruction the request does not name.
-            : `<input type="hidden" name="description" value="${escapeAttr(planItemText(item, "description") || "")}">${planItemText(item, "description") ? `<p class="builder-item-instruction-preview muted">${escapeHtml(planItemText(item, "description"))}</p>` : ""}`}
+            : `<input type="hidden" name="description" value="${escapeAttr(planItemText(item, "description") || "")}">${planItemText(item, "description") ? `<p class="builder-item-instruction-preview muted">${renderInstruction(planItemText(item, "description"))}</p>` : ""}`}
         </div>
         <small class="builder-autosave-hint">Changes save automatically.</small>
       </form>

@@ -1,3 +1,4 @@
+import { renderInstruction } from "./exercise-instruction.js";
 import { canWriteExercise } from "./permission-nav.js";
 import { exerciseMediaOf, hasAnyMedia, mediaAccessAttributes, renderImage, renderMediaImage } from "./media.js";
 import { renderExerciseThumb } from "./exercise-view-modes.js";
@@ -32,7 +33,9 @@ export function renderExerciseItemHtml(item, itemId, layout) {
   if (!isExerciseItem(item)) return renderOrganizationItemHtml(item, color);
   const title = planItemText(item, "title");
   const description = planItemText(item, "description");
+  const instruction = description ? `<span class="item-description">${renderInstruction(description)}</span>` : "";
   if (layout === "vertical") {
+    const fullWidth = /[\r\n]/.test(description) || description.length > 85;
     return `
       <article class="plan-item exercise-item exercise-item-vertical ${hasMedia ? "" : "no-media"}" style="border-left-color:${escapeAttr(color)}">
         <div class="exercise-item-top">
@@ -46,10 +49,11 @@ export function renderExerciseItemHtml(item, itemId, layout) {
               </button>
             ` : ""}
           </div>
-          <button class="exercise-open plan-exercise-open exercise-item-summary" data-action="open-exercise" data-item-id="${escapeAttr(itemId)}">
+          ${doseRows.length || !fullWidth ? `<button class="exercise-open plan-exercise-open exercise-item-summary" data-action="open-exercise" data-item-id="${escapeAttr(itemId)}">
             ${doseRows.length ? renderDoseMiniHtml(doseRows) : ""}
-            ${description ? `<span class="item-description">${escapeHtml(description)}</span>` : ""}
-          </button>
+            ${fullWidth ? "" : instruction}
+          </button>` : ""}
+          ${fullWidth ? `<button class="exercise-open instruction-wide" data-action="open-exercise" data-item-id="${escapeAttr(itemId)}">${instruction}</button>` : ""}
         </div>
       </article>
     `;
@@ -66,7 +70,7 @@ export function renderExerciseItemHtml(item, itemId, layout) {
           <span class="item-title">${escapeHtml(title || "Untitled")}</span>
         </span>
         ${doseRows.length ? renderDoseMiniHtml(doseRows) : ""}
-        ${description ? `<span class="item-description">${escapeHtml(description)}</span>` : ""}
+        ${instruction}
       </button>
     </article>
   `;
@@ -157,7 +161,7 @@ export function renderExerciseDetailHtml({ item, itemId, ids, getItemById }) {
                 ${noteRows.map(([label, value]) => `
                   <section>
                     <p class="eyebrow">${escapeHtml(label)}</p>
-                    <p>${escapeHtml(value)}</p>
+                    <p>${label === "Description" || label === "Instruction" ? renderInstruction(value) : escapeHtml(value)}</p>
                   </section>
                 `).join("")}
               </div>
