@@ -61,3 +61,40 @@ test("Return continues numbered and bulleted lines, empty item exits list", () =
     assert.equal(input.value, first + "Rad\n");
   }
 });
+
+test("new library and custom exercises display formatting directly and submit text", () => {
+  for (const field of ["instruction", "instructionEn", "custom"]) {
+    const { window } = new JSDOM(`<form>${instructionField("**Rad**\n\n[amber]Pauza[/amber]", field)}</form>`);
+    const doc = window.document;
+    installInstructionTools(doc);
+    const rich = doc.querySelector(".instruction-rich");
+    assert.equal(rich.textContent, "RadPauza");
+    assert.equal(rich.querySelector("strong").textContent, "Rad");
+    assert.equal(doc.querySelector("textarea").hidden, true);
+    rich.querySelector("strong").textContent = "Trčanje";
+    rich.dispatchEvent(new window.Event("input", { bubbles: true }));
+    assert.equal(doc.querySelector("textarea").value, "**Trčanje**\n\n[amber]Pauza[/amber]");
+  }
+});
+
+test("add dialog keeps the default when untouched, supports an override or removal, and allows cancel", async () => {
+  const { confirmExerciseInstruction } = await import("../exercise-instruction.js");
+  const { window } = new JSDOM("<main></main>");
+  const doc = window.document;
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  window.HTMLDialogElement.prototype.close = function () { this.dispatchEvent(new window.Event("close")); };
+  installInstructionTools(doc);
+  const values = [];
+  for (const change of [null, "cancel", "edit", "empty"]) {
+    confirmExerciseInstruction(doc.querySelector("main"), "AE1", "1. **Rad**\n2. Pauza", value => values.push(value));
+    const rich = doc.querySelector(".instruction-rich");
+    assert.equal(rich.querySelectorAll("li").length, 2);
+    if (change === "edit") rich.querySelector("strong").textContent = "Sprint";
+    if (change === "empty") rich.replaceChildren();
+    if (change) rich.dispatchEvent(new window.Event("input", { bubbles: true }));
+    doc.querySelector(change === "cancel" ? "footer .plain-button" : "footer .primary-button").click();
+    await Promise.resolve();
+    assert.equal(doc.querySelector("dialog"), null);
+  }
+  assert.deepEqual(values, [undefined, "1. **Sprint**\n2. Pauza", ""]);
+});

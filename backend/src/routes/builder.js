@@ -2991,6 +2991,10 @@ router.post("/nodes/:nodeId/exercises", withBatchReuseGuard(async (req, res, nex
     let node = await getEditableNode(req, req.params.nodeId);
     if (!node) return res.status(404).json({ error: "Program node not found" });
     if (node.node_type !== "section") return res.status(400).json({ error: "Exercises can only be added to a section." });
+    const hasInstruction = Object.hasOwn(req.body ?? {}, "instruction");
+    if (hasInstruction && typeof req.body.instruction !== "string") {
+      return res.status(400).json({ error: "Instruction must be text." });
+    }
     const dose = doseFields(req.body);
     client = await pool.connect();
     const runQuery = (sql, params) => client.query(sql, params);
@@ -3039,7 +3043,7 @@ router.post("/nodes/:nodeId/exercises", withBatchReuseGuard(async (req, res, nex
         $18, $19, $20, $21, $22, $23,
         $24, $25, $26, $27, $28, $29) returning id`,
       [node.plan_session_id, node.id, exercise.id, exercise.name,
-        text(exercise.instruction) || text(exercise.execution_notes) || text(exercise.aim) || null,
+        hasInstruction ? nullableText(req.body.instruction) : text(exercise.instruction) || text(exercise.execution_notes) || text(exercise.aim) || null,
         exercise.image_url, exercise.video_url, dose.sets, dose.reps, dose.load, order,
         ancestry.domain?.name || null, ancestry.domain?.color || null, ancestry.domain?.icon_url || null, ancestry.domain?.short_note || null, ancestry.domain?.note || null, ancestry.domain?.node_order ?? null,
         ancestry.category?.name || null, ancestry.category?.color || null, ancestry.category?.icon_url || null, ancestry.category?.short_note || null, ancestry.category?.note || null, ancestry.category?.node_order ?? null,

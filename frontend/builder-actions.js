@@ -9,7 +9,8 @@ import { invalidateCoachHomeCache } from "./coach-home-data.js";
 import { invalidateAthleteHomeCache } from "./athlete-home-data.js";
 import { invalidateCentralCalendarCache } from "./central-calendar-data.js";
 import { normalizeExerciseView, saveExerciseViewPreference } from "./exercise-view-modes.js";
-import { planItemText } from "./exercise-text.js";
+import { confirmExerciseInstruction } from "./exercise-instruction.js";
+import { exerciseText, planItemText } from "./exercise-text.js";
 import { isK3CalendarWorkingDraft, k3AdoptDraft, k3DefaultAmPm, k3SetTimeMessage, k3TimeRefusal } from "./central-calendar-k3-actions.js";
 import { emptyBlockPicker, emptyBuilderState, state } from "./state.js";
 import { focusBuilderSessionsLocked, planSessionsLockedText } from "./builder-sessions-locked.js";
@@ -799,11 +800,12 @@ export async function moveBuilderItemTo(itemId, targetIndex, handlers) {
 
 // Adds one library exercise to the end of the open section with the dose
 // typed above the library (Sets / Reps / Load), and shows it.
-async function addExerciseToSection(section, exerciseId, panel, handlers) {
+async function addExerciseToSection(section, exerciseId, panel, handlers, instruction) {
   const doseInput = (name) => panel?.querySelector(`[data-builder-new-dose][name="${name}"]`);
   setBuilderDraft(await addBuilderWorkingStructure(`/api/builder/nodes/${encodeURIComponent(section.id)}/exercises`, "weekly-library-exercise", section.id,
     exerciseAddPayload({
       exerciseId,
+      ...(instruction === undefined ? {} : { instruction }),
       sets: doseInput("sets")?.value || "",
       reps: doseInput("reps")?.value || "",
       load: doseInput("load")?.value || "",
@@ -2044,6 +2046,14 @@ export async function handleBuilderItemAction(action, handlers) {
     const section = findBuilderNode(state.builder.draft, state.builder.selectedNodeId);
     const panel = action.closest(".builder-section-panel");
     if (!section || section.type !== "section") return true;
+    if (panel?.querySelector("[data-before-add-instruction]")?.checked) {
+      const exercise = state.builder.exercises.find(row => row.id === action.dataset.exerciseId);
+      if (!exercise) return true;
+      const original = exerciseText(exercise, "instruction") || exercise.execution_notes || exercise.aim || "";
+      confirmExerciseInstruction(panel, exerciseText(exercise, "name"), original, instruction =>
+        addExerciseToSection(section, exercise.id, panel, handlers, instruction));
+      return true;
+    }
     action.disabled = true;
     // Only the button's word changes: its "+" (shown in the landscape Tile)
     // and the word's own element stay, so a failed add restores them as

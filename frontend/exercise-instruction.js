@@ -1,3 +1,4 @@
+import { bindRichInputs, formatRich, richLines } from "./instruction-rich.js";
 import { escapeHtml } from "./utils.js";
 import { autogrowRows } from "./textarea-autosize.js";
 
@@ -39,6 +40,7 @@ export function instructionField(value = "", field = "description", compact = fa
   const library = field === "instruction" || field === "instructionEn";
   const english = field === "instructionEn";
   const custom = field === "custom";
+  const rich = library || custom || field === "addition";
   const attrs = library
     ? `class="builder-text-input" rows="3" ${english ? 'lang="en" ' : ""}data-exercise-editor-field="${field}"`
     : custom ? 'name="instruction" rows="3" data-autogrow placeholder="Coaching instruction"'
@@ -51,8 +53,9 @@ export function instructionField(value = "", field = "description", compact = fa
       ${colors.map(color => button(color, "Text color - " + color, '<i class="instruction-' + color + '" aria-hidden="true"></i>')).join("")}
       ${button("clear", "Clear formatting", "T×")}
     </div>
-    <label class="search-field"><span class="${compact ? "visually-hidden" : "instruction-label"}">Instruction${english ? " (English)" : ""}</span><textarea ${attrs}>${escapeHtml(value)}</textarea></label>
-    <div class="instruction-preview" ${value ? "" : "hidden"}><small>Athlete preview</small><div class="instruction-text">${renderInstruction(value)}</div></div>
+    ${rich ? `<label class="instruction-label"><span>Instruction${english ? " (English)" : ""}</span><textarea ${attrs} hidden>${escapeHtml(value)}</textarea></label>
+    <div class="instruction-rich" role="textbox" aria-label="Instruction${english ? " (English)" : ""}" aria-multiline="true" contenteditable="true" lang="${english ? "en" : "sr-Latn"}">${richLines(value, renderInstruction)}</div>` : `<label class="search-field"><span class="${compact ? "visually-hidden" : "instruction-label"}">Instruction${english ? " (English)" : ""}</span><textarea ${attrs}>${escapeHtml(value)}</textarea></label>
+    <div class="instruction-preview" ${value ? "" : "hidden"}><small>Athlete preview</small><div class="instruction-text">${renderInstruction(value)}</div></div>`}
   </div>`;
 }
 
@@ -108,16 +111,22 @@ function format(input, command) {
 }
 
 export function installInstructionTools(root) {
+  bindRichInputs(root);
   root.addEventListener("mousedown", event => {
     if (event.target.closest?.("[data-instruction-format]")) event.preventDefault();
   });
   root.addEventListener("click", event => {
     const tool = event.target.closest?.("[data-instruction-format]");
-    if (tool) format(tool.closest(".instruction-field").querySelector("textarea"), tool.dataset.instructionFormat);
+    if (!tool) return;
+    const field = tool.closest(".instruction-field");
+    const editor = field.querySelector(".instruction-rich");
+    if (editor) formatRich(editor, tool.dataset.instructionFormat);
+    else format(field.querySelector("textarea"), tool.dataset.instructionFormat);
   });
   root.addEventListener("input", ({ target }) => {
     if (!target.matches?.(".instruction-field textarea")) return;
     const preview = target.closest(".instruction-field").querySelector(".instruction-preview");
+    if (!preview) return;
     preview.hidden = !target.value;
     preview.querySelector(".instruction-text").innerHTML = renderInstruction(target.value);
   });
@@ -148,4 +157,43 @@ function continueList(event) {
   if (line === prefix) return replace(input, pos - prefix.length, pos, "");
   const next = prefix === "• " ? prefix : (parseInt(prefix, 10) + 1) + ". ";
   replace(input, pos, pos, "\n" + next, 1 + next.length);
+}
+
+// Add with a plan-specific instruction. No request until the coach confirms.
+export function confirmExerciseInstruction(panel, title, original, save) {
+  const dialog = panel.ownerDocument.createElement("dialog");
+  dialog.className = "instruction-dialog";
+  dialog.setAttribute("aria-label", "Add exercise with instruction");
+  dialog.innerHTML = `<h3>${escapeHtml(title)}</h3>
+    <p class="muted">Changes apply to this exercise in this plan only.</p>
+    ${instructionField(original, "addition")}
+    <p role="alert" hidden></p>
+    <footer><button type="button" class="plain-button">Cancel</button>
+    <button type="button" class="primary-button">Add to section</button></footer>`;
+  panel.append(dialog);
+  const [cancel, add] = dialog.querySelectorAll("footer button");
+  const error = dialog.querySelector("[role=alert]");
+  const input = dialog.querySelector("textarea");
+  const editor = dialog.querySelector(".instruction-rich");
+  dialog.addEventListener("keydown", event => event.stopPropagation());
+  dialog.addEventListener("cancel", event => { if (add.disabled) event.preventDefault(); });
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  cancel.onclick = () => dialog.close();
+  add.onclick = async () => {
+    if (add.disabled) return;
+    cancel.disabled = add.disabled = true;
+    dialog.querySelector(".instruction-field").inert = true;
+    error.hidden = true;
+    try {
+      await save(input.value === original.replace(/\r\n?/g, "\n") ? undefined : input.value);
+      dialog.close();
+    } catch (e) {
+      cancel.disabled = add.disabled = false;
+      dialog.querySelector(".instruction-field").inert = false;
+      error.textContent = e.message || "Could not add exercise. Try again.";
+      error.hidden = false;
+    }
+  };
+  dialog.showModal();
+  editor.focus();
 }

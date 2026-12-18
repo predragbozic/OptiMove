@@ -35195,3 +35195,53 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
 .instruction-blue { color: #1e51ac; }
 .instruction-amber { color: #905000; }
 .instruction-red { color: #ae2636; }
+
+.instruction-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.instruction-option input { width: 18px; height: 18px; margin: 0; accent-color: #09665a; }
+.instruction-field > textarea[hidden] { display: none; }
+.instruction-field > .instruction-label { font-size: 12px; font-weight: 700; color: var(--muted); }
+.instruction-rich {
+  padding: 10px 12px;
+  background: white;
+  color: #324552;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  min-height: 96px;
+  max-height: 36dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 16px;
+  line-height: 1.5;
+  cursor: text;
+}
+.instruction-rich:focus { outline: 2px solid #23766b; outline-offset: 1px; }
+.instruction-rich :is(ol, ul) { padding-inline-start: 1.6em; margin: 0; }
+.instruction-dialog {
+  width: min(460px, 94vw);
+  max-height: 92dvh;
+  margin: auto;
+  padding: 20px;
+  border: 0;
+  border-radius: 14px;
+  color: var(--text);
+}
+.instruction-dialog::backdrop { background: rgb(16 35 45 / 48%); }
+.instruction-dialog h3 { margin: 0; overflow-wrap: anywhere; }
+.instruction-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.instruction-dialog [role=alert] { color: #ae2636; }
+.instruction-dialog footer .primary-button {
+  padding: 10px 14px;
+  background: #09665a;
+  color: white;
+  font-weight: 650;
+  border: 0;
+  border-radius: 8px;
+}

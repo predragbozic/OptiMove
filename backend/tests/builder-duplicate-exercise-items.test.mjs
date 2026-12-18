@@ -99,7 +99,7 @@ test("1. adding the same library exercise twice to the same section creates two 
 
   const first = await api(`/api/builder/nodes/${sectionId}/exercises`, { method: "POST", cookie, body: { exerciseId, sets: "3", reps: "8", load: "40 kg" } });
   assert.equal(first.status, 201);
-  const second = await api(`/api/builder/nodes/${sectionId}/exercises`, { method: "POST", cookie, body: { exerciseId, sets: "4", reps: "6", load: "45 kg" } });
+  const second = await api(`/api/builder/nodes/${sectionId}/exercises`, { method: "POST", cookie, body: { exerciseId, sets: "4", reps: "6", load: "45 kg", instruction: "**10′** trčanje\n[amber]Pauza[/amber]" } });
   assert.equal(second.status, 201);
 
   const node = second.body.blocks[0].sessions[0].nodes[0];
@@ -108,6 +108,10 @@ test("1. adding the same library exercise twice to the same section creates two 
   assert.notEqual(matching[0].id, matching[1].id, "the two items must have different ids");
   assert.equal(matching[0].sets, "3");
   assert.equal(matching[1].sets, "4");
+  assert.equal(matching[1].description, "**10′** trčanje\n[amber]Pauza[/amber]");
+  assert.equal(matching[0].description, first.body.blocks[0].sessions[0].nodes[0].items[0].description);
+  const source = (await query("select instruction, execution_notes, aim from library.exercises where id=$1", [exerciseId])).rows[0];
+  assert.equal(matching[0].description, source.instruction?.trim() || source.execution_notes?.trim() || source.aim?.trim() || "");
 });
 
 test("2. editing one duplicate's dose/instruction never changes the other duplicate", async () => {
