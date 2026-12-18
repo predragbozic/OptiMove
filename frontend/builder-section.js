@@ -104,6 +104,7 @@ function renderBuilderSectionPanel(state, selectedNode) {
               <label><span>Reps</span><input data-builder-new-dose name="reps" placeholder="e.g. 8"></label>
               <label><span>Load</span><input data-builder-new-dose name="load" placeholder="e.g. 40 kg"></label>
             </div>
+            <label class="instruction-option"><input type="checkbox" data-before-add-instruction> Edit instruction before adding</label>
           </div>
           ${renderBuilderAddConfirmation(state.builder.addConfirmation)}
           <div class="builder-exercise-results">

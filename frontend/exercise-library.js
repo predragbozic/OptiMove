@@ -1,3 +1,4 @@
+import { renderInstruction } from "./exercise-instruction.js";
 import { canWriteExercise } from "./permission-nav.js";
 import { viewModuleOpen } from "./view-modules.js";
 import { normalizeExerciseView, renderExerciseThumb, renderExerciseViewSwitcher } from "./exercise-view-modes.js";
@@ -267,7 +268,7 @@ function renderExerciseLibraryCard(exercise, itemId, markedExerciseIds, platform
           ${exercise.owner_scope ? `<span class="item-badge">${exercise.owner_scope === "system" ? "Application" : platformAdmin ? "Private exercise" : "My exercise"}</span>` : ""}
         </span>
         <span class="muted">${escapeHtml(exercise.aim || "")}</span>
-        <span class="item-description">${escapeHtml(exerciseCardDescription(exercise))}</span>
+        <span class="item-description">${renderInstruction(exerciseCardDescription(exercise))}</span>
       </button>
       ${exerciseLibraryReadOnly() ? "" : `<div class="exercise-card-actions">
         <button class="text-action" type="button" data-action="exercise-toggle-favorite" data-exercise-id="${escapeAttr(exercise.id)}" data-favorite="${exercise.is_favorite ? "true" : "false"}">${exercise.is_favorite ? "Unfavorite" : "Favorite"}</button>

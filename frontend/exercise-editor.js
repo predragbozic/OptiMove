@@ -1,3 +1,4 @@
+import { instructionField } from "./exercise-instruction.js";
 import { api } from "./api.js";
 import {
   applyMediaToSavePayload, chargedAccount, checkUploadStatus, describeStorageAccount, describeUploadError, emptyStorageState,
@@ -104,8 +105,8 @@ function editorHtml(editor, filterOptions) {
           ${renderExerciseMediaFields(editor)}
           <label class="search-field"><span>Aim</span><textarea class="builder-text-input" rows="2" data-exercise-editor-field="aim">${escapeHtml(d.aim)}</textarea></label>
           <label class="search-field"><span>Execution notes</span><textarea class="builder-text-input" rows="2" data-exercise-editor-field="executionNotes">${escapeHtml(d.executionNotes)}</textarea></label>
-          <label class="search-field"><span>Instruction</span><textarea class="builder-text-input" rows="2" data-exercise-editor-field="instruction">${escapeHtml(d.instruction)}</textarea></label>
-          <label class="search-field"><span>Instruction (English)</span><textarea class="builder-text-input" rows="2" lang="en" data-exercise-editor-field="instructionEn">${escapeHtml(d.instructionEn)}</textarea></label>
+          ${instructionField(d.instruction, "instruction")}
+          ${instructionField(d.instructionEn, "instructionEn")}
           <div class="exercise-editor-grid">
             ${SINGLE_FIELDS.map((field) => renderSingleField(field, d[field.key], filterOptions[field.optionsKey] || [])).join("")}
           </div>

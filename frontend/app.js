@@ -1,3 +1,4 @@
+import { installInstructionTools } from "./exercise-instruction.js";
 import { beginAthleteEditor, athleteEditorProps, athleteManagerProps, returnFromAthleteEditor } from './athlete-dashboard-drafts.js';
 import { captureRecordedMetricsScroll, restoreRecordedMetricsScroll } from "./activity-recorded-metrics-scroll.js";
 import { disposeGpsSources, mountGpsSources } from "./gps-source-ui.js";
@@ -614,6 +615,7 @@ function bindEvents() {
     void handleBuilderAction(action).catch(renderBuilderError);
   });
   els.content.addEventListener("submit", guardHandler(handleContentSubmit));
+  installInstructionTools(document);
   els.content.addEventListener("input", handleContentInput);
   els.content.addEventListener("keydown", handleBuilderSearchKeydown);
   els.content.addEventListener("keydown", handleTemplateMetadataKeydown);
