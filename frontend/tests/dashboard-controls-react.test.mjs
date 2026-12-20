@@ -331,6 +331,17 @@ test('platform athlete template previews seven dated rows, matches and the selec
    await press('Cancel');
    assert.equal(first().style.getPropertyValue('--ar-width'),'12');
    assert.equal(first().style.getPropertyValue('--ar-height'),'420px');
+   for(const mode of ['icons','arrows','off','badge']){
+     await openSettings();
+     const select=host.querySelector('dialog .tl-zone-display select');
+     select.value=mode;
+     select.dispatchEvent(new window.Event('change',{bubbles:true}));
+     await tick();
+     assert.equal(select.value,mode);
+     await press('Apply to draft');
+     assert.equal(!!first().querySelector('td .tl-zone-symbol'),['icons','arrows'].includes(mode));
+     assert.equal(!!first().querySelector('td .athlete-report-zone-value'),mode==='badge');
+   }
    await editLayout();
    await nudge('Narrower');
    await press('Apply to draft');

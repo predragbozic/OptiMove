@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { referenceDisplays, referenceDisplay, setReferenceDisplay, zoneSymbol } from '../table-reference-display.js';
 import { tablePresentationDefaults, tablePresentationLabels, tableSummaryLabels, renderConfiguredDashboardTable } from '../training-load-dashboard-table.js';
 import { renderWidgetSeriesRow } from '../dashboard-widget-series-row.js';
 import { renderIconSvg,renderStoredIconHtml } from '../icon-render.js';
@@ -128,7 +129,7 @@ function WidgetSettings({initial,page,catalog,onApply,onCancel}) {
     setActive(picker==='replace'?item.metricId:null);
     setPicker(false);setSearch('');
   }
-  const colors=!options?.zones?'off':options.zoneChips===false?'cell':'badge';
+  const colors=!options?.zones?'off':referenceDisplay(options,true);
   const valid=widget&&widget.title.trim()&&(!missing.length)&&selected.length>=min&&(options.icons||options.names);
   return <dialog ref={dialog} className="ar-settings tl-analysis-table-settings tl-analysis-editor" aria-label={widget?'Widget settings':'Add widget'}
     onCancel={event=>{event.preventDefault();onCancel();}}>
@@ -198,11 +199,13 @@ function WidgetSettings({initial,page,catalog,onApply,onCancel}) {
         </div>
         <details className="tl-table-group-disclosure"><summary>{radar?'Radar':'Table'} appearance</summary>
           {!radar&&<div className="tl-zone-display">
-            <label>Reference colors<select value={colors} onChange={event=>{
+            <label>Reference display<select value={colors} onChange={event=>{
               const mode=event.target.value;
-              appearance({zones:mode!=='off',zoneChips:mode==='badge'});
-            }}><option value="badge">Value badge</option><option value="cell">Full cell</option><option value="off">Off</option></select></label>
-            <span aria-hidden="true" className="tl-zone-sample"><span className={colors==='badge'?'athlete-report-zone-value':colors==='cell'?'tl-fixed-criteria-cell':''} data-tone="high">76.7</span></span>
+              patch({tablePresentation:{...setReferenceDisplay(options,mode,true),zones:mode!=='off'}});
+            }}>{referenceDisplays.map(([mode,label])=><option key={mode} value={mode}>{label}</option>)}<option value="off">Off</option></select></label>
+            <span aria-hidden="true" className="tl-zone-sample"><span className={colors==='badge'?'athlete-report-zone-value':colors==='cell'?'tl-fixed-criteria-cell':'tl-zone-reading'} data-tone="high">
+              {options?.zoneMarker && <span dangerouslySetInnerHTML={{__html:zoneSymbol(colors,4,6)}}/>}76.7
+            </span></span>
           </div>}
           <div className="ar-checks"><TableChecks choices={['names','icons','units','info',...(radar?[]:['freezeHeader']),'widgetHidden']
             .map(key=>({key,label:tablePresentationLabels[key]??'Freeze header rows',checked:options[key]}))}

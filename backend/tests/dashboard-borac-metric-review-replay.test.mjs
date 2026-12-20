@@ -1077,6 +1077,20 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
       const ordinary=await publish({});
       await verify(ordinary,systemReference.id);
       const systemPage=await one(client,'select id from training_load.dashboard_pages where dashboard_id=$1 and is_home',[ordinary.body.dashboard.id]);
+      const publishedPath=dashboardApi+'/'+ordinary.body.dashboard.id;
+      const readTable=()=>one(client,'select id,revision,display_config from training_load.dashboard_widgets where dashboard_id=$1 order by widget_order limit 1',[ordinary.body.dashboard.id]);
+      const originalOffer=(await readTable()).display_config.systemReferenceOffer;
+      assert.equal(originalOffer.id,systemReference.id);
+      for(const [root,zoneMarker] of [[publishedPath+'/pages/'+systemPage.id,'arrows'],[publishedPath,'icons']]){
+        const table=await readTable();
+        const patch=displayConfig=>server.api(platformCookie,root+'/widgets/'+table.id,{method:'PATCH',body:{expectedWidgetRevision:table.revision,displayConfig}});
+        const display={schemaVersion:1,tablePresentation:{zoneMarker}};
+        const forged=await patch({...display,systemReferenceOffer:{...originalOffer,id:randomUUID()}});
+        assert.ok([400,404].includes(forged.status),forged.text);
+        const changed=await patch(display);
+        assert.equal(changed.status,200,changed.text);
+        assert.deepEqual((await readTable()).display_config,{...display,systemReferenceOffer:originalOffer});
+      }
       const previewPath=dashboardApi+'/'+ordinary.body.dashboard.id+'/pages/'+systemPage.id+'/query';
       const preview=body=>server.api(platformCookie,previewPath,{method:'POST',body});
       assert.equal((await preview({...filter,activityId:null})).body.systemPreview.status,'chooseActivity');
@@ -1242,11 +1256,16 @@ test('existing Borac report confirms the nine selected-activity GPS series for a
           matchDate,activityId:match.activity.id,artifacts,systemPreview:true,compactTable,expectedReference:/Football match reference/});
         if (compactTable) {
           const saved=await one(client,"select id,display_config from training_load.dashboard_widgets where dashboard_id=$1 order by widget_order limit 1",[systemPublished.body.dashboard.id]);
-          const options={...saved.display_config.tablePresentation,freezeHeader:true,freezeColumns:2};
-          await client.query("update training_load.dashboard_widgets set display_config=$2 where id=$1",[saved.id,{...saved.display_config,tablePresentation:options}]);
           try {
-            await verifyLinkedBoracReportInBrowser({server,cookie,dashboard:systemPublished.body.dashboard,
-              matchDate,activityId:match.activity.id,artifacts,systemPreview:true,compactTable,freezeCheck:true,expectedReference:/Football match reference/});
+            for (const [display, overrides] of Object.entries({
+              badge:{zoneChips:true}, arrows:{zoneMarker:"arrows"}, icons:{zoneMarker:"icons"}, freeze:{freezeHeader:true,freezeColumns:2}
+            })) {
+              const options={...saved.display_config.tablePresentation,...overrides};
+              await client.query("update training_load.dashboard_widgets set display_config=$2 where id=$1",[saved.id,{...saved.display_config,tablePresentation:options}]);
+              await verifyLinkedBoracReportInBrowser({server,cookie,dashboard:systemPublished.body.dashboard,
+                matchDate,activityId:match.activity.id,artifacts,systemPreview:true,compactTable,display,
+                freezeCheck:display==="freeze",expectedReference:/Football match reference/});
+            }
           } finally {
             await client.query("update training_load.dashboard_widgets set display_config=$2 where id=$1",[saved.id,saved.display_config]);
           }

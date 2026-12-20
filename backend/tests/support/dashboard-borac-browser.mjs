@@ -454,7 +454,7 @@ export async function approveLinkedBoracTemplateInBrowser({ server, cookie, dash
   } finally { await browser.close(); }
 }
 
-export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboard, matchDate, activityId, artifacts, systemPreview = false, platform = false, componentPreview = false, expectedReference, compactTable = false, freezeCheck = false, templateStatus = null }) {
+export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboard, matchDate, activityId, artifacts, systemPreview = false, platform = false, componentPreview = false, expectedReference, compactTable = false, display = "cell", freezeCheck = false, templateStatus = null }) {
   const role = platform ? "platform_admin" : systemPreview ? "club_admin" : "team_coach";
   const world = { baseUrl: server.base, accounts: [{ role, sessionToken: cookie.slice("optimove_session=".length) }] };
   const browser = await launch();
@@ -579,6 +579,20 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
             assert.deepEqual(pageErrors,[]);
             continue;
           }
+          const readings=await list.locator("tr").evaluateAll((rows,{index,display})=>rows.map(row=>{
+            const cell=row.cells[index];
+            const badge=cell.querySelector(".athlete-report-zone-value");
+            const symbol=cell.querySelector(".tl-zone-reading svg");
+            if (display==="cell") return !badge && !symbol && cell.classList.contains("tl-fixed-criteria-cell")
+              && !!cell.dataset.tone && cell.dataset.tone!=="neutral";
+            if (cell.classList.contains("tl-fixed-criteria-cell")) return false;
+            if (display==="badge") return !!badge && !symbol && !!badge.dataset.tone
+              && badge.getBoundingClientRect().width<=cell.clientWidth
+              && getComputedStyle(badge).backgroundColor!==getComputedStyle(cell).backgroundColor;
+            return !badge && !!symbol && symbol.parentElement.parentElement.getBoundingClientRect().width<=cell.clientWidth
+              && symbol.children.length===(display==="icons"?6:1);
+          }),{index,display});
+          assert.ok(readings.length===14 && readings.every(Boolean),JSON.stringify({display,width,readings}));
           if (width < 720) {
             assert.ok(Math.abs(firstBox.width-(width===320?98:109))<1, JSON.stringify(firstBox));
             assert.ok(firstBox.height>=34);
@@ -619,14 +633,7 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
               .filter(node=>node.nodeType===Node.TEXT_NODE).map(node=>node.textContent).join("").trim()),"HMLD");
             await scroller.evaluate(wrap=>wrap.querySelector("thead").scrollIntoView({block:"center",inline:"nearest"}));
             await scroller.evaluate(wrap=>wrap.scrollLeft=0);
-            const values=await shell.locator("tbody tr:not(.tl-table-summary-row)").evaluateAll(rows=>rows.map(r=>{
-              const badge=r.querySelector("td.tl-zone-badge-cell .athlete-report-zone-value");
-              return !!badge&&badge.getBoundingClientRect().width<=badge.parentElement.clientWidth
-                &&getComputedStyle(badge).backgroundColor!==getComputedStyle(badge.parentElement).backgroundColor;
-            }));
-            assert.equal(values.length,14);
-            assert.ok(values.every(Boolean),JSON.stringify(values));
-            await page.screenshot({path:join(artifacts,"club-badges-"+width+".png")});
+            await page.screenshot({path:join(artifacts,"club-"+display+"-"+width+".png")});
             const channel=await context.newCDPSession(page);
             const tableBox=await scroller.boundingBox();
             const touch={x:Math.round(tableBox.x+tableBox.width-22),y:Math.round(tableBox.y+57)};
@@ -673,13 +680,12 @@ export async function verifyLinkedBoracReportInBrowser({ server, cookie, dashboa
               const numeric=Number(cell.textContent);
               return {value:numeric,left:value.left,right:value.right,
                 pinLeft:athleteBox.left,pinRight:athleteBox.right,wrapRight:wrap.getBoundingClientRect().right,
-                tone:cell.querySelector(".athlete-report-zone-value")?.dataset.tone,
-                compact:cell.classList.contains("tl-zone-badge-cell")&&!cell.classList.contains("tl-fixed-criteria-cell"), viewportOK:document.documentElement.scrollWidth<=innerWidth};
+                viewportOK:document.documentElement.scrollWidth<=innerWidth};
             },index);
-            assert.ok(geometry.value>0 && geometry.compact && geometry.tone && geometry.viewportOK,JSON.stringify(geometry));
+            assert.ok(geometry.value>0 && geometry.viewportOK,JSON.stringify(geometry));
             assert.ok(geometry.left>=geometry.pinRight && geometry.right<=geometry.wrapRight,JSON.stringify(geometry));
             assert.ok(Math.abs((await athlete.boundingBox()).x-firstBox.x)<1);
-            await page.screenshot({path:join(artifacts,"gpexe-hmld-"+width+".png")});
+            await page.screenshot({path:join(artifacts,"gpexe-hmld-"+display+"-"+width+".png")});
             const info=page.getByText("ⓘ Info",{exact:true}).first();
             await info.click();
             const meaning=page.locator(".tl-table-metric-details .tl-table-mobile-heading").filter({hasText:/HMLD.*High Metabolic Load Distance/i}).first();

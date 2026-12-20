@@ -24,6 +24,8 @@ import { orderedTableEditorColumns, renderConfiguredDashboardTable, renderDashbo
 import { renderTrainingLoadAnalysisHtml } from "../training-load-analysis-view.js";
 import { emptyTrainingLoadState, state } from "../state.js";
 import { renderComponentRadar } from "../daily-report-component-radar.js";
+import { GAME_LOAD_ZONES } from "../fixed-reference-zones.js";
+import { orderedBands, zoneSymbol } from "../table-reference-display.js";
 
 const athletes = [{ id: "a", name: "A & Z" }, { id: "b", name: "B" }];
 const describe = ({ id }) => id === "distance"
@@ -101,8 +103,8 @@ test("configured table joins by athlete and session, interleaves columns and kee
     series("load", [row("a", "two", "AU", 10)]),
   ]), athletes, [{ key: "activity", position: 0 }, { key: "team", position: 2 }], describe);
   assert.match(html, /Activity<\/th>.*Total distance \(m\)<\/th><th scope="col">Team<\/th>.*Load \(AU\)<\/th>/);
-  assert.match(html, /<td>Morning<\/td><td class="tl-configured-metric-cell">42<\/td><td>Senior<\/td><td class="tl-configured-metric-cell">—<\/td>/);
-  assert.match(html, /<td>Afternoon<\/td><td class="tl-configured-metric-cell">75<\/td><td>Senior<\/td><td class="tl-configured-metric-cell">10<\/td>/);
+  assert.match(html, /<td>Morning<\/td><td class="tl-configured-metric-cell" data-sort-value="42">42<\/td><td>Senior<\/td><td class="tl-configured-metric-cell" data-sort-value="">—<\/td>/);
+  assert.match(html, /<td>Afternoon<\/td><td class="tl-configured-metric-cell" data-sort-value="75">75<\/td><td>Senior<\/td><td class="tl-configured-metric-cell" data-sort-value="10">10<\/td>/);
 });
 
 test("day pivot puts metrics in series order with their icons and units and joins sparse rows by athlete and date", () => {
@@ -189,7 +191,7 @@ test("table appearance groups adjacent headers and toggles metric labels, units 
   });
   assert.match(quiet, /aria-label="Total distance"><span aria-hidden="true">D<\/span>/);
   assert.doesNotMatch(quiet, /External load|ⓘ Info| \(m\)/);
-  assert.match(quiet, /<td class="tl-configured-metric-cell">42<\/td>/);
+  assert.match(quiet, /<td class="tl-configured-metric-cell" data-sort-value="42">42<\/td>/);
 });
 
 test("configured table uses a short heading and one sourced description in Info", () => {
@@ -351,6 +353,45 @@ test("club/team use the athlete badge with a matching legend only for measured, 
     assert.equal(html.includes("athlete-report-zone-swatch"),zoneChips);
     assert.equal((html.match(/<td[^>]*data-tone="high"/g)??[]).length,zoneChips?0:1);
     assert.match(html,/data-sort-value="9000"/);
+  }
+});
+
+test("system previews and both linked levels respect the platform's missing or explicit appearance", () => {
+  assert.equal(normalizeDashboardDisplayConfig({widget_type:"table", display_config:{
+    schemaVersion:2,systemReferenceOffer:{id:"published",targets:{distance:"game"}},tablePresentation:{zoneMarker:"icons"}
+  }}).status,"ready");
+  for (const type of ["club","team","club_view","team_view"]) {
+    for (const source of [{owner_scope:"system"},{linked_template:true}]) {
+      assert.equal(workspaceZoneChips({}, {type}, source), false);
+      assert.equal(workspaceZoneChips({zoneChips:true}, {type}, source), true);
+      assert.equal(workspaceZoneChips({zoneChips:false}, {type}, source), false);
+    }
+    assert.equal(workspaceZoneChips(null, {type}, {owner_scope:"club"}), true);
+  }
+});
+
+test("monochrome zone symbols agree with the legend for every level and never mark missing or conflicting data", () => {
+  for (const zoneMarker of ["arrows","icons"]) {
+    for (let n=1;n<=20;n++) assert.equal(new Set(Array.from({length:n},(_,i)=>zoneSymbol(zoneMarker,i,n))).size,n);
+    const bands = [...GAME_LOAD_ZONES].reverse();
+    const fixed = {status:"matched",table:"Game",version:1,bands};
+    const values = GAME_LOAD_ZONES.map((zone,index)=>row("a","d"+index,"m",index+1,
+      {raw:{fixedReference:{...fixed,zone:{...zone}}}}));
+    const data=model("athlete",[series("distance",[...values,
+      row("b","test1","m",12,{status:"conflict",raw:values[0].raw}),
+      row("b","test2","m",null,{status:"missing",raw:values[0].raw}),
+      row("b","test3","m",16,{raw:{fixedReference:{...fixed,status:"outsideZones"}}}),
+    ])]);
+    const html=renderConfiguredDashboardTable(data,athletes,[],describe,{presentation:{zoneMarker}});
+    assert.doesNotMatch(html,/athlete-report-zone-value|data-tone=|athlete-report-zone-swatch/);
+    assert.equal(html.split('class="tl-zone-reading"').length-1,6);
+    for(const [index,zone] of GAME_LOAD_ZONES.entries()){
+      assert.equal(html.split(zoneSymbol(zoneMarker,index,6)).length-1,2);
+      assert.ok(html.includes('aria-label="'+(index+1)+' · '+zone.label+'"'));
+    }
+    assert.ok(html.includes('data-sort-value="6"'));
+    assert.ok(!html.includes('data-sort-value="12"'));
+    assert.deepEqual(orderedBands([{lower:50,upper:null},{lower:50,upper:50}]).map(b=>b.upper),[50,null]);
   }
 });
 

@@ -1,5 +1,21 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import {JSDOM} from 'jsdom';
 import {buildDashboardReport,orderedReportWidgets,printDashboardPage} from '../training-load-dashboard-print.js';
+import { zoneSymbol } from '../table-reference-display.js';
+test('print keeps the selected reference marks, open legend and full-cell background',()=>{
+ const icon=zoneSymbol("icons",2,6);
+ const source=new JSDOM(`<main><article class="tl-analysis-widget" data-analysis-widget-id="demo"><h3>Load</h3>
+  <details open><section class="tl-game-load-legend">${icon} Moderate</section></details>
+  <table><tbody><tr><td>${icon} 45</td><td class="tl-fixed-criteria-cell" style="background-color:rgb(251, 241, 211)">10</td></tr></tbody></table>
+ </article></main>`).window.document;
+ const target=new JSDOM().window.document;
+ buildDashboardReport(source.querySelector('main'),target);
+ assert.equal(target.querySelectorAll('.report-values .tl-zone-symbol svg').length,2);
+ assert.equal(target.querySelector('.report-values .tl-fixed-criteria-cell').style.backgroundColor,'rgb(251, 241, 211)');
+ assert.match(target.body.textContent,/Moderate/);
+ source.querySelector('details').open=false;
+ buildDashboardReport(source.querySelector('main'),target);
+ assert.equal(target.querySelectorAll('.report-values .tl-zone-symbol svg').length,1);
+});
 function fixture(){const source=new JSDOM(`<main><article class="tl-analysis-widget" data-analysis-widget-id="internal-2" style="--tl-y:4;--tl-x:0"><h3>Second</h3><figure class="tl-analysis-plot"><figcaption>Area</figcaption><optimove-dashboard-chart><svg xmlns="http://www.w3.org/2000/svg" width="600" height="300"><defs><clipPath id="zr0-c0"><rect width="2" height="2"/></clipPath></defs><path d="M0 0" clip-path="url(#zr0-c0)"/></svg></optimove-dashboard-chart></figure><details><summary>Values</summary><table><tr><td>Do not print collapsed values</td></tr></table></details></article><article class="tl-analysis-widget" data-analysis-widget-id="internal-1" style="--tl-y:0;--tl-x:0"><h3>First</h3><button>Settings</button><details open><summary>Values</summary><table><thead><tr><th>Duration (min)</th></tr></thead><tbody><tr><td>0</td></tr></tbody></table></details><pre>secret token</pre></article></main>`).window.document;return source;}
 test('PDF follows visual layout order and includes expanded tables only, outside their chart section',()=>{
  const source=fixture(),target=new JSDOM().window.document;buildDashboardReport(source.querySelector('main'),target,{title:'Dashboard',subtitle:'Home'});

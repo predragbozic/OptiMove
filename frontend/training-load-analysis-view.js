@@ -1,4 +1,5 @@
 import { dashboardUsesOrganizationFilter } from "./access.js";
+import { referenceDisplays, referenceDisplay, zoneSymbol } from "./table-reference-display.js";
 import { canOpenAthleteTemplate, ownAthleteDrafts, platformAuthor } from "./athlete-dashboard-drafts.js";
 import { canSumComponentMetric, componentMetricKey, isComponentTableMetric } from "./daily-report-component-radar.js";
 import {namedReferenceRules} from './fixed-reference-zones.js';
@@ -599,7 +600,7 @@ function renderWidgetBodyHtml(widget, results, previewPeriod = null, historyRule
   const renderRatioNotes = () => model.series.map(series => (series.calculation && !definitions.find(d => d.id === series.definition.metric_definition_id)?.calculated ? renderCalculationFormula({ calculation: series.calculation }) : '') + renderRatioCoverage(series, series.definition.data_scope_level)).join('');
   if (widget.widget_type === "table") {
     const { tableDimensions: dimensions, tableSummaries: summaries, tableCriteria: criteria, tableColumns, tablePresentation } = widget.display_config ?? {};
-    const descriptions = Array.isArray(tableColumns) ? tableColumns : dimensions || summaries || criteria || tablePresentation ? defaultTableDescriptions(model.groupBy, dimensions) : null;
+    const descriptions = Array.isArray(tableColumns) ? tableColumns : dimensions || summaries || criteria || tablePresentation || widget.display_config?.systemReferenceOffer ? defaultTableDescriptions(model.groupBy, dimensions) : null;
     const describe = series => {
       const label = seriesLabel(series);
       const metric = definitions.find(def => def.id === series.metric_definition_id);
@@ -614,7 +615,7 @@ function renderWidgetBodyHtml(widget, results, previewPeriod = null, historyRule
     if (descriptions) {
       const override = previewPeriod ? undefined : analysis.teamRadarReferences?.[widget.id];
       const presentation = {
-        ...tablePresentation, zoneChips: workspaceZoneChips(tablePresentation,state.currentUser?.activeWorkspace),
+        ...tablePresentation, zoneChips: workspaceZoneChips(tablePresentation,state.currentUser?.activeWorkspace,analysis.dashboard),
         ...(typeof override === "boolean" && supportsTeamMatchHistory(widget) ? {gameRadarTeamHistory:override} : {}),
       };
       const configured = renderConfiguredDashboardTable(model, athletes, descriptions, describe, { dimensions, summaries, presentation, historyRule, athletePositions: analysis.queryResult?.athletePositions, components: analysis.componentOptions ?? [] });
@@ -1086,7 +1087,7 @@ function renderEditorHtml() {
   const orderedColumns = table ? orderedTableEditorColumns(entries, descriptions) : entries.map(item=>({item}));
   const previewBody = analysisEditorPreviewBody(editor);
   const preview = previewBody && editor.preview?.body === previewBody ? editor.preview : null;
-  const hasPagePreview = a.pagesAvailable && a.selectedPageId;
+  const hasPagePreview = a.pagesAvailable && a.selectedPageId && !(a.dashboard?.is_template && a.dashboard.owner_scope === "system");
   const referenceWidget = Boolean(widget.presentation_config?.referenceConfig);
   const activeDisplay = widget.presentation_config?.referenceConfig?.mode === "radar" ? "radar"
     : draft.galleryKind && draft.galleryKind !== "standard" ? draft.galleryKind : draft.widgetType;
@@ -1102,6 +1103,8 @@ function renderEditorHtml() {
   const isBuiltIn = entry?.metric?.kind === "builtin";
   // H4: the query engine reads built-in series without these three filters.
   const policyOff = saving || isBuiltIn ? "disabled" : "";
+  const zoneMode = referenceDisplay(draft.tablePresentation, workspaceZoneChips(null, state.currentUser?.activeWorkspace));
+  const rawMeasurements = draft.series.some(item => item.fields.analyticalAggregation === "none");
   const sourceChoices = isBuiltIn
     ? ["not_applicable"]
     : SOURCE_POLICIES.filter((v) => v !== "not_applicable" && (v !== "source_connection" || entry?.fields.sourcePolicy === "source_connection"));
@@ -1229,13 +1232,13 @@ function renderEditorHtml() {
             <input type="checkbox" data-action="training-load-analysis-table-appearance" data-option="${key}" ${(draft.tablePresentation?.[key]??tablePresentationDefaults[key])?"checked":""} ${off}> ${label}</label>`).join("")}
           </div>
           ${!draft.tablePresentation?.gameRadarOnly&&!draft.tablePresentation?.componentRadar?`<div class="tl-zone-display">
-            <label>Reference colors
-              <select data-action="training-load-analysis-table-appearance" data-option="zoneChips" ${off}>
-                ${optionHtml("cell","Full cell",workspaceZoneChips(draft.tablePresentation,state.currentUser?.activeWorkspace)?"badge":"cell")}
-                ${optionHtml("badge","Value badge",workspaceZoneChips(draft.tablePresentation,state.currentUser?.activeWorkspace)?"badge":"cell")}
+            <label>Reference display
+              <select data-action="training-load-analysis-table-appearance" data-option="zoneChips" ${rawMeasurements ? "disabled" : off}>
+                ${referenceDisplays.map(([mode,name])=>optionHtml(mode,name,zoneMode)).join("")}
               </select>
             </label>
-            <span aria-hidden="true" class="tl-zone-sample"><span class="${workspaceZoneChips(draft.tablePresentation,state.currentUser?.activeWorkspace)?'athlete-report-zone-value':'tl-fixed-criteria-cell'}" data-tone="high">76.7</span></span>
+            ${rawMeasurements ? '<small>Choose an aggregation for each metric to show reference zones.</small>' :
+              `<span aria-hidden="true" class="tl-zone-sample"><span class="${zoneMode==="badge"?"athlete-report-zone-value":zoneMode==="cell"?"tl-fixed-criteria-cell":"tl-zone-reading"}" data-tone="high">${zoneSymbol(zoneMode,4,6)}76.7</span></span>`}
           </div>`:""}
           <label class="tl-table-description-row">Freeze columns
             <select data-action="training-load-analysis-table-appearance" data-option="freezeColumns" ${off}>

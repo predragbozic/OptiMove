@@ -1,3 +1,4 @@
+import { validZoneDisplay } from "../../frontend/table-reference-display.js";
 import { confirmLinkedTemplateMetrics, freezeTemplateLinks, linkedDashboardContent, readDashboardTemplateRows, templateLinksInstalled, writeTemplateLink } from "./dashboardTemplateLinks.js";
 import { validRadarStyles } from '../../frontend/dashboard-radar-style.js';
 import { nativeSystemReferenceInstalled, configuredReferenceProvider, providerLabel } from './dashboardReferences/systemCatalog.js';
@@ -430,7 +431,9 @@ export function portableTemplateDisplay(config) {
       && Object.keys(column).length === 2 && (dimensions.includes(column.key) || column.key === "position") && Number.isInteger(column.position)))
     && (tableDimensions == null || Array.isArray(tableDimensions) && tableDimensions.every(value => dimensions.includes(value)))
     && objectEntriesMatch(tableSummaries, ([key, value]) => groupKeys.includes(key) && Array.isArray(value) && value.every(method => methods.includes(method)))
-    && objectEntriesMatch(tablePresentation, ([key, value]) => key === "componentTableColumns" ? validComponentTableColumns(value)
+    && (tablePresentation == null || validZoneDisplay(tablePresentation))
+    && objectEntriesMatch(tablePresentation, ([key, value]) => key === "zoneMarker" ? true
+      : key === "componentTableColumns" ? validComponentTableColumns(value)
       : key === "radarStyles" ? validRadarStyles(value) : key === "freezeColumns" ? [0,1,2].includes(value) : appearanceKeys.includes(key) && typeof value === "boolean");
 }
 
@@ -475,6 +478,17 @@ async function clubPublicationInstalled(queryRunner) {
   return schema?.installed === true;
 }
 
+// Deleting a template clears immutable clone provenance. A restored team link
+// remains an assignment even though its original source no longer exists.
+// Both callers separately constrain the authorized team and dashboard state.
+async function teamAssignmentSource(runQuery) {
+  if (!await templateLinksInstalled(runQuery)) return "cloned_from_dashboard_id=$1";
+  return `(cloned_from_dashboard_id=$1 or (cloned_from_dashboard_id is null and exists (
+    select 1 from training_load.dashboard_template_links active_link
+    where active_link.dashboard_id=dashboards.id and active_link.source_dashboard_id=$1
+  )))`;
+}
+
 async function dashboardTemplateDestinations(req, workspace, template) {
   const personalClub = personalClubTemplateDestination(req, workspace, template);
   const clubId = personalClub ?? templateClub(req, workspace, template);
@@ -504,7 +518,7 @@ async function dashboardTemplateDestinations(req, workspace, template) {
   if (!teams.length) return [];
   const assignments = (await query(
     `select distinct on (owner_team_id) owner_team_id, id, revision from training_load.dashboards
-     where cloned_from_dashboard_id=$1 and owner_scope='team' and owner_team_id=any($2::uuid[])
+     where ${await teamAssignmentSource(query)} and owner_scope='team' and owner_team_id=any($2::uuid[])
        and status='active' and not is_template order by owner_team_id,created_at,id`,
     [template.id, teams.map(team => team.id)],
   )).rows;
@@ -630,7 +644,7 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
           ? `select d.* from training_load.dashboard_club_template_publications p join training_load.dashboards d on d.id=p.club_template_id
              where p.source_dashboard_id=$1 and d.owner_scope=$2 and d.data_workspace_scope_id=$3
                and d.status='active' and d.is_template=$4 order by d.created_at,d.id limit 1`
-          : `select * from training_load.dashboards where cloned_from_dashboard_id=$1
+          : `select * from training_load.dashboards where ${targetBody.ownerScope === "team" ? await teamAssignmentSource(runQuery) : "cloned_from_dashboard_id=$1"}
          and owner_scope=$2 and data_workspace_type=$2 and data_workspace_scope_id=$3
          and status='active' and is_template=$4 ${filterLinkMode ? 'and exists (select 1 from training_load.dashboard_template_links l where l.dashboard_id=dashboards.id)=$5' : ''} order by created_at,id limit 1`,
         [templateId, targetBody.ownerScope, targetId, targetBody.isTemplate, ...(filterLinkMode ? [linkRequested] : [])],
@@ -890,6 +904,15 @@ export async function cloneDashboard(req, dataWorkspace, templateId, body) {
         display = acceptedReference ? { ...portable, tableCriteria:Object.fromEntries(
           Object.entries(systemReferenceOffer.targets).map(([id,targetName]) => [id,{...acceptedReference,targetName}]),
         ) } : portable;
+      }
+      // An independent copy starts with the published look. A missing setting
+      // on a system table means full cells, even when the club prefers badges.
+      if (!linkRequested && !(adopt && linkedSource) && (templateRow.owner_scope === "system" || linkedSource)
+        && w.widget_type === "table" && [1,2].includes(display?.schemaVersion)
+        && (display.tablePresentation || display.tableCriteria || display.tableColumns || display.tableDimensions || display.tableSummaries || display.systemReferenceOffer)
+        && !display.tablePresentation?.componentRadar && !display.tablePresentation?.gameRadarOnly
+        && display.tablePresentation?.zoneChips == null && !display.tablePresentation?.zoneMarker) {
+        display = { ...display, tablePresentation: { ...display.tablePresentation, zoneChips: false } };
       }
       if (pagesInstalled) await c.query("select set_config('optimove.dashboard_page',pg_current_xact_id()::text||':'||$1,true)", [widgetPageMap.get(w.id)]);
       const nw = await c.query(

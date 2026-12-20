@@ -1,4 +1,5 @@
 import { validRadarStyles } from '../../frontend/dashboard-radar-style.js';
+import { validZoneDisplay } from '../../frontend/table-reference-display.js';
 import { validReportSize } from '../../frontend/dashboard-widget-size.js';
 
 const fields = ['id','title','kind','page','width','height','metricIds','labels','tablePresentation','summaries','comparison','radarStyles'];
@@ -26,7 +27,8 @@ export function validAthleteWidgets(widgets,columns,{publish=false}={}) {
       ||!['reference','game','team'].includes(item.comparison))return false;
     ids.add(item.id);
     const options=item.tablePresentation;
-    if(!exact(options,[...flags,'freezeColumns','zoneChips'])||!flags.every(key=>typeof options[key]==='boolean')
+    if(!exact(options,[...flags,'freezeColumns','zoneChips','zoneMarker'])||!validZoneDisplay(options)
+      ||(item.kind==='radar' && 'zoneMarker' in options)||!flags.every(key=>typeof options[key]==='boolean')
       ||('zoneChips' in options&&typeof options.zoneChips!=='boolean')
       ||(!options.names&&!options.icons)||![0,1,2].includes(options.freezeColumns))return false;
     const eligible=id=>catalog.has(id)&&(item.kind!=='radar'||radarMetric(catalog.get(id)));

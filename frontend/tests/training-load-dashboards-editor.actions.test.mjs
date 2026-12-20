@@ -275,6 +275,31 @@ test("Reference colors are opt-in for each table and can be reverted to full cel
   assert.deepEqual(server.display_config.tablePresentation,{zoneChips:true});
 });
 
+test("Reference display previews and persists arrows and icons without conflicting color flags",async()=>{
+  for(const mode of ["arrows","icons"]){
+    const {server,draft}=await openEditor(widget());
+    await act("table-appearance",{option:"zoneChips"},"badge");
+    await act("table-appearance",{option:"zoneChips"},mode);
+    assert.deepEqual(draft().tablePresentation,{zoneMarker:mode});
+    assert.match(renderTrainingLoadAnalysisHtml(),/Reference display[\s\S]*tl-zone-symbol/);
+    await act("table-appearance",{option:"zoneChips"},"cell");
+    assert.equal(draft().tablePresentation,null);
+    await act("table-appearance",{option:"zoneChips"},mode);
+    assert.equal(writes().length,0);
+    await act("editor-save");
+    assert.deepEqual(server.display_config.tablePresentation,{zoneMarker:mode});
+  }
+});
+
+test("system reference stays server-owned when changing reference display",async()=>{
+  const display_config={schemaVersion:2,systemReferenceOffer:{id:"published",targets:{distance:"game"}}};
+  const {server}=await openEditor(widget({display_config}));
+  await act("table-appearance",{option:"zoneChips"},"arrows");
+  await act("editor-save");
+  assert.equal(Object.hasOwn(writes()[0].body.displayConfig,"systemReferenceOffer"),false);
+  assert.equal(server.display_config.tablePresentation.zoneMarker,"arrows");
+});
+
 test("Club tables default to badges and persist an explicit full cell on save",async()=>{
   const {server,draft}=await openEditor(widget());
   const previous=state.currentUser.activeWorkspace;

@@ -3,6 +3,11 @@ const PRINT_CSS=`@page{size:A4;margin:12mm}*{box-sizing:border-box}body{margin:0
 // The report document is standalone. Keep the displayed color and heading
 // before removing sort controls and all application data attributes.
 function preparePrintedTable(original,copy) {
+ const cells=original.querySelectorAll('td.tl-fixed-criteria-cell');
+ copy.querySelectorAll('td.tl-fixed-criteria-cell').forEach((cell,index)=>{
+  const style=original.ownerDocument.defaultView?.getComputedStyle(cells[index]);
+  if(style){cell.style.backgroundColor=style.backgroundColor;cell.style.color=style.color;}
+ });
  const badges=original.querySelectorAll('td .athlete-report-zone-value');
  copy.querySelectorAll('td .athlete-report-zone-value').forEach((badge,index)=>{
   const style=original.ownerDocument.defaultView?.getComputedStyle(badges[index]);
@@ -26,6 +31,12 @@ function scrub(node){
 export function buildDashboardReport(source,target,{title='Dashboard',subtitle=''}={}){
  target.head.innerHTML='';target.body.innerHTML='';target.title=title;
  const style=target.createElement('style');style.textContent=PRINT_CSS+`
+ .tl-zone-reading,.tl-zone-symbol{display:inline-flex;align-items:center;white-space:nowrap;vertical-align:middle}
+ .tl-zone-reading{gap:.22em}.report-values .tl-zone-symbol svg{width:1em;height:1em}
+ .report-values .tl-fixed-criteria-cell{print-color-adjust:exact}
+ .report-values .tl-game-load-legend{font-size:9pt;break-inside:avoid;margin-top:3mm}
+ .report-values .tl-game-load-legend ul{list-style:none;display:flex;gap:2mm 4mm;flex-wrap:wrap;padding:0}
+ .report-values .tl-game-load-legend li{display:flex;align-items:center;gap:1mm}
  .athlete-report-zone-value{display:inline-block;padding:.14em .46em;border-radius:1em;white-space:nowrap;print-color-adjust:exact;background:color-mix(in srgb,var(--report-tone,#adb6bd) 22%,#fff)}
  .athlete-report-zone-value:before{content:"";display:inline-block;background:var(--report-tone,#75828c);width:.55em;height:.55em;border-radius:50%;margin-right:.3em}`;target.head.append(style);
  const h1=target.createElement('h1');h1.textContent=title;target.body.append(h1);
@@ -55,7 +66,15 @@ export function buildDashboardReport(source,target,{title='Dashboard',subtitle='
    section.append(scrub(node));
   }
   if(section.children.length>1)target.body.append(section);
-  for(const table of tables){const values=target.createElement('section');values.className='report-values';const label=target.createElement('h2');label.textContent=heading.textContent+' — values';values.append(label,scrub(table));target.body.append(values);}
+  for(const table of tables){
+   const values=target.createElement('section');values.className='report-values';
+   const label=target.createElement('h2');label.textContent=heading.textContent+' — values';
+   values.append(label,scrub(table));
+   if(table.querySelector('.tl-zone-symbol')) for(const legend of copy.querySelectorAll('.tl-game-load-legend')){
+    values.append(scrub(legend.cloneNode(true)));
+   }
+   target.body.append(values);
+  }
  }
  return target;
 }
