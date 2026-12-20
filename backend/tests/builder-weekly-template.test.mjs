@@ -222,3 +222,37 @@ test("2. the library marks weekly templates and filters by kind", async () => {
   assert.ok(onlyBlocks.some((t) => t.plan_id === blocks.plan.id));
   assert.ok(!onlyBlocks.some((t) => t.plan_id === weekly.plan.id));
 });
+
+test("copy a day inside a weekly template, including across weeks, with independent sessions and overwrite protection", async () => {
+  const { coach: { cookie } } = await squad("copyday", 0);
+  let draft = await weeklyTemplate(cookie, 2);
+  const source = blockOf(draft, 1, 2).id;
+  const sameWeek = blockOf(draft, 1, 4).id;
+  const nextWeek = blockOf(draft, 2, 2).id;
+  const empty = blockOf(draft, 2, 3).id;
+  const paste = (from, to, confirmOverwrite = false) => api(`/api/builder/days/${from}/copy-into/${to}`, {
+    method: "POST", cookie, body: { confirmOverwrite },
+  });
+  await addSession(cookie, source, "Morning");
+  await addSession(cookie, source, "Evening");
+  await addSession(cookie, nextWeek, "Old session");
+  draft = ok(await paste(source, sameWeek));
+  const initial = blockOf(draft, 1, 2).sessions;
+  const copy = blockOf(draft, 1, 4).sessions;
+  assert.deepEqual(copy.map(s => s.name), ["Morning", "Evening"]);
+  assert.notEqual(copy[0].id, initial[0].id);
+  const item = session => session.nodes.find(n => n.type === "section").items[0];
+  assert.notEqual(item(copy[0]).id, item(initial[0]).id);
+  assert.equal(item(copy[0]).title, item(initial[0]).title);
+  assert.equal((await paste(source, source, true)).status, 400);
+  assert.equal((await paste(source, nextWeek)).status, 409);
+  assert.equal((await paste(empty, nextWeek, true)).status, 400);
+  assert.equal((await paste(source, nextWeek)).status, 409);
+  draft = ok(await paste(source, nextWeek, true));
+  assert.equal(draft.blocks.length, 14);
+  assert.equal(blockOf(draft, 2, 2).name, "Week 2 - Day 2");
+  assert.deepEqual(blockOf(draft, 2, 2).sessions.map(s => s.name), ["Morning", "Evening"]);
+  assert.deepEqual(blockOf(draft, 1, 2).sessions.map(s => s.id), initial.map(s => s.id));
+  const other = await weeklyTemplate(cookie);
+  assert.equal((await paste(source, other.blocks[0].id, true)).status, 400);
+});

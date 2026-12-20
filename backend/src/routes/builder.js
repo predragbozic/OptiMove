@@ -2254,6 +2254,12 @@ router.post("/blocks/:blockId/copy", withBatchReuseGuard(async (req, res, next) 
 async function pasteKindError(targetPlan, sourcePlan, noun, allowCrossPlan, runQuery = query) {
   if (targetPlan.plan_type === "weekly") return null;
   if (sourcePlan.plan_type === "weekly") return null;
+  // The /days route resolves both days with edit access. Only a weekly
+  // template draft can reuse this route inside a program.
+  if (!allowCrossPlan && noun === "Day" && sourcePlan.id === targetPlan.id &&
+      targetPlan.plan_type === "program" && targetPlan.is_template &&
+      !targetPlan.athlete_uuid && isDraftPlanRow(targetPlan) &&
+      await weeklyTemplateFacts(runQuery, targetPlan.id)) return null;
   if (allowCrossPlan && targetPlan.plan_type === "program" && targetPlan.is_template &&
       !targetPlan.athlete_uuid && isDraftPlanRow(targetPlan) &&
       sourcePlan.id !== targetPlan.id && sourcePlan.id !== targetPlan.edit_source_plan_id &&
