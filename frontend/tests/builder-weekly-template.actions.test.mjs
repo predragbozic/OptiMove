@@ -152,3 +152,25 @@ test("6. a week change with no answer reads the template again and says so; a sa
   assert.equal(state.builder.draft.plan.weekCount, 4);
   assert.equal(state.builder.templateWeekError, "");
 });
+
+test("copy a populated template day and confirm replacement in another week", async () => {
+  const { handleBuilderWorkspaceAction } = await import("../builder-actions.js");
+  const dayButton = (action, id) => content().querySelector(`[data-action="builder-${action}-day"][data-day-id="${id}"]`);
+  renderBuilder();
+  assert.equal(dayButton("copy", "d1"), null);
+  await handleBuilderWorkspaceAction(dayButton("copy", "d2"), handlers);
+  assert.equal(dayButton("paste", "d2"), null);
+  assert.ok(dayButton("paste", "d1"));
+  await handleWeeklyTemplateAction(button("builder-tw-select-week", { week: "2" }), handlers);
+  answers.push({ status: 409, body: { error: "Day already has sessions" } });
+  await handleBuilderWorkspaceAction(dayButton("paste", "d9"), handlers);
+  assert.match(text(), /Replace sessions in Week 2, Day 2\?/);
+  assert.match(text(), /source day will stay unchanged/);
+  assert.equal(calls.length, 1);
+  answers.push({ status: 200, body: template(2, { 2: ["Tue easy"], 9: ["Tue easy"] }) });
+  await handleBuilderWorkspaceAction(button("builder-overwrite-day-confirm"), handlers);
+  assert.equal(calls.at(-1).url, "/api/builder/days/d2/copy-into/d9");
+  assert.equal(calls.at(-1).body.confirmOverwrite, true);
+  assert.match(text(), /Tue easy/);
+  assert.doesNotMatch(text(), /W2 Tue/);
+});

@@ -65,6 +65,7 @@ export function renderImportBlockIconButton(showLabel = false) {
 }
 
 function renderTemplateDayPaste(block, context) {
+  if (context.clipboard?.type === "day") return renderPasteDayIconButton(block.id, context);
   const session = context.clipboard?.type === "cross-plan-session";
   if (!session && context.clipboard?.type !== "cross-plan-block") return "";
   const label = session ? "Add session" : "Paste";
@@ -78,9 +79,7 @@ function renderTemplateDayPaste(block, context) {
 // meaningless, and the backend already rejects it) - a cross-plan-block
 // clipboard has no such self-collision (its id belongs to a different
 // plan entirely), so it shows on every weekly day.
-// `crossPlanOnly`: a program or template block takes only content copied from
-// another plan (a weekly plan's day, via the import dialog), never a
-// same-plan "day" clipboard, which only a weekly plan can make.
+// `crossPlanOnly`: ordinary programs and block templates accept only weekly imports.
 function renderPasteDayIconButton(dayId, context, { crossPlanOnly = false } = {}) {
   const clipboard = context.clipboard;
   if (clipboard?.type === "day" && !crossPlanOnly) {
@@ -409,7 +408,7 @@ export function renderBuilderBlock(block, selectedSessionId, selectedNodeId, isW
           ${templateDay ? "" : `<form class="builder-day-label-inline" data-builder-form="update-block" data-builder-autosave data-block-id="${escapeAttr(block.id)}"><input name="name" class="builder-block-title-input" value="${escapeAttr(block.name || "")}" placeholder="${escapeAttr(namePlaceholder)}" aria-label="${escapeAttr(nameLabel)}"></form>`}
           ${secondary ? `<span class="builder-block-secondary">${escapeHtml(secondary)}</span>` : ""}
         </div>
-        ${templateDay ? renderTemplateDayPaste(block, context) : isWeekly
+        ${templateDay ? `<div class="builder-block-head-actions">${block.sessions.length ? renderCopyDayIconButton(block.id) : ""}${renderTemplateDayPaste(block, context)}</div>` : isWeekly
           ? `<div class="builder-block-head-actions">${renderCopyDayIconButton(block.id)}${renderPasteDayIconButton(block.id, context)}${renderPasteSessionIconButton(block.id, context)}</div>`
           : `<div class="builder-block-head-actions">${renderCopyBlockIconButton(block.id)}${renderPasteDayIconButton(block.id, context, { crossPlanOnly: true })}${renderPasteSessionIconButton(block.id, context, { weeklySourceOnly: true })}${renderDeleteIconButton("builder-delete-block", `data-block-id="${escapeAttr(block.id)}"`, "Delete block")}</div>`}
       </div>

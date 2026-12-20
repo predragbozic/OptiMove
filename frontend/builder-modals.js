@@ -132,7 +132,7 @@ export function renderOverwriteDayConfirmHtml(state) {
       <div class="exit-confirm-backdrop" data-action="builder-overwrite-day-cancel"></div>
       <div class="exit-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="builderOverwriteDayTitle" aria-describedby="builderOverwriteDayText">
         <h3 id="builderOverwriteDayTitle">${destination ? `Replace sessions in Week ${weekOfBlock(destination)}, Day ${dayOfBlock(destination)}?` : `Replace this ${unit}'s content?`}</h3>
-        <p id="builderOverwriteDayText">${destination ? "This will replace all sessions on this day with the copied sessions. The original plan will stay unchanged." : `This ${unit} already has sessions. Pasting will remove them and put the copied ${unit === "block" ? "content" : "day"} in their place.`}</p>
+        <p id="builderOverwriteDayText">${destination ? `This will replace all sessions on this day with the copied sessions. The ${state.builder.overwriteDayConfirm.sourceType === "day" ? "source day" : "original plan"} will stay unchanged.` : `This ${unit} already has sessions. Pasting will remove them and put the copied ${unit === "block" ? "content" : "day"} in their place.`}</p>
         <div class="exit-confirm-actions">
           <button class="plain-button" type="button" data-action="builder-overwrite-day-cancel">Cancel</button>
           <button class="plain-button exit-confirm-exit-button" type="button" data-action="builder-overwrite-day-confirm">Replace</button>

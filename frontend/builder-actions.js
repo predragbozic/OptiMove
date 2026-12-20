@@ -120,6 +120,12 @@ export function setBuilderDraft(nextDraft, options = {}) {
     state.builder.templateNotice = "";
   }
   state.builder.draft = preserveBuilderItemEdits(nextDraft);
+  const copied = state.builder.clipboard;
+  if (copied?.type === "day" && (isWeeklyTemplateDraft(nextDraft) || isWeeklyTemplateDraft(previousDraft))) {
+    const source = nextDraft.blocks?.find(block => block.id === copied.dayId);
+    if (!source?.sessions?.length) state.builder.clipboard = null;
+    else copied.name = source.name;
+  }
   if (
     options.preserveBatch !== false &&
     previousBatch?.plans?.length > 1 &&

@@ -931,7 +931,7 @@ function renderBuilderInner() {
           ${isWeeklyTemplate ? `
             <div class="builder-template-copy-row">
               ${renderImportBlockIconButton(true)}
-              ${state.builder.clipboard?.type === "cross-plan-block" ? '<span>Choose a day to paste the copied sessions.</span>'
+              ${["day", "cross-plan-block"].includes(state.builder.clipboard?.type) ? '<span>Choose a day to paste the copied sessions.</span>'
                 : state.builder.clipboard?.type === "cross-plan-session" ? '<span>Choose a day to add this session.</span>'
                 : ["domain", "category", "section"].includes(state.builder.clipboard?.type) ? '<span>Use Paste beside a session, or add a session first.</span>' : ""}
             </div>
