@@ -11,7 +11,7 @@ import { isMetricVisibleToDashboard, isSourceConnectionVisibleToDashboard } from
 import { DASHBOARD_ANALYTICAL_AGGREGATIONS, assertDashboardAggregation } from '../dashboardRatios.js';
 import { readDashboardMetricProofs, revalidateClubMetricWidgets } from '../dashboardTemplateMetricReview.js';
 import { mergeFilters, queryDashboardForViewer } from '../trainingLoadDashboardQuery.js';
-import { hasDashboardTableDisplayConfig } from '../trainingLoadDashboardWidgets.js';
+import { hasDashboardTableDisplayConfig, keepPublishedOffer } from '../trainingLoadDashboardWidgets.js';
 import { normalizeShellFilter } from '../dashboardShellFilter.js';
 import { resolvePeriod } from '../dashboardSimple/compiler.js';
 import { validateContract } from '../dashboardSimple/schema.js';
@@ -437,11 +437,13 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
    await requirePage(q,dashboardId,pageId);
    if(operation==='layout')await q('select id from training_load.dashboard_widgets where dashboard_id=$1 and page_id=$2 order by id for update',[dashboardId,pageId]);
    let chartPresentation;
+   const normalized={...body};
    if(widgetId){
     if(!isUuid(widgetId))throw pageError();
     const current=(await q('select id,widget_type,presentation_config,display_config from training_load.dashboard_widgets where id=$1 and dashboard_id=$2 and page_id=$3 for update',[widgetId,dashboardId,pageId])).rows[0];
     if(!current)throw pageError();
     if(!matchesWorkspace&&!portableSystemVisual&&Object.hasOwn(body,'displayConfig')&&hasDashboardTableDisplayConfig(current.display_config))throw pageError();
+    if(operation==='content'&&body.displayConfig)normalized.displayConfig=keepPublishedOffer(body.displayConfig,current.display_config);
     if(chartShapeEdit){
      if(current.presentation_config?.referenceConfig||body.presentation!==undefined)throw pageError('invalidRequest',400);
      const chartType=['line_chart','bar_chart'].includes(body.widgetType??current.widget_type);
@@ -457,7 +459,6 @@ export function createPageService({pool,now=()=>Date.now(),validateWidgetBody=()
     await q('select id from training_load.dashboard_widget_series where widget_id=$1 order by id for update',[widgetId]);
    }
    if(seriesId&&!isUuid(seriesId))throw pageError();
-   const normalized={...body};
    if(chartShapeEdit){
     if(!chartPresentation)throw pageError('invalidRequest',400);
     delete normalized.chartShape;

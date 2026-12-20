@@ -1,4 +1,5 @@
 import { validRadarStyle, validRadarStyleKey } from './dashboard-radar-style.js';
+import { referenceDisplays, setReferenceDisplay } from "./table-reference-display.js";
 import { sessionTypeLabelOf } from "./activity-session-type.js";
 import { dashboardUsesOrganizationFilter } from "./access.js";
 import { calendarRpeMissing, calendarRpeOccurrence, scheduleRpeFollowUpOccurrence } from "./training-load-calendar-data.js";
@@ -516,9 +517,14 @@ export function syncDataAnalysisSharedWeek(newWeekStart, movedSide) {
   }
 }
 
+function editableTemplateScope(a) {
+  return !a.dashboard.is_template || a.dashboard.owner_scope === "club" && a.clubTemplateScopeId
+    || a.dashboard.owner_scope === "system" && state.currentUser?.activeWorkspace?.type === "platform"
+      && a.dashboardCanManage === true && (!a.pagesAvailable || a.pageCanManage === true) && !viewModuleOpen("dashboards");
+}
 function analysisLayoutCanEdit() {
   const a = state.trainingLoad.analysis;
-  return state.trainingLoad.section === "analysis" && a.editMode && a.dashboard && a.dashboard.status !== "archived" && (!a.dashboard.is_template || a.dashboard.owner_scope === "club" && a.clubTemplateScopeId) && !a.saving && !analysisIsMobileLayoutViewport();
+  return state.trainingLoad.section === "analysis" && a.editMode && a.dashboard && a.dashboard.status !== "archived" && editableTemplateScope(a) && !a.saving && !analysisIsMobileLayoutViewport();
 }
 
 function analysisLayoutMetrics() {
@@ -1288,7 +1294,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const appearance = widget?.display_config?.tablePresentation;
     const style = { color: radarColor, lineStyle: radarLine };
     const canEdit = a.dashboard && a.dashboard.status !== "archived" && a.dashboardCanManage
-      && (!a.dashboard.is_template || a.dashboard.owner_scope === "club" && a.clubTemplateScopeId)
+      && editableTemplateScope(a)
       && !viewModuleOpen("dashboards") && (!a.pagesAvailable || a.pageCanManage === true);
     const isRadar = widget?.widget_type === "table" && (appearance?.componentRadar
       ? radarKey === "reference" || radarKey?.startsWith("component-")
@@ -1302,6 +1308,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     if (radarReset === "true") delete radarStyles[radarKey];
     else radarStyles[radarKey] = style;
     const displayConfig = { ...widget.display_config, tablePresentation: { ...appearance, radarStyles } };
+    const { systemReferenceOffer, ...editableDisplay } = displayConfig;
     const dialog = action.closest?.("dialog");
     const doc = action.ownerDocument;
     const errorLabel = dialog?.querySelector("[role=alert]");
@@ -1323,7 +1330,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     action.disabled = true;
     try {
       const response = await api(`${analysisPageWriteBase()}/widgets/${encodeURIComponent(widgetId)}`, {
-        method:"PATCH", body:JSON.stringify({ expectedWidgetRevision:widget.revision, displayConfig }),
+        method:"PATCH", body:JSON.stringify({ expectedWidgetRevision:widget.revision, displayConfig:editableDisplay }),
       });
       if (!currentPage() || !a.widgets.includes(widget)) return true;
       const revision = writtenAnalysisWidgetRevision(response);
@@ -2116,17 +2123,22 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     const editor=state.trainingLoad.analysis.editor;
     const key=action.dataset.option;
     if(editor?.draft?.widgetType!=="table"||editor.saving||!Object.hasOwn(tablePresentationDefaults,key))return true;
-    const next={...editor.draft.tablePresentation};
-    if(key==="zoneChips"&&!["cell","badge"].includes(action.value))return true;
-    const enabled=key==="zoneChips" ? action.value==="badge"
-      : key==="freezeColumns" ? Number(action.value) : key==="gameRadarTotal" ? action.value==="total"
-      : key==="gameRadarTeamHistory" ? action.value==="history" : action.checked;
-    if(key==="freezeColumns" && ![0,1,2].includes(enabled))return true;
-    next[key]=enabled;
-    if(enabled===tablePresentationDefaults[key] && !(key==="zoneChips" && workspaceZoneChips(null,state.currentUser?.activeWorkspace)))delete next[key];
+    let next={...editor.draft.tablePresentation};
+    if(key==="zoneChips"){
+      if(!referenceDisplays.some(([mode])=>mode===action.value))return true;
+      next=setReferenceDisplay(next,action.value,workspaceZoneChips(null,state.currentUser?.activeWorkspace));
+    }else{
+      const enabled=key==="freezeColumns" ? Number(action.value) : key==="gameRadarTotal" ? action.value==="total"
+        : key==="gameRadarTeamHistory" ? action.value==="history" : action.checked;
+      if(key==="freezeColumns" && ![0,1,2].includes(enabled))return true;
+      next[key]=enabled;
+      if(enabled===tablePresentationDefaults[key])delete next[key];
+    }
     editor.draft.tablePresentation=Object.keys(next).length?next:null;
     editor.tableAppearanceOpen=true;
+    const restoreZoneFocus=key==="zoneChips" && action.ownerDocument?.activeElement===action;
     renderTrainingLoad();
+    if(restoreZoneFocus)action.ownerDocument.querySelector('.tl-analysis-editor [data-option="zoneChips"]')?.focus({preventScroll:true});
     return true;
   }
   if (["training-load-analysis-table-dimension", "training-load-analysis-table-dimension-move", "training-load-analysis-table-summary"].includes(type)) {

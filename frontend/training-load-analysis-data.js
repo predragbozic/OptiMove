@@ -1516,6 +1516,7 @@ export function analysisEditorProblem(draft) {
 
 function editorTableConfig(widget, draft) {
   const config = { ...(widget.display_config ?? { schemaVersion: 1 }) };
+  delete config.systemReferenceOffer;
   for (const key of ["tableColumns", "tableDimensions", "tableSummaries", "tableCriteria", "tablePresentation"]) {
     if (draft[key] != null) config[key] = draft[key];
     else delete config[key];
@@ -1635,6 +1636,7 @@ export function analysisEditorCanPreview(editor = state.trainingLoad.analysis.ed
   const a = state.trainingLoad.analysis;
   const widget = a.widgets.find(row => row.id === editor?.widgetId);
   return Boolean(a.pagesAvailable && a.selectedPageId && widget && editor?.open && editor.draft
+    && !(a.dashboard?.is_template && a.dashboard.owner_scope === "system")
     && !widget.presentation_config?.referenceConfig
     && !editor.saving && !editor.previewLoading
     && !analysisEditorProblem(editor.draft) && editor.draft.series.every(entry => ["builtin","metric"].includes(entry.metric?.kind)));

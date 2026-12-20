@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { validRadarStyles } from "../../frontend/dashboard-radar-style.js";
+import { isZoneMarker } from "../../frontend/table-reference-display.js";
 import { validGalleryShape } from "./dashboardGallery/contract.js";
 import { remapGalleryPresentation } from "./dashboardGallery/remap.js";
 import { readDashboardMetricProofs } from "./dashboardTemplateMetricReview.js";
@@ -69,12 +70,21 @@ function linkedDisplayConfig(source, local, metricIds) {
     if (source?.[key] !== undefined) result[key] = source[key];
     else delete result[key];
   }
+  // Only the display fields are portable. Never forward reference IDs or filters.
+  for (const [key, field] of [["numberFormat","maximumFractionDigits"], ["legend","visible"], ["valueLabels","visible"]]) {
+    const value = source?.[key]?.[field];
+    if (key === "numberFormat" ? Number.isInteger(value) && value >= 0 && value <= 6 : typeof value === "boolean") {
+      result[key] = { [field]: value };
+    } else delete result[key];
+  }
   const tablePresentation = { ...local?.tablePresentation };
   for (const key of portableTableAppearance) {
     if (source?.tablePresentation?.[key] !== undefined) tablePresentation[key] = source.tablePresentation[key];
     else delete tablePresentation[key];
   }
   delete tablePresentation.radarStyles;
+  delete tablePresentation.zoneMarker;
+  if (isZoneMarker(source?.tablePresentation?.zoneMarker)) tablePresentation.zoneMarker = source.tablePresentation.zoneMarker;
   if (validRadarStyles(source?.tablePresentation?.radarStyles)) tablePresentation.radarStyles = source.tablePresentation.radarStyles;
   delete tablePresentation.componentTableColumns;
   const sourceColumns = source?.tablePresentation?.componentTableColumns;

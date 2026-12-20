@@ -234,8 +234,21 @@ export async function createWidget(dashboardId, { expectedDashboardRevision, wid
   }
 }
 
+// The client may edit the appearance, but may never choose or clear the
+// published offer through a widget PATCH. Both routes validate the request
+// before restoring this server-owned field from the same locked widget.
+export function keepPublishedOffer(display, stored) {
+  return stored?.systemReferenceOffer
+    ? { ...display, systemReferenceOffer: stored.systemReferenceOffer }
+    : display;
+}
+
 export async function updateWidgetContent(dashboardId, widgetId, body, runQuery = query) {
   await assertOwnsWidget(dashboardId, widgetId, runQuery);
+  if (body.displayConfig) {
+    const current = await runQuery("select display_config from training_load.dashboard_widgets where id=$1 and dashboard_id=$2 for update", [widgetId, dashboardId]);
+    body = { ...body, displayConfig: keepPublishedOffer(body.displayConfig, current.rows[0]?.display_config) };
+  }
   // PATCH semantics (merge-readiness corrective round, finding #7) —
   // exactly one rule, no client-facing clear flag: an ABSENT key means no
   // change; an explicit `null` means clear; any other value means

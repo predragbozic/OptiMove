@@ -16089,6 +16089,14 @@ button.tests-assignment-card {
 .tl-zone-sample { min-width: 76px; height: 44px; display: grid; place-items: center; border: 1px solid var(--line,#dae3e9); background: white; border-radius: 8px; overflow: hidden; font-size: .9rem; }
 .tl-zone-sample .tl-fixed-criteria-cell { display: grid; place-items: center; width: 100%; height: 100%; }
 .tl-zone-badge-cell .athlete-report-zone-value { font-variant-numeric: tabular-nums; }
+.tl-zone-reading, .tl-zone-symbol { display: inline-flex; align-items: center; vertical-align: middle; font-variant-numeric: tabular-nums; }
+.tl-zone-reading { gap: .22em; white-space: nowrap; }
+.tl-zone-symbol { color: #334155; flex: none; }
+.tl-zone-symbol svg { display: block; width: 1em; height: 1em; }
+.tl-zone-rank { font-size: .78em; font-weight: 700; }
+.ar-settings .tl-zone-display select { font-size: 16px; min-height: 44px; }
+.tl-game-load-legend { overflow-wrap: anywhere; min-width: 0; }
+.tl-game-load-legend li:has(.tl-zone-symbol) { grid-template-columns: 2em minmax(75px, max-content) 1fr; }
 
 /* Athlete dashboard assignments share the editor's white, compact controls. */
 .ad-library {

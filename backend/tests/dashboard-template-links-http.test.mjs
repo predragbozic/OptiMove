@@ -120,6 +120,8 @@ test("linked dashboard layout reaches club and team in the real page APIs, while
         }
       } finally { await browser.close(); }
     }
+    await sql.query("update training_load.dashboard_widgets set display_config=$2 where id=$1",
+      [sourceWidget.id, {schemaVersion:1,tablePresentation:{units:false}}]);
     const frozen = await adopt(false);
     const linked = await adopt(true);
     assert.notEqual(frozen.id, linked.id);
@@ -170,10 +172,29 @@ test("linked dashboard layout reaches club and team in the real page APIs, while
     const radarStyles = { team: { color: "#217661", lineStyle: "dotted" } };
     const newStyles = { team: { color: "#a23d34", lineStyle: "dashed" } };
     const resized = await request(platformCookie, srcPagePath);
-    const sourceTable = resized.widgets.find(widget => widget.id === sourceWidget.id);
+    let sourceTable = resized.widgets.find(widget => widget.id === sourceWidget.id);
     const configure = (widget, displayConfig, extras = {}) => request(platformCookie, `${srcPagePath}/widgets/${widget.id}`, {
       method: "PATCH", body: { expectedWidgetRevision: widget.revision, displayConfig, ...extras },
     });
+    assert.deepEqual(frozenClub.widgets[0].display_config.tablePresentation,{units:false,zoneChips:false});
+    assert.equal(frozenClub.canManage,true);
+    // The published template conceals non-portable configurations with 404.
+    for(const invalid of [{zoneMarker:"bad"},{zoneMarker:"icons",zoneChips:true}]){
+      await request(platformCookie,`${srcPagePath}/widgets/${sourceTable.id}`,{method:"PATCH", body:{
+        expectedWidgetRevision:sourceTable.revision,displayConfig:{schemaVersion:2,tablePresentation:invalid},
+      }},404);
+    }
+    for(const appearance of [{zoneMarker:"arrows"},{zoneMarker:"icons"},{zoneChips:true},{units:false}]){
+      const config={schemaVersion:2,tablePresentation:appearance,...(appearance.zoneMarker?{numberFormat:{maximumFractionDigits:2}}:{})};
+      await configure(sourceTable,config);
+      sourceTable = (await request(platformCookie,srcPagePath)).widgets.find(w=>w.id===sourceWidget.id);
+      for(const dest of [linked,assigned]){
+        const updated=await read(dest);
+        assert.equal(updated.canManage,false);
+        assert.deepEqual(updated.widgets[0].display_config,config);
+      }
+      assert.deepEqual((await read(frozen)).widgets[0].display_config.tablePresentation,{units:false,zoneChips:false});
+    }
     await configure(sourceTable, { schemaVersion: 2, tablePresentation: { gameRadarOnly: true, radarStyles } });
     const stateWithGameRadar = await request(platformCookie, srcPagePath);
     const sourceRadar = stateWithGameRadar.widgets.find(widget => widget.id === sourceWidget.id);
@@ -198,6 +219,15 @@ test("linked dashboard layout reaches club and team in the real page APIs, while
       method: "POST", body: { dateFrom: "2026-12-06", dateTo: "2026-12-06" },
     });
     assert.equal(answer.widgets[0].widgetId, detail.widgets[0].id);
+    // A restored link retains its local identity but no clone provenance.
+    await sql.query("select training_load.detach_dashboard_clone_provenance($1)", [linked.id]);
+    const restored = await request(clubCookie, path + "/" + linked.id);
+    assert.equal(restored.templateDestinations.find(item => item.id === team).assignment.id, assigned.id);
+    assert.equal(restored.templateDestinations.some(item => item.id === outsider), false);
+    const retry = await assign(team, 201);
+    assert.equal(retry.alreadyAdded, true);
+    assert.equal(retry.dashboard.id, assigned.id);
+    await assign(outsider, 404);
     const clubTemplate = (await read(linked)).dashboard;
     await request(clubCookie, path + "/" + linked.id, {
       method: "DELETE", body: { expectedRevision: clubTemplate.revision },
@@ -227,6 +257,16 @@ test("linked dashboard layout reaches club and team in the real page APIs, while
     else process.env.DATABASE_URL = priorDatabase;
     await database.drop();
   }
+});
+
+test("athlete report accepts only a single supported reference style", async () => {
+  const {validAthleteWidgets}=await import("../src/athleteReportWidgets.js");
+  const valid=display=>validAthleteWidgets([{kind:"daily",page:"overview",id:"week",title:"Week",width:12,height:8,
+    metricIds:null,labels:{},summaries:[],comparison:"reference",radarStyles:{},
+    tablePresentation:{names:true,icons:true,units:true,info:true,freezeColumns:1,freezeHeader:true,widgetHidden:false,zones:true,...display}
+  }],[]);
+  for(const display of [{},{zoneChips:true},{zoneChips:false},{zoneMarker:"icons"},{zoneMarker:"arrows"}])assert.ok(valid(display));
+  for(const display of [{zoneMarker:"other"},{zoneMarker:[]},{zoneMarker:"icons",zoneChips:false}])assert.equal(valid(display),false);
 });
 
 test("linked chart identities and radar columns are projected without copying source reference or athlete identifiers", async () => {

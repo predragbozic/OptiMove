@@ -1,4 +1,5 @@
 import { hasLinkedTemplate } from "../dashboardTemplateLinks.js";
+import { validZoneDisplay } from '../../../frontend/table-reference-display.js';
 import { validRadarStyles } from '../../../frontend/dashboard-radar-style.js';
 import { dailyReportAthletePositions } from "../dashboardAthletePositions.js";
 import {validReferencePreview,referencePreviewWidgets,referencePreviewFingerprint,assertReferenceSource} from '../dashboardReferences/preview.js';
@@ -135,11 +136,11 @@ function validDisplayConfig(value) {
   const criteria = value.tableCriteria;
   const appearance = value.tablePresentation;
   return Number.isSafeInteger(value.schemaVersion) && value.schemaVersion >= 1
-    && (appearance == null || typeof appearance === 'object' && !Array.isArray(appearance)
-      && Object.entries(appearance).every(([key,enabled]) => key === 'componentTableColumns' ? validComponentTableColumns(enabled)
+    && (appearance == null || typeof appearance === 'object' && !Array.isArray(appearance) && validZoneDisplay(appearance)
+      && Object.entries(appearance).every(([key,enabled]) => key === 'zoneMarker' || (key === 'componentTableColumns' ? validComponentTableColumns(enabled)
         : key === 'radarStyles' ? validRadarStyles(enabled)
         : key === 'freezeColumns' ? [0,1,2].includes(enabled)
-        : ['names','icons','units','domains','categories','info','boracGameRadar','gameRadarOnly','gameRadarTotal','gameRadarTeamHistory','widgetHidden','componentRadar','freezeHeader','zoneChips','componentTableCustom'].includes(key) && typeof enabled === 'boolean'))
+        : ['names','icons','units','domains','categories','info','boracGameRadar','gameRadarOnly','gameRadarTotal','gameRadarTeamHistory','widgetHidden','componentRadar','freezeHeader','zoneChips','componentTableCustom'].includes(key) && typeof enabled === 'boolean')))
     && (criteria == null || typeof criteria === 'object' && !Array.isArray(criteria) && Object.keys(criteria).length <= 12
       && Object.entries(criteria).every(([metric,binding])=>validUuid(metric)&&binding&&typeof binding==='object'
         && Object.keys(binding).every(key=>['tableId','versionId','targetName'].includes(key))&&validUuid(binding.tableId)&&validUuid(binding.versionId)
