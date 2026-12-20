@@ -257,7 +257,8 @@ test("7. an imported session shows the athletes it left out as 'Left out by you'
   await act("training-load-gpexe-open", { candidateId: "cand-1" });
   const page = html();
   assert.match(page, /Left out by you/);
-  assert.match(page, /You left this athlete out of the import\. Nothing of them is stored from this session; open the session(?:'|&#039;)s Roster tab to say whether they took part\./);
+  assert.match(page, /GPS excluded\. Check attendance in Roster\./);
+  assert.doesNotMatch(page, /Nothing of them is stored/);
   assert.doesNotMatch(page, /gpexe-badge is-blocked">Left out by you/, "a choice is not shown as a problem");
   assert.deepEqual(boxes(page), [], "no box on an imported session");
   approval = null;

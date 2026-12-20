@@ -7,6 +7,7 @@
 // A response for a team the coach has since switched away from is dropped
 // (generation guard), so an older answer never paints over a newer team.
 import { loadEstimateTargets } from "./gpexe-estimate-link.js";
+import { reconcilePlayerTypes, stagedPlayerTypes } from "./gpexe-player-types.js";
 import { api } from "./api.js";
 import { emptyPeriod, localDay, periodMonth, periodRange, sessionDay } from "./gpexe-period-data.js";
 import { pruneLater } from "./gpexe-later-data.js";
@@ -86,6 +87,7 @@ export function reviewMadeBeforeLinkChange(c, gx = state.trainingLoad.gpexe) {
 // Every link change: no check has seen it yet.
 function linksChanged() {
   const gx = g();
+  if (gx.detail) invalidateLinkHints(gx.detail);
   gx.linkSeq += 1;
   gx.linkCheckStartedAt = null;
   pruneBatchSelection(gx);
@@ -537,18 +539,19 @@ export async function openGpexeCandidate(candidateId, render, { group = "", grou
   // ST-5: so does the session type it was sent with.
   const keptType = typeof uncertain?.chosenType === "string" ? uncertain.chosenType : null;
   gx.detail = { id: candidateId, candidate: null, loading: true, error: null, acceptChanges: false, approving: false, outcome: uncertain, leaveOut: keptSet, useGpexe: keptReplace, typeChoice: keptType, subset: null, group: String(group || ""), groupIds: group ? groupIds.map(String) : [], fix };
+  // The same candidate can be reopened while this request is in flight.
+  const detail = gx.detail;
   gx.linkConfirm = null;
   gx.linkOpen = "";
   gx.linkPicks = {};
   gx.notice = "";
   render();
   try {
-    const { candidate, participationReasons } = await api(teamPath(gx.teamId, `/candidates/${encodeURIComponent(candidateId)}`));
-    if (generation !== gx.generation || gx.detail?.id !== candidateId) return;
-    gx.detail.candidate = candidate;
-    // J20-C: the reasons "Did not participate" takes, for the states chosen before the import.
-    gx.detail.participationReasons = Array.isArray(participationReasons) ? participationReasons : [];
-    statesOf(gx.detail, gx);
+    const answer = await api(teamPath(gx.teamId, `/candidates/${encodeURIComponent(candidateId)}`));
+    if (generation !== gx.generation || gx.detail !== detail) return;
+    const { candidate } = answer;
+    updateReviewDetails(detail, answer);
+    statesOf(detail, gx);
     // ST-5: the session types the reviewer may choose from (read once per Imports visit).
     // An imported or replaced session shows its type's name too, so any review that carries a type reads the list.
     if (candidate?.preview?.session && "activityTypeSource" in candidate.preview.session) void loadSessionTypes(render);
@@ -557,11 +560,11 @@ export async function openGpexeCandidate(candidateId, render, { group = "", grou
     // J20-A2 follow-up (J20 section 4): U3's suggested pair comes first in a row's chooser.
     if ((candidate?.preview?.athletes || []).some((a) => a.notImported?.code === "athlete_not_linked") && gx.suggestions?.status !== "ready") void loadPairSuggestions(render, { inReview: true });
   } catch (error) {
-    if (generation !== gx.generation || gx.detail?.id !== candidateId) return;
-    gx.detail.error = errorInfo(error);
+    if (generation !== gx.generation || gx.detail !== detail) return;
+    detail.error = errorInfo(error);
   } finally {
-    if (generation === gx.generation && gx.detail?.id === candidateId) {
-      gx.detail.loading = false;
+    if (generation === gx.generation && gx.detail === detail) {
+      detail.loading = false;
       render();
     }
   }
@@ -586,6 +589,7 @@ export function closeGpexeCandidate() {
       refresh = true;
     }
   }
+  if (d?.states?.saving) gx.notice = "Attendance may be incomplete. Reopen the imported session to check.";
   gx.detail = null;
   gx.linkConfirm = null;
   gx.linkOpen = "";
@@ -616,6 +620,7 @@ export function setGpexeLeaveOut(gpexeAthleteId, checked) {
   if (next.join(",") === (detail.leaveOut || []).join(",")) return false;
   detail.leaveOut = next;
   detail.subset = null;
+  reconcilePlayerTypes(gx);
   return true;
 }
 
@@ -632,6 +637,7 @@ export function setGpexeUseGpexe(athleteId, checked) {
   if (next.join(",") === (detail.useGpexe || []).join(",")) return false;
   detail.useGpexe = next;
   detail.subset = null;
+  reconcilePlayerTypes(gx);
   return true;
 }
 
@@ -666,7 +672,27 @@ export function setGpexeSessionType(typeKey) {
   if ((detail.typeChoice ?? null) === next) return false;
   detail.typeChoice = next;
   detail.subset = null;
+  reconcilePlayerTypes(gx);
   return true;
+}
+
+function invalidateLinkHints(detail) {
+  detail.reasonHints = null;
+  detail.playerTypes = null;
+  if (detail.subset) detail.subset.playerTypes = null;
+  // Drop only suggestions staged against the old links. Manual decisions and
+  // confirmed requests needed to verify a lost response must survive.
+  const states = detail.states;
+  if (detail.approving || detail.outcome?.kind === "unknown" || Object.keys(states?.groups || {}).length) return;
+  for (const [id, choice] of Object.entries(states?.choices || {})) {
+    if (choice?.proof) delete states.choices[id];
+  }
+}
+
+function clearSensitiveReview(detail) {
+  detail.reasonHints = null;
+  detail.playerTypes = detail.playerChoices = detail.ignoredRtp = detail.reviewAgain = null;
+  if (detail.subset) detail.subset.playerTypes = null;
 }
 
 // The deliberate Review step: ONE request that asks the server for the preview of the reviewer's choice - without the ticked
@@ -687,13 +713,16 @@ export async function reviewGpexeSubset(ids, render, replace = []) {
     const answer = await api(teamPath(gx.teamId, `/candidates/${encodeURIComponent(candidate.id)}/preview`), { method: "POST", body: JSON.stringify(body) });
     if (generation !== gx.generation || gx.detail !== detail || detail.subset !== sub) return;
     const s = answer?.subset;
+    if (!s?.playerTypes || !s.preview || typeof s.subsetHash !== "string") clearSensitiveReview(detail);
     if (!s || typeof s.subsetHash !== "string" || !s.preview) {
       detail.subset = { status: "error", ids: [...ids], typeKey, replace: [...replace], error: { code: "bad_answer" } };
     } else {
-      detail.subset = { status: "ready", ids: [...(s.excludedAthleteIds || ids)], typeKey, replace: [...(s.replaceManualAthleteIds || replace)], subsetHash: s.subsetHash, previewHash: s.previewHash, preview: s.preview };
+      detail.subset = { status: "ready", ids: [...(s.excludedAthleteIds || ids)], typeKey, replace: [...(s.replaceManualAthleteIds || replace)], subsetHash: s.subsetHash, previewHash: s.previewHash, preview: s.preview, playerTypes: s.playerTypes };
+      reconcilePlayerTypes(gx);
     }
   } catch (error) {
     if (generation !== gx.generation || gx.detail !== detail || detail.subset !== sub) return;
+    clearSensitiveReview(detail);
     detail.subset = { status: "error", ids: [...ids], typeKey, replace: [...replace], error: errorInfo(error) };
     // The list the chooser shows is out of date: read it again.
     if (detail.subset.error?.code === "session_type_not_offered") gx.sessionTypes = null;
@@ -712,12 +741,14 @@ export async function approveGpexeCandidate({ acceptChanges }, render) {
   const checks = detail.outcome?.checks || 0;
   // J20-B: a subset approval sends exactly the reviewed set and its hash; nothing else ever carries them.
   const subset = detail.subset?.status === "ready" ? detail.subset : null;
+  const athleteTypes = stagedPlayerTypes(gx);
   detail.approving = true;
   detail.verifying = false;
   detail.outcome = null;
   render();
   try {
     const body = { previewHash: candidate.previewHash };
+    if (athleteTypes.length) body.athleteTypes = athleteTypes;
     if (acceptChanges) body.acceptChanges = true;
     if (subset) {
       body.previewHash = subset.previewHash;
@@ -732,6 +763,7 @@ export async function approveGpexeCandidate({ acceptChanges }, render) {
     if (generation !== gx.generation || gx.detail !== detail) return;
     detail.outcome = { kind: "imported", result };
     detail.subset = null;
+    detail.playerTypes = detail.playerChoices = detail.ignoredRtp = null;
     rememberOutcome(detail.id, detail.outcome);
     if (result.candidate) detail.candidate = result.candidate;
     // J20-C: the import is confirmed; its attendance states follow (a second step, never part of the import).
@@ -746,6 +778,7 @@ export async function approveGpexeCandidate({ acceptChanges }, render) {
       if (info.code !== "already_imported") discardStateKeys(detail);
       // The subset review belongs to a world that moved: it is made again, never reused.
       if (subset) detail.subset = null;
+      if (info.code === "athlete_type_forbidden" || [401, 403, 404].includes(info.status)) clearSensitiveReview(detail);
       // The candidate may have moved on (imported by someone else, blocked,
       // expired): show it as it is now, so no stale Approve button remains.
       if (info.code !== "preview_changed") await refreshDetailCandidate(detail, generation);
@@ -773,12 +806,24 @@ export function isDefiniteRefusal(info) {
   return info.status === 500 && info.data.error === "internal_error";
 }
 
+function updateReviewDetails(detail, { candidate, participationReasons, attendanceSuggestions, playerTypes }) {
+  const excluded = detail.reasonHints?.hash === candidate?.previewHash ? detail.reasonHints?.excluded : null;
+  detail.candidate = candidate;
+  detail.playerTypes = playerTypes;
+  reconcilePlayerTypes(g());
+  detail.participationReasons = Array.isArray(participationReasons) ? participationReasons : [];
+  detail.reasonHints = { hash: candidate?.previewHash, items: attendanceSuggestions, excluded: excluded || new Set() };
+}
+
 async function refreshDetailCandidate(detail, generation) {
   const gx = g();
+  detail.reasonHints = null;
+  detail.playerTypes = null;
   try {
-    const { candidate } = await api(teamPath(gx.teamId, `/candidates/${encodeURIComponent(detail.id)}`));
-    if (generation === gx.generation && gx.detail === detail) detail.candidate = candidate;
+    const result = await api(teamPath(gx.teamId, `/candidates/${encodeURIComponent(detail.id)}`));
+    if (generation === gx.generation && gx.detail === detail) updateReviewDetails(detail, result);
   } catch {
+    clearSensitiveReview(detail);
     // The refusal stands on its own; the list reload below shows the rest.
   }
 }
@@ -795,6 +840,7 @@ export async function verifyGpexeApproval(render) {
   const candidateId = verify?.candidateId || detail.id;
   const generation = gx.generation;
   detail.verifying = true;
+  detail.reasonHints = null;
   render();
   try {
     let approval = null;
@@ -805,9 +851,10 @@ export async function verifyGpexeApproval(render) {
         if (error?.status !== 404) throw error;
       }
     }
-    const { candidate } = await api(teamPath(gx.teamId, `/candidates/${encodeURIComponent(candidateId)}`));
+    const result = await api(teamPath(gx.teamId, `/candidates/${encodeURIComponent(candidateId)}`));
     if (generation !== gx.generation || gx.detail !== detail) return;
-    detail.candidate = candidate;
+    const { candidate } = result;
+    updateReviewDetails(detail, result);
     const checks = (detail.outcome.checks || 0) + 1;
     const importedBy = approval || candidate.approval;
     if (candidate.status === "imported" && importedBy) {
@@ -1122,6 +1169,7 @@ export async function recomputeGpexeReview(render) {
   if (!detail?.id || !detail.candidate || detail.updating) return;
   const candidateId = detail.id;
   const seq = gx.linkSeq;
+  invalidateLinkHints(detail);
   detail.updating = true;
   detail.updateError = null;
   render();
@@ -1130,18 +1178,21 @@ export async function recomputeGpexeReview(render) {
     // The review object this update belongs to: a closed and reopened review is another object.
     if (generation !== gx.generation || gx.detail !== detail) return;
     if (!answer?.candidate) {
+      clearSensitiveReview(detail);
       detail.updateError = { status: 200, code: "candidate_read_failed", message: answer?.candidateReadError?.message || "The review was updated; open it again to see it." };
       return;
     }
-    detail.candidate = answer.candidate;
     // What the coach ticked was for the old list of changes, and a subset review was for the old preview.
     detail.acceptChanges = false;
     detail.subset = null;
+    // POST /preview returns fresh hints but the catalog comes from the initial GET.
+    updateReviewDetails(detail, { participationReasons: detail.participationReasons, ...answer });
     gx.recomputedAtLinkSeq = { ...(gx.recomputedAtLinkSeq || {}), [candidateId]: seq, ...(answer.candidate.id ? { [answer.candidate.id]: seq } : {}) };
     // The inbox row still holds the old summary and hash: read the list again.
     void reloadGpexeCandidates(render);
   } catch (error) {
     if (generation !== gx.generation || gx.detail !== detail) return;
+    clearSensitiveReview(detail);
     detail.updateError = errorInfo(error);
   } finally {
     detail.updating = false;

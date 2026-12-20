@@ -32,7 +32,11 @@ let createSession;
 let appPool;
 
 before(async () => {
-  db = await createGpexeDisposableDb({ roleRead: true, baseDatabaseUrl: ORIGINAL.url, label: "st3", migrations: GPEXE_TEST_MIGRATIONS.filter((m) => !m.includes("app_error_events")) });
+  // The roster read now includes injury annotations and optional absences.
+  db = await createGpexeDisposableDb({ roleRead: true, baseDatabaseUrl: ORIGINAL.url, label: "st3", migrations: [
+    ...GPEXE_TEST_MIGRATIONS.filter((m) => !m.includes("app_error_events")),
+    "202701151238_training_load_activity_injury_annotations.sql", "202701151239_activity_attendance_optional_reason.sql",
+  ] });
   admin = new pg.Client({ connectionString: db.url });
   await admin.connect();
   assert.equal((await admin.query("select current_database() as db")).rows[0].db, db.name, "SAFETY: unexpected database");

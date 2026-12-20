@@ -1029,9 +1029,17 @@ export function renderActivityAttendanceCell(roster, athlete) {
   const open = roster.changing === id || roster.picker?.athleteId === id || roster.confirm?.athleteId === id || Boolean(editor);
   const pending = canDecide && !athlete.decision && ["needs_state", "needs_review"].includes(athlete.group);
   const label = pending ? "Set status" : stateLabel(athlete);
+  // Use the effective roster decision, including those saved in Imports. Never
+  // infer an absence reason from an injury flag, a note or an earlier session.
+  const reason = !pending && viewerCanDecide(roster.data) && !roster.data.viewer.readOnly &&
+    !isTwoStates(athlete) && athlete.state === "did_not_participate" &&
+    athlete.decision?.kind === athlete.state && reasonLabel(reasons, athlete.decision.reasonKey);
+  const status = reason
+    ? `<span><span data-attendance-label>${escapeHtml(label)}</span><small data-attendance-reason>${escapeHtml(reason)}</small></span>`
+    : escapeHtml(label);
   return `<div class="tl-inline-attendance" data-roster-row="${escapeAttr(id)}">
-    <div class="tl-inline-attendance-state"><span class="tl-roster-state">${details ? "" : escapeHtml(stateLabel(athlete))}</span></div>
-    ${details ? `<div data-activity-attendance-control><details class="tl-inline-attendance-details" data-pending="${pending}"${open ? " open" : ""}><summary>${escapeHtml(label)}</summary><div class="tl-attendance-options">
+    <div class="tl-inline-attendance-state"><span class="tl-roster-state">${details ? "" : status}</span></div>
+    ${details ? `<div data-activity-attendance-control><details class="tl-inline-attendance-details" data-pending="${pending}"${open ? " open" : ""}><summary>${status}</summary><div class="tl-attendance-options">
       ${actions}${canDecide ? confirmHtml(roster, athlete) + rowPickerHtml(roster, athlete, reasons) : ""}
       ${editor}${type}
     </div></details></div>` : ""}

@@ -120,3 +120,19 @@ export function mixedTimezoneBundles(sourceTeam = 7001) {
   bundle.tracks[first].timezone = bundle.tracks[first].timezone === "Europe/Stockholm" ? "Europe/Sarajevo" : "Europe/Stockholm";
   return [bundle];
 }
+
+// A fourth athlete returns on 4 November with 1.5 km against three peers at 3 km.
+export function rtpBundles(sourceTeam, metric) {
+  const [, previous] = seriesBundles(sourceTeam);
+  const sessionId = SERIES_SESSIONS[2];
+  const returning = athlete(104, sessionId);
+  Object.assign(returning.parts[0], {
+    distance: { distance: 1500, time: 1200 },
+    hmld: { power: [2700, 200, 60, 20, 20] },
+    acc: { acc: 10 }, dec: { dec: 7 }, acc_dec: { acc: 9, dec: 7 },
+  }[metric]);
+  return [previous, makeBundle({
+    sessionId, gpexeTeamId: Number(sourceTeam), start: "2026-11-04T09:08:12", updatedOn: "2026-11-04T11:18:09.337",
+    category: "FULL TRAINING", athletes: [...[101, 102, 103].map(id => athlete(id, sessionId)), returning], detailsDrills: [0, 1],
+  })];
+}

@@ -95,12 +95,12 @@ function detailOf(c) {
 const approvalView = (ids = []) => ({ id: APPROVAL, candidateId: "cand-1", excludedAthleteIds: ids, subsetHash: null, import: { eventId: "ev-1", activityId: ACTIVITY, counts: {} } });
 const imported = (ids = []) => ({ status: 200, body: { outcome: "imported", commitConfirmation: "confirmed", approval: { id: APPROVAL, excludedAthleteIds: ids }, import: { activityId: ACTIVITY, counts: { results: 3, values: 3 } } } });
 
-function server({ canApprove = true, candidate = row(), onApprove, onStates, roster, onSubset, rosterFail } = {}) {
+function server({ canApprove = true, candidate = row(), onApprove, onStates, roster, onSubset, rosterFail, rosterRows, canDecideRoster = true, preview, attendanceSuggestions } = {}) {
   return async (call) => {
     if (call.url === "/api/organization") return { status: 200, body: ORG };
     if (call.url === `/api/training-activity/${ACTIVITY}/roster`) {
       if (rosterFail && rosterFail()) return { status: 503, body: { error: "database_busy" } };
-      return { status: 200, body: { athletes: (roster || [NOREC1, NOREC2, A1, A2, A3]).map((id) => ({ athleteId: id, group: [A1, A2, A3].includes(id) ? "done" : "needs_state" })) } };
+      return { status: 200, body: { viewer: { canDecideRoster }, athletes: rosterRows ?? (roster || [NOREC1, NOREC2, A1, A2, A3]).map((id) => ({ athleteId: id, group: [A1, A2, A3].includes(id) ? "done" : "needs_state" })) } };
     }
     const m = call.url.match(/^\/api\/training-load\/gpexe\/teams\/([^/]+)(\/.*)$/);
     if (!m) return { status: 404, body: { error: "notFound" } };
@@ -116,7 +116,7 @@ function server({ canApprove = true, candidate = row(), onApprove, onStates, ros
     const approve = rest.match(/^\/candidates\/([^/]+)\/approve$/);
     if (approve) return onApprove(call);
     const detail = rest.match(/^\/candidates\/([^/?]+)$/);
-    if (detail) return { status: 200, body: { candidate: detailOf(candidate), participationReasons: REASONS } };
+    if (detail) return { status: 200, body: { candidate: { ...detailOf(candidate), ...(preview ? { preview } : {}) }, participationReasons: REASONS, attendanceSuggestions } };
     return { status: 404, body: { error: "notFound" } };
   };
 }
@@ -140,6 +140,188 @@ async function openReview(opts = {}) {
 }
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+const priorReview = {
+  rosterRows: [NOREC1, NOREC2].map(athleteId => ({ athleteId, group: "needs_state", state: "unknown", attendanceRevision: [] })),
+  attendanceSuggestions: [NOREC1, NOREC2].map((athleteId, i) => ({ athleteId, reasonKey: "illness", proof: (i ? "c" : "b").repeat(64) })),
+};
+test("a link refresh replaces prior reasons and retains the review's reason catalog", async () => {
+  await openReview();
+  const fallback = responder;
+  responder = call => call.url.endsWith("/cand-1/preview")
+    ? { status: 200, body: { candidate: detailOf(row({ previewHash: "a".repeat(64) })), attendanceSuggestions: priorReview.attendanceSuggestions } }
+    : fallback(call);
+  await act("training-load-gpexe-review-update");
+  assert.match(html(), /Apply 2 reasons/);
+  await act("training-load-gpexe-prior-apply");
+  await act("training-load-gpexe-review-filter", { filter: "no_data" });
+  assert.match(html(), /did_not_participate:illness" selected/);
+});
+
+for (const status of [200, 403, 503]) test(`a link refresh hides stale reasons while pending and after ${status} without new history`, async () => {
+  await openReview(priorReview);
+  await act("training-load-gpexe-prior-apply");
+  await choose(NOREC2, "participated_no_values");
+  await act("training-load-gpexe-review-filter", { filter: "no_data" });
+  assert.match(html(), /did_not_participate:illness" selected/);
+  const fallback = responder;
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  responder = call => call.url.endsWith("/cand-1/preview") ? delayed : fallback(call);
+  const refreshing = act("training-load-gpexe-review-update");
+  await flush();
+  assert.equal(gx().detail.updating, true);
+  assert.doesNotMatch(html(), /Suggested reasons|did_not_participate:illness" selected/);
+  release({ status, body: status === 200 ? { candidate: detailOf(row()) } : { error: "refused" } });
+  await refreshing;
+  assert.doesNotMatch(html(), /Suggested reasons|did_not_participate:illness" selected/);
+  assert.equal(gx().detail.states.choices[NOREC1], undefined);
+  assert.equal(gx().detail.states.choices[NOREC2].kind, "participated_no_values");
+});
+
+test("closing and reopening the same session ignores an older response with private reasons", async () => {
+  await openReview();
+  await act("training-load-gpexe-close");
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  let notify;
+  const requested = new Promise(resolve => { notify = resolve; });
+  const old = server(priorReview);
+  responder = async call => {
+    if (call.url.endsWith("/candidates/cand-1")) { notify(); await delayed; }
+    return old(call);
+  };
+  const opening = act("training-load-gpexe-open", { candidateId: "cand-1" });
+  await requested;
+  await act("training-load-gpexe-close");
+  responder = server();
+  await act("training-load-gpexe-open", { candidateId: "cand-1" });
+  assert.equal(gx().detail.reasonHints.items, undefined);
+  release();
+  await opening;
+  assert.equal(gx().detail.reasonHints.items, undefined);
+  assert.doesNotMatch(html(), /Suggested reasons/);
+});
+
+test("a pending approval never restores a previous reason after losing history access", async () => {
+  await openReview({ ...priorReview, onApprove: async () => ({ throws: true }) });
+  await act("training-load-gpexe-prior-apply");
+  await act("training-load-gpexe-approve");
+  assert.match([...store.values()].join(""), /prior1/);
+  resetState();
+  responder = server({ rosterRows: priorReview.rosterRows, onApprove: async () => imported(), onStates: async call => okStates(call) });
+  await act("training-load-section", { section: "imports" });
+  await act("training-load-gpexe-open", { candidateId: "cand-1" });
+  await act("training-load-gpexe-review-filter", { filter: "no_data" });
+  assert.doesNotMatch(html(), /Suggested reasons|did_not_participate:illness" selected/);
+  await act("training-load-gpexe-approve");
+  await flush();
+  assert.equal(statesCalls().length, 1);
+  assert.equal(statesCalls()[0].body.reasonKey, null);
+  assert.equal(statesCalls()[0].body.suggestionProofs, undefined);
+});
+
+test("a new detail after refusal removes previous suggestions if no longer authorized", async () => {
+  await openReview({ ...priorReview, onApprove: async () => {
+    responder = server();
+    return { status: 409, body: { error: "not_approvable" } };
+  }});
+  await act("training-load-gpexe-prior-apply");
+  await act("training-load-gpexe-approve");
+  await flush();
+  assert.doesNotMatch(html(), /Suggested reasons|did_not_participate:illness" selected/);
+  assert.equal(statesCalls().length, 0);
+});
+
+test("a damaged prior receipt is not replayed as an ordinary absence", async () => {
+  await openReview({ ...priorReview, onStates: async () => ({ throws: true }) });
+  await act("training-load-gpexe-prior-apply");
+  await act("training-load-gpexe-approve");
+  await flush();
+  const [key, raw] = [...store.entries()].find(([,value]) => value.includes("prior1"));
+  const data = JSON.parse(raw);
+  delete data.groups["did_not_participate|illness|prior1"].body.suggestionProofs;
+  store.set(key, JSON.stringify(data));
+  resetState();
+  approvalRecord = approvalView();
+  responder = server({ candidate: row({ status: "imported" }), onStates: async call => okStates(call) });
+  await act("training-load-section", { section: "imports" });
+  await act("training-load-gpexe-open", { candidateId: "cand-1" });
+  assert.match(html(), /can&#039;t be checked from here/);
+  await act("training-load-gpexe-states-check");
+  assert.equal(statesCalls().length, 0);
+});
+
+test("a stale refusal counts only sent players, excluding a row already settled meanwhile", async () => {
+  await openReview({ ...priorReview, rosterRows: [priorReview.rosterRows[0], { athleteId: NOREC2, group: "done" }],
+    onStates: async () => ({ status: 409, body: { error: "suggestion_changed" } }) });
+  await act("training-load-gpexe-prior-apply");
+  await act("training-load-gpexe-approve");
+  await flush();
+  assert.match(html(), /1 athlete skipped/);
+  assert.match(html(), /Check 1 unsaved status in Roster/);
+});
+
+test("previous reasons are only suggestions, including when the coach skips Apply", async () => {
+  await openReview(priorReview);
+  assert.match(html(), /Apply 2 reasons/);
+  assert.match(html(), /2 absent · no reason/);
+  assert.doesNotMatch(html(), /Dee <b>Example/);
+  await act("training-load-gpexe-approve");
+  await flush();
+  assert.match(confirmAsked[0], /2 suggestions will be skipped/);
+  assert.equal(statesCalls().length, 1);
+  const { reasonKey, automaticAbsence, suggestionProofs } = statesCalls()[0].body;
+  assert.equal(reasonKey, null);
+  assert.equal(automaticAbsence, true);
+  assert.equal(suggestionProofs, undefined);
+});
+
+test("manual overrides outlive undo and don't acquire another player's proof", async () => {
+  await openReview(priorReview);
+  await act("training-load-gpexe-prior-apply");
+  await choose(NOREC1, "participated_no_values");
+  assert.doesNotMatch([...store.values()].join(""), /illness|proof/);
+  await act("training-load-gpexe-prior-undo");
+  assert.match(html(), /Apply 1 reason/);
+  assert.match(html(), /1 absent · no reason · 1 participated/);
+  await act("training-load-gpexe-prior-apply");
+  confirmAnswer = false;
+  await act("training-load-gpexe-approve");
+  assert.equal(statesCalls().length, 0);
+  assert.match(confirmAsked[0], /Eve Example · Illness/);
+  assert.doesNotMatch(confirmAsked[0], /Dee|will be skipped/);
+  confirmAnswer = true;
+  await act("training-load-gpexe-approve");
+  await flush();
+  const calls = statesCalls().map(c => c.body);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.find(c => c.reasonKey === "illness").suggestionProofs, { [NOREC2]: "c".repeat(64) });
+  assert.equal(calls.find(c => c.kind === "participated_no_values").suggestionProofs, undefined);
+});
+
+test("a lost reply replays only the confirmed group and identical proofs", async () => {
+  let n = 0;
+  await openReview({ ...priorReview, onStates: async call => ++n === 1 ? { throws: true } : okStates(call) });
+  await act("training-load-gpexe-prior-apply");
+  await act("training-load-gpexe-approve");
+  await flush();
+  assert.equal(statesCalls().length, 1);
+  assert.deepEqual(statesCalls()[0].body.suggestionProofs, { [NOREC1]: "b".repeat(64), [NOREC2]: "c".repeat(64) });
+  await act("training-load-gpexe-states-check");
+  assert.deepEqual(statesCalls()[1].body, statesCalls()[0].body);
+  assert.match(html(), /2 attendance states saved/);
+});
+
+test("changed proof stays unsaved and is never retried as an automatic or manual absence", async () => {
+  await openReview({ ...priorReview, onStates: async () => ({ status: 409, body: { error: "suggestion_changed" } }) });
+  await act("training-load-gpexe-prior-apply");
+  await act("training-load-gpexe-approve");
+  await flush();
+  assert.match(html(), /Earlier attendance changed. Check 2 unsaved statuses in Roster/);
+  assert.equal(statesCalls().length, 1);
+  assert.doesNotMatch(html(), /Save them again/);
+});
+
 test("1. the chooser sits on the rows without a GPEXE record (with the reasons, escaped) and only for a viewer who may approve; nothing is sent before the import", async () => {
   await openReview();
   assert.deepEqual(choosers().sort(), [NOREC1, NOREC2].sort());
@@ -151,7 +333,8 @@ test("1. the chooser sits on the rows without a GPEXE record (with the reasons, 
   assert.match(page, /aria-label="Attendance for Dee &lt;b&gt;Example&lt;\/b&gt;"/);
   await choose(NOREC1, "participated_no_values");
   assert.equal(statesCalls().length, 0);
-  assert.match(page, /data-filter="needs"[^>]*aria-pressed="true">Needs you <span class="gpexe-chip-count">2<\/span>/, "with the chooser the no-data rows need a person");
+  assert.match(page, /data-filter="needs"[^>]*aria-pressed="false">Needs you <span class="gpexe-chip-count">0<\/span>/);
+  assert.match(page, /data-filter="no_data"[^>]*aria-pressed="true">No GPS <span class="gpexe-chip-count">2<\/span>/);
   await openReview({ canApprove: false });
   assert.deepEqual(choosers(), []);
   assert.match(html(), /data-filter="needs"[^>]*>Needs you <span class="gpexe-chip-count">0<\/span>/);
@@ -191,9 +374,30 @@ test("3. after the confirmed import: the roster is read, then one request per gr
   assert.match(html(), /2 attendance states saved\./);
 });
 
+test("untouched players default only after approval, skipping decisions, late data, flagged or unreadable rows", async () => {
+  for (const protectedFields of [
+    { group: "done", state: "participated_no_values" }, { attendanceRevision: ["kept"] }, { flags: ["decisions_disagree"] },
+    { values: [{ value: 1 }] }, { sourceReason: "record_unusable" }, { attendanceRevision: undefined }, { state: null },
+  ]) {
+    const undecided = { state: "unknown", group: "needs_state", attendanceRevision: [] };
+    await openReview({ rosterRows: [{ ...undecided, athleteId: NOREC1 }, { ...undecided, athleteId: NOREC2, ...protectedFields }] });
+    confirmAnswer = false;
+    await act("training-load-gpexe-approve");
+    assert.equal(statesCalls().length, 0);
+    confirmAnswer = true;
+    await act("training-load-gpexe-approve");
+    await flush();
+    assert.equal(statesCalls().length, 1);
+    const { athletes, kind, reasonKey } = statesCalls()[0].body;
+    assert.deepEqual(athletes, [{ athleteId: NOREC1, expectedDecisionId: null }]);
+    assert.equal(kind, "did_not_participate");
+    assert.equal(reasonKey, null);
+  }
+});
+
 test("reasonless absence survives reopening and sends explicit null after import", async () => {
   await openReview();
-  assert.match(html(), /Did not participate · No reason specified/);
+  assert.match(html(), /value="did_not_participate:" selected>Did not participate<\/option>/);
   await choose(NOREC1, "did_not_participate:");
   await act("training-load-gpexe-close");
   await act("training-load-gpexe-open", { candidateId: "cand-1" });
@@ -213,7 +417,7 @@ test("4. an athlete who got a state in the Roster tab meanwhile is not sent (nev
   await act("training-load-gpexe-approve");
   await flush();
   assert.deepEqual(statesCalls()[0].body.athletes, [{ athleteId: NOREC2, expectedDecisionId: null }]);
-  assert.match(html(), /1 athlete already had a state from the Roster tab; it was kept\./);
+  assert.match(html(), /1 athlete skipped\. Check attendance in Roster\./);
 });
 
 test("5. a lost states answer: never 'not saved'; Check the result repeats exactly the same request with the same key", async () => {
@@ -288,7 +492,7 @@ test("9. a reload: the choice and its key survive; a reopened imported session s
   responder = server({ candidate: { ...row(), status: "imported" }, onStates: async (call) => okStates(call) });
   await act("training-load-section", { section: "imports" });
   await act("training-load-gpexe-open", { candidateId: "cand-1" });
-  assert.match(html(), /1 attendance state you chose is not saved yet\./);
+  assert.match(html(), /2 attendance states are not saved yet\./);
   await act("training-load-gpexe-states-again");
   assert.equal(statesCalls().length, 1);
   assert.equal(statesCalls()[0].body.requestKey, JSON.parse(kept[0][1]).groups["participated_no_values|"].requestKey);
@@ -309,7 +513,7 @@ test("11. (F1) a failed roster read: nothing is sent, the text says so (never 'c
   await act("training-load-gpexe-approve");
   await flush();
   assert.equal(statesCalls().length, 0);
-  assert.match(html(), /1 attendance state you chose is not saved yet\. The session(?:&#039;)s roster could not be read; nothing was sent\./);
+  assert.match(html(), /2 attendance states are not saved yet\. The session(?:&#039;)s roster could not be read; nothing was sent\./);
   assert.doesNotMatch(html(), /can&#039;t tell/);
   await act("training-load-gpexe-states-again");
   assert.equal(statesCalls().length, 1);
@@ -361,16 +565,19 @@ test("13. (F3) an unknown send, then a refusal the server gives before its repla
 });
 
 test("14. (F4) a choice on a Leave out row that was unticked before the import is neither sent nor counted", async () => {
-  await openReview({ roster: [NOREC1, NOREC2, A2] });
+  await openReview({ rosterRows: [NOREC1, NOREC2, A2].map(athleteId => ({ athleteId, group: "needs_state", state: "unknown", attendanceRevision: [] })) });
   await act("training-load-gpexe-leave-out", { gpexeAthleteId: "102" }, { checked: true });
   await choose(A2, "participated_no_values");
   await act("training-load-gpexe-leave-out", { gpexeAthleteId: "102" }, { checked: false });
   await choose(NOREC1, "participated_no_values");
-  assert.match(html(), /After the import, OptiMove also saves 1 attendance state\./);
+  assert.match(html(), /After the import, OptiMove also saves 2 attendance states\./);
   await act("training-load-gpexe-approve");
   await flush();
-  assert.deepEqual(statesCalls()[0].body.athletes, [{ athleteId: NOREC1, expectedDecisionId: null }]);
-  assert.doesNotMatch(html(), /already had a state/);
+  assert.equal(statesCalls()[0].body.kind, "did_not_participate");
+  assert.deepEqual(statesCalls().map(c => c.body.athletes), [
+    [{ athleteId: NOREC2, expectedDecisionId: null }], [{ athleteId: NOREC1, expectedDecisionId: null }],
+  ]);
+  assert.doesNotMatch(html(), /athlete skipped/);
 });
 
 test("15. (F5) after a refusal that carries names and notes, the stored states hold no name, note or server message", async () => {
@@ -480,7 +687,7 @@ test("20. after a certain refusal the next send is a first send again: a later r
 test("21. already_imported (the import exists) keeps the keys: the reopened review offers Save them, with the same key", async () => {
   let key = null;
   await openReview({ onApprove: async () => {
-    key = Object.values(gx().detail.states.groups)[0]?.requestKey;
+    key = Object.values(gx().detail.states.groups).map(group => group.requestKey);
     approvalRecord = approvalView();
     responder = server({ candidate: { ...row(), status: "imported" }, onStates: async (call) => okStates(call) });
     return { status: 409, body: { error: "already_imported", message: "" } };
@@ -489,12 +696,12 @@ test("21. already_imported (the import exists) keeps the keys: the reopened revi
   await act("training-load-gpexe-approve");
   await flush();
   assert.ok(key, "keys were made at the confirm");
-  assert.deepEqual(Object.values(gx().detail.states.groups).map((x) => x.requestKey), [key], "kept, not dropped");
+  assert.deepEqual(Object.values(gx().detail.states.groups).map((x) => x.requestKey), key, "kept, not dropped");
   await act("training-load-gpexe-open", { candidateId: "cand-1" });
   assert.match(html(), /data-action="training-load-gpexe-states-again">Save them</);
   await act("training-load-gpexe-states-again");
   assert.equal(statesCalls().length, 1);
-  assert.equal(statesCalls()[0].body.requestKey, key);
+  assert.equal(statesCalls()[0].body.requestKey, key[1]);
 });
 
 test("22. keys restored after a reload (no outcome in memory) lock the chooser: it is drawn disabled and a change is not taken", async () => {
@@ -566,8 +773,14 @@ test("25. (INFO 2) leaving between two groups does not send the next one: the re
     while (!release) await flush();
     assert.equal(statesCalls().length, 1, `${leave}: the first group is in flight`);
     if (leave === "close") {
+      confirmAnswer = false;
+      await act("training-load-gpexe-close");
+      assert.ok(gx().detail);
+      assert.match(confirmAsked.at(-1), /Attendance is still saving/);
+      confirmAnswer = true;
       await act("training-load-gpexe-close");
       assert.equal(gx().detail, null, "the review is closed");
+      assert.match(gx().notice, /Attendance may be incomplete/);
     } else {
       // What a workspace switch does: the old object's generation is bumped and the object replaced.
       state.trainingLoad.gpexe.generation += 1;
@@ -612,6 +825,75 @@ test("select all eligible and cancel bulk attendance keep the staged review unch
   assert.equal(statesCalls().length, 0);
   await act("training-load-gpexe-attendance-clear");
   assert.deepEqual(gx().detail.attendanceSelection, []);
+});
+
+test("an explicit absence after a cleared status and a default absence stay separate, including in storage", async () => {
+  const rosterRows = [NOREC1, NOREC2].map(athleteId => ({ athleteId, group: "needs_state", state: "unknown",
+    attendanceRevision: athleteId === NOREC1 ? ["cleared"] : [] }));
+  let stored;
+  await openReview({ rosterRows, onApprove: async () => {
+    stored = JSON.parse([...store.values()][0]);
+    return imported();
+  } });
+  await choose(NOREC1, "did_not_participate:");
+  await act("training-load-gpexe-approve");
+  await flush();
+  const bodies = statesCalls().map(call => call.body);
+  assert.equal(bodies.length, 2);
+  assert.ok(bodies.every(b => b.kind === "did_not_participate" && b.reasonKey === null));
+  assert.deepEqual(bodies.find(b => !b.automaticAbsence).athletes.map(a => a.athleteId), [NOREC1]);
+  assert.deepEqual(bodies.find(b => b.automaticAbsence).athletes.map(a => a.athleteId), [NOREC2]);
+  assert.notEqual(bodies[0].requestKey, bodies[1].requestKey);
+  assert.deepEqual(stored.groups["did_not_participate||auto1"].athleteIds, [NOREC2]);
+  assert.deepEqual(stored.groups["did_not_participate|"].athleteIds, [NOREC1]);
+  assert.equal(store.size, 0, "both confirmed, no stale retry");
+});
+
+test("unmatched recording or missing roster permission never defaults a player to absent", async () => {
+  const preview = previewOf();
+  preview.athletes.push({ ...athleteEntry(["989", null]), notImported: { code: "athlete_not_linked", message: "Check link" }, results: [] });
+  const rosterRows = [NOREC1, NOREC2].map(athleteId => ({ athleteId, group: "needs_state", state: "unknown", attendanceRevision: [] }));
+  for (const opts of [{ preview }, { canDecideRoster: false }]) {
+    await openReview({ rosterRows, ...opts });
+    if (opts.preview) assert.match(html(), /Check unmatched recordings/);
+    await act("training-load-gpexe-approve");
+    await flush();
+    assert.equal(statesCalls().length, 0);
+  }
+});
+
+test("new confirmation drops old automatic choices and batches large rosters by 60", async () => {
+  const preview = previewOf();
+  const rosterRows = Array.from({ length: 61 }, () => ({ athleteId: globalThis.crypto.randomUUID(), group: "needs_state", state: "unknown", attendanceRevision: [] }));
+  preview.teamAthletesWithoutGpexeRecord = rosterRows.map(({ athleteId }) => ({ athleteId }));
+  await openReview({ preview, rosterRows: [...rosterRows, { ...rosterRows[0], athleteId: A2 }] });
+  gx().detail.states.groups = { "did_not_participate|": { requestKey: globalThis.crypto.randomUUID(), status: "pending", athleteIds: [A2], sentOnce: false } };
+  await act("training-load-gpexe-approve");
+  await flush();
+  const sent = statesCalls().map(c => c.body);
+  assert.deepEqual(sent.map(i => i.athletes.length), [60, 1]);
+  assert.equal(new Set(sent.map(i => i.requestKey)).size, 2);
+  assert.ok(sent.every(i => i.automaticAbsence && i.reasonKey === null));
+  assert.deepEqual(sent.flatMap(i => i.athletes.map(a => a.athleteId)).sort(), rosterRows.map(r => r.athleteId).sort());
+});
+
+test("bulk reset closes the minute editor and a new estimate without minutes still records participation", async () => {
+  await openReview({ rosterRows: [NOREC1, NOREC2].map(athleteId => ({ athleteId, group: "needs_state", state: "unknown", attendanceRevision: [] })) });
+  const start = () => act("training-load-gpexe-start-estimate", { athleteId: NOREC1 });
+  await start();
+  await act("training-load-gpexe-prepare-estimate", { athleteId: NOREC1 }, { value: "36" });
+  await act("training-load-gpexe-attendance-all");
+  await act("training-load-gpexe-attendance-bulk", {}, { value: "clear" });
+  assert.equal(gx().detail.estimateEditorAthleteId, null);
+  assert.equal(gx().detail.estimateDrafts.has(NOREC1), false);
+  assert.doesNotMatch(html(), /Minutes for estimate/);
+  await start();
+  assert.match(html(), /Minutes for estimate/);
+  await act("training-load-gpexe-approve");
+  await flush();
+  assert.deepEqual(statesCalls().map(c => [c.body.kind, c.body.athletes.map(a => a.athleteId)]), [
+    ["did_not_participate", [NOREC2]], ["participated_no_values", [NOREC1]],
+  ]);
 });
 
 test("GPEXE review prepares minutes locally for a participant without GPS", async () => {

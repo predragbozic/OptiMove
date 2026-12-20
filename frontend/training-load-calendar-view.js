@@ -868,8 +868,16 @@ function athleteMetricGroups(detail, metrics, definitions) {
   return groups;
 }
 
-function renderDrawerValueHtml(row) {
-  const one = (v) => `${escapeHtml(v.value)}${v.unit ? ` <span class="tl-cell-unit">${escapeHtml(v.unit)}</span>` : ""}${"estimate" in v ? ` <small class="tl-roster-est">est.</small><span class="tl-roster-est-label">${escapeHtml(estimateLabelText(v.estimate))}</span>` : ""}`;
+// When every metric in a group comes from the same estimate, show
+// provenance once. Keep the individual label for mixed or conflicting data.
+function commonEstimateLabel(rows) {
+  if (rows.length < 2 || !rows.every(row => row.values.length === 1 && row.values[0].estimate?.method === "copy_session")) return "";
+  const labels = new Set(rows.map(row => estimateLabelText(row.values[0].estimate)));
+  return labels.size === 1 ? [...labels][0] : "";
+}
+
+function renderDrawerValueHtml(row, grouped) {
+  const one = (v) => `${escapeHtml(v.value)}${v.unit ? ` <span class="tl-cell-unit">${escapeHtml(v.unit)}</span>` : ""}${"estimate" in v ? ` <small class="tl-roster-est">est.</small>${grouped ? "" : `<span class="tl-roster-est-label">${escapeHtml(estimateLabelText(v.estimate))}</span>`}` : ""}`;
   if (row.values.length === 1) return one(row.values[0]);
   return `<span class="tl-conflict-dot" aria-hidden="true"></span>${row.values.length} values: ${row.values.map(one).join(" · ")}`;
 }
@@ -893,14 +901,15 @@ function renderAthleteDrawerHtml(nav, detail, athleteNamesById) {
           <button class="plain-button icon-button builder-athlete-picker-cancel" type="button" data-action="training-load-calendar-close-athlete" aria-label="Close" title="Close">&times;</button>
         </div>
         ${part ? "" : feedback.size > 1 ? `<p class="muted">Multiple RPE responses recorded.</p>` : rpe ? `<p>RPE ${rpe.detail.rpe} &middot; sRPE ${escapeHtml(formatSrpe(rpe.detail.srpe))} &middot; ${rpe.detail.durationMinutes} reported min</p>` : `<p class="muted">No RPE recorded.</p>`}
-        ${groups.length ? groups.map((g) => `
+        ${groups.length ? groups.map(g => ({ ...g, sourceLabel: commonEstimateLabel(g.rows) })).map((g) => `
           <div class="tl-athlete-drawer-group">
             <h5 class="tl-athlete-drawer-group-label">${escapeHtml(g.label)}</h5>
+            ${g.sourceLabel ? `<p class="tl-roster-est-label">${escapeHtml(g.sourceLabel)}</p>` : ""}
             <dl class="tl-athlete-drawer-metrics">
               ${g.rows.map((row) => `
                 <div class="tl-athlete-drawer-metric${row.values.length > 1 ? " is-conflict" : ""}">
                   <dt>${escapeHtml(row.name)}</dt>
-                  <dd>${renderDrawerValueHtml(row)}</dd>
+                  <dd>${renderDrawerValueHtml(row, g.sourceLabel)}</dd>
                 </div>
               `).join("")}
             </dl>
@@ -1071,8 +1080,10 @@ export async function mountActivityMetricsControls(container) {
   attendanceHosts = [...container.querySelectorAll("[data-activity-attendance-control]")];
   for (const attendanceHost of attendanceHosts) {
     const details = attendanceHost.firstElementChild;
+    const summary = details.querySelector("summary");
     activityControlsIsland.mountIsland(attendanceHost, activityControlsIsland.ActivityAttendanceControl, {
-      label: details.querySelector("summary").textContent,
+      label: summary.querySelector("[data-attendance-label]")?.textContent ?? summary.textContent,
+      reason: summary.querySelector("[data-attendance-reason]")?.textContent,
       pending: details.dataset.pending === "true",
       open: details.open,
       optionsHtml: details.querySelector(".tl-attendance-options").innerHTML,

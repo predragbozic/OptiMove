@@ -20,8 +20,8 @@
 // The type row is locked FOR SHARE (training.session_type_offered, and again inside v85's and v89's guards) with the
 // write that sets it: before the participants when the session's type changes, after them for an exception. It is only
 // ever shared, and an archive takes that row alone, so its place closes no cycle.
-// No team import lock is taken: a type change never waits for an import, and an import never touches a type or an
-// exception of an imported session.
+// The editor needs no team import lock. Imports can add an exception to a
+// newly recorded participant, but cannot replace one created by the editor.
 //
 // A command that changes nothing (the same type again, clearing an exception that is not there) answers 200 with
 // `changed: false` and writes nothing, so its key stays free. Stable codes only; a database message never reaches the
@@ -211,13 +211,7 @@ async function runTypeCommand(ctx, activityId, { requestKey, canonical }, apply)
       await client.query("rollback");
       return { status: 200, body: outcome.result };
     }
-    await client.query(
-      `insert into training.activity_type_requests
-         (activity_id, athlete_id, operation, old_type_key, new_type_key, reason, performed_by_user_id, basis, request_key, request_hash, result)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-      [canonicalId, outcome.record.athleteId ?? null, canonical.operation, outcome.record.oldTypeKey, outcome.record.newTypeKey,
-        canonical.reason, ctx.userId, target.basis, requestKey, hash, JSON.stringify(outcome.result)],
-    );
+    await recordTypeChange(client, ctx, target.basis, canonicalId, canonical, requestKey, hash, outcome);
     // Every deferred check answers here, before the COMMIT is sent.
     await client.query("set constraints all immediate");
     if (testHooks.beforeCommit) await testHooks.beforeCommit({ client, operation: canonical.operation });
@@ -317,7 +311,32 @@ export function changeSessionType(ctx, activityId, body) {
 // ---------------------------------------------------------------------------
 export function setAthleteSessionType(ctx, activityId, athleteId, body) {
   const validated = validateAthleteType(body, activityId, athleteId);
-  return runTypeCommand(ctx, activityId, validated, async (cmd) => {
+  return runTypeCommand(ctx, activityId, validated, applyAthleteType);
+}
+
+async function recordTypeChange(client, ctx, basis, activityId, canonical, requestKey, hash, outcome) {
+  await client.query(
+    `insert into training.activity_type_requests
+       (activity_id, athlete_id, operation, old_type_key, new_type_key, reason, performed_by_user_id, basis, request_key, request_hash, result)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    [activityId, outcome.record.athleteId ?? null, canonical.operation, outcome.record.oldTypeKey, outcome.record.newTypeKey,
+      canonical.reason, ctx.userId, basis, requestKey, hash, JSON.stringify(outcome.result)],
+  );
+}
+
+// The caller owns the approval transaction, roster authority and team locks.
+// A replay of that approval never reaches this writer a second time.
+export async function writeImportedAthleteTypes(cmd, choices) {
+  const { client, ctx, activityId, basis } = cmd;
+  await client.query(`select set_config('optimove.session_type_actor', $1 || ':' || pg_current_xact_id()::text, true)`, [ctx.userId]);
+  for (const { athleteId, activityTypeKey } of choices) {
+    const { canonical, requestKey } = validateAthleteType({ activityTypeKey, requestKey: crypto.randomUUID() }, activityId, athleteId);
+    const outcome = await applyAthleteType({ ...cmd, canonical, importing: true });
+    if (outcome.record) await recordTypeChange(client, ctx, basis, activityId, canonical, requestKey, requestHash(canonical), outcome);
+  }
+}
+
+async function applyAthleteType(cmd) {
     const { client, canonical } = cmd;
     const next = canonical.activityTypeKey;
     // A self-report session holds one athlete's own result and has no roster (v44): the roster's own answer.
@@ -333,6 +352,9 @@ export function setAthleteSessionType(ctx, activityId, athleteId, body) {
       `select id, activity_type_key from training.participant_activity_types where participant_id = $1 and ended_at is null for update`,
       [participant.id],
     )).rows[0] ?? null;
+    if (cmd.importing && live && live.activity_type_key !== next) {
+      throw conflict("athlete_type_changed", "This player already has a different type. Check Activities.");
+    }
     const view = (exceptionKey, changed) => ({
       activityId: cmd.activityId, athleteId: canonical.athleteId, sessionTypeKey: cmd.sessionTypeKey,
       exceptionTypeKey: exceptionKey, effectiveTypeKey: exceptionKey ?? cmd.sessionTypeKey,
@@ -362,5 +384,4 @@ export function setAthleteSessionType(ctx, activityId, athleteId, body) {
       result: view(next, true),
       record: { athleteId: canonical.athleteId, oldTypeKey: live?.activity_type_key ?? null, newTypeKey: next },
     };
-  });
 }

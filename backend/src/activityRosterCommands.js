@@ -33,6 +33,7 @@
 // Answers carry stable codes only; a database message never reaches the
 // client (the route maps anything unexpected to internal_error).
 import crypto from "node:crypto";
+import { mayReviewReasons, missingRecordingIds, repeatedAbsences } from "./gpexeAttendanceSuggestions.js";
 import pg from "pg";
 import { pool } from "./db.js";
 import { lockClubCeiling } from "./clubCeilingLock.js";
@@ -340,8 +341,9 @@ async function runRosterCommand(ctx, activityId, { requestKey, canonical }, appl
     if (origin && String(origin.teamId) !== teamId) throw notFound();
     if (testHooks.beforeLocks) await testHooks.beforeLocks({ client, operation });
 
-    await lockRosterDecider(client, ctx, target, staffWrite);
+    await lockRosterDecider(client, ctx, target, staffWrite || canonical.automaticAbsence === true || !!canonical.suggestionProofs);
     await lockTeamForImport(client, teamId);
+    if (canonical.suggestionProofs && !(await mayReviewReasons(client, ctx, target.team, true))) throw notFound();
     if (operation === "complete") await client.query(`select training.lock_roster_team($1, true)`, [teamId]);
     const aliasSet = await lockAliasSet(client, activityId);
     canonicalId = aliasSet.canonicalId;
@@ -451,7 +453,7 @@ async function runRosterCommand(ctx, activityId, { requestKey, canonical }, appl
     let found = null;
     try {
       found = await findStoredResult(canonicalId, requestKey, hash, ctx.userId, testHooks.checkTimeoutMs ?? UNCERTAIN_COMMIT_CHECK_TIMEOUT_MS,
-        staffWrite ? { ctx, activityId } : null);
+        (staffWrite || canonical.automaticAbsence === true || canonical.suggestionProofs) ? { ctx, activityId, suggestions: !!canonical.suggestionProofs } : null);
     } catch (checkError) {
       console.error(`[roster] checking ${operation} on activity ${activityId} after an unconfirmed COMMIT failed: ${checkError?.message}`);
     }
@@ -466,11 +468,15 @@ async function runRosterCommand(ctx, activityId, { requestKey, canonical }, appl
 }
 
 
-async function readCheckedRosterReceipt(client, { ctx, activityId }, requestKey) {
+async function readCheckedRosterReceipt(client, { ctx, activityId, suggestions }, requestKey) {
   await client.query("begin");
   await client.query(`set local lock_timeout = '${LOCK_TIMEOUT}'`);
   const target = await resolveRosterTarget(client, ctx, activityId, { deferGate: true });
   await lockRosterDecider(client, ctx, target, true);
+  if (suggestions) {
+    await lockTeamForImport(client, target.team.id);
+    if (!(await mayReviewReasons(client, ctx, target.team, true))) throw notFound();
+  }
   const aliasSet = await lockAliasSet(client, activityId);
   await assertSameRosterOwner(client, aliasSet.canonicalId, target);
   const row = (await client.query(
@@ -653,6 +659,10 @@ async function applyBulk(cmd, canonical) {
     const ids = entry.expectedDecisionIds;
     const currentIds = athlete?.currentDecisions.map((decision) => String(decision.id)).sort();
     let refusal = decisionRefusal(athlete, canonical.kind, ids?.[0] ?? entry.expectedDecisionId ?? null);
+    if ((canonical.automaticAbsence || canonical.suggestionProofs) && athlete && (athlete.state !== "unknown" || athlete.group !== "needs_state" ||
+        athlete.decisionIds.length || athlete.flags.length || athlete.values.length || athlete.sourceReason)) {
+      refusal = "decision_changed";
+    }
     if (ids && athlete) {
       if (ids.length !== currentIds.length || ids.some((id, index) => id !== currentIds[index])) refusal = "decision_changed";
       else if (!refusal && (athlete.flags.includes("decisions_disagree") || athlete.currentDecisions.some((decision) => LATER_KINDS.has(decision.decision_kind)))) {
@@ -696,16 +706,49 @@ export async function decideImportStates(ctx, teamId, approvalId, body) {
   )).rows[0];
   if (!approval || !approval.activity_id || String(approval.approved_by_user_id) !== String(ctx.userId)) throw notFound();
   const canonical = { ...validated.canonical, origin: "import", approvalId: approvalKey };
+  if (body.automaticAbsence === true) {
+    if (canonical.kind !== "did_not_participate" || canonical.reasonKey !== null || canonical.note ||
+        canonical.athletes.some(a => a.expectedDecisionId !== null)) {
+      throw bad("invalid_absence", "Automatic attendance only fills empty statuses without a reason.");
+    }
+    canonical.automaticAbsence = true;
+  }
+  if (body.suggestionProofs !== undefined) {
+    const proofs = body.suggestionProofs;
+    if (canonical.automaticAbsence || canonical.kind !== "did_not_participate" || !canonical.reasonKey || canonical.note ||
+        !proofs || typeof proofs !== "object" || Array.isArray(proofs) || Object.keys(proofs).length !== canonical.athletes.length ||
+        canonical.athletes.some(a => a.expectedDecisionId !== null || typeof proofs[a.athleteId] !== "string" ||
+          !/^[a-f0-9]{64}$/.test(proofs[a.athleteId]))) {
+      throw bad("invalid_suggestion", "Review the suggested reasons again.");
+    }
+    canonical.suggestionProofs = Object.fromEntries(canonical.athletes.map(a => [a.athleteId, proofs[a.athleteId]]));
+  }
   return runRosterCommand(ctx, String(approval.activity_id), { requestKey: validated.requestKey, canonical }, async (cmd, c) => {
     const state = (await cmd.client.query(
-      `select now() > a.approved_at + training_load.import_states_window() as closed, c.import_undone_at is not null as undone
+      `select now() > a.approved_at + training_load.import_states_window() as closed, c.import_undone_at is not null as undone,
+              case when $2::boolean then c.preview end as preview,
+              c.id, c.session_started_at as "sessionStartedAt", c.preview_hash as "previewHash"
          from training_load.gpexe_import_approvals a join training_load.gpexe_import_candidates c on c.id = a.candidate_id
         where a.id = $1`,
-      [approvalKey],
+      [approvalKey, c.automaticAbsence === true || !!c.suggestionProofs],
     )).rows[0];
     if (!state) throw notFound();
     if (state.undone) throw conflict("import_undone", "This import was undone. Nothing was saved.");
     if (state.closed) throw conflict("import_states_window_closed", "The time to save states with the import has passed. Set them in the Roster tab.");
+    if (c.automaticAbsence) {
+      // Use the original server-side preview, including excluded recordings.
+      const missing = new Set(missingRecordingIds(state.preview));
+      if (c.athletes.some(({ athleteId }) => !missing.has(athleteId))) {
+        throw conflict("bulk_conflict", "Check attendance in Roster. No automatic statuses were saved.");
+      }
+    }
+    if (c.suggestionProofs) {
+      const fresh = await repeatedAbsences(cmd.client, ctx, cmd.teamId, state, cmd.canonicalId);
+      if (c.athletes.some(a => !fresh.some(s => s.athleteId === a.athleteId && s.reasonKey === c.reasonKey &&
+          s.proof === c.suggestionProofs[a.athleteId]))) {
+        throw conflict("suggestion_changed", "Earlier attendance changed. Check the roster.");
+      }
+    }
     return applyBulk(cmd, c);
   }, { approvalId: approvalKey, teamId: String(teamId) });
 }

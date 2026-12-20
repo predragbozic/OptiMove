@@ -16,7 +16,7 @@ let confirmQuestions = [];
 globalThis.window = { confirm: (q) => { confirmQuestions.push(q); return confirmAnswer; }, matchMedia: () => ({ matches: phone }) };
 
 const { emptyTrainingLoadState, state } = await import("../state.js");
-const { renderActivityRosterHtml } = await import("../activity-roster-view.js");
+const { renderActivityRosterHtml, renderActivityAttendanceCell } = await import("../activity-roster-view.js");
 const { handleActivityRosterAction, rosterMayBeLeft, rosterUnloadShouldWarn, closeActivityRosterOverlay } = await import("../activity-roster-actions.js");
 const { loadActivityRoster, resetActivityRoster, classifyWriteError } = await import("../activity-roster-data.js");
 const { confirmLeaveTrainingLoad, handleTrainingLoadBeforeUnload, handleTrainingLoadAction } = await import("../training-load-actions.js");
@@ -101,6 +101,28 @@ const act = (action, extra = {}) => handleActivityRosterAction({ dataset: { acti
 const writes = () => requests.filter((r) => r.method !== "GET");
 const gets = () => requests.filter((r) => r.method === "GET");
 const html = () => renderActivityRosterHtml(state.trainingLoad.calendar.roster);
+
+test("Recorded metrics shows the saved reason in the closed Attendance control, including group decisions", async () => {
+  const roster = await openRoster();
+  const a = roster.data.athletes.find(row => row.athleteId === "ath-4");
+  const cell = () => renderActivityAttendanceCell(roster, a);
+  roster.data.reasons.push({ key: "non_contact_injury", label: "Injury (non-contact)" });
+  a.decision.reasonKey = "non_contact_injury";
+  assert.match(cell(), /<summary>.*Did not participate.*data-attendance-reason>Injury \(non-contact\)<\/small>.*<\/summary>/);
+  a.decision.reasonKey = "illness";
+  assert.match(cell(), /data-attendance-reason>Illness</);
+  roster.data.reasons.find(x => x.key === "illness").label = "A < B";
+  assert.match(cell(), /data-attendance-reason>A &lt; B</);
+  a.decision.reasonKey = null;
+  assert.match(cell(), /<summary>Did not participate<\/summary>/);
+  assert.doesNotMatch(cell(), /data-attendance-reason/);
+  a.decision.reasonKey = "non_contact_injury";
+  a.flags = ["decisions_disagree"];
+  assert.doesNotMatch(cell(), /data-attendance-reason/);
+  a.flags = [];
+  roster.data.viewer = { readOnly: true };
+  assert.doesNotMatch(cell(), /data-attendance-reason|Injury \(non-contact\)/);
+});
 
 test("a native viewer without Roster Decide keeps roster data and independent measurement controls", async () => {
   await openRoster({ get: () => ({ status: 200, body: payload({ viewer: { basis: "team_coach", canDecideRoster: false, manualValues: true } }) }) });

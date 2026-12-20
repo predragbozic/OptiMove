@@ -21,6 +21,8 @@ import * as teamTimezone from "../gpexeTeamTimezone.js";
 import * as sessionUndo from "../gpexeSessionUndoService.js";
 import * as trackChoices from "../gpexeTrackChoiceService.js";
 import { decideImportStates } from "../activityRosterCommands.js";
+import { mayReviewReasons, missingRecordingIds, repeatedAbsences } from "../gpexeAttendanceSuggestions.js";
+import { playerTypeReview } from "../gpexePlayerTypes.js";
 import { RosterError } from "../activityRoster.js";
 
 const router = Router();
@@ -401,6 +403,28 @@ router.get("/teams/:teamId/calendar", handle(async (req, res) => {
   res.json(await service.readCandidateCalendar(access.teamId, window, { audience: req.gpexeImportAudience }));
 }));
 
+function playerContext(req, access) {
+  return { userId: req.user.id, authz: req.authz, workspace: access.workspace, sessionToken: req.sessionToken, access };
+}
+
+async function reviewExtras(req, access, candidate, includeAbsences = false) {
+  if (candidate.status !== "pending" || !candidate.previewHash || !candidate.preview) return {};
+  const ctx = playerContext(req, access);
+  const team = { id: access.teamId, club_id: access.clubId };
+  const extras = {};
+  const missing = includeAbsences && missingRecordingIds(candidate.preview).length > 0;
+  try {
+    if (!(await mayReviewReasons({ query }, ctx, team))) return {};
+    if (missing) extras.attendanceSuggestions = await repeatedAbsences({ query }, ctx, team.id, candidate);
+    if (!extras.attendanceSuggestions?.length) delete extras.attendanceSuggestions;
+    extras.playerTypes = await playerTypeReview({ query }, ctx, team, candidate);
+  } catch {
+    // Optional review helpers must not prevent a normal import.
+    if (missing && !extras.attendanceSuggestions) extras.attendanceSuggestions = null;
+  }
+  return extras;
+}
+
 router.get("/teams/:teamId/candidates/:candidateId", handle(async (req, res) => {
   const access = await checkLinkRouteAccess(req, res, ["import.check", "import.link"], { shared: true });
   if (!access) return;
@@ -414,7 +438,9 @@ router.get("/teams/:teamId/candidates/:candidateId", handle(async (req, res) => 
   const participationReasons = (await query(
     `select key, label from training.participation_reasons where is_active order by sort_order, key`,
   )).rows.map((r) => ({ key: r.key, label: r.label }));
-  res.json({ candidate, importSwitch: service.applySwitchInfo(), participationReasons });
+  res.set("Cache-Control", "no-store");
+  res.json({ candidate, importSwitch: service.applySwitchInfo(), participationReasons,
+    ...await reviewExtras(req, access, candidate, true) });
 }));
 
 // Approve a candidate as a whole and import it. Body: { previewHash, the
@@ -432,6 +458,7 @@ router.post("/teams/:teamId/candidates/:candidateId/approve", handle(async (req,
   if (approvalScope === null) return notFound(res);
   if (!UUID.test(req.params.candidateId)) return notFound(res);
   const result = await service.approveCandidate(access.teamId, req.params.candidateId, {
+    athleteTypes: req.body?.athleteTypes, playerContext: playerContext(req, access),
     approvalScope, userId: req.user.id, previewHash: req.body?.previewHash, acceptChanges: req.body?.acceptChanges, expectedClubId: access.clubId,
     excludedAthleteIds: req.body?.excludedAthleteIds, subsetHash: req.body?.subsetHash,
     // ST-2: the session type the approver chose (bound by subsetHash, like the athletes left out).
@@ -511,8 +538,10 @@ router.post("/teams/:teamId/candidates/:candidateId/preview", handle(async (req,
       audience: req.gpexeImportAudience, namesClubVariables: (preview) => namesClubVariablesFor(req, preview), previewOverride: subset.preview,
     });
     if (!projected) return notFound(res);
+    res.set("Cache-Control", "no-store");
     return res.json({
       subset: {
+        ...await reviewExtras(req, access, projected),
         excludedAthleteIds: subset.excludedAthleteIds, previewHash: subset.fullHash, subsetHash: subset.subsetHash,
         ...(subset.activityTypeKey !== undefined ? { activityTypeKey: subset.activityTypeKey } : {}),
         ...(subset.replaceManualAthleteIds ? { replaceManualAthleteIds: subset.replaceManualAthleteIds } : {}),
@@ -546,7 +575,8 @@ router.post("/teams/:teamId/candidates/:candidateId/preview", handle(async (req,
     });
   }
   if (!candidate) return notFound(res);
-  res.json({ candidate, importSwitch: service.applySwitchInfo() });
+  res.set("Cache-Control", "no-store");
+  res.json({ candidate, importSwitch: service.applySwitchInfo(), ...await reviewExtras(req, access, candidate, true) });
 }));
 
 // Approve several clean "Ready" candidates of the team in one request
@@ -594,7 +624,7 @@ router.post("/teams/:teamId/approvals/:approvalId/states", async (req, res, next
     const access = await teamAccess(req, res);
     if (!access) return;
     if (!UUID.test(req.params.approvalId)) return notFound(res);
-    const ctx = { userId: req.user.id, authz: req.authz, workspace: access.workspace };
+    const ctx = { userId: req.user.id, authz: req.authz, workspace: access.workspace, sessionToken: req.sessionToken };
     const outcome = await decideImportStates(ctx, access.teamId, req.params.approvalId, req.body);
     res.status(outcome.status).json(outcome.body);
   } catch (error) {
