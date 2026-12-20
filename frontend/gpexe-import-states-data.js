@@ -1,7 +1,7 @@
 // J20-C part b: the attendance states a coach chooses in the session review, saved right after a confirmed import
 // (owner's O2 = A: the same button, a second step). docs/ai/j20-session-review-contract.md section 5.2.
 //
-// * The choices (athlete id -> kind and reason) are kept in sessionStorage for the candidate. When the coach confirms the import,
+// * The manual choices (athlete id -> kind and reason) are kept in sessionStorage for the candidate. When the coach confirms the import,
 //   each kind + reason group gets its requestKey and the athlete ids it confirms; only those are ever sent. What is stored is an
 //   allowlist: ids, kinds, reason keys, request keys, statuses and an error code - never a name, a note or a server message.
 // * Nothing is sent for the states until the import is confirmed (its answer, or Check the result finding it); the approval and the
@@ -23,10 +23,11 @@ export const STATE_KINDS = Object.freeze(["participated_no_values", "did_not_par
 const STATUSES = new Set(["pending", "unread", "sent", "unknown", "saved", "refused", "final"]);
 // The refusals the server gives only after it looked for a saved request with this key (activityRosterCommands: the replay comes
 // first): after them nothing was written for this key, whatever an earlier send did.
-const AFTER_REPLAY = new Set(["import_states_window_closed", "import_undone", "bulk_conflict", "activity_superseded", "roster_not_applicable", "kind_not_available", "unknown_reason"]);
+const AFTER_REPLAY = new Set(["suggestion_changed", "import_states_window_closed", "import_undone", "bulk_conflict", "activity_superseded", "roster_not_applicable", "kind_not_available", "unknown_reason"]);
 // Refusals worth a second try with a fresh read of the roster (the same key: nothing was written).
 const RETRYABLE = new Set(["bulk_conflict", "decision_changed", "try_again", "roster_busy"]);
 const STATES_BOUND_MS = 45_000;
+const MAX_GROUP_SIZE = 60; // activityRosterCommands.MAX_BULK_ATHLETES
 
 const g = () => state.trainingLoad.gpexe;
 let boundMs = STATES_BOUND_MS;
@@ -45,12 +46,18 @@ const userOf = () => {
   return /^[A-Za-z0-9-]{1,64}$/.test(id) ? id : null;
 };
 
+const validProof = proof => typeof proof === "string" && /^[0-9a-f]{64}$/.test(proof);
 function cleanBody(body) {
   if (!body || typeof body !== "object" || !UUID.test(String(body.requestKey || ""))) return null;
   const athletes = (Array.isArray(body.athletes) ? body.athletes : []).filter((a) => UUID.test(String(a?.athleteId || ""))).map((a) => ({ athleteId: a.athleteId, expectedDecisionId: null }));
   if (!athletes.length || !STATE_KINDS.includes(body.kind)) return null;
   if (body.kind === "did_not_participate" ? body.reasonKey !== null && !reasonOk(body.reasonKey) : body.reasonKey) return null;
-  return { requestKey: body.requestKey, kind: body.kind, ...(body.kind === "did_not_participate" ? { reasonKey: body.reasonKey } : {}), athletes };
+  let suggestionProofs;
+  if (body.suggestionProofs) {
+    if (athletes.some(a => !validProof(body.suggestionProofs[a.athleteId]))) return null;
+    suggestionProofs = Object.fromEntries(athletes.map(a => [a.athleteId, body.suggestionProofs[a.athleteId]]));
+  }
+  return { requestKey: body.requestKey, kind: body.kind, ...(suggestionProofs ? { suggestionProofs } : {}), ...(body.automaticAbsence === true ? { automaticAbsence: true } : {}), ...(body.kind === "did_not_participate" ? { reasonKey: body.reasonKey } : {}), athletes };
 }
 
 // The allowlist that is stored and the one that is read back: the same shape both ways.
@@ -59,13 +66,19 @@ function storable(s) {
   for (const [id, c] of Object.entries(s.choices || {})) {
     if (!UUID.test(id) || !c || !STATE_KINDS.includes(c.kind)) continue;
     if (c.kind === "did_not_participate" && c.reasonKey !== null && !reasonOk(c.reasonKey)) continue;
-    choices[id] = { kind: c.kind, reasonKey: c.kind === "did_not_participate" ? c.reasonKey : null };
+    // Before Import is confirmed, keep historical suggestions in memory only.
+    if (c.proof && (!validProof(c.proof) || !Object.keys(s.groups || {}).length)) continue;
+    choices[id] = { ...(c.proof ? { proof: c.proof } : {}), kind: c.kind, reasonKey: c.kind === "did_not_participate" ? c.reasonKey : null };
   }
   const groups = {};
   for (const [k, v] of Object.entries(s.groups || {})) {
     if (!v || !UUID.test(String(v.requestKey || ""))) continue;
-    const [gk, gr = ""] = String(k).split("|");
-    if (k.split("|").length !== 2 || !STATE_KINDS.includes(gk) || (gk === "did_not_participate" ? gr !== "" && !reasonOk(gr) : gr)) continue;
+    const parts = k.split("|");
+    const [gk, gr = "", part] = parts;
+    const auto = gk === "did_not_participate" && gr === "" && /^auto[1-9]\d*$/.test(part);
+    const suggested = gk === "did_not_participate" && reasonOk(gr) && /^prior[1-9]\d*$/.test(part);
+    if (![2, 3].includes(parts.length) || (part !== undefined && !auto && !suggested && !/^[1-9]\d*$/.test(part)) ||
+        !STATE_KINDS.includes(gk) || (gk === "did_not_participate" ? gr !== "" && !reasonOk(gr) : gr)) continue;
     groups[k] = {
       requestKey: v.requestKey,
       status: STATUSES.has(v.status) ? v.status : "pending",
@@ -76,6 +89,19 @@ function storable(s) {
       saved: Number.isInteger(v.saved) ? v.saved : null,
       alreadySet: Number.isInteger(v.alreadySet) ? v.alreadySet : 0,
     };
+    const entry = groups[k];
+    // A damaged receipt can never become an ordinary manual /states request.
+    if (suggested && !["saved", "final"].includes(entry.status) &&
+        (entry.sentOnce || v.body || ["sent", "unknown"].includes(entry.status)) &&
+        (!entry.body?.suggestionProofs || entry.body.requestKey !== entry.requestKey ||
+         entry.body.kind !== gk || entry.body.reasonKey !== gr || entry.body.automaticAbsence ||
+         entry.body.athletes.length !== entry.athleteIds.length - entry.alreadySet ||
+         entry.body.athletes.some(a => !entry.athleteIds.includes(a.athleteId) ||
+           choices[a.athleteId]?.proof !== entry.body.suggestionProofs[a.athleteId]))) {
+      entry.body = null;
+      entry.status = "unknown";
+      entry.code = "unverified_suggestion";
+    }
   }
   return { choices, groups };
 }
@@ -115,9 +141,21 @@ function persist(detail) {
   if (detail?.id && s?.teamId) writeStore(s.userId, s.teamId, detail.id, s);
 }
 
+// The original confirmed request is retained for recovery. It is not a
+// source of historical information for this viewer or a new confirmation.
+function visibleChoice(detail, athleteId) {
+  const c = statesOf(detail).choices[athleteId];
+  if (!c?.proof) return c;
+  const hints = detail.reasonHints;
+  if (detail.candidate?.status !== "pending" || !hints?.hash || hints.hash !== detail.candidate.previewHash ||
+      !Array.isArray(hints.items) || !hints.items.some(h => h.athleteId === athleteId &&
+        h.reasonKey === c.reasonKey && h.proof === c.proof)) return null;
+  return c;
+}
+
 // "" (no state), "participated_no_values", or "did_not_participate:<reasonKey>".
 export function choiceValue(detail, athleteId) {
-  const c = statesOf(detail).choices[athleteId];
+  const c = visibleChoice(detail, athleteId);
   if (!c) return "";
   return c.kind === "did_not_participate" ? `did_not_participate:${c.reasonKey || ""}` : c.kind;
 }
@@ -142,13 +180,70 @@ export function chooseState(detail, athleteId, value) {
 }
 
 // The groups the bulk route takes (one kind and reason), from the choices on the rows that may get a state now.
-function choiceGroups(s, allowedIds) {
-  const allowed = new Set((allowedIds || []).map(String));
+// Only the original server preview identifies missing recordings. A measured
+// athlete left out of a subset is not absent by default. Keep defaults out
+// of manual choices so Cancel, edits and a fresh preview never inherit them.
+// A player behind a recording with no link is also in the missing list.
+export function ambiguousRecordings(preview) {
+  return !Array.isArray(preview?.athletes) || !preview.athletes.length ||
+    preview.athletes.some(row => !row?.athleteId || row.notImported?.code === "athlete_not_linked") ||
+    !!preview.anomalies?.length;
+}
+
+export function defaultAbsenceIds(detail, allowedIds) {
+  const preview = detail?.candidate?.preview;
+  if (ambiguousRecordings(preview)) return new Set();
+  const allowed = new Set(allowedIds);
+  const recorded = new Set((preview?.athletes || []).map(row => String(row.athleteId)));
+  return new Set((preview?.teamAthletesWithoutGpexeRecord || []).map(row => String(row.athleteId))
+    .filter(id => UUID.test(id) && allowed.has(id) && !recorded.has(id) && !choiceValue(detail, id)));
+}
+
+export function priorReasons(detail, eligible) {
+  const hints = detail.reasonHints;
+  const c = detail.candidate;
+  if (!hints || c?.status !== "pending" || !hints.hash || hints.hash !== c.previewHash ||
+      !Array.isArray(hints.items) || ambiguousRecordings(c.preview)) return [];
+  const available = defaultAbsenceIds(detail, eligible);
+  const choices = statesOf(detail).choices;
+  return hints.items.filter(item => validProof(item.proof) && eligible.has(item.athleteId) &&
+      (available.has(item.athleteId) || choices[item.athleteId]?.proof === item.proof) &&
+      detail.participationReasons?.some(reason => reason.key === item.reasonKey))
+    .map(item => ({ ...item, applied: choices[item.athleteId]?.proof === item.proof,
+      checked: !hints.excluded.has(item.athleteId) }));
+}
+
+export function stagePriorReasons(detail, eligible, action, athleteId, checked) {
+  const choices = statesOf(detail).choices;
+  if (statesLockedOf(detail) || detail.approving || detail.outcome?.kind === "unknown") return;
+  const items = priorReasons(detail, eligible);
+  if (action === "select") {
+    if (!items.some(item => item.athleteId === athleteId && !item.applied)) return;
+    if (checked) detail.reasonHints.excluded.delete(athleteId);
+    else detail.reasonHints.excluded.add(athleteId);
+    return;
+  }
+  for (const item of items) {
+    const id = item.athleteId;
+    if (action === "undo" && item.applied) delete choices[id];
+    if (action === "apply" && item.checked && !visibleChoice(detail, id)) {
+      choices[id] = { kind: "did_not_participate", reasonKey: item.reasonKey, proof: item.proof };
+    }
+  }
+}
+
+function choiceGroups(detail, allowedIds) {
+  const defaults = defaultAbsenceIds(detail, allowedIds);
   const by = new Map();
-  for (const [athleteId, c] of Object.entries(s.choices)) {
-    if (!allowed.has(athleteId)) continue;
-    const key = `${c.kind}|${c.reasonKey || ""}`;
-    if (!by.has(key)) by.set(key, { key, kind: c.kind, reasonKey: c.reasonKey, athleteIds: [] });
+  for (const athleteId of new Set(allowedIds)) {
+    const c = defaults.has(athleteId) ? { kind: "did_not_participate", reasonKey: null } : visibleChoice(detail, athleteId);
+    if (!c) continue;
+    // An explicit choice can be valid after a status was cleared. Keep it
+    // separate from the stricter automatic group, even with the same reason.
+    const automatic = defaults.has(athleteId);
+    const tagged = automatic || !!c.proof;
+    const key = `${c.kind}|${c.reasonKey || ""}${automatic ? "|auto" : c.proof ? "|prior" : ""}`;
+    if (!by.has(key)) by.set(key, { key, tagged, kind: c.kind, reasonKey: c.reasonKey, athleteIds: [] });
     by.get(key).athleteIds.push(athleteId);
   }
   for (const grp of by.values()) grp.athleteIds.sort();
@@ -156,15 +251,27 @@ function choiceGroups(s, allowedIds) {
 }
 
 export function chosenStateCount(detail, allowedIds) {
-  return choiceGroups(statesOf(detail), allowedIds).reduce((n, grp) => n + grp.athleteIds.length, 0);
+  return choiceGroups(detail, allowedIds).reduce((n, grp) => n + grp.athleteIds.length, 0);
 }
 
 // At the confirm, before the approval is sent: one requestKey per group and the athletes it confirms, kept across a reload.
 export function prepareStateKeys(detail, allowedIds) {
   const s = statesOf(detail);
-  if (Object.keys(s.groups).length) return;
-  for (const grp of choiceGroups(s, allowedIds)) {
-    s.groups[grp.key] = { requestKey: globalThis.crypto.randomUUID(), status: "pending", athleteIds: grp.athleteIds, body: null, sentOnce: false, code: null, saved: null, alreadySet: 0 };
+  // A pending candidate can have a new preview after reload. Reconcile
+  // unsent choices with this confirmation, never mutate a sent payload.
+  if (Object.values(s.groups).some(group => group.sentOnce || group.body || group.status !== "pending")) return;
+  const prepared = s.groups;
+  s.groups = {};
+  for (const id of Object.keys(s.choices)) if (!visibleChoice(detail, id)) delete s.choices[id];
+  for (const grp of choiceGroups(detail, allowedIds)) {
+    for (let i = 0; i < grp.athleteIds.length; i += MAX_GROUP_SIZE) {
+      const part = i / MAX_GROUP_SIZE;
+      const key = grp.tagged ? grp.key + (part + 1) : part ? grp.key + "|" + part : grp.key;
+      const athleteIds = grp.athleteIds.slice(i, i + MAX_GROUP_SIZE);
+      const prior = prepared[key];
+      const unchanged = prior?.athleteIds.length === athleteIds.length && athleteIds.every((id, j) => prior.athleteIds[j] === id);
+      s.groups[key] = unchanged ? prior : { requestKey: globalThis.crypto.randomUUID(), status: "pending", athleteIds, body: null, sentOnce: false, code: null, saved: null, alreadySet: 0 };
+    }
   }
   persist(detail);
 }
@@ -186,7 +293,7 @@ export async function saveImportStates(detail, approval, render) {
   const gx = g();
   const s = statesOf(detail);
   if (!approval?.id || !approval?.activityId || s.saving) return;
-  const todo = Object.entries(s.groups).filter(([, v]) => v.status !== "saved" && v.status !== "final");
+  const todo = Object.entries(s.groups).filter(([, v]) => v.status !== "saved" && v.status !== "final" && v.code !== "unverified_suggestion");
   // 6b-C2: after the import (and its states), who may get an estimate is read again.
   if (!todo.length) { void loadEstimateTargets(detail, render); return; }
   const generation = gx.generation;
@@ -195,13 +302,20 @@ export async function saveImportStates(detail, approval, render) {
   try {
     // Groups never sent need the roster: who still needs a state now (the Roster tab may have set some meanwhile).
     let needing = null;
+    let untouched = null;
     if (todo.some(([, v]) => !v.body)) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), boundMs);
       try {
-        const roster = await api(`/api/training-activity/${encodeURIComponent(approval.activityId)}/roster`);
+        const roster = await api(`/api/training-activity/${encodeURIComponent(approval.activityId)}/roster`, { signal: controller.signal });
         needing = new Set((roster?.athletes || []).filter((a) => a.group === "needs_state").map((a) => String(a.athleteId)));
+        untouched = new Set((roster?.athletes || []).filter(a => roster.viewer?.canDecideRoster === true && a.state === "unknown" &&
+          Array.isArray(a.attendanceRevision) && !a.attendanceRevision.length && !a.flags?.length && !a.values?.length && !a.sourceReason).map(a => String(a.athleteId)));
       } catch {
         for (const [k, v] of todo) if (!v.body) s.groups[k] = { ...v, status: "unread", code: null };
         persist(detail);
+      } finally {
+        clearTimeout(timer);
       }
     }
     for (const [k] of todo) {
@@ -209,7 +323,11 @@ export async function saveImportStates(detail, approval, render) {
       let entry = s.groups[k];
       if (!entry.body) {
         if (!needing) continue;
-        const ids = entry.athleteIds.filter((id) => needing.has(id));
+        const defaults = defaultAbsenceIds(detail, entry.athleteIds);
+        const automatic = k.startsWith("did_not_participate||auto");
+        const suggested = k.split("|")[2]?.startsWith("prior");
+        const ids = entry.athleteIds.filter(id => needing.has(id) &&
+          (automatic ? untouched.has(id) && defaults.has(id) : suggested ? untouched.has(id) && validProof(s.choices[id]?.proof) : s.choices[id]));
         const alreadySet = entry.athleteIds.length - ids.length;
         if (!ids.length) {
           s.groups[k] = { ...entry, status: "saved", saved: 0, alreadySet, code: null };
@@ -217,7 +335,8 @@ export async function saveImportStates(detail, approval, render) {
           continue;
         }
         const { kind, reasonKey } = kindOf(k);
-        const body = { requestKey: entry.requestKey, kind, ...(kind === "did_not_participate" ? { reasonKey } : {}), athletes: ids.map((athleteId) => ({ athleteId, expectedDecisionId: null })) };
+        const suggestionProofs = suggested && Object.fromEntries(ids.map(id => [id, s.choices[id].proof]));
+        const body = { requestKey: entry.requestKey, kind, ...(suggestionProofs ? { suggestionProofs } : {}), ...(automatic ? { automaticAbsence: true } : {}), ...(kind === "did_not_participate" ? { reasonKey } : {}), athletes: ids.map((athleteId) => ({ athleteId, expectedDecisionId: null })) };
         entry = s.groups[k] = { ...entry, body, alreadySet };
       }
       // Stored as sent BEFORE the request: from here on, until an answer, it is "we can't tell yet", never "not saved".
@@ -262,7 +381,8 @@ export async function saveImportStates(detail, approval, render) {
 export function statesSummary(detail) {
   const s = detail?.states;
   if (!s) return null;
-  const groups = Object.entries(s.groups || {}).map(([key, v]) => ({ key, ...v, n: v.body ? v.body.athletes.length : v.athleteIds.length }));
+  const groups = Object.entries(s.groups || {}).map(([key, v]) => ({ key, ...v,
+    n: v.body ? v.body.athletes.length : Math.max(0, v.athleteIds.length - (v.alreadySet || 0)) }));
   if (!groups.length) {
     const chosen = Object.keys(s.choices || {}).length;
     return chosen ? { notTaken: chosen, saving: false, saved: 0, alreadySet: 0, groups: [] } : null;

@@ -435,3 +435,270 @@ test("prepared minutes are passed to the first proposal and saving remains expli
   assert.equal(roster.estimate.proposal.minutes.used, 25.5);
   assert.equal(posts().length, 0);
 });
+
+const historyChange = (field, value) => handleActivityRosterAction({
+  dataset: { action: "training-load-roster-estimate-history-" + field }, value,
+}, { render });
+const historyQuery = () => Object.fromEntries(new URL(proposalGets().at(-1).url, "http://x").searchParams);
+const selectHistory = () => act("training-load-roster-estimate-method", { method: "copy_session" });
+const saveEstimate = () => act("training-load-roster-estimate-save");
+
+// Only the requested athlete's matching sessions, and values only after an explicit selection.
+function historyProposal(url) {
+  const q = new URL(url, "http://x").searchParams;
+  const source = q.get("historyAthleteId");
+  const day = q.get("historyDate");
+  const all = {
+    "ath-8": [
+      { id: "am", date: "2026-09-12", time: "09:15", name: "Full training" },
+      { id: "pm", date: "2026-09-12", time: "17:00", name: "Evening <training>" },
+    ],
+    "ath-3": [{ id: "other", date: "2026-09-10", time: null, name: "Training with Mira" }],
+  };
+  const events = (all[source] || []).filter(item => !day || item.date === day);
+  const selected = events.find(item => item.id === q.get("historyEventId"));
+  const body = proposalBody({ source: q.get("sourceAthleteId") });
+  body.methods.copy_session = {
+    available: !!selected, reason: selected ? null : source && !events.length ? "no_history" : "choose_source",
+    sources: [PND, athletes()[2]].map(({ athleteId, name }) => ({ athleteId, name })),
+    sourceAthleteId: source || PND.athleteId, events, sourceEventId: selected?.id || null,
+    sourceSignature: selected ? (selected.id === "other" ? "f" : "a").repeat(64) : null,
+    values: selected ? [{ metricDefinitionId: "def-dist", value: { am: 4234, pm: 2042, other: 3051 }[selected.id] }] : [],
+  };
+  return { status: 200, body };
+}
+
+async function openHistory(options = {}) {
+  const roster = await openRoster(server({ proposal: historyProposal, ...options }));
+  await act("training-load-roster-estimate-open", { athleteId: PND.athleteId });
+  assert.match(html(), /Copy from past session/);
+  assert.doesNotMatch(html(), /id="tl-estimate-copy_session"[^>]*disabled/);
+  await selectHistory();
+  return roster;
+}
+
+test("past session defaults to the recipient and saves only a chosen, signed estimate after preview", async () => {
+  const roster = await openHistory();
+  assert.deepEqual(historyQuery(), { athleteId: "ath-8", historyAthleteId: "ath-8" });
+  assert.match(html(), /value="ath-8" selected>Dino Perić \(same athlete\)/);
+  assert.match(html(), /12.09.2026 09:15 · Full training/);
+  assert.match(html(), /12.09.2026 17:00 · Evening &lt;training&gt;/);
+  await selectHistory();
+  await historyChange("athlete", "ath-8");
+  await historyChange("date", "");
+  await historyChange("event", "");
+  assert.equal(proposalGets().length, 2, "opening a picker or reselecting the method sends no request");
+  assert.match(saveButton(), /disabled/);
+  await saveEstimate();
+  await historyChange("event", "pm");
+  assert.deepEqual(historyQuery(), { athleteId: "ath-8", historyAthleteId: "ath-8", historyEventId: "pm" });
+  assert.match(html(), /Estimate preview[\s\S]*Dino Perić · 12.09.2026 17:00[\s\S]*<dt>Distance<\/dt><dd>2,042 m<\/dd>/);
+  assert.doesNotMatch(html(), /a{64}/);
+  assert.doesNotMatch(saveButton(), /disabled/);
+  assert.deepEqual(posts(), []);
+  await saveEstimate();
+  const { requestKey, ...command } = posts()[0].body;
+  assert.match(requestKey, UUID);
+  assert.deepEqual(command, {
+    athleteId: "ath-8", method: "copy_session", sourceAthleteId: "ath-8", sourceEventId: "pm", sourceSignature: "a".repeat(64),
+  });
+  assert.equal(roster.estimate, null);
+  assert.equal(estimateLabelText({ method: "copy_session", sourceAthleteName: "Dino Perić", sourceDate: "2026-09-12" }),
+    "Estimate · copied from past session · Dino Perić · 12.09.2026");
+  assert.equal(estimateLabelText({ method: "copy_session", sourceAthleteId: "hidden", sourceEventId: "secret" }), "Estimate · copied from past session");
+});
+
+test("changing date or source resets the event, keeps the recipient and requires a new teammate preview", async () => {
+  await openHistory();
+  await historyChange("event", "am");
+  await historyChange("date", "2026-09-10");
+  assert.deepEqual(historyQuery(), { athleteId: "ath-8", historyAthleteId: "ath-8", historyDate: "2026-09-10" });
+  assert.match(html(), /No matching recordings on this date/);
+  assert.doesNotMatch(html(), /4,234 m/);
+  await saveEstimate();
+  await historyChange("athlete", "ath-3");
+  assert.match(html(), /10.09.2026 · Training with Mira/);
+  await historyChange("event", "other");
+  assert.deepEqual(historyQuery(), { athleteId: "ath-8", historyAthleteId: "ath-3", historyDate: "2026-09-10", historyEventId: "other" });
+  await historyChange("athlete", "ath-8");
+  assert.equal(historyQuery().historyEventId, undefined);
+  assert.match(saveButton(), /disabled/);
+  await historyChange("date", "");
+  assert.equal(historyQuery().historyDate, undefined);
+  await historyChange("athlete", "ath-3");
+  await historyChange("event", "other");
+  await handleActivityRosterAction({ dataset: { action: "training-load-roster-estimate-note" }, value: " Similar drill " }, { render });
+  assert.match(html(), /10.09.2026 · Training with Mira<\/option>/);
+  assert.match(html(), /Mira Lukić · 10.09.2026<\/span>[\s\S]*<dt>Distance<\/dt><dd>3,051 m<\/dd>/);
+  assert.deepEqual(posts(), []);
+  await saveEstimate();
+  const { requestKey, ...command } = posts()[0].body;
+  assert.deepEqual(command, {
+    athleteId: "ath-8", method: "copy_session", sourceAthleteId: "ath-3", sourceEventId: "other", sourceSignature: "f".repeat(64), note: "Similar drill",
+  });
+});
+
+test("delayed or failed past-session reads never let an older value through, and Refresh preview is GET only", async () => {
+  let release;
+  let failure = false;
+  await openHistory({ proposal: url => {
+    if (failure) return { status: 503, body: { error: "try_again" } };
+    if (url.includes("historyEventId=pm")) return new Promise(resolve => { release = () => resolve(historyProposal(url)); });
+    return historyProposal(url);
+  } });
+  await historyChange("event", "am");
+  const pending = historyChange("event", "pm");
+  assert.match(saveButton(), /disabled/);
+  assert.doesNotMatch(html(), /4,234 m/);
+  await saveEstimate();
+  await historyChange("athlete", "ath-3");
+  await historyChange("event", "other");
+  release();
+  await pending;
+  assert.match(html(), /3,051 m/);
+  assert.doesNotMatch(html(), /2,042 m/);
+  failure = true;
+  await historyChange("date", "2026-09-12");
+  assert.match(html(), /Refresh preview/);
+  assert.match(saveButton(), /disabled/);
+  assert.doesNotMatch(html(), /3,051 m/);
+  await saveEstimate();
+  failure = false;
+  await historyChange("retry");
+  assert.match(html(), /No matching recordings on this date/);
+  assert.deepEqual(posts(), []);
+});
+
+test("a mismatched or unsigned preview is blocked, and a changed source requires a fresh read before saving again", async () => {
+  let override = { sourceSignature: null };
+  await openHistory({
+    proposal: url => {
+      const answer = historyProposal(url);
+      if (url.includes("historyEventId")) Object.assign(answer.body.methods.copy_session, override);
+      return answer;
+    },
+    onWrite: () => ({ status: 409, body: { error: "history_changed" } }),
+  });
+  for (const mismatch of [{ sourceSignature: null }, { sourceEventId: "am" }, { sourceAthleteId: "ath-3" }, { values: [] }]) {
+    override = mismatch;
+    await historyChange("event", "");
+    await historyChange("event", "pm");
+    assert.match(saveButton(), /disabled/);
+    await saveEstimate();
+  }
+  assert.deepEqual(posts(), []);
+  override = {};
+  await historyChange("event", "am");
+  await saveEstimate();
+  assert.match(html(), /The source session changed/);
+  assert.doesNotMatch(html(), /4,234 m/);
+  await saveEstimate();
+  assert.equal(posts().length, 1);
+  await historyChange("retry");
+  assert.equal(posts().length, 1);
+  assert.match(html(), /4,234 m/);
+});
+
+test("the two copy methods use independent selectors and commands", async () => {
+  await openHistory();
+  await historyChange("event", "pm");
+  const copyMira = () => handleActivityRosterAction({ dataset: { action: "training-load-roster-estimate-source" }, value: "ath-3" }, { render });
+  await copyMira();
+  assert.deepEqual(historyQuery(), { athleteId: "ath-8", sourceAthleteId: "ath-3" });
+  await selectHistory();
+  assert.deepEqual(historyQuery(), { athleteId: "ath-8", historyAthleteId: "ath-8" });
+  assert.match(saveButton(), /disabled/);
+  await copyMira();
+  await saveEstimate();
+  const { requestKey, ...command } = posts()[0].body;
+  assert.deepEqual(command, { method: "copy_athlete", athleteId: "ath-8", sourceAthleteId: "ath-3" });
+});
+
+test("past-session limit explains how to find older recordings, and changed attendance blocks the preview", async () => {
+  await openHistory({ proposal: url => {
+    const q = new URL(url, "http://x").searchParams;
+    if (q.has("historyDate")) return { status: 409, body: { error: "history_recipient_changed" } };
+    const answer = historyProposal(url);
+    if (q.has("historyAthleteId")) answer.body.methods.copy_session.hasMore = true;
+    return answer;
+  } });
+  assert.match(html(), /Showing the latest 50 sessions. Enter a date/);
+  await historyChange("event", "am");
+  await historyChange("date", "2026-09-12");
+  assert.match(html(), /Attendance changed/);
+  assert.doesNotMatch(html(), /4,234 m/);
+  assert.match(saveButton(), /disabled/);
+  await saveEstimate();
+  assert.deepEqual(posts(), []);
+});
+
+test("a lost past-session save is replayed with the reviewed source and the original signature", async () => {
+  let tries = 0;
+  await openHistory({ onWrite: () => ++tries === 1 ? new TypeError("network") : { status: 200, body: {} } });
+  await historyChange("event", "am");
+  await saveEstimate();
+  assert.match(html(), /Result not confirmed/);
+  await historyChange("athlete", "ath-3");
+  await saveEstimate();
+  assert.equal(posts().length, 1);
+  await act("training-load-roster-estimate-check");
+  assert.equal(posts().length, 2);
+  assert.equal(posts()[0].body.sourceEventId, "am");
+  assert.equal(posts()[0].body.sourceSignature, "a".repeat(64));
+  assert.deepEqual(posts()[0].body, posts()[1].body);
+});
+
+async function teammatePreview(onWrite) {
+  const roster = await openHistory({ onWrite });
+  await historyChange("athlete", "ath-3");
+  await historyChange("date", "2026-09-10");
+  await historyChange("event", "other");
+  assert.match(html(), /10\.09\.2026 · Training with Mira/);
+  assert.match(html(), /3,051 m/);
+  return roster;
+}
+
+test("denied estimate saves discard the teammate preview and date filter even when the roster refresh still allows editing", async () => {
+  for (const status of [401, 403, 404]) {
+    const roster = await teammatePreview(() => ({ status, body: { error: "not_found" } }));
+    await saveEstimate();
+    assert.doesNotMatch(html(), /Training with Mira|10\.09\.2026|2026-09-10|3,051 m/);
+    assert.equal(roster.estimate.proposal, null);
+    assert.equal(roster.estimate.unconfirmed, null);
+    assert.match(saveButton(), /disabled/);
+    await saveEstimate();
+    assert.equal(posts().length, 1);
+    await historyChange("retry");
+    assert.deepEqual(historyQuery(), { athleteId: "ath-8", historyAthleteId: "ath-8" });
+    assert.match(saveButton(), /disabled/);
+  }
+});
+
+test("a changed teammate recording disappears until Refresh preview reads a fresh proposal", async () => {
+  const roster = await teammatePreview(() => ({ status: 409, body: { error: "history_changed" } }));
+  await saveEstimate();
+  assert.doesNotMatch(html(), /Training with Mira|10\.09\.2026|2026-09-10|3,051 m/);
+  assert.equal(roster.estimate.proposal, null);
+  assert.match(html(), /Refresh preview/);
+  await historyChange("retry");
+  assert.match(html(), /10\.09\.2026 · Training with Mira/);
+  assert.match(html(), /3,051 m/);
+  assert.equal(posts().length, 1);
+});
+
+test("a denied check keeps only the original save for replay, never the teammate preview", async () => {
+  const replies = [new TypeError("network"), ...[401, 403, 404].map(status => ({ status, body: { error: "not_found" } })), { status: 200, body: {} }];
+  const roster = await teammatePreview(() => replies.shift());
+  await saveEstimate();
+  const first = posts()[0].body;
+  for (let check = 0; check < 4; check++) {
+    assert.match(html(), /Result not confirmed[\s\S]*Check result/);
+    assert.doesNotMatch(html(), /Training with Mira|10\.09\.2026|2026-09-10|3,051 m|Refresh preview/);
+    assert.equal(roster.estimate.proposal, null);
+    assert.deepEqual(roster.estimate.unconfirmed.command.body, first);
+    await act("training-load-roster-estimate-check");
+    assert.deepEqual(posts().at(-1).body, first);
+  }
+  assert.equal(posts().length, 5);
+  assert.equal(roster.estimate, null);
+});

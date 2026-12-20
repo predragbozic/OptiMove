@@ -64,7 +64,8 @@ export async function readEstimateLabels(executor, occasionIds) {
     } else if (r.method === "scale_recording") {
       label.recordedMinutes = finite(basis.recordedMinutes);
       label.targetMinutes = finite(basis.targetMinutes);
-    } else if (r.method === "copy_athlete") {
+    } else if (r.method === "copy_athlete" || r.method === "copy_session") {
+      if (r.method === "copy_session") label.sourceDate = basis.sourceDate;
       sourceAthleteId = typeof basis.sourceAthleteId === "string" ? basis.sourceAthleteId.toLowerCase() : null;
     }
     out.set(String(r.occasion_id), { label, sourceAthleteId });
@@ -77,9 +78,10 @@ export async function readEstimateLabels(executor, occasionIds) {
 export function estimateLabelFor(entry, nameOf) {
   if (!entry) return null;
   const label = { ...entry.label };
-  if (label.method === "copy_athlete" && entry.sourceAthleteId) {
+  if ((label.method === "copy_athlete" || label.method === "copy_session") && entry.sourceAthleteId) {
     const name = nameOf(entry.sourceAthleteId);
     if (typeof name === "string" && name) label.sourceAthleteName = name;
+    else delete label.sourceDate;
   }
   return label;
 }

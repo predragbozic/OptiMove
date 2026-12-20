@@ -2,6 +2,7 @@ import { installInstructionTools } from "./exercise-instruction.js";
 import { beginAthleteEditor, athleteEditorProps, athleteManagerProps, returnFromAthleteEditor } from './athlete-dashboard-drafts.js';
 import { captureRecordedMetricsScroll, restoreRecordedMetricsScroll } from "./activity-recorded-metrics-scroll.js";
 import { disposeGpsSources, mountGpsSources } from "./gps-source-ui.js";
+import { observeImportReviews, presentReviewLock } from "./gpexe-visibility.js";
 import { activityCalendarFocus, restoreActivityCalendarFocus, bindActivityCalendarSwipe, disposeActivityMetricsControls, mountActivityMetricsControls } from "./training-load-calendar-view.js";
 import { disposeDataConfigSearch, mountDataConfigSearch } from "./data-config-home-view.js";
 import { mountReferenceIslands, disposeReferenceIslands } from "./dashboard-references.js";
@@ -707,6 +708,7 @@ function bindEvents() {
   els.content.addEventListener("pointerdown", handleContentPointerDown);
   // Imports P4: a mouse or pen drag across the period chooser's days (two taps do the same).
   bindPeriodDrag(els.content, () => renderActiveTrainingLoadSurface());
+  observeImportReviews({ state, api, render: renderTrainingLoad });
   // Imports P4: the period sheet is a phone's; a wider layout (a turned tablet) closes it, so its dialog role and the
   // Escape / Back step never outlive it.
   window.matchMedia?.("(max-width: 760px)")?.addEventListener?.("change", (event) => {
@@ -3543,6 +3545,11 @@ function renderTrainingLoad() {
   // A paint that lands after an await (a read finishing, a section load) must not draw Training Load over the
   // screen the coach went to meanwhile (Back to Home while Training Load was loading drew it under the Home title).
   if (state.activeTab !== "training-load") return;
+  if (state.trainingLoad.section === "imports" && (state.workspaceConflict || state.trainingLoad.gpexe?.reviewLocked)) {
+    disposeGpsSources();
+    presentReviewLock(els.content, state.workspaceConflict || state.trainingLoad.gpexe.reviewLocked === "failed");
+    return;
+  }
   // IMP1: a search repaints Imports every 2 s; the tab row keeps where the person scrolled it, and the active tab is
   // brought into view only when it is not.
   const importsRowLeft = state.trainingLoad.section === "imports" ? els.content.querySelector(".imports-tabs")?.scrollLeft || 0 : 0;
@@ -4452,6 +4459,7 @@ function forgetOrganization() {
 }
 
 observeWorkspaceChanges(reason => {
+  if (state.activeTab === "training-load" && state.trainingLoad.section === "imports") renderTrainingLoad();
   clearAllViewCache();
   forgetOrganization();
   disposeGpsSources();

@@ -1,4 +1,6 @@
 import { beginApprovalScope, finishApprovalScope, readWithApprovalScope } from "./importApprovalScope.js";
+import { RosterError } from "./activityRoster.js";
+import { authorizePlayerTypes, applyPlayerTypes } from "./gpexePlayerTypes.js";
 // In-app GPEXE import: "Check now", candidates, previews, athlete links,
 // approver grants and retention of the raw snapshots (phase F1), and
 // approving a candidate, which imports it (phase F2, approveCandidate).
@@ -2927,7 +2929,30 @@ export async function approveCandidate(teamId, candidateId, input, { checkDurabl
   }
 }
 
-async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, acceptChanges, expectedClubId = undefined, excludedAthleteIds = undefined, subsetHash = undefined, activityTypeKey = undefined, replaceManualAthleteIds = undefined, approvalScope = undefined }, remainingTime = null) {
+function playerChoices(rows) {
+  if (rows === undefined) return [];
+  const invalid = () => refusal(400, "invalid_athlete_types", "Check the individual session types.");
+  if (!Array.isArray(rows) || rows.length > 100) throw invalid();
+  const seen = new Set();
+  return rows.map(row => {
+    if (!row || typeof row.athleteId !== "string" || !UUID_RE.test(row.athleteId) ||
+        !isSessionTypeKey(row.activityTypeKey) ||
+        Object.keys(row).some(key => !["athleteId", "activityTypeKey", "proof"].includes(key)) ||
+        (row.proof !== undefined && (row.activityTypeKey !== "rtp_session" ||
+          typeof row.proof !== "string" || !HASH.test(row.proof)))) throw invalid();
+    const athleteId = row.athleteId.toLowerCase();
+    if (seen.has(athleteId)) throw invalid();
+    seen.add(athleteId);
+    return { athleteId, activityTypeKey: row.activityTypeKey, proof: row.proof };
+  }).sort((a, b) => a.athleteId.localeCompare(b.athleteId));
+}
+
+async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, acceptChanges, expectedClubId = undefined, excludedAthleteIds = undefined, subsetHash = undefined, activityTypeKey = undefined, replaceManualAthleteIds = undefined, approvalScope = undefined, athleteTypes, playerContext }, remainingTime = null) {
+  const players = playerChoices(athleteTypes);
+  const team = { id: teamId, club_id: expectedClubId };
+  const playerForbidden = () => refusal(403, "athlete_type_forbidden", "You cannot set player types for this team.");
+  let playerBasis;
+  let confirmPlayerSession;
   if (typeof previewHash !== "string" || !HASH.test(previewHash)) {
     throw refusal(400, "invalid_preview_hash", "previewHash must be the hash of the preview you reviewed.");
   }
@@ -3034,6 +3059,11 @@ async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, 
     // fired before it by SET CONSTRAINTS ALL IMMEDIATE (below).
     await setImportTransactionBounds(client, remainingTime?.() ?? null);
     try {
+      // Scoped approval already takes this lock before any row lock. Cover
+      // native workspaces where the scope migration is not activated yet.
+      if (players.length && !approvalScope && ["team", "club"].includes(playerContext?.workspace?.type) && expectedClubId) {
+        await lockClubCeiling(client, [expectedClubId], "shared");
+      }
       await beginApprovalScope(client, approvalScope, candidateId);
     } catch (error) {
       if (error?.code === "42501") throw refusal(403, "not_an_approver", "You may not approve GPEXE imports for this team.");
@@ -3048,7 +3078,7 @@ async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, 
 
     // The candidate, FOR UPDATE, and the existing refusals.
     const row = (await client.query(
-      `select id, gpexe_team_session_id, bundle_hash, raw_bundle, raw_expires_at, raw_purged_at, status,
+      `select id, gpexe_team_session_id, bundle_hash, raw_bundle, raw_expires_at, raw_purged_at, status, session_started_at,
               superseded_by_candidate_id, preview, preview_hash, last_seen_check_id, drill_parameter_effect, import_undone_at
          from training_load.gpexe_import_candidates where id = $1 and owner_team_id = $2 for update`,
       [candidateId, teamId],
@@ -3126,6 +3156,17 @@ async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, 
       remainingTime();
       await assertSourceTeamUnfenced(client, teamId);
     }
+    if (players.length) {
+      if (!playerContext || playerContext.userId !== userId || !expectedClubId) throw playerForbidden();
+      try {
+        if (!approvalScope) confirmPlayerSession = await lockFencedGpexeTeamAuthority(client, playerContext);
+        playerBasis = await authorizePlayerTypes(client, playerContext, team);
+      } catch (error) {
+        if (error instanceof RosterError || error?.code === "42501") throw playerForbidden();
+        throw error;
+      }
+      if (!playerBasis) throw playerForbidden();
+    }
     // Steps 7-11: the plan, the classification and the import, inside the
     // preview (previewLocked); a block there is a blocked preview, refused at
     // step 12 below as a changed preview.
@@ -3165,6 +3206,20 @@ async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, 
     // and ST-2 has no migration. A session type chosen without leaving anybody out is bound by subsetHash above all the
     // same; what it wrote is on the activity (its type, its creator), and a later change of it is in the correction log.
     const summary = fresh.summary;
+    if (players.length) {
+      try {
+        await applyPlayerTypes(client, playerContext, team, playerBasis, {
+          id: candidateId, sessionStartedAt: row.session_started_at, previewHash: row.preview_hash,
+          suggestedActivityTypeKey: row.preview?.session?.activityTypeKey, preview: fresh.preview,
+        }, summary.activityId, players);
+      } catch (error) {
+        if (error?.code === "42501") throw playerForbidden();
+        if (error instanceof RosterError) {
+          throw refusal(409, "athlete_type_changed", "Player types changed. Reopen the session and review your choices. Nothing was imported.");
+        }
+        throw error;
+      }
+    }
     const approval = (await client.query(
       `insert into training_load.gpexe_import_approvals
          (candidate_id, owner_team_id, gpexe_team_session_id, bundle_hash, preview_hash, approved_by_user_id, approval_basis,
@@ -3223,6 +3278,7 @@ async function approveCandidateOnce(teamId, candidateId, { userId, previewHash, 
     // COMMIT that follows only ends the transaction and keeps its own client
     // bound (COMMIT_ANSWER_TIMEOUT_MS) and resolveUncertainCommit.
     await finishApprovalScope(client, approvalScope, candidateId);
+    if (confirmPlayerSession) await confirmPlayerSession();
     await client.query("set constraints all immediate");
     // From here on "nothing was imported" can no longer be said: once the
     // COMMIT is sent, a missing answer is an unknown outcome.

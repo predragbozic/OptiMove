@@ -4,6 +4,7 @@
 // Disposable database (the calendar fixture's migrations plus v87); the imports are real approvals through the routes;
 // invented people only.
 import { after, before, test } from "node:test";
+import { ROLE_IDS } from "./support/permission-roles-world.mjs";
 import { applyEstimateBridgeForCuratedFixture } from "./support/external-schedule-m2-fixture.mjs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -356,4 +357,100 @@ test("4. the database: the method CHECK takes position_average; its basis is exa
   assert.match(def, /position_average/);
   const guard = (await admin.query(`select prosrc from pg_proc where proname = 'validate_metric_value_estimate'`)).rows[0].prosrc;
   assert.match(guard, /new\.method in \('copy_athlete', 'team_average', 'position_average'\)/);
+});
+
+// Upgrade the v87 fixture only after its original guard assertions. Reuse
+// its imported GPS, authenticated coach and real routes for the new method.
+test("Copy a past session keeps athlete, event and date, checks attendance, scope, values and replay", async () => {
+  const { team, s: earlier, distance, measured } = await positionWorld();
+  const { readFile } = await import("node:fs/promises");
+  const migration = await readFile(new URL("../../migrations_v2/202701151305_training_load_copy_session_estimate.sql", import.meta.url), "utf8");
+  await admin.query(migration);
+  const target = await importSession(team, bundleOf({ sessionId: 9782, hour: 12, ids: [101, 102, 104] }));
+  const later = await importSession(team, bundleOf({ sessionId: 9783, hour: 14, ids: [101, 102, 105, 106] }));
+  const event = async (s) => (await admin.query("select metric_event_id from training_load.gpexe_import_approvals where activity_id=$1", [s.activityId])).rows[0].metric_event_id;
+  const previous = await event(earlier);
+  const eva = team.athleteIds[EVA];
+  const bea = team.athleteIds[BEA];
+  const fil = team.athleteIds[FIL];
+  const dan = team.athleteIds[DAN];
+  const { cookie } = team.coach;
+  const history = (id, from, extra = "", auth = cookie) => tapi(
+    `/${target.activityId}/estimates/proposal?athleteId=${id}&historyAthleteId=${from}${extra}`, { cookie: auth });
+  const preview = async (...args) => {
+    const r = await history(...args);
+    assert.equal(r.status, 200, r.text);
+    return r.body.methods.copy_session;
+  };
+  const choose = "&historyEventId=" + previous;
+  assert.equal((await history(eva, eva, choose)).status, 409, "cannot silently turn an absence into participation");
+  for (const id of [eva, fil]) {
+    const r = await tapi(`/${target.activityId}/roster/${id}/decision`, {
+      method: "PUT", cookie, body: { kind: "participated_no_values", expectedDecisionId: null, requestKey: key() },
+    });
+    assert.ok(r.status === 201 || r.status === 200, r.text);
+  }
+  const foreign = await makeUser("non-member");
+  assert.equal((await history(eva, eva, choose, "optimove_session=" + await createSession(foreign))).status, 404);
+  assert.equal((await history(eva, eva, "&historyDate=2026-02-30")).status, 400);
+  assert.equal((await history(eva, eva, "&historyEventId=abc")).status, 400);
+  assert.equal((await preview(eva, key())).available, false);
+  assert.deepEqual((await preview(eva, dan)).events, [], "an estimate alone never becomes a source");
+  assert.deepEqual((await preview(eva, eva, "&historyDate=2026-09-13")).events, []);
+  const list = await preview(eva, eva, "&historyDate=" + D1);
+  assert.deepEqual(list.events.map((v) => v.id), [previous]);
+  assert.equal(list.events[0].date, D1);
+  assert.equal(list.sources[0].athleteId, eva);
+  assert.equal(list.available, false);
+  for (const id of [await event(target), await event(later), key()]) {
+    assert.equal((await preview(eva, bea, "&historyEventId=" + id)).available, false);
+  }
+  const before = await writes();
+  for (const [recipient, from] of [[eva, eva], [fil, bea]]) {
+    const p = await preview(recipient, from, choose);
+    assert.equal(p.available, true, JSON.stringify(p));
+    assert.equal(valueOf(p, distance).value, round3(measured.get(from)));
+    const command = { athleteId: recipient, method: "copy_session", sourceAthleteId: from,
+      sourceEventId: previous, sourceSignature: p.sourceSignature, requestKey: key() };
+    assert.equal((await save(team, target, { ...command, sourceSignature: undefined })).status, 400);
+    assert.equal((await save(team, target, { ...command, sourceSignature: "a".repeat(64) })).status, 409);
+    assert.equal((await save(team, target, { ...command, sourceEventId: await event(later) })).status, 409);
+    assert.equal((await save(team, target, { ...command, athleteId: bea })).status, 409);
+    const saved = await save(team, target, command);
+    assert.equal(saved.status, 201, saved.text);
+    const row = saved.body.estimates.find((x) => x.metricDefinitionId === distance);
+    assert.equal(row.value, round3(measured.get(from)));
+    assert.deepEqual(row.basis, { sourceAthleteId: from, sourceDate: D1, sourceEventId: previous });
+    const replay = await save(team, target, command);
+    assert.equal(replay.status, 200);
+    assert.deepEqual(replay.body, saved.body);
+    const oldCount = await writes();
+    const stale = await save(team, target, { ...command, requestKey: key() });
+    assert.equal(stale.status, 409, "a concurrent estimate invalidates the previous preview");
+    assert.equal(await writes(), oldCount);
+    const fresh = await preview(recipient, from, choose);
+    assert.notEqual(fresh.sourceSignature, command.sourceSignature);
+    const changed = await save(team, target, { ...command, requestKey: key(), sourceSignature: fresh.sourceSignature });
+    assert.equal(changed.status, 201, changed.text);
+    assert.equal((await save(team, target, { ...command, sourceEventId: key() })).status, 409);
+    const entry = (await labels.readEstimateLabels(admin, [row.occasionId])).get(row.occasionId);
+    assert.equal(labels.estimateLabelFor(entry, () => "Visible").sourceAthleteName, "Visible");
+    assert.equal(labels.estimateLabelFor(entry, () => null).sourceAthleteName, undefined);
+    assert.equal(labels.estimateLabelFor(entry, () => null).sourceDate, undefined);
+    assert.equal(entry.label.sourceDate, D1);
+    if (recipient === fil) {
+      const revoked = await call(`/api/organization/roles/${ROLE_IDS.team_coach}/clubs/${team.clubId}/version`, {
+        method: "POST", cookie: team.padmin.cookie,
+        body: { requestKey: key(), reason: "Check history access", expectedRevision: null, remove: ["load.view.athlete"] },
+      });
+      assert.equal(revoked.status, 200, revoked.text);
+      assert.equal((await history(recipient, from, choose)).status, 404);
+      assert.equal((await save(team, target, command)).status, 404);
+      assert.equal((await save(team, target, { ...command, requestKey: key() })).status, 404);
+      const current = await proposal(team, target, recipient);
+      assert.equal(current.status, 200, current.text);
+      assert.equal(current.body.methods.copy_session, undefined);
+    }
+  }
+  assert.ok(await writes() > before);
 });

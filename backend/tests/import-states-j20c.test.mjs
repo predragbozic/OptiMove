@@ -155,9 +155,9 @@ async function setupTeam() {
   return { ...org, coach, padmin, cadmin, sourceTeamId, bindingId };
 }
 
-async function checkNow(team, bundles) {
+async function checkNow(team, bundles, day = D1) {
   src.serve(team.sourceTeamId, bundles);
-  const started = await api(`/teams/${team.teamId}/checks`, { method: "POST", cookie: team.coach.cookie, body: { from: D1, to: D1 } });
+  const started = await api(`/teams/${team.teamId}/checks`, { method: "POST", cookie: team.coach.cookie, body: { from: day, to: day } });
   assert.equal(started.status, 202, JSON.stringify(started.body));
   for (let i = 0; i < 200; i += 1) {
     const r = await api(`/teams/${team.teamId}/checks/${started.body.check.id}`, { cookie: team.coach.cookie });
@@ -186,8 +186,10 @@ async function withSwitchOn(fn) {
 }
 
 // One session found, reviewed and imported through the real batch approval. Returns the imported candidate.
-async function importSession(team, sessionId, { hour = 8 } = {}) {
-  await checkNow(team, [cleanBundle({ sessionId, hour })]);
+async function importSession(team, sessionId, { hour = 8, day = D1 } = {}) {
+  const bundle = cleanBundle({ sessionId, hour });
+  if (day !== D1) bundle.teamSession.start_timestamp = bundle.teamSession.start_timestamp.replace(D1, day);
+  await checkNow(team, [bundle], day);
   const cand = (await listFor(team)).find((c) => c.gpexeTeamSessionId === String(sessionId) && c.status === "pending");
   assert.ok(cand, "a pending candidate");
   const imported = await withSwitchOn(async () => api(`/teams/${team.teamId}/imports`, {
@@ -314,6 +316,295 @@ async function rawImportRequest(team, s, athleteIds, { by = team.padmin, basis =
   }
 }
 
+test("individual types: injury and a light training, stale choices roll back, manual and confirmed exceptions preserve GPS", async () => {
+  const team = await setupTeam();
+  const [a, b, c, d, absent] = team.athleteIds;
+  const previous = await importSession(team, 9941, { day: "2026-09-12" });
+  const injured = await states(team, previous, [d], { kind: "did_not_participate", reasonKey: "non_contact_injury" });
+  assert.equal(injured.status, 200, injured.text);
+  assert.equal((await api(`/teams/${team.teamId}/athlete-links`, { method: "POST", cookie: team.coach.cookie,
+    body: { gpexeAthleteId: "104", athleteId: d } })).status, 201);
+  const athletes = [101,102,103,104].map(id => ({ ...standardAthletes()[id === 104 ? 1 : 0], id, tracks: [8800 + id] }));
+  await checkNow(team, [makeBundle({ sessionId: 9942, gpexeTeamId: 77, start: "2026-09-14T08:08:12", athletes })]);
+  const cand = (await listFor(team)).find(item => item.gpexeTeamSessionId === "9942");
+  const path = `/teams/${team.teamId}/candidates/${cand.id}`;
+  const approve = (athleteTypes, cookie = team.padmin.cookie) => api(path + "/approve", { method: "POST", cookie,
+    body: { previewHash: cand.previewHash, athleteTypes } });
+  await withSwitchOn(async () => {
+    const read = await api(path, { cookie: team.padmin.cookie });
+    const review = read.body.playerTypes;
+    assert.ok(review, read.text.slice(0, 300));
+    assert.deepEqual(review.eligibleIds.slice().sort(), [a,b,c,d].sort());
+    assert.equal(review.suggestions.length, 1, JSON.stringify(read.body.candidate.preview.athletes[3]?.results?.[0]?.values?.slice(0,3)));
+    const [suggestion] = review.suggestions;
+    assert.equal(suggestion.athleteId, d);
+    assert.equal(suggestion.metric, "distance");
+    assert.equal(suggestion.value, 1500);
+    assert.equal(suggestion.median, 3000);
+    assert.equal((await api(path, { cookie: team.coach.cookie })).body.playerTypes, undefined);
+    const rtp = { athleteId: d, activityTypeKey: "rtp_session", proof: suggestion.proof };
+    const manual = { athleteId: a, activityTypeKey: "compensation_session" };
+    assert.equal((await approve([rtp,rtp])).status, 400);
+    // Change workspace or revoke the active session after the first route
+    // check but before the approver can obtain the candidate lock.
+    for (const drop of ["workspace", "session"]) {
+      const client = await newClient();
+      let pending;
+      try {
+        await client.query("begin");
+        await client.query("select id from training_load.gpexe_import_candidates where id=$1 for update", [cand.id]);
+        pending = approve([manual]);
+        let blocked = false;
+        for (let i = 0; i < 100 && !blocked; i++) {
+          blocked = (await client.query("select 1 from pg_stat_activity where pg_backend_pid()=any(pg_blocking_pids(pid))")).rowCount > 0;
+          if (!blocked) await sleep(10);
+        }
+        assert.ok(blocked, "approval must be waiting on the candidate");
+        if (drop === "workspace") await setWorkspace(team.padmin.id, "club", team.clubId);
+        else await admin.query("delete from public.auth_sessions where user_id=$1", [team.padmin.id]);
+      } finally {
+        await client.query("rollback");
+        await client.end();
+      }
+      const refused = await pending;
+      assert.equal(refused.status, 404, refused.text.slice(0, 200));
+      if (drop === "workspace") await setWorkspace(team.padmin.id, "platform", null);
+      else team.padmin.cookie = "optimove_session=" + await createSession(team.padmin.id);
+    }
+    for (const change of [{ ...rtp, proof: "d".repeat(64) }, { ...manual, athleteId: absent }, { ...manual, activityTypeKey: "unknown_type" }]) {
+      const stale = await approve([change]);
+      assert.equal(stale.status, 409, stale.text.slice(0,300));
+      assert.equal(stale.body.error, "athlete_type_changed");
+    }
+    const result = await approve([rtp, manual]);
+    assert.equal(result.status, 200, result.text.slice(0, 300));
+    const rows = (await admin.query(
+      `select p.athlete_id, s.activity_type_key as team_type, t.activity_type_key as own_type
+         from training_load.gpexe_import_approvals i join training.activities s on s.id=i.activity_id
+         join training.activity_participants p on p.activity_id=s.id
+         left join training.participant_activity_types t on t.participant_id=p.id and t.ended_at is null
+        where i.candidate_id=$1`, [cand.id])).rows;
+    assert.equal(rows.length, 4);
+    assert.ok(rows.every(r => r.team_type === "training_session"));
+    assert.deepEqual(Object.fromEntries(rows.map(r => [r.athlete_id,r.own_type])), { [a]: "compensation_session", [b]: null, [c]: null, [d]: "rtp_session" });
+    athletes[0].parts[0].distance = 2900;
+    await checkNow(team, [makeBundle({ sessionId: 9942, gpexeTeamId: 77, start: "2026-09-14T08:08:12",
+      updatedOn: "2026-09-14T21:30:00.000", athletes })]);
+    const next = (await listFor(team)).find(item => item.gpexeTeamSessionId === "9942" && item.status === "pending");
+    assert.ok(next);
+    const again = await api(`/teams/${team.teamId}/candidates/${next.id}`, { cookie: team.padmin.cookie });
+    assert.equal(again.body.playerTypes?.existing?.[a], "compensation_session", JSON.stringify(again.body.playerTypes));
+    assert.equal(again.body.playerTypes.suggestions.length, 0);
+  });
+});
+
+test("individual types: HMLD, Acc or Dec alone can qualify, no injury or game never qualifies", async t => {
+  service.setRecomputeIntervalForTests(0);
+  t.after(() => service.setRecomputeIntervalForTests(null));
+  const team = await setupTeam();
+  const [,,, returning] = team.athleteIds;
+  const prev = await importSession(team, 9950, { day: "2026-09-12" });
+  assert.equal((await states(team, prev, [returning], { kind: "did_not_participate", reasonKey: "contact_injury" })).status, 200);
+  assert.equal((await api(`/teams/${team.teamId}/athlete-links`, { method: "POST", cookie: team.coach.cookie,
+    body: { gpexeAthleteId: "104", athleteId: returning } })).status, 201);
+  const splitPeers = { acc: 2, dec: 2 };
+  const plans = [
+    [{ power: [2700,200,60,20,20] }, "hmld", 100, 400],
+    [{ acc: 10 }, "acc", 10, 20],
+    [{ dec: 7 }, "dec", 7, 18],
+    [{ acc: 9, dec: 7 }, "acc_dec", 16, 38],
+    [{ acc: 13 }, null],
+    [{ distance: 1250 }, null, null, null, "GAME"],
+    [{ distance: 1250 }, null, null, null, "FRIENDLY MATCH"],
+    [{ distance: 1800 }, "distance", 1800, 3000],
+    [splitPeers, null], // Median sum 11, but neither individual count is low.
+    [{ distance: 1200 }, null, null, null, "TRAINING"],
+  ];
+  await checkNow(team, plans.map(([change, , , , category = "FULL TRAINING"], i) => {
+    const sessionId = 9951 + i;
+    const athletes = [101,102,103,104].map(id => {
+      const athlete = { ...standardAthletes()[0], id, tracks: [sessionId * 100 + (id % 100)] };
+      if (id === 104) Object.assign(athlete.parts[0], change);
+      else if (change === splitPeers) {
+        const [acc, dec] = [[1, 10], [10, 1], [1, 1]][id - 101];
+        Object.assign(athlete.parts[0], { acc, dec });
+      }
+      if (id === 102) athlete.parts[0].distance = 1000; // Light work without an injury.
+      return athlete;
+    });
+    return makeBundle({ sessionId, gpexeTeamId: 77, start: `2026-09-14T${10+i}:08:12`, category, athletes });
+  }));
+  await withSwitchOn(async () => {
+    const list = await listFor(team);
+    for (const [i, [, metric, value, median]] of plans.entries()) {
+      const cand = list.find(item => item.gpexeTeamSessionId === String(9951 + i));
+      assert.ok(cand);
+      const path = `/teams/${team.teamId}/candidates/${cand.id}`;
+      const read = await api(path, { cookie: team.padmin.cookie });
+      const review = read.body.playerTypes;
+      assert.ok(review, read.text.slice(0, 300));
+      assert.deepEqual(review.suggestions.map(({ athleteId, metric, value, median }) => ({ athleteId, metric, value, median })),
+        metric ? [{ athleteId: returning, metric, value, median }] : [], "case " + i);
+      if (i === 0) {
+        const reduced = await api(path + "/preview", { method: "POST", cookie: team.padmin.cookie, body: { excludedAthleteIds: ["102"] } });
+        assert.equal(reduced.status, 200, reduced.text.slice(0, 200));
+        assert.equal(reduced.body.subset.playerTypes.eligibleIds.length, 3);
+        assert.deepEqual(reduced.body.subset.playerTypes.suggestions, []);
+      }
+      if (plans[i][4] === "TRAINING") {
+        const activityTypeKey = "training_session";
+        const chosen = await api(path + "/preview", { method: "POST", cookie: team.padmin.cookie, body: { activityTypeKey } });
+        assert.equal(chosen.status, 200, chosen.text.slice(0, 200));
+        const { previewHash, subsetHash, playerTypes } = chosen.body.subset;
+        const [hint] = playerTypes.suggestions;
+        assert.equal(hint?.athleteId, returning);
+        const result = await api(path + "/approve", { method: "POST", cookie: team.padmin.cookie, body: {
+          activityTypeKey, subsetHash, previewHash, athleteTypes: [{ athleteId: returning, activityTypeKey: "rtp_session", proof: hint.proof }],
+        } });
+        assert.equal(result.status, 200, result.text.slice(0, 250));
+      }
+    }
+  });
+});
+
+test("individual types: a measured injury flag is current only until removed, stale RTP and its GPS import roll back", async () => {
+  const team = await setupTeam();
+  const [player, , , fourth] = team.athleteIds;
+  const prior = await importSession(team, 9961, { day: "2026-09-11" });
+  const flag = async (marked, expectedEventId = null) => {
+    const response = await fetch(`${apiBase}/api/training-activity/${prior.activityId}/roster/${player}/injury`, {
+      method: "PUT", headers: { "Content-Type": "application/json", Cookie: team.padmin.cookie },
+      body: JSON.stringify({ requestId: key(), marked, expectedEventId }),
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    return (await response.json()).injury.eventId;
+  };
+  const previousFlag = await flag(true);
+  assert.equal((await api(`/teams/${team.teamId}/athlete-links`, { method: "POST", cookie: team.coach.cookie,
+    body: { gpexeAthleteId: "104", athleteId: fourth } })).status, 201);
+  const athletes = [101,102,103,104].map(id => ({ ...standardAthletes()[id === 101 ? 1 : 0], id, tracks: [9800 + id] }));
+  await checkNow(team, [makeBundle({ sessionId: 9962, gpexeTeamId: 77, start: "2026-09-14T08:08:12", athletes })]);
+  const cand = (await listFor(team)).find(item => item.gpexeTeamSessionId === "9962");
+  const path = `/teams/${team.teamId}/candidates/${cand.id}`;
+  await withSwitchOn(async () => {
+    const review = async () => (await api(path, { cookie: team.padmin.cookie })).body.playerTypes;
+    const [hint] = (await review()).suggestions;
+    assert.equal(hint.athleteId, player);
+    await flag(false, previousFlag);
+    assert.deepEqual((await review()).suggestions, []);
+    const stale = await api(path + "/approve", { method: "POST", cookie: team.padmin.cookie, body: {
+      previewHash: cand.previewHash, athleteTypes: [{ athleteId: player, activityTypeKey: "rtp_session", proof: hint.proof }],
+    } });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.error, "athlete_type_changed");
+    assert.equal((await admin.query("select 1 from training_load.gpexe_import_approvals where candidate_id=$1", [cand.id])).rowCount, 0);
+    assert.equal((await admin.query("select 1 from training.activities where owner_team_id=$1", [team.teamId])).rowCount, 1);
+  });
+});
+
+test("suggestions require an unbroken streak, permission and a fresh confirmation", async () => {
+  const team = await setupTeam();
+  const first = await importSession(team, 9871, { day: "2026-09-11" });
+  const [a, b, c, d] = await needingState(team, first);
+  const reason = { kind: "did_not_participate", reasonKey: "non_contact_injury" };
+  const one = await states(team, first, [a,b,c,d], reason);
+  assert.equal(one.status, 200, one.text);
+  const second = await importSession(team, 9872, { day: "2026-09-12" });
+  const two = await states(team, second, [a,b], reason);
+  assert.equal(two.status, 200, two.text);
+  assert.equal((await states(team, second, [c])).status, 200); // returned
+  assert.equal((await states(team, second, [d], { ...reason, reasonKey: "illness" })).status, 200);
+  await checkNow(team, [cleanBundle({ sessionId: 9873 })]);
+  const candidate = (await listFor(team)).find(x => x.gpexeTeamSessionId === "9873");
+  const path = `/teams/${team.teamId}/candidates/${candidate.id}`;
+  const get = cookie => withSwitchOn(() => api(path, { cookie }));
+  const detail = await get(team.padmin.cookie);
+  assert.equal(detail.status, 200, detail.text);
+  assert.equal(detail.headers.get("cache-control"), "no-store");
+  const suggested = detail.body.attendanceSuggestions;
+  assert.deepEqual(suggested?.map(s => s.athleteId).sort(), [a,b].sort());
+  for (const s of suggested) {
+    assert.deepEqual(Object.keys(s).sort(), ["athleteId", "proof", "reasonKey"]);
+    assert.equal(s.reasonKey, reason.reasonKey);
+  }
+  const denied = await get(team.coach.cookie);
+  assert.equal(denied.status, 200);
+  assert.equal(denied.body.attendanceSuggestions, undefined, "link-only coach");
+  const grants = `/teams/${team.teamId}/approvers`;
+  const grant = await api(grants, { method: "POST", cookie: team.padmin.cookie,
+    body: { userId: team.coach.id, reason: "review this team" } });
+  assert.equal(grant.status, 201, grant.text);
+  const coachHints = (await get(team.coach.cookie)).body.attendanceSuggestions;
+  assert.deepEqual(coachHints?.map(s => s.athleteId).sort(), [a,b].sort());
+  const setStatus = status => admin.query("update public.athlete_memberships set status=$1 where team_id=$2 and athlete_id=$3",
+    [status, team.teamId, b]);
+  await setStatus("paused");
+  assert.deepEqual((await get(team.coach.cookie)).body.attendanceSuggestions?.map(s => s.athleteId), [a]);
+  await setStatus("active");
+  const approved = await withSwitchOn(() => api(path + "/approve", {
+    method: "POST", cookie: team.coach.cookie, body: { previewHash: candidate.previewHash, acceptChanges: false },
+  }));
+  assert.equal(approved.status, 200, approved.text);
+  const row = (await admin.query("select id, activity_id from training_load.gpexe_import_approvals where candidate_id=$1", [candidate.id])).rows[0];
+  const target = { approvalId: row.id, activityId: row.activity_id };
+  const bodyFor = id => ({ ...reason, requestKey: key(), athletes: [{ athleteId: id, expectedDecisionId: null }],
+    suggestionProofs: { [id]: coachHints.find(s => s.athleteId === id).proof } });
+  const send = body => api(statesPath(team, row.id), { method: "POST", cookie: team.coach.cookie, body });
+  const selected = bodyFor(a);
+  await setStatus("paused");
+  assert.equal((await send(bodyFor(b))).status, 409);
+  await setStatus("active");
+  assert.equal((await send({ ...selected, suggestionProofs: { [a]: suggested.find(s => s.athleteId === a).proof } })).status, 409);
+  assert.equal((await send({ ...selected, reasonKey: "illness" })).status, 409);
+  assert.equal((await send({ ...selected, suggestionProofs: {} })).status, 400);
+  const commands = await import("../src/activityRosterCommands.js");
+  commands.setRosterCommandTestHooks({
+    commit: async client => { await client.query("commit"); throw new Error("lost answer for confirmed suggestion"); },
+  });
+  try {
+    const saved = await send(selected);
+    assert.equal(saved.status, 200, saved.text);
+    assert.equal((await importRequests(target.activityId)).length, 1);
+  } finally {
+    commands.setRosterCommandTestHooks(null);
+  }
+  for (const id of [a,b]) {
+    const prior = (await rosterOf(team, second)).athletes.find(x => x.athleteId === id);
+    const change = await rosterChange(team, second, id, { kind: "participated_no_values", expectedDecisionId: prior.decision.id });
+    assert.equal(change.status, 200, JSON.stringify(change.body));
+  }
+  assert.equal((await send(selected)).status, 200, "committed replay");
+  const stale = await send(bodyFor(b));
+  assert.equal(stale.status, 409, "stale suggestion");
+  assert.equal(stale.body.error, "suggestion_changed");
+  const revoked = await api(grants + "/" + grant.body.grant.id + "/revoke", {
+    method: "POST", cookie: team.padmin.cookie, body: { reason: "change of duties" },
+  });
+  assert.equal(revoked.status, 200, revoked.text);
+  assert.equal((await send(selected)).status, 404, "no receipt after revocation");
+  assert.equal((await send(bodyFor(b))).status, 404, "no new write after revocation");
+  assert.deepEqual((await needingState(team, target)).sort(), [b,c,d].sort());
+});
+
+test("automatic absence fills only untouched rows once and cannot supply a reason", async () => {
+  const team = await setupTeam();
+  const s = await importSession(team, 9788);
+  const [athleteId] = await needingState(team, s);
+  const body = { requestKey: key(), kind: "did_not_participate", reasonKey: null,
+    athletes: [{ athleteId, expectedDecisionId: null }], automaticAbsence: true };
+  const send = (fields = {}) => api(statesPath(team, s.approvalId), {
+    method: "POST", cookie: team.padmin.cookie, body: { ...body, ...fields },
+  });
+  assert.equal((await send({ reasonKey: "illness" })).status, 400);
+  const saved = await send();
+  assert.equal(saved.status, 200, saved.text);
+  assert.equal((await send()).status, 200);
+  assert.equal((await send({ requestKey: key() })).status, 409);
+  const person = (await rosterOf(team, s)).athletes.find(row => row.athleteId === athleteId);
+  assert.equal(person.state, "did_not_participate");
+  assert.equal(person.decision.reasonKey, null);
+});
+
 test("1. the states of an import: saved by the approver as the import's own (origin import, the approval named); the undo removes them without a question", async () => {
   const team = await setupTeam();
   const s = await importSession(team, 9701);
@@ -437,6 +728,11 @@ test("6. the athletes: a left-out athlete (a subset import) gets a state; an ath
   const row = (await admin.query(`select id, metric_event_id, activity_id from training_load.gpexe_import_approvals where candidate_id = $1`, [cand.id])).rows[0];
   const s = { approvalId: row.id, candidateId: cand.id, eventId: row.metric_event_id, activityId: row.activity_id };
   const [a101, b102] = team.athleteIds;
+  const automatic = await api(statesPath(team, s.approvalId), {
+    method: "POST", cookie: team.padmin.cookie, body: { requestKey: key(), kind: "did_not_participate", reasonKey: null,
+      athletes: [{ athleteId: b102, expectedDecisionId: null }], automaticAbsence: true },
+  });
+  assert.equal(automatic.status, 409, "Leave out never qualifies as missing GPS");
   const leftOut = await states(team, s, [b102]);
   assert.equal(leftOut.status, 200, leftOut.text);
   const measured = await states(team, s, [a101]);

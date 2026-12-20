@@ -116,7 +116,8 @@ test(`7. (${label}) the coach links the unlinked athlete from the row, the revie
     const footer = review.locator(".gpexe-review-footer");
     const dimensions = await reviewBody.evaluate((body) => ({ scroll: body.scrollWidth, client: body.clientWidth }));
     assert.ok(dimensions.scroll <= dimensions.client + 1, JSON.stringify(dimensions));
-    for (const item of ["3 GPS athletes", "0 participation only", "0 attendance statuses", "0 estimate drafts"]) {
+    assert.doesNotMatch(await footer.innerText(), /0 participation only|0 estimate drafts/);
+    for (const item of ["3 GPS athletes", "9 attendance statuses"]) {
       assert.ok((await footer.innerText()).includes(item), item);
     }
     const attendance = review.getByRole("combobox", { name: /^Attendance for (?!selected)/ }).first();
@@ -127,7 +128,7 @@ test(`7. (${label}) the coach links the unlinked athlete from the row, the revie
     await attendance.press("Escape");
     await attendance.selectOption("participated_no_values");
     assert.equal(await attendance.inputValue(), "participated_no_values");
-    assert.match(await footer.innerText(), /1 attendance statuses/);
+    assert.match(await footer.innerText(), /9 attendance statuses/);
     await attendance.selectOption("did_not_participate:");
     const absenceAthleteId = await attendance.getAttribute("data-athlete-id");
     const footerBox = await footer.boundingBox();
@@ -135,10 +136,16 @@ test(`7. (${label}) the coach links the unlinked athlete from the row, the revie
     if (process.env.OPTIMOVE_IMPORT_REVIEW_SCREENSHOTS) {
       await admin.page.screenshot({ path: process.env.OPTIMOVE_IMPORT_REVIEW_SCREENSHOTS + "/gpexe-import-review-" + width + ".png" });
     }
-    const statesWritten = admin.page.waitForResponse(response =>
-      response.request().method() === "POST" && /\/approvals\/[^/]+\/states$/.test(new URL(response.url()).pathname));
+    // Explicit absence and untouched no-GPS rows are separate transactions.
+    // Wait for both responses before checking the saved roster.
+    const statesWritten = Promise.all([false, true].map(auto => admin.page.waitForResponse(response =>
+      response.request().method() === "POST" && /\/approvals\/[^/]+\/states$/.test(new URL(response.url()).pathname) &&
+      Boolean(response.request().postDataJSON().automaticAbsence) === auto)));
     await admin.page.click('[data-action="training-load-gpexe-approve"]');
-    assert.equal((await statesWritten).status(), 200);
+    const answers = await statesWritten;
+    assert.deepEqual(answers.map(response => response.status()), [200, 200]);
+    assert.deepEqual(answers.map(response => response.request().postDataJSON().athletes.length), [1, 8]);
+    await admin.page.waitForFunction(() => /9 attendance states saved\./.test(document.body.innerText));
     let after = null;
     for (let i = 0; i < 60; i += 1) {
       after = (await setup.call("platform_admin", "GET", `${G}/teams/${setup.teamId}/candidates/${needs.id}`)).body.candidate;
@@ -171,7 +178,7 @@ test(`7. (${label}) the coach links the unlinked athlete from the row, the revie
       assert.equal((await setup.call("athlete", "PUT", injuryPath, mark)).status, 404);
       const missingPath = rosterPath + "/" + randomUUID() + "/injury";
       assert.equal((await setup.call("platform_admin", "PUT", missingPath, mark)).status, 404);
-      const withoutGps = before.athletes.find(athlete => athlete.state === "unknown");
+      const withoutGps = before.athletes.find(athlete => athlete.state === "did_not_participate" && athlete.athleteId !== absenceAthleteId);
       assert.ok(withoutGps);
       const unknownPath = rosterPath + "/" + withoutGps.athleteId + "/injury";
       assert.equal((await setup.call("platform_admin", "PUT", unknownPath, mark)).body.error, "injury_requires_measured");
@@ -188,7 +195,7 @@ test(`7. (${label}) the coach links the unlinked athlete from the row, the revie
       assert.equal(await n("select count(*) n from training.activity_injury_annotations"), 2, "mark + remove; replay adds no event");
       assert.equal(await n("select count(*) n from training_load.metric_values"), values);
       assert.equal(await n("select count(*) n from training_load.metric_value_source_provenance"), values);
-      assert.equal(await n("select count(*) n from training.activity_athlete_decisions"), 1, "injury writes no attendance decision in addition to the imported absence");
+      assert.equal(await n("select count(*) n from training.activity_athlete_decisions"), 9, "injury writes no attendance decision in addition to the imported absences");
       const acl = (await db.query("select r.relrowsecurity, pg_get_userbyid(r.relowner) as owner from pg_class r where r.oid = 'training.activity_injury_annotations'::regclass")).rows[0];
       assert.equal(acl.relrowsecurity, true);
       assert.equal(acl.owner, (await db.query("select current_user as role")).rows[0].role);

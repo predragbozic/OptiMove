@@ -1,11 +1,12 @@
 import { validEstimateMinutes } from "./activity-estimate.js";
+import { stagePlayerType, stagedPlayerTypes } from "./gpexe-player-types.js";
 // Imports (Training Load -> Data & Analysis): actions of the Imports view.
 // Called from handleTrainingLoadAction for every "training-load-gpexe-*"
 // action. Controls that only carry a value (the check's dates, the athlete
 // chosen for a link) have no data-action; the button that uses them reads
 // them when it is pressed.
 import { choiceReviewOf, importConfirmationTitle, importableAthleteCount, keptLinkPick, leaveOutIds, leaveOutOffered, sessionTypeChoice, stateAthleteIds, useGpexeIds } from "./gpexe-import-view.js";
-import { choiceValue, chooseState, chosenStateCount, prepareStateKeys, retryStates, saveImportStates, statesLockedOf } from "./gpexe-import-states-data.js";
+import { choiceValue, chooseState, chosenStateCount, defaultAbsenceIds, priorReasons, stagePriorReasons, prepareStateKeys, retryStates, saveImportStates, statesLockedOf } from "./gpexe-import-states-data.js";
 import { state } from "./state.js";
 import { groupItems, nextInGroup, reviewMustStay } from "./gpexe-attention-groups.js";
 import { fixMustStay, fixWriteInFlight, newFix, noteFixSteps, skipFixAthlete } from "./gpexe-fix-data.js";
@@ -428,6 +429,8 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     // While an approval is running its answer must be seen - it may be the
     // only place an uncertain outcome is reported.
     if (gx.detail?.approving || gx.detail?.verifying) return true;
+    if (gx.detail?.states?.saving && !globalThis.window?.confirm?.(
+      "Attendance is still saving. Close and check remaining players later?")) return true;
     // U5b: an undo in flight must be seen; a result not confirmed stays for Check the result when the session is reopened.
     if (gx.undo?.step === "sending") return true;
     // PR #587: a time zone save in flight is seen to its end; a result not confirmed stays for Check.
@@ -537,24 +540,74 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
     const stateIds = stateAthleteIds(candidate, gx.detail);
     const states = chosenStateCount(gx.detail, stateIds);
     const question = `${importConfirmationTitle(candidate, gx)}\n\nImport this session for ${athletes} ${athletes === 1 ? "athlete" : "athletes"} under the names shown${leave.length ? `, leaving out ${leave.length} ${leave.length === 1 ? "athlete" : "athletes"}` : ""}${replace.length ? `, with GPEXE's values for ${replace.length} ${replace.length === 1 ? "athlete" : "athletes"} instead of the values entered on the roster` : ""}? This writes their results and the activity.${changes ? ` It also changes ${changes} ${changes === 1 ? "result that was" : "results that were"} already imported.` : ""}${states ? ` Then it saves ${states} ${states === 1 ? "attendance state" : "attendance states"}.` : ""}`;
-    if (!globalThis.window?.confirm?.(question)) return true;
-    if (states) prepareStateKeys(gx.detail, stateIds);
+    const automatic = defaultAbsenceIds(gx.detail, stateIds).size;
+    const fallback = automatic ? `\n\nNo GPS and no status (${automatic}): Did not participate. Existing attendance is kept.` : "";
+    const hints = priorReasons(gx.detail, new Set(stateIds));
+    const applied = hints.filter(item => item.applied);
+    const pending = hints.filter(item => item.checked && !item.applied).length;
+    const skipped = pending ? "\n\n" + pending + (pending === 1 ? " suggestion" : " suggestions") +
+      " will be skipped. Cancel and choose Apply to include " + (pending === 1 ? "it." : "them.") : "";
+    const recap = applied.length ? "\n\nReasons to save:\n" + applied.map(item => {
+      const name = candidate.athletes?.[item.athleteId]?.name || "Athlete";
+      const reason = gx.detail.participationReasons.find(r => r.key === item.reasonKey);
+      return name + " · " + reason.label;
+    }).join("\n") : "";
+    const players = stagedPlayerTypes(gx);
+    const types = players.length ? "\n\nIndividual session types\n" + players.map(item => {
+      const name = candidate.athletes?.[item.athleteId]?.name || "Athlete";
+      const label = gx.sessionTypes.types.find(t => t.key === item.activityTypeKey).label;
+      return name + " · " + label;
+    }).join("\n") : "";
+    if (!globalThis.window?.confirm?.(question + types + fallback + recap + skipped)) return true;
+    if (gx.reviewLocked || gx.detail?.candidate !== candidate) return true;
+    prepareStateKeys(gx.detail, stateIds);
     await approveGpexeCandidate({ acceptChanges: Boolean(changes && gx.detail.acceptChanges) }, renderTrainingLoad);
     return true;
   }
   // Restore the position of the review when staged attendance changes repaint it.
-  const repaintAttendance = () => {
+  const repaintAttendance = (focusAction = action.dataset.action) => {
     const selector = ".gpexe-detail-body";
     const top = action.closest?.(selector)?.scrollTop;
     renderTrainingLoad();
     const pane = globalThis.document?.querySelector?.(selector);
     if (pane && Number.isFinite(top)) pane.scrollTop = top;
     const candidates = pane?.querySelectorAll?.("[data-action]") || [];
-    [...candidates].find(control => control.dataset.action === action.dataset.action
+    const target = [...candidates].find(control => control.dataset.action === focusAction
       && control.dataset.athleteId === action.dataset.athleteId
       && control.dataset.gpexeAthleteId === action.dataset.gpexeAthleteId
-      && control.dataset.filter === action.dataset.filter)?.focus?.({preventScroll:true});
+      && control.dataset.filter === action.dataset.filter);
+    target?.focus?.({ preventScroll: true });
+    if (focusAction !== action.dataset.action || action.closest?.(".gpexe-fine")) target?.scrollIntoView?.({ block: "nearest" });
   };
+  if (type.startsWith("training-load-gpexe-player-")) {
+    if (!leaveOutOffered(gx.detail?.candidate, gx.detail, gx.status)) return true;
+    const verb = type.slice("training-load-gpexe-player-".length);
+    const focus = stagePlayerType(gx, verb, action.dataset.athleteId, action.value);
+    if (focus) {
+      // A select may be inside the collapsed "athletes are fine" group.
+      if (action.closest?.(".gpexe-fine")) gx.reviewFilter = "all";
+      repaintAttendance("training-load-gpexe-player-" + focus);
+    }
+    return true;
+  }
+  if (type.startsWith("training-load-gpexe-prior-")) {
+    const detail = gx.detail;
+    if (!detail || detail.approving || statesLockedOf(detail) || gx.status?.viewer?.canApprove !== true) return true;
+    const verb = type.slice("training-load-gpexe-prior-".length);
+    const eligible = new Set(stateAthleteIds(detail.candidate, detail));
+    if (verb === "trained") {
+      const id = action.dataset.athleteId;
+      if (priorReasons(detail, eligible).some(h => h.athleteId === id && !h.checked && !h.applied) &&
+          chooseState(detail, id, "participated_no_values")) {
+        gx.reviewFilter = "no_data";
+        repaintAttendance("training-load-gpexe-state");
+      }
+      return true;
+    }
+    stagePriorReasons(detail, eligible, verb, action.dataset.athleteId, action.checked);
+    repaintAttendance(verb === "select" ? type : "training-load-gpexe-prior-" + (verb === "apply" ? "undo" : "apply"));
+    return true;
+  }
   if (type === "training-load-gpexe-review-metrics") {
     const detail = gx.detail;
     const id = action.dataset.gpexeAthleteId;
@@ -589,7 +642,10 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
         return true;
       }
       for (const id of selected) {
-        if (chooseState(detail, id, action.value === "clear" ? "" : action.value) && action.value !== "participated_no_values") detail.estimateDrafts?.delete(id);
+        if (chooseState(detail, id, action.value === "clear" ? "" : action.value) && action.value !== "participated_no_values") {
+          detail.estimateDrafts?.delete(id);
+          if (detail.estimateEditorAthleteId === id) detail.estimateEditorAthleteId = null;
+        }
       }
       detail.attendanceSelection = [];
     }
@@ -606,8 +662,11 @@ async function handleGpexeImportActionInner(action, { renderTrainingLoad }) {
       if (choiceValue(detail, athleteId).startsWith("did_not_participate:")
         || !chooseState(detail, athleteId, "participated_no_values")) return true;
       detail.estimateEditorAthleteId = athleteId;
-      gx.reviewFilter = "all";
-      repaintAttendance();
+      // A row can leave Needs you as soon as participation is set. Keep its editor visible.
+      const activeFilter = action.closest?.(".gpexe-review-table")?.querySelector?.('[data-filter][aria-pressed="true"]')?.dataset.filter ?? gx.reviewFilter;
+      const withoutGps = detail.candidate.preview.teamAthletesWithoutGpexeRecord?.some(row => String(row.athleteId) === athleteId);
+      gx.reviewFilter = withoutGps && activeFilter !== "all" ? "no_data" : "all";
+      repaintAttendance("training-load-gpexe-prepare-estimate");
       return true;
     }
     if (detail.estimateEditorAthleteId !== athleteId || choiceValue(detail, athleteId) !== "participated_no_values") return true;

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from "react";
 
-export function ActivityAttendanceControl({ label, pending, open, optionsHtml }) {
+export function ActivityAttendanceControl({ label, reason, pending, open, optionsHtml }) {
   const placementListeners = useRef(null);
   useEffect(() => () => placementListeners.current?.abort(), []);
 
@@ -40,7 +40,9 @@ export function ActivityAttendanceControl({ label, pending, open, optionsHtml })
 
   return (
     <details className="tl-inline-attendance-details" data-pending={pending} open={open}>
-      <summary onClick={toggleOptions}>{label}</summary>
+      <summary onClick={toggleOptions}>
+        {reason ? <span>{label}<small data-attendance-reason="">{reason}</small></span> : label}
+      </summary>
       <div className="tl-attendance-options" popover={open ? undefined : "auto"}
         onToggle={(event) => {
           if (event.nativeEvent.newState === "closed") {

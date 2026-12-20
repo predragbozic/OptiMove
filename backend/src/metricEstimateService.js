@@ -23,7 +23,7 @@
 // back from them, so a replay answers exactly what the save answered.
 import { pool } from "./db.js";
 import { tryLockTeamForImport } from "./gpexeImportWriter.js";
-import { RosterError, resolveRosterTarget } from "./activityRoster.js";
+import { RosterError, loadRosterSnapshot, resolveRosterTarget } from "./activityRoster.js";
 import { assertCanonicalEstimateOwner, assertEstimateRights, assertEstimateRoster, lockEstimateWriter } from "./metricEstimateAccess.js";
 import {
   COMMIT_ANSWER_TIMEOUT_MS, NOTHING_SAVED, OUTCOME_UNKNOWN, UNCERTAIN_COMMIT_CHECK_TIMEOUT_MS,
@@ -33,7 +33,7 @@ import { boundedText } from "./metricTextRules.js";
 import { comparableSessionTypes, effectiveTypeOf, readSessionTypeState, sessionTypeLabels } from "./activitySessionTypes.js";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export const ESTIMATE_METHODS = Object.freeze(["proportional", "copy_athlete", "team_average", "scale_recording", "position_average"]);
+export const ESTIMATE_METHODS = Object.freeze(["proportional", "copy_athlete", "team_average", "scale_recording", "position_average", "copy_session"]);
 // v87: the position average - the mean of the measured values of the athletes of the same position in this session (the
 // team average's rule: at least 3 athletes, no minutes).
 export const POSITION_AVERAGE_MIN_ATHLETES = 3;
@@ -86,7 +86,19 @@ export function validateProposalQuery(query) {
   const source = query?.sourceAthleteId === undefined || query?.sourceAthleteId === "" ? null : String(query.sourceAthleteId).toLowerCase();
   if (source !== null && !isUuid(source)) throw bad("invalid_source_athlete", "sourceAthleteId must be a UUID.");
   if (source === athleteId) throw bad("invalid_source_athlete", "An athlete's values are not copied from the athlete.");
-  return { athleteId, minutes: minutesOf(query?.minutes), sourceAthleteId: source };
+  const input = { athleteId, minutes: minutesOf(query?.minutes), sourceAthleteId: source };
+  if (query?.historyAthleteId !== undefined || query?.historyEventId !== undefined || query?.historyDate !== undefined) {
+    if (!isUuid(query.historyAthleteId) || (query.historyEventId !== undefined && !isUuid(query.historyEventId))) {
+      throw bad("invalid_history_source", "Choose a player and a past session.");
+    }
+    const day = query.historyDate;
+    if (day !== undefined && (typeof day !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(day) ||
+      !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day)) {
+      throw bad("invalid_history_date", "Choose a valid date.");
+    }
+    input.history = { sourceAthleteId: query.historyAthleteId.toLowerCase(), sourceEventId: query.historyEventId?.toLowerCase(), day };
+  }
+  return input;
 }
 
 export function validateSave(body) {
@@ -100,12 +112,12 @@ export function validateSave(body) {
   const minutes = method === "proportional" ? minutesOf(body.minutes) : null;
   if (method !== "proportional" && body.minutes !== undefined && body.minutes !== null) throw bad("invalid_minutes", "minutes belongs to the proportional method only.");
   let sourceAthleteId = null;
-  if (method === "copy_athlete") {
+  if (method === "copy_athlete" || method === "copy_session") {
     sourceAthleteId = typeof body.sourceAthleteId === "string" ? body.sourceAthleteId.toLowerCase() : "";
     if (!isUuid(sourceAthleteId)) throw bad("invalid_source_athlete", "sourceAthleteId must be a UUID.");
-    if (sourceAthleteId === athleteId) throw bad("invalid_source_athlete", "An athlete's values are not copied from the athlete.");
+    if (method === "copy_athlete" && sourceAthleteId === athleteId) throw bad("invalid_source_athlete", "An athlete's values are not copied from the athlete.");
   } else if (body.sourceAthleteId !== undefined && body.sourceAthleteId !== null) {
-    throw bad("invalid_source_athlete", "sourceAthleteId belongs to the copy_athlete method only.");
+    throw bad("invalid_source_athlete", "sourceAthleteId belongs to a copy method only.");
   }
   let note = null;
   if (body.note !== undefined && body.note !== null) {
@@ -116,7 +128,17 @@ export function validateSave(body) {
       note = trimmed;
     }
   }
-  return { requestKey, athleteId, method, minutes, sourceAthleteId, note };
+  const input = { requestKey, athleteId, method, minutes, sourceAthleteId, note };
+  if (method === "copy_session") {
+    if (!isUuid(body.sourceEventId) || typeof body.sourceSignature !== "string" || !/^[0-9a-f]{64}$/.test(body.sourceSignature)) {
+      throw bad("invalid_history_source", "Preview the past session first.");
+    }
+    input.sourceEventId = body.sourceEventId.toLowerCase();
+    input.sourceSignature = body.sourceSignature;
+  } else if (body.sourceEventId !== undefined || body.sourceSignature !== undefined) {
+    throw bad("invalid_history_source", "Only a past session accepts a source event.");
+  }
+  return input;
 }
 
 // ---------------------------------------------------------------------------
@@ -160,7 +182,7 @@ export async function loadEstimateContext(client, { canonicalId, activity, team,
   const roster = await rosterAthletes(client, canonicalId);
   // Measured values of the event (a basis, rule 2): api_import / csv_import, effective, numeric.
   const measured = (await client.query(
-    `select p.athlete_id, v.metric_definition_id, v.value_numeric::float8 as value, v.unit_at_capture
+    `select p.athlete_id, v.metric_definition_id, v.metric_definition_version_id, v.value_numeric::float8 as value, v.unit_at_capture
        from training_load.metric_event_participants p
        join training_load.metric_measurement_occasions o on o.event_participant_id = p.id
        join training_load.metric_values v on v.occasion_id = o.id
@@ -168,7 +190,7 @@ export async function loadEstimateContext(client, { canonicalId, activity, team,
         -- J21: a calculated variable is OptiMove's sum of others, never estimated (and never a basis); it is left out.
         and not v.is_derived`,
     [event.id],
-  )).rows.map((r) => ({ athleteId: String(r.athlete_id), def: String(r.metric_definition_id), value: Number(r.value), unit: r.unit_at_capture ?? null }));
+  )).rows.map((r) => ({ athleteId: String(r.athlete_id), def: String(r.metric_definition_id), versionId: String(r.metric_definition_version_id), value: Number(r.value), unit: r.unit_at_capture ?? null }));
   // The athlete's own real values (M2): manual counts too.
   const real = new Set((await client.query(
     `select distinct v.metric_definition_id
@@ -212,7 +234,7 @@ export async function loadEstimateContext(client, { canonicalId, activity, team,
   const typeOf = (id) => effectiveTypeOf(types, id);
   const targetType = typeOf(athleteId);
   return {
-    roster, measured, variables, durationDef, athleteId, event, activity, team, real,
+    canonicalId, roster, measured, variables, durationDef, athleteId, event, activity, team, real,
     typesInstalled: types.installed, typeOf, targetType, sameType: (id) => typeOf(id) === targetType,
   };
 }
@@ -324,6 +346,121 @@ const PAST_EFFECTIVE_TYPE = `coalesce(
              from training.activity_participant_metric_participant_links mpl
             where mpl.metric_event_participant_id = p.id and mpl.link_status = 'confirmed' order by mpl.activity_participant_id limit 1),
           ${PAST_SESSION_TYPE})`;
+
+// A past session discloses individual results. Use the named view rights
+// in the proposal snapshot and under the existing actor lock for writes/replay.
+async function canReadHistory(client, ctx) {
+  const { type, scopeId } = ctx.workspace ?? {};
+  if (type === "platform") return true; // assertEstimateRights checked platform_admin
+  if (!["club", "team"].includes(type)) return false;
+  const { rows: [rights] } = await client.query(
+    `select public.user_has_permission($1, 'load.view.athlete', $2, $3)
+       and public.user_has_permission($1, 'athletes.view', $2, $3) as allowed`,
+    [ctx.userId, type, scopeId],
+  );
+  return rights?.allowed === true;
+}
+
+// Only fetch history on demand. The picker and the locked save use the same
+// team, athlete, measurement and time filters. No other player's data is written.
+async function pastSession(client, ctx, history) {
+  const sources = ctx.real.size ? [] : [...ctx.roster].sort((a, b) =>
+    Number(b.athleteId === ctx.athleteId) - Number(a.athleteId === ctx.athleteId) ||
+    String(a.name ?? "").localeCompare(String(b.name ?? "")));
+  const view = {
+    available: false, reason: "choose_source", values: [], sources, events: [],
+    sourceAthleteId: history?.sourceAthleteId ?? ctx.athleteId, sourceEventId: null, sourceSignature: null,
+  };
+  if (!history) return { view };
+  const { sourceAthleteId, sourceEventId, day } = history;
+  const variables = ctx.variables.filter(v => v.estimable && ctx.measured.some(m =>
+    m.def === v.metricDefinitionId && m.versionId === v.versionId && sameUnit(m.unit, v.unit)));
+  if (!variables.length || !sources.some((s) => s.athleteId === sourceAthleteId)) {
+    return { view: { ...view, reason: "copy_source_not_usable" } };
+  }
+  const snapshot = await loadRosterSnapshot(client, ctx.canonicalId);
+  const recipient = snapshot.athletes.find((a) => a.athleteId === ctx.athleteId);
+  if (recipient?.state !== "participated_no_values" || recipient.group !== "done") {
+    throw conflict("history_recipient_changed", "Check attendance before copying a past session.");
+  }
+
+  // Date narrows the list beyond the latest 50. The save only needs the chosen
+  // event. An ambiguous value, calculated metric, estimate or segment is never a source.
+  const saving = Boolean(history.sourceSignature);
+  if (saving) {
+    // Session type edits take a row lock, independent of the team import
+    // mutex. Never wait on a source behind our already locked target.
+    const source = await client.query(
+      `select a.id from training.activity_metric_event_links l
+         join training_load.metric_events e on e.id = l.metric_event_id
+         join training.activities a on a.id = training.resolve_canonical_activity_id(l.activity_id)
+        where e.id = $1 and e.owner_scope = 'team' and e.owner_team_id = $2 and l.link_status = 'confirmed'
+          and a.id <> $3 and a.owner_scope = 'team' and a.owner_team_id = $2
+        for share of a nowait`,
+      [sourceEventId, ctx.team.id, ctx.canonicalId],
+    );
+    if (source.rowCount !== 1) return { view };
+  }
+  const rows = (await client.query(
+    `with eligible as (
+       select e.id, e.occurred_date, e.occurred_instant, e.event_timezone_snapshot, min(a.name) as name,
+              v.metric_definition_id, v.unit_at_capture, min(v.value_numeric)::float8 as value
+         from training_load.metric_events e
+         join training.activity_metric_event_links l on l.metric_event_id = e.id and l.link_status = 'confirmed'
+         join training.activities a on a.id = training.resolve_canonical_activity_id(l.activity_id)
+         join training_load.metric_event_participants p on p.event_id = e.id and p.athlete_id = $1
+         join training_load.metric_measurement_occasions o on o.event_participant_id = p.id
+         join training_load.metric_values v on v.occasion_id = o.id
+         join unnest($8::uuid[], $9::text[], $13::uuid[]) as wanted(def, unit, version)
+           on wanted.def = v.metric_definition_id and wanted.version = v.metric_definition_version_id
+          and wanted.unit is not distinct from v.unit_at_capture
+        where e.owner_scope = 'team' and e.owner_team_id = $2 and e.scope_level = 'session' and e.id <> $3
+          and a.owner_scope = 'team' and a.owner_team_id = $2 and a.id <> $4 and a.lifecycle_state <> 'superseded'
+          and e.occurred_date <= $5::date
+          and (case when e.occurred_instant is not null and $6::timestamptz is not null then e.occurred_instant < $6::timestamptz
+                    else e.occurred_date < $5::date end)
+          and ($7::date is null or e.occurred_date = $7::date)
+          and ($11::uuid is null or e.id = $11)
+          and o.entry_method in ('api_import', 'csv_import') and ${EFFECTIVE}
+          and not v.is_derived and v.value_numeric is not null
+          and ${ctx.typesInstalled ? PAST_EFFECTIVE_TYPE : PAST_SESSION_TYPE} = any($10::text[])
+        group by e.id, v.metric_definition_id, v.unit_at_capture
+       having count(distinct v.id) = 1
+     ), sessions as (
+       select id, occurred_date, occurred_instant, event_timezone_snapshot, min(name) as name
+         from eligible group by id, occurred_date, occurred_instant, event_timezone_snapshot
+        order by occurred_date desc, occurred_instant desc nulls last, id limit 51
+     )
+     select s.id, s.occurred_date::text as date, s.name,
+            to_char(s.occurred_instant at time zone s.event_timezone_snapshot, 'HH24:MI') as time,
+            m.metric_definition_id, m.unit_at_capture, m.value
+       from sessions s left join eligible m on m.id = s.id and s.id = $12::uuid
+      order by s.occurred_date desc, s.occurred_instant desc nulls last, s.id`,
+    [sourceAthleteId, ctx.team.id, ctx.event.id, ctx.canonicalId, ctx.event.occurred_date, ctx.event.occurred_instant,
+      day ?? null, variables.map((v) => v.metricDefinitionId), variables.map((v) => v.unit),
+      comparableSessionTypes(ctx.targetType), saving ? sourceEventId : null, sourceEventId ?? null, variables.map(v => v.versionId)],
+  )).rows;
+  const events = new Map(rows.map(({ id, date, time, name }) => [id, { id, date, time, name }]));
+  view.events = [...events.values()].slice(0, 50);
+  view.hasMore = events.size > view.events.length;
+  const chosen = view.events.find((s) => s.id === sourceEventId);
+  if (!chosen) {
+    if (!view.events.length) view.reason = "no_history";
+    return { view };
+  }
+  const measured = rows.filter((r) => r.id === chosen.id && r.metric_definition_id && Number.isFinite(r.value))
+    .map((r) => ({ athleteId: sourceAthleteId, def: r.metric_definition_id, unit: r.unit_at_capture, value: r.value }));
+  const entries = copyAthlete({ ...ctx, measured }, sourceAthleteId);
+  for (const entry of entries) {
+    if (entry.basis) Object.assign(entry.basis, { sourceEventId, sourceDate: chosen.date });
+  }
+  const sourceSignature = requestHash({
+    athleteId: ctx.athleteId, eventId: ctx.event.id, sourceAthleteId, source: chosen,
+    attendance: recipient.decisionIds.slice().sort(), occasions: recipient.occasionIds.slice().sort(), type: ctx.targetType,
+    values: entries.map(({ variable, value }) => [variable.metricDefinitionId, variable.versionId, value]),
+  });
+  return { entries, view: { ...view, ...methodView(entries, "nothing_to_estimate"), sourceEventId, sourceSignature } };
+}
 
 // The athlete's own per-minute rate over the last measured sessions the athlete did as a comparable type (the athlete's
 // effective type in this session, with D7: comparableSessionTypes) of the same team, within the window, before this
@@ -468,6 +605,8 @@ export async function getEstimateProposal(ctx, activityId, query) {
     await client.query(`set local statement_timeout = '${READ_STATEMENT_TIMEOUT}'`);
     const target = await resolveRosterTarget(client, ctx, activityId, { deferApplicability: true });
     await assertEstimateRights(client, ctx);
+    const allowHistory = await canReadHistory(client, ctx);
+    if (input.history && !allowHistory) throw notFound();
     await assertEstimateRoster(client, target);
     const event = await importedEventOf(client, target.canonicalId);
     assertEventOfTeam(event, target.team);
@@ -510,6 +649,7 @@ export async function getEstimateProposal(ctx, activityId, query) {
           ...copy, sourceAthleteId: input.sourceAthleteId, sources,
           otherTypeSources: others.map((o) => ({ ...o, activityTypeLabel: typeLabels.get(o.activityTypeKey) ?? null })),
         },
+        ...(allowHistory ? { copy_session: (await pastSession(client, ectx, input.history)).view } : {}),
         team_average: methodView(teamAverage(ectx), "nothing_to_estimate"),
         // v87: the athletes of the same position; not available with the reason (no position, too few athletes of it).
         position_average: { ...methodView(positionAverage(ectx, positions), "nothing_to_estimate"), position: positions.target },
@@ -586,7 +726,7 @@ async function readSaved(client, userId, requestKey) {
   };
 }
 
-async function findStoredResult(ctx, activityId, requestKey, hash, ms) {
+async function findStoredResult(ctx, activityId, requestKey, hash, ms, method) {
   const deadline = Date.now() + ms;
   const left = () => Math.max(1, deadline - Date.now());
   const connecting = pool.connect();
@@ -611,6 +751,7 @@ async function findStoredResult(ctx, activityId, requestKey, hash, ms) {
       await checker.query(`set local statement_timeout = ${Math.floor(left())}`);
       const target = await resolveRosterTarget(checker, ctx, activityId, { deferApplicability: true });
       await lockEstimateWriter(checker, ctx, target);
+      if (method === "copy_session" && !(await canReadHistory(checker, ctx))) throw notFound();
       if (!target.team) throw notFound();
       const { canonicalId } = await lockAliasSet(checker, activityId);
       await assertCanonicalEstimateOwner(checker, canonicalId, target);
@@ -637,6 +778,7 @@ export async function saveEstimate(ctx, activityId, body) {
   const canonical = {
     operation: "estimate", activityId, athleteId: input.athleteId, method: input.method,
     minutes: input.minutes, sourceAthleteId: input.sourceAthleteId, note: input.note,
+    ...(input.method === "copy_session" ? { sourceEventId: input.sourceEventId, sourceSignature: input.sourceSignature } : {}),
   };
   const hash = requestHash(canonical);
   const client = await pool.connect();
@@ -652,6 +794,7 @@ export async function saveEstimate(ctx, activityId, body) {
     const target = await resolveRosterTarget(client, ctx, activityId, { deferApplicability: true });
     if (testHooks.beforeRightsLock) await testHooks.beforeRightsLock({ client, target });
     await lockEstimateWriter(client, ctx, target);
+    if (input.method === "copy_session" && !(await canReadHistory(client, ctx))) throw notFound();
     if (!target.team) await assertEstimateRoster(client, target);
     const teamId = String(target.team.id);
     if (testHooks.beforeTeamLock) await testHooks.beforeTeamLock({ client, teamId });
@@ -695,6 +838,12 @@ export async function saveEstimate(ctx, activityId, body) {
       if (!positions.installed) throw conflict("positions_not_available", "Positions are not available.");
       if (!positions.target) throw conflict("no_position", "This athlete has no position. Set one in Settings → Athletes.");
       entries = positionAverage(ectx, positions);
+    } else if (input.method === "copy_session") {
+      const fresh = await pastSession(client, ectx, input);
+      if (!fresh.view.available || fresh.view.sourceSignature !== input.sourceSignature) {
+        throw conflict("history_changed", "The session or its values changed. Preview the estimate again.");
+      }
+      entries = fresh.entries;
     } else if (input.method === "copy_athlete") {
       // A stale screen naming an athlete who did another type: refused, nothing written (plan section 6).
       if (otherTypeSources(ectx).some((s) => s.athleteId === input.sourceAthleteId)) {
@@ -799,7 +948,7 @@ export async function saveEstimate(ctx, activityId, body) {
     client.release(true);
     let found = null;
     try {
-      found = await findStoredResult(ctx, activityId, input.requestKey, hash, testHooks.checkTimeoutMs ?? UNCERTAIN_COMMIT_CHECK_TIMEOUT_MS);
+      found = await findStoredResult(ctx, activityId, input.requestKey, hash, testHooks.checkTimeoutMs ?? UNCERTAIN_COMMIT_CHECK_TIMEOUT_MS, input.method);
     } catch (checkError) {
       console.error(`[estimate] checking a save on activity ${activityId} after an unconfirmed COMMIT failed: ${checkError?.message}`);
     }
