@@ -51,6 +51,7 @@ const MIGRATIONS = [
   ["202609071200_training_activity_v3_metrics_core_extensions.sql"],
   ["202609071300_training_activity_v4_canonical_functions.sql"],
   ["202609080900_training_load_v14_session_tracking_and_rpe_defaults.sql"],
+  ["202701151306_explicit_planned_rpe.sql"],
 ].map(([name]) => ({ name, path: path.resolve(__dirname, `../../migrations_v2/${name}`) }));
 
 if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL must be set (see backend/.env.example) to run this test.");

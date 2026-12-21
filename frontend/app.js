@@ -136,7 +136,7 @@ import { handleAthleteHomeEventsAction } from "./athlete-home-events-actions.js"
 import { athleteCalendarDayLabel, athleteCalendarPlace, athleteCalendarReturnFor, athleteCalendarState, claimAthleteCalendarReturn, discardAthleteCalendar, loadAthleteCalendar, refreshCalendarGps, resetAthleteCalendar, restoreAthleteCalendarPlace, setAthleteCalendarReturn } from "./athlete-calendar-data.js";
 import { athleteCalendarAnswered, enterAthleteCalendar, handleAthleteCalendarAction, scrollAthleteCalendarToDay } from "./athlete-calendar-actions.js";
 import { repaintAthleteCalendarGps, renderAthleteCalendarBackBarHtml, renderAthleteCalendarHtml } from "./athlete-calendar-view.js";
-import { loadAthleteQuestions, resetAthleteQuestions } from "./athlete-questions-data.js";
+import { athleteQuestionsTick, loadAthleteQuestions, resetAthleteQuestions } from "./athlete-questions-data.js";
 import { answerAthleteQuestion, athleteQuestionsBack, beginAthleteHomeLoad, closeAthleteQuestionsPrompt, setAthleteQuestionsPromptHandlers, handleAthleteQuestionsAction, handleAthleteQuestionsKeydown, maybeShowAthleteQuestionsPrompt, openCalendarQuestion } from "./athlete-questions-actions.js";
 import { clearPendingIdentityLoads, importSettingsToggled, importsChooseToggled } from "./gpexe-import-data.js";
 import { bindPeriodDrag } from "./gpexe-period-drag.js";
@@ -149,8 +149,9 @@ import { handleTimezoneInput } from "./gpexe-timezone-data.js";
 import { activityRosterDisclosureToggled, closeActivityRosterOverlay, rosterMayBeLeft } from "./activity-roster-actions.js";
 import { resetActivityRoster } from "./activity-roster-data.js";
 import { bindTrainingLoadAnalysisLayoutInteractions, closeTrainingLoadAnalysisOverlay, confirmLeaveTrainingLoad, discardTrainingLoadLeaveDrafts, handleTrainingLoadAction, handleTrainingLoadBeforeUnload, loadTrainingLoadSectionData, setHomeDashboardAthlete, setHomeDashboardOrganization, setTrainingLoadAnalysisEditorText, openExternalAssignmentFromNotification, openPlannedRpeFromNotification, openRpeChangeFormFromRow, openRpeFormOnDate, resetTrainingLoadForWorkspaceChange, setTrainingLoadAnalysisSearch, setTrainingLoadSection, syncDataAnalysisSharedWeek } from "./training-load-actions.js";
+import { beginRpeOpening } from "./rpe-opening.js";
 import { loadPlannedRpeSetting, loadTrainingLoadAthleteHomeWeek, loadTrainingLoadAthleteToday, loadTrainingLoadWeekly } from "./training-load-data.js";
-import { renderTrainingLoadAthleteOverlaysHtml, renderTrainingLoadCoachHtml } from "./training-load-view.js";
+import { renderTrainingLoadHomeCardHtml, renderTrainingLoadWeekButtonHtml, renderTrainingLoadAthleteOverlaysHtml, renderTrainingLoadCoachHtml } from "./training-load-view.js";
 import "./training-load-analysis-echarts.js";
 import { els } from "./dom.js";
 import { statusState } from "./status-state.js";
@@ -268,6 +269,7 @@ import {
   closeProgramPushAlerts,
   handleNotificationAction,
   loadNotifications,
+  onPlannedRpeChange,
   offerPhoneOnboarding,
   renderHomeInstallReminder,
   openProgramPushNotice,
@@ -1995,6 +1997,29 @@ async function signOut() {
   }
 }
 
+// Keep an open Home up to date on bell changes without replacing a form,
+// the selected week or the weather panel. Read the athlete's own data.
+onPlannedRpeChange(refreshHomeRatings);
+function refreshHomeRatings() {
+  const load = state.trainingLoad;
+  const user = state.currentUser;
+  const current = () => state.activeTab === "athlete-home" && state.currentUser === user
+    && user?.activeWorkspace?.type === "athlete" && load === state.trainingLoad
+    && !document.hidden && !athleteGpsLocked();
+  if (!current() || !els.content.querySelector("[data-home-rpe]")) return;
+  void Promise.all([loadTrainingLoadAthleteToday(), loadAthleteQuestions({ fresh: true })]).then(() => {
+    if (!current()) return;
+    athleteQuestionsTick({ force: true });
+    const card = els.content.querySelector("[data-home-rpe]");
+    if (card && !load.athleteToday.error) card.innerHTML = renderTrainingLoadHomeCardHtml(load.athleteToday);
+  });
+  void loadTrainingLoadAthleteHomeWeek(() => {
+    if (!current()) return;
+    const week = els.content.querySelector("[data-home-sessions]");
+    if (week) week.innerHTML = renderTrainingLoadWeekButtonHtml(load.athleteHomeWeek);
+  }, { fresh: true });
+}
+
 function startInboxPolling() {
   if (inboxPollId || !state.currentUser) return;
   inboxPollId = window.setInterval(() => {
@@ -3141,7 +3166,9 @@ function athleteQuestionHandlers() {
     // Home is already loaded (the card, the prompt, or the notification path's loadHome): only the form opens, with no
     // second Home load (code review, LOW).
     openRpe: async (assignmentId) => {
-      await openExternalAssignmentFromNotification(assignmentId);
+      const current = beginRpeOpening();
+      await openExternalAssignmentFromNotification(assignmentId, current);
+      if (!current()) return "superseded";
       renderActiveTrainingLoadSurface();
     },
     openWellness: (assignmentId) => openTestAssignment(assignmentId),
@@ -3272,8 +3299,8 @@ function athleteCalendarHandlers() {
   const opened = () => {
     if (state.trainingLoad.rpeForm) athleteCalendarOpenedForms.add(state.trainingLoad.rpeForm);
   };
-  const rateById = async (id, date) => {
-    if (await openRpeFormOnDate(id, date)) opened();
+  const rateById = async (id, date, source) => {
+    if (await openRpeFormOnDate(id, date, source)) opened();
     else athleteCalendarState().notice = "This session can't be rated right now.";
     renderAthleteCalendar();
   };
@@ -3285,10 +3312,10 @@ function athleteCalendarHandlers() {
       if (answered) opened();
       return answered;
     },
-    rateSession: rateById,
+    rateSession: (id, date) => rateById(id, date, "planned"),
     openGps: row => openAthleteGpsReport(row, "athlete-calendar"),
     updateGpsNotice: updateAthleteGpsNotice,
-    rateAssignment: rateById,
+    rateAssignment: (id, date) => rateById(id, date, "scheduled_external"),
     // K4b: Change on her own RPE request card opens the change form from her own weekly row (athlete-calendar-actions.js).
     changeAnswer: (row, { date, title } = {}) => {
       if (openRpeChangeFormFromRow(row, { date, title, dateLabel: date ? athleteCalendarDayLabel(date) : "" })) opened();
@@ -3368,7 +3395,10 @@ async function refreshAthleteGpsOnReturn(hidden) {
     }
     return loadAthleteCalendar({ render: renderAthleteCalendar, forceRefresh: true });
   }
-  if (state.activeTab === "athlete-home") return refreshHomeWeek(paintHomeWeek);
+  if (state.activeTab === "athlete-home") {
+    refreshHomeRatings();
+    return refreshHomeWeek(paintHomeWeek);
+  }
 }
 
 async function openAthleteGpsReport(row, source) {
@@ -3803,8 +3833,11 @@ async function openTestsResults(scheduleId) {
 async function openPlannedRpeNotification(logicalSessionId, date) {
   state.activeTab = "athlete-home";
   state.navStack = [];
+  const current = beginRpeOpening();
   await loadAthleteHome({ deepLink: true });
-  const opened = await openPlannedRpeFromNotification(logicalSessionId, date);
+  if (!current()) return;
+  const opened = await openPlannedRpeFromNotification(logicalSessionId, date, current);
+  if (!current()) return;
   renderTabs();
   renderLibraryNav();
   renderActiveTrainingLoadSurface();
@@ -3814,8 +3847,11 @@ async function openPlannedRpeNotification(logicalSessionId, date) {
 async function openTrainingLoadAssignment(assignmentId) {
   state.activeTab = "athlete-home";
   state.navStack = [];
+  const current = beginRpeOpening();
   await loadAthleteHome({ deepLink: true });
-  await openExternalAssignmentFromNotification(assignmentId);
+  if (!current()) return;
+  await openExternalAssignmentFromNotification(assignmentId, current);
+  if (!current()) return;
   renderTabs();
   renderLibraryNav();
   renderActiveTrainingLoadSurface();
@@ -4356,7 +4392,10 @@ async function handleContentClick(event) {
   if (await handleSourceFieldsAction(action, { render: renderActiveTrainingLoadSurface })) return;
   if (await handleMappingsAction(action, { render: renderActiveTrainingLoadSurface })) return;
   if (await handleBoardAction(action, { render: renderActiveTrainingLoadSurface })) return;
-  if (await handleTrainingLoadAction(action, { renderTrainingLoad: renderActiveTrainingLoadSurface, openWeeklyPlanForAthleteOnDate })) return;
+  if (await handleTrainingLoadAction(action, {
+    renderTrainingLoad: renderActiveTrainingLoadSurface, openWeeklyPlanForAthleteOnDate,
+    refreshRpeInbox: () => void loadNotifications({ silent: true }),
+  })) return;
   handleMediaAction(action);
 }
 

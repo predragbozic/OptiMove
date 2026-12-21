@@ -211,7 +211,7 @@ async function readPlannedRows(ctx, { from, to, filters, teamIds, homePhotoDay }
                                  when 'user' then pwo.owner_user_id::text when 'system' then 'system' end as plan_owner_id,
             ath.id as athlete_id, ${athleteNameSql("ath")} as athlete_name,
             ${athleteTeamIdsSql("ath", 3, "pd.date")} as team_ids,
-            training_load.planned_rpe_actionable(p.id, pd.date, ps.training_load_enabled, ps.rpe_enabled) as rpe_expected,
+            training_load.planned_rpe_actionable(p.id, pd.date, ps.training_load_enabled, ps.rpe_enabled, ps.rpe_explicit) as rpe_expected,
             exists (select 1 from training_load.session_feedback sf where sf.athlete_id = ath.id and sf.logical_session_id = ps.logical_session_id) as rpe_submitted
        from plans.plan_sessions ps
        join plans.plan_days pd on pd.id = ps.plan_day_id

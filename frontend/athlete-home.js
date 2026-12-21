@@ -68,7 +68,7 @@ export function renderAthleteHomeHtml({ data, error, gpsActivities = [], viewedW
       ${renderAthleteHomeHeader(athlete, today)}
       ${renderAthleteQuestionsCardHtml(state.athleteQuestions)}
       ${renderWellnessCard(wellness)}
-      ${renderTrainingLoadHomeCardHtml(state.trainingLoad.athleteToday)}
+      <div data-home-rpe aria-live="polite" style="display:contents">${renderTrainingLoadHomeCardHtml(state.trainingLoad.athleteToday)}</div>
       ${renderRpeAnswerChangeHomeHtml(state.trainingLoad.athleteToday)}
       ${renderTodayCard(today)}
       ${renderWeekStrip(week, gpsActivities)}

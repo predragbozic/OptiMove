@@ -1,3 +1,4 @@
+import { queuePlannedRpeNotices, emitPlannedRpeNotices } from "../plannedRpeNotices.js";
 import { appendBuilderBatchExercises, appendWeeklyBatchSession, appendWeeklyGroupExercise, appendWeeklyGroupNode, patchWeeklyGroupExercise } from "../builderBatchAppend.js";
 import { bindExerciseMedia, decorateMediaRows, snapshotExerciseMedia, mediaSelections } from '../exerciseMedia.js';
 import { createProgramCoverStore, MAX_PROGRAM_COVER_BYTES, normalizeProgramCover } from "../programCoverStorage.js";
@@ -974,6 +975,7 @@ router.post("/plans/:planId/submit", withBatchReuseGuard(async (req, res, next) 
     }
     await assertExerciseReuseAllowed(client, req.user.id, { planIds: activatedPlans.map((activated) => activated.id), guard: req.exerciseReuseGuard });
     const notifiedUserIds = await timing.measure("notifications", () => notifyPlanAssignments(client, activatedPlans, req.user.id));
+    const rpeRecipients = await queuePlannedRpeNotices(client, activatedPlans.filter(p => p.plan_type === "weekly").map(p => p.id), req.user.id);
     if (activatedPlans.length) await recordProgramAssignmentUse(client, activationWriter);
     await client.query("commit");
     client.release();
@@ -981,6 +983,7 @@ router.post("/plans/:planId/submit", withBatchReuseGuard(async (req, res, next) 
     // Only after commit - a realtime push implying a notification exists
     // must never fire ahead of the transaction that actually created it.
     emitPlanAssignedRealtime(notifiedUserIds);
+    emitPlannedRpeNotices(rpeRecipients);
     timing.json(await timing.measure("response", async () => ({
       ...await buildSubmitResponse(req, await getEditablePlan(req, plan.id)),
       ...(calendarReceipt ? { calendarReceipt } : {}),
@@ -2811,9 +2814,21 @@ router.patch("/sessions/:sessionId", withBatchReuseGuard(async (req, res, next) 
     // forces RPE off with it, even if the request body also tried to
     // (re)enable RPE at the same time.
     const rpeEnabled = trackingEnabled ? requestedRpeEnabled : false;
+    // Only a deliberate action on one weekly session originates a request.
+    // Defaults, templates and bulk settings stay governed by automation.
+    const explicit = req.body?.rpeEnabled === true && plan.plan_type === "weekly" && !plan.is_template && rpeEnabled;
+    if (explicit) {
+      const owner = await client.query("select 1 from training_load.plan_workspace_ownership where plan_id=$1 and owner_scope <> 'unresolved'", [plan.id]);
+      if (!owner.rowCount) {
+        await client.query("rollback");
+        client.release();
+        client = null;
+        return res.status(409).json({ error: "Assign this plan to a workspace before requesting RPE." });
+      }
+    }
     await client.query(
-      "update plans.plan_sessions set session_time = $2, name = $3, am_pm = $4, bta = $5, rpe_enabled = $6, training_load_enabled = $7, updated_at = now() where id = $1",
-      [freshSession.id, sessionTime, name, amPm, bta, rpeEnabled, trackingEnabled],
+      "update plans.plan_sessions set session_time = $2, name = $3, am_pm = $4, bta = $5, rpe_enabled = $6, training_load_enabled = $7, rpe_explicit = rpe_explicit or $8, updated_at = now() where id = $1",
+      [freshSession.id, sessionTime, name, amPm, bta, rpeEnabled, trackingEnabled, explicit],
     );
     if (trackRpeEffect) await recordBuilderRpeSessionEffect(client, plan.id, freshSession, { trackingEnabled, rpeEnabled });
     await recordProgramEditUse(client, changesContent && writer.checked);
@@ -3386,6 +3401,7 @@ async function buildDraft(plan, req) {
   const result = await query(
     `select pd.id as block_id, pd.block_index, pd.block_name, pd.block_type, pd.date, pd.day_order, pd.day_note,
             ps.id as session_id, gs.group_session_id, ps.am_pm, ps.bta, ps.session_time, ps.session_order, ps.name as session_name, ps.rpe_enabled, ps.training_load_enabled,
+            training_load.planned_rpe_actionable(pd.plan_id, pd.date, ps.training_load_enabled, ps.rpe_enabled, ps.rpe_explicit) as rpe_requested,
             pn.id as node_id, pn.parent_id, pn.node_type, pn.name as node_name, pn.color, pn.icon_url, pn.short_note, pn.note, pn.node_order,
             pi.id as item_id, pi.exercise_id, pi.title, pi.description, pi.image_url, pi.video_url, pi.sets, pi.reps, pi.load, pi.item_order
      from plans.plan_days pd
@@ -3404,7 +3420,7 @@ async function buildDraft(plan, req) {
     const block = blocks.get(row.block_id);
     if (!row.session_id) return;
     let session = block.sessions.find((value) => value.id === row.session_id);
-    if (!session) { session = { id: row.session_id, ...(row.group_session_id ? { builderGroupSessionId: row.group_session_id } : {}), amPm: row.am_pm || "", bta: row.bta || "", time: row.session_time ? String(row.session_time).slice(0, 5) : "", name: row.session_name || "", rpeEnabled: row.rpe_enabled !== false, trackingEnabled: row.training_load_enabled === true, nodes: [] }; block.sessions.push(session); }
+    if (!session) { session = { id: row.session_id, ...(row.group_session_id ? { builderGroupSessionId: row.group_session_id } : {}), amPm: row.am_pm || "", bta: row.bta || "", time: row.session_time ? String(row.session_time).slice(0, 5) : "", name: row.session_name || "", rpeEnabled: row.rpe_enabled !== false, ...(plan.plan_type === "weekly" && !plan.is_template ? { rpeRequested: row.rpe_requested === true } : {}), trackingEnabled: row.training_load_enabled === true, nodes: [] }; block.sessions.push(session); }
     if (!row.node_id) return;
     let node = session.nodes.find((value) => value.id === row.node_id);
     if (!node) {
@@ -3809,7 +3825,7 @@ async function syncBatchContentWithClient(client, sourceRow, siblingRows, guard 
       copies = newWeeklyCopies.get(sibling.id);
     } else if (sourceRow.plan_type === "weekly") {
       copies = await copyWeeklyPlanTree(client, sourceRow.id, sibling.id, sibling.week_start || sourceRow.week_start, {
-        sourceTree, precreatedDays: preservePlanSettings ? await readWeeklyCopyDays(client, sibling.id) : weeklyTargets?.get(sibling.id),
+        sourceTree, copyExplicit: true, precreatedDays: preservePlanSettings ? await readWeeklyCopyDays(client, sibling.id) : weeklyTargets?.get(sibling.id),
       });
     } else {
       await deleteBuilderPlanContent(client, sibling.id);
@@ -4099,7 +4115,7 @@ async function checkBatchRpeEffects(client, rpe, source, siblings, activating) {
   const effects = await listBuilderRpeBatchEffects(client, planIds);
   const sessions = effects.sessionEffects.get(source.id);
   const sessionsById = new Map(liveSessions.map(row => [row.id,row]));
-  const affected = [];
+  const affected = liveSessions.some(row => row.rpe_explicit) ? [...planIds] : [];
   const sessionLineage = new Map();
   const planEffects = new Set();
   const sourcePlanEffect = effects.planEffects.has(source.id);
@@ -4284,9 +4300,9 @@ async function syncAndActivateBatchWithClient(client, sourcePlan, req, guard = n
   if (additive && checkProvenance) {
     const draftIds = draftRows.map(row => row.id).sort();
     if (draftIds.length) {
-      await lockRpeEditSessions(client, draftIds, null);
+      const { sessions: lockedDrafts } = await lockRpeEditSessions(client, draftIds, null);
       const effects = await listBuilderRpeBatchEffects(client, draftIds);
-      const affectedIds = draftIds.filter(id => effects.planEffects.has(id) || effects.sessionEffects.get(id)?.size);
+      const affectedIds = draftIds.filter(id => effects.planEffects.has(id) || effects.sessionEffects.get(id)?.size || lockedDrafts.some(row => row.plan_id === id && row.rpe_explicit));
       await assertProgramRpeTargets(client, rpe.actor, rpe.scope, affectedIds);
       for (const id of draftIds) await assertBuilderRpeActivationProvenance(client, id);
     }
@@ -4457,7 +4473,7 @@ async function sourceSessionsLocked(client, source, freshDraft) {
 }
 
 const programRpePlanFields = ["track_training_load_default", "request_rpe_default"];
-const programRpeSessionFields = ["training_load_enabled", "rpe_enabled"];
+const programRpeSessionFields = ["training_load_enabled", "rpe_enabled", "rpe_explicit"];
 
 function changesRpeFields(before, after, fields) {
   return fields.some(field => Boolean(before[field]) !== Boolean(after[field]));
@@ -4470,13 +4486,13 @@ function batchMemberChangesRpe({ ops }) {
 
 async function lockRpeEditSessions(client, liveIds, draftId) {
   const sessions = (await client.query(
-    `select ps.id, ps.logical_session_id, ps.training_load_enabled, ps.rpe_enabled, pd.plan_id
+    `select ps.id, ps.logical_session_id, ps.training_load_enabled, ps.rpe_enabled, ps.rpe_explicit, pd.plan_id
      from plans.plan_sessions ps join plans.plan_days pd on pd.id=ps.plan_day_id
      where pd.plan_id=any($1::uuid[]) order by pd.plan_id,ps.id for update of ps`, [liveIds],
   )).rows;
   // Published quick toggles lock their live row before the edit-draft copy.
   const draft = (await client.query(
-    `select ps.logical_session_id, ps.training_load_enabled, ps.rpe_enabled
+    `select ps.id, ps.logical_session_id, ps.training_load_enabled, ps.rpe_enabled, ps.rpe_explicit
      from plans.plan_sessions ps join plans.plan_days pd on pd.id=ps.plan_day_id
      where pd.plan_id=$1 order by ps.id for update of ps`, [draftId],
   )).rows;
@@ -4532,8 +4548,8 @@ async function checkFirstRpeSubmit(client, req, planId, { emptyCheck = null } = 
     if (req.body?.rpeReviewToken !== undefined) throw refuseBuilderRpeRecovery();
     return writer;
   }
-  await lockRpeEditSessions(client, [planId], null);
-  if (await hasBuilderRpeExplicitEffect(client, planId)) await assertProgramRpeTargets(client, actor, scope, [planId]);
+  const lockedSessions = await lockRpeEditSessions(client, [planId], null);
+  if (lockedSessions.sessions.some(row => row.rpe_explicit) || await hasBuilderRpeExplicitEffect(client, planId)) await assertProgramRpeTargets(client, actor, scope, [planId]);
   if (emptyCheck) {
     if (await emptyCheck()) return;
     if (req.body?.rpeReviewToken !== undefined) throw refuseBuilderRpeRecovery();
@@ -4564,9 +4580,11 @@ async function checkEditedRpeEffects(client, rpe, source, draft, sessions, batch
   const retained = new Map(sessions.sessions.filter(row => row.plan_id === source.id).map(row => [row.logical_session_id, row]));
   const sourceChanges = changesRpeFields(before, draft, programRpePlanFields) || sessions.draft.some(row => {
     const live = retained.get(row.logical_session_id);
-    return live && changesRpeFields(live, row, programRpeSessionFields);
+    return live ? changesRpeFields(live, row, programRpeSessionFields) : row.rpe_explicit;
   });
-  const ids = (batch?.apply ?? []).filter(batchMemberChangesRpe).map(member => member.planId);
+  const explicitAdded = new Set(sessions.draft.filter(row => row.rpe_explicit).map(row => row.id));
+  const ids = (batch?.apply ?? []).filter(member => batchMemberChangesRpe(member)
+    || member.ops.add.some(add => explicitAdded.has(add.fromSessionId))).map(member => member.planId);
   if (sourceChanges) ids.push(source.id);
   await assertProgramRpeTargets(client, rpe.actor, rpe.scope, ids.sort());
   if (markUse && ids.length) await recordBuilderRpeUse(client);
@@ -4712,7 +4730,8 @@ async function applyEditDraft(req, draftPlan, timing) {
         let unprovenRpeSibling = false;
         for (const member of batch?.apply ?? []) {
           for (const update of member.ops.update) {
-            if (!draftSessions.has(update.draftSessionId)) continue;
+            // An explicit request can change even if the raw RPE flag was already on.
+            if (!draftSessions.has(update.draftSessionId) && !Object.hasOwn(update.set, "rpe_explicit")) continue;
             const proven = await hasBuilderRpeSiblingLineage(client,
               { planId: source.id, sessionId: update.liveSourceId },
               { planId: member.planId, sessionId: update.sessionId });
@@ -4810,6 +4829,9 @@ async function applyEditDraft(req, draftPlan, timing) {
       const recipient = await notifyPublishedPlanAddition(client, source.id, additionType, req.user.id, freshDraft.id);
       if (recipient) notifiedUserIds.push(recipient);
     }
+    const rpeRecipients = freshDraft.plan_type === "weekly"
+      ? await queuePlannedRpeNotices(client, [source.id, ...(batch?.apply ?? []).map(member => member.planId)], req.user.id)
+      : [];
     await timing.measure("apply_delete", () => deleteBuilderPlanContent(client, freshDraft.id));
     await client.query("delete from plans.plans where id = $1", [freshDraft.id]);
     await recordProgramEditUse(client, writer.checked);
@@ -4819,6 +4841,7 @@ async function applyEditDraft(req, draftPlan, timing) {
     client.release();
     client = null;
     emitPlanAssignedRealtime(new Set(notifiedUserIds));
+    emitPlannedRpeNotices(rpeRecipients);
     // After the COMMIT nothing may turn the answer into a failure: a read that
     // fails or finds nothing answers with what is already known.
     let updated = null;
@@ -4957,7 +4980,7 @@ async function prepareWeeklyBatchTargets(client, source, siblings) {
 }
 
 export async function copyWeeklyPlanTree(client, sourcePlanId, targetPlanId, targetWeekStart, {
-  preserveLogicalId = false, targetIsNew = false, sourceTree = null, precreatedDays = null,
+  preserveLogicalId = false, copyExplicit = false, targetIsNew = false, sourceTree = null, precreatedDays = null,
 } = {}) {
   if (!precreatedDays) {
     if (!targetIsNew) await deleteBuilderPlanContent(client, targetPlanId);
@@ -5014,7 +5037,7 @@ export async function copyWeeklyPlanTree(client, sourcePlanId, targetPlanId, tar
   }
   await updateBuilderWeeklyDays(client, [...dayUpdates.values()], targetWeekStart);
   const contentCopies = await copyBuilderDaySessions(client,
-    new Map([...sourcesByTargetDay].map(([targetId, sourceId]) => [sourceId, targetId])), { preserveLogicalId, sourceSessions: sourceTree?.sessions });
+    new Map([...sourcesByTargetDay].map(([targetId, sourceId]) => [sourceId, targetId])), { preserveLogicalId, copyExplicit, sourceSessions: sourceTree?.sessions });
   await copyBuilderSessionContents(client, contentCopies, copyLegacySession, sourceTree?.content);
   return contentCopies;
 }
@@ -5062,7 +5085,7 @@ export async function copyDaySessions(client, sourceDayId, targetDayId, { preser
   // round trip, batch-sync, assign/duplicate, and day-to-day paste all
   // go through this one function) would be correct either.
   const columns = preserveLogicalId
-    ? "id, plan_day_id, am_pm, bta, session_time, session_order, name, rpe_enabled, training_load_enabled, logical_session_id"
+    ? "id, plan_day_id, am_pm, bta, session_time, session_order, name, rpe_enabled, training_load_enabled, rpe_explicit, logical_session_id"
     : "id, plan_day_id, am_pm, bta, session_time, session_order, name, rpe_enabled, training_load_enabled";
   const values = [];
   const params = [];
@@ -5072,7 +5095,7 @@ export async function copyDaySessions(client, sourceDayId, targetDayId, { preser
     const targetId = randomUUID();
     copies.set(session.id, targetId);
     const row = preserveLogicalId
-      ? [targetId, targetDayId, session.am_pm, session.bta, session.session_time, session.session_order, session.name, session.rpe_enabled, session.training_load_enabled, session.logical_session_id]
+      ? [targetId, targetDayId, session.am_pm, session.bta, session.session_time, session.session_order, session.name, session.rpe_enabled, session.training_load_enabled, session.rpe_explicit, session.logical_session_id]
       : [targetId, targetDayId, session.am_pm, session.bta, session.session_time, session.session_order, session.name, session.rpe_enabled, session.training_load_enabled];
     values.push(`(${row.map(() => `$${++column}`).join(", ")})`);
     params.push(...row);

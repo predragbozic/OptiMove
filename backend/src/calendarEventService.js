@@ -1637,7 +1637,7 @@ async function readLinkableSessions(client, ctx, eventId, logicalSessionIds, { l
             ps.rpe_enabled, ps.training_load_enabled, pd.date as day, p.id as plan_id, p.athlete_id,
             pwo.owner_scope, pwo.owner_user_id, pwo.owner_club_id, pwo.owner_team_id, ot.club_id as owner_team_club_id,
             (${scope}) as in_scope, (${targeted}) as targeted,
-            coalesce(training_load.planned_rpe_effective_for_plan(p.id, pd.date), false) as switch_on,
+            training_load.planned_rpe_actionable(p.id, pd.date, true, true, ps.rpe_explicit) as switch_on,
             sl.event_id as linked_event_id, sl.id as slot_link_id,
             (sl.id is not null and sl.logical_session_id_at_link is distinct from ps.logical_session_id) as slot_link_orphaned
        from plans.plan_sessions ps

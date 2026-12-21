@@ -26,6 +26,7 @@ import {
   centralCalendarAlignLine,
   centralCalendarDeleteEventQuestion,
   centralCalendarDeleteRefusedKey,
+  rpeLinkNote,
   centralCalendarEventLinkable,
   centralCalendarEventsForPlanned,
   centralCalendarLinkBusyWord,
@@ -1507,6 +1508,8 @@ function eventLinkParts(item, cal, pending, otherPending = null) {
       const meta = [centralCalendarWhenLabel(planned), athleteCountLabel(Number(planned.athleteCount) || 0)].filter(Boolean).join(" · ");
       return offerRowHtml(title, meta, linkButtonHtml({ act: "link-session", label: "Link", attrs: `data-planned-key="${escapeAttr(planned.key)}"`, busy: busyOn(cal, "link-session", "plannedKey", planned.key), off, aria: `Link ${title}` }), refused);
     });
+    const note = rpeLinkNote(item);
+    if (note) t.push(`<p class="cc-panel-note">${escapeHtml(note)}</p>`);
     t.push(`<h5 class="cc-link-heading">On this day, not linked</h5><ul class="cc-link-list" role="list">${rows.join("")}</ul>`);
   }
   const partial = centralCalendarPartialLine(suggestions.partial);
@@ -1557,7 +1560,7 @@ function renderPlannedLinksHtml(item, cal, pending, linkEntries = []) {
   const busy = Boolean(cal.linkWrite);
   const off = busy || Boolean(pending);
   const waits = (event) => linkEntries.some((entry) => entry.eventId === event.eventId);
-  const meta = (event) => [centralCalendarWhenLabel(event), eventKindWord(event)].filter(Boolean).join(" · ");
+  const meta = (event) => [centralCalendarWhenLabel(event), eventKindWord(event), rpeLinkNote(event)].filter(Boolean).join(" · ");
   let body;
   if (events.length === 1 && !events[0].refused) {
     const { item: event } = events[0];

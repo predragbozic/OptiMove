@@ -75,3 +75,9 @@ test("a coach without the RPE capability sees status and can still edit the sess
   assert.match(html, /name="name"/);
   assert.doesNotMatch(html, /builder-session-(tracking|rpe)-toggle/);
 });
+
+test("A default is not shown as a request when automation is off", () => {
+  const view = rpeRequested => renderBuilderBlock(blockWithSession({ trackingEnabled: true, rpeEnabled: true, rpeRequested }), "", "", true, baseContext());
+  assert.match(view(false), /data-action="builder-toggle-session-rpe"[^>]*aria-pressed="false"/);
+  assert.match(view(true), /data-action="builder-toggle-session-rpe"[^>]*aria-pressed="true"/);
+});

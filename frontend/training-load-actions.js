@@ -12,6 +12,7 @@ import { loadReferenceSection, referenceState, referencesMayBeLeft, referenceAct
 import {formatDate as formatDashboardReportDate} from './utils.js';
 import {printDashboardPage} from './training-load-dashboard-print.js';
 import {handleDashboardPageAction} from './training-load-pages-data.js';
+import { beginRpeOpening, cancelRpeOpening } from "./rpe-opening.js";
 import { emptyExternalScheduleDetail, emptyExternalScheduleForm, emptyGpexeImportState, emptyRpeForm, emptyTrainingLoadAnalysisState, emptyTrainingLoadFilter, emptyTrainingLoadFilterPicker, state } from "./state.js";
 import { closeImportsOverlays } from "./gpexe-period-data.js";
 import { applyRpeChangeAnswer, rpeChangeFormFields, rpeChangeIsUnchanged, rpeChangeRequestBody } from "./rpe-answer-change.js";
@@ -857,7 +858,7 @@ export function bindTrainingLoadAnalysisLayoutInteractions(root = document, rend
 // app.js's handleContentClick), deliberately its own module so this
 // feature never shares state or code with tests-actions.js.
 
-export async function handleTrainingLoadAction(action, { renderTrainingLoad, openWeeklyPlanForAthleteOnDate, openAthleteEditor }) {
+export async function handleTrainingLoadAction(action, { renderTrainingLoad, openWeeklyPlanForAthleteOnDate, openAthleteEditor, refreshRpeInbox }) {
   const type = action.dataset.action;
   if (!type?.startsWith("training-load-")) return false;
   if (type.startsWith('training-load-simple-')) {
@@ -883,8 +884,11 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
   if (type === "training-load-home-card-open") {
     const count = Number(action.dataset.count || 0);
     if (count === 1 && action.dataset.sessionId) {
-      openRpeFormForSessionId(action.dataset.sessionId);
+      const current = beginRpeOpening();
+      await openCurrentAthleteRating(action.dataset.sessionId, action.dataset.rpeSource, current);
+      if (!current()) return true;
     } else {
+      cancelRpeOpening();
       state.trainingLoad.rpeForm = null;
       state.trainingLoad.showSessionList = true;
     }
@@ -892,12 +896,15 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     return true;
   }
   if (type === "training-load-close-list") {
+    cancelRpeOpening();
     state.trainingLoad.showSessionList = false;
     renderTrainingLoad();
     return true;
   }
   if (type === "training-load-open-rpe-form") {
-    openRpeFormForSessionId(action.dataset.sessionId);
+    const current = beginRpeOpening();
+    await openCurrentAthleteRating(action.dataset.sessionId, action.dataset.rpeSource, current);
+    if (!current()) return true;
     renderTrainingLoad();
     return true;
   }
@@ -911,6 +918,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     if (closing?.mode === "change" && closing.saving) return true;
     // K4b: a change saved, refused as closed or not confirmed is read again too.
     const hadSaved = Boolean(closing?.savedFeedback) || Boolean(closing?.mode === "change" && (closing.locked || closing.unconfirmed));
+    cancelRpeOpening();
     state.trainingLoad.rpeForm = null;
     // Item: "Posle uspešnog unosa zahtev nestaje sa Home-a" - re-fetch once
     // the confirmation is dismissed, so the Home card/list (and the
@@ -1031,7 +1039,9 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     return true;
   }
   if (type === "training-load-rpe-submit") {
+    const form = state.trainingLoad.rpeForm;
     await submitRpeForm(renderTrainingLoad);
+    if (form?.savedFeedback && state.trainingLoad.rpeForm === form) refreshRpeInbox?.();
     return true;
   }
 
@@ -2520,7 +2530,7 @@ export async function handleTrainingLoadAction(action, { renderTrainingLoad, ope
     // real, consequential action (not just a display preference), so it
     // gets the same explicit confirm dialog Schedule's own external-
     // schedule Cancel action already uses, never a silent one-click flip.
-    if (!nextEnabled && !window.confirm("Turn off automatic planned RPE? Any pending RPE requests from the Weekly Plan will be paused, right where they are - existing results stay saved and visible.")) {
+    if (!nextEnabled && !window.confirm("Turn off automatic planned RPE? Automatic requests will pause. Individual requests and saved ratings stay available.")) {
       return true;
     }
     setting.saving = true;
@@ -3831,12 +3841,21 @@ function clearFilter(kind) {
 // plan) - the two are mutually exclusive per row (mirrors the XOR identity
 // on training_load.session_feedback), so a single `id` param unambiguously
 // identifies exactly one session/assignment either way.
-function findAthleteSessionById(id) {
-  const todayMatch = state.trainingLoad.athleteToday.sessions.find((s) => s.sessionId === id || s.externalAssignmentId === id);
+function findAthleteSessionById(id, source, date) {
+  if (!id) return null;
+  // An assignment and a plan session are different targets, even on the same day.
+  const matches = s => {
+    const kind = s.source || "planned";
+    if (source && source !== kind) return false;
+    return kind === "scheduled_external" ? s.externalAssignmentId === id : s.sessionId === id;
+  };
+  const today = state.trainingLoad.athleteToday;
+  const todayMatch = (!date || today.date === date) && today.sessions.find(matches);
   if (todayMatch) return { session: todayMatch, date: state.trainingLoad.athleteToday.date };
   const weeklyDays = state.trainingLoad.athleteWeekly.data?.days || [];
   for (const day of weeklyDays) {
-    const match = day.sessions.find((s) => s.sessionId === id || s.externalAssignmentId === id);
+    if (date && day.date !== date) continue;
+    const match = day.sessions.find(matches);
     if (match) return { session: match, date: day.date };
   }
   return null;
@@ -3848,10 +3867,25 @@ function findAthleteSessionById(id) {
 // training-load-view.js, is the same "double gate" pattern already used
 // elsewhere in this app (belt-and-suspenders, not redundant - one guard
 // covers a stale DOM, the other covers any direct action dispatch).
-function openRpeFormForSessionId(id) {
-  const found = findAthleteSessionById(id);
-  if (!found || found.session.rated) return;
-  const { session, date } = found;
+async function openCurrentAthleteRating(id, source, current) {
+  const load = state.trainingLoad;
+  const row = source !== "scheduled_external" && load.athleteToday.sessions.find(s => s.sessionId === id);
+  if (!row?.logicalSessionId || row.rated) return openRpeFormForSessionId(id, source);
+  // A coach can republish a plan while Home is open, replacing physical IDs.
+  const opened = await openPlannedRpeFromNotification(row.logicalSessionId, load.athleteToday.date, current);
+  if (!opened && current() && state.activeTab === "athlete-home") {
+    await loadTrainingLoadAthleteToday();
+    if (current()) window.alert("This session cannot be rated right now.");
+  }
+}
+
+function openRpeFormForSessionId(id, source, requestedDay) {
+  const found = findAthleteSessionById(id, source, requestedDay);
+  if (!found || found.session.rated || found.session.actionable === false) return false;
+  return openConfirmedRpeForm(found.session, found.date);
+}
+
+function openConfirmedRpeForm(session, date) {
   state.trainingLoad.showSessionList = false;
   state.trainingLoad.rpeForm = emptyRpeForm({
     sessionId: session.sessionId || "",
@@ -3863,6 +3897,7 @@ function openRpeFormForSessionId(id) {
     sessionTime: session.sessionTime,
     date,
   });
+  return true;
 }
 
 // External invitation/reminder/manual-reminder notification click (athlete
@@ -3873,51 +3908,47 @@ function openRpeFormForSessionId(id) {
 // straight after login), so this always fetches fresh first - today, then
 // (only if not found there) the athlete's own weekly overlay, for a
 // slightly stale notification pointing at an earlier day.
-export async function openExternalAssignmentFromNotification(assignmentId) {
-  await loadTrainingLoadAthleteToday();
-  if (!findAthleteSessionById(assignmentId)) {
-    await loadTrainingLoadAthleteWeekly();
-  }
-  openRpeFormForSessionId(assignmentId);
+export async function openExternalAssignmentFromNotification(assignmentId, current = beginRpeOpening()) {
+  return openDatedRating(assignmentId, "scheduled_external", undefined, current);
 }
 
-// K4a (contract 2.3, Q4): the RPE form for a session or an RPE request of a known day. The athlete's Calendar shows any
-// week, so the lookup reads that day's week; the weekly overlay's own week (shared state) is put back afterwards. True
-// only when the form now open is the one asked for (a form left from elsewhere does not count).
-export async function openPlannedRpeFromNotification(logicalSessionId, date) {
-  if (!logicalSessionId || !/^\d{4}-\d{2}-\d{2}$/.test(date || "")) return false;
+async function openDatedRating(id, source, date, current = beginRpeOpening()) {
   const load = state.trainingLoad;
-  const nav = load.athleteWeekly;
-  const kept = { weekStart: nav.weekStart, selectedDate: nav.selectedDate, data: nav.data };
-  const weekStart = weekMondayIso(date);
-  const moved = nav.weekStart !== weekStart;
-  if (moved) Object.assign(nav, { weekStart, selectedDate: date, data: null });
-  try {
+  await loadTrainingLoadAthleteToday();
+  if (!current() || load.athleteToday.error) return false;
+  if (!findAthleteSessionById(id, source, date)) {
     await loadTrainingLoadAthleteWeekly();
-    if (state.trainingLoad !== load || nav.weekStart !== weekStart) return false;
-    const match = nav.data?.days.flatMap((day) => day.sessions).find((session) =>
+    if (!current() || load.athleteWeekly.error) return false;
+  }
+  return openRpeFormForSessionId(id, source, date);
+}
+
+// Check the published version without borrowing or replacing the user's open week.
+export async function openPlannedRpeFromNotification(logicalSessionId, date, current = beginRpeOpening()) {
+  if (!logicalSessionId || !/^\d{4}-\d{2}-\d{2}$/.test(date || "") || !current()) return false;
+  try {
+    const week = await api("/api/training-load/weekly?weekStart=" + encodeURIComponent(weekMondayIso(date)));
+    if (!current()) return false;
+    const match = week.days?.find(day => day.date === date)?.sessions.find(session =>
       session.source === "planned" && session.logicalSessionId === logicalSessionId && session.actionable === true && !session.rated);
-    if (!match?.sessionId) return false;
-    openRpeFormForSessionId(match.sessionId);
-    return load.rpeForm?.sessionId === match.sessionId;
-  } finally {
-    if (moved && state.trainingLoad === load && nav.weekStart === weekStart) Object.assign(nav, kept);
+    return match?.sessionId ? openConfirmedRpeForm(match, date) : false;
+  } catch {
+    return false;
   }
 }
 
-export async function openRpeFormOnDate(id, date) {
+// K4a: the Calendar's selected week is independent of the athlete's overlay.
+export async function openRpeFormOnDate(id, date, source = "planned") {
   const nav = state.trainingLoad.athleteWeekly;
   const kept = { weekStart: nav.weekStart, selectedDate: nav.selectedDate, data: nav.data };
   const weekStart = /^\d{4}-\d{2}-\d{2}$/.test(date || "") ? weekMondayIso(date) : "";
   const moved = Boolean(weekStart) && nav.weekStart !== weekStart;
   if (moved) Object.assign(nav, { weekStart, selectedDate: date, data: null });
   try {
-    await openExternalAssignmentFromNotification(id);
+    return await openDatedRating(id, source, date);
   } finally {
-    if (moved) Object.assign(nav, kept);
+    if (moved && nav.weekStart === weekStart) Object.assign(nav, kept);
   }
-  const form = state.trainingLoad.rpeForm;
-  return Boolean(form) && (String(form.sessionId || "") === String(id) || String(form.externalAssignmentId || "") === String(id));
 }
 
 function patchSrpePreview(form) {
@@ -3944,7 +3975,8 @@ function rpeFormFrozen(form) {
 // Opens the RPE form filled in with the saved answer; the server decides
 // whether the change is still allowed.
 function openRpeChangeFormForAssignment(assignmentId) {
-  const found = assignmentId ? findAthleteSessionById(assignmentId) : null;
+  cancelRpeOpening();
+  const found = assignmentId ? findAthleteSessionById(assignmentId, "scheduled_external") : null;
   if (!found || !found.session.rated || !found.session.changeable || found.session.source !== "scheduled_external") return;
   const { session, date } = found;
   state.trainingLoad.showSessionList = false;
@@ -3960,6 +3992,7 @@ function openRpeChangeFormForAssignment(assignmentId) {
 // K4b on the athlete's Calendar: the same change form, from the row her own weekly read returned (athlete-calendar-
 // answers.js). `dateLabel` is the Calendar's day ("Monday 12.10"). Answers the form it opened, or null.
 export function openRpeChangeFormFromRow(row, { date = "", title = "", dateLabel = "" } = {}) {
+  cancelRpeOpening();
   if (!row || !row.rated || !row.changeable || row.source !== "scheduled_external" || !row.externalAssignmentId) return null;
   state.trainingLoad.showSessionList = false;
   state.trainingLoad.rpeForm = emptyRpeForm({
@@ -4053,7 +4086,24 @@ async function submitRpeForm(renderTrainingLoad) {
     // "can't narrow the blast radius, so don't guess" reasoning as the
     // workspace master toggle above.
     invalidateAllTrainingLoadCalendarGenerations();
-    if (form.externalAssignmentId) athleteQuestionsAnswered(form.externalAssignmentId);
+    if (state.trainingLoad.rpeForm === form) {
+      // Completing a calendar question removes its card before Done refreshes Home.
+      // Keep that exact assignment from briefly resurfacing as a second pending RPE.
+      const external = form.source === "scheduled_external";
+      const confirmed = row => {
+        const match = external
+          ? row.source === "scheduled_external" && row.externalAssignmentId === form.externalAssignmentId
+          : row.source !== "scheduled_external" && row.sessionId === form.sessionId;
+        return match ? { ...row, rated: true, feedback: result.feedback } : row;
+      };
+      const { athleteToday, athleteHomeWeek } = state.trainingLoad;
+      if (athleteToday.date === form.date) athleteToday.sessions = athleteToday.sessions.map(confirmed);
+      if (athleteHomeWeek.data?.days) {
+        athleteHomeWeek.data = { ...athleteHomeWeek.data, days: athleteHomeWeek.data.days.map(day =>
+          day.date === form.date ? { ...day, sessions: day.sessions.map(confirmed) } : day) };
+      }
+      if (external) athleteQuestionsAnswered(form.externalAssignmentId);
+    }
   } catch (error) {
     form.saving = false;
     form.error = error.message || "Could not save this session's feedback.";

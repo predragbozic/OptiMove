@@ -1,3 +1,4 @@
+import { queuePlannedRpeNotices, emitPlannedRpeNotices } from "../plannedRpeNotices.js";
 import { dashboardOrganizationSql } from "../trainingLoadDashboardQuery.js";
 import crypto from "node:crypto";
 import { insertExternalSchedule, insertExternalTargets, insertNotificationRules } from "../externalScheduleWriter.js";
@@ -268,7 +269,7 @@ router.get("/athlete/today", closedTrainingLoadViewGate, trainingLoadCoachGate, 
     await ensureCurrentExternalOccurrencesForAthlete(athleteId);
 
     const sessionsResult = await query(
-      `select ps.id as session_id, ps.name as session_name, ps.am_pm, ps.bta, ps.session_time,
+      `select ps.id as session_id, ps.logical_session_id, ps.rpe_explicit, ps.name as session_name, ps.am_pm, ps.bta, ps.session_time,
               sf.id as feedback_id, sf.rpe, sf.duration_minutes, sf.srpe, sf.athlete_note, sf.submitted_at
        from plans.plan_sessions ps
        join plans.plan_days pd on pd.id = ps.plan_day_id
@@ -291,7 +292,7 @@ router.get("/athlete/today", closedTrainingLoadViewGate, trainingLoadCoachGate, 
          -- as its already-rated summary - existing history is never
          -- hidden.
          and (
-           training_load.planned_rpe_actionable(p.id, pd.date, ps.training_load_enabled, ps.rpe_enabled)
+           training_load.planned_rpe_actionable(p.id, pd.date, ps.training_load_enabled, ps.rpe_enabled, ps.rpe_explicit)
            or sf.id is not null
          )
        order by ps.session_order`,
@@ -335,6 +336,7 @@ router.get("/athlete/today", closedTrainingLoadViewGate, trainingLoadCoachGate, 
       sessions: [
         ...sessionsResult.rows.map((row) => ({
           sessionId: row.session_id,
+          ...(row.rpe_explicit ? { logicalSessionId: row.logical_session_id } : {}),
           sessionName: row.session_name || "",
           amPm: row.am_pm || "",
           bta: row.bta || "",
@@ -430,7 +432,7 @@ router.post("/sessions/:sessionId/rpe", closedTrainingLoadViewGate, trainingLoad
     await client.query("begin");
 
     const sessionResult = await client.query(
-      `select ps.id as session_id, ps.logical_session_id, ps.name as session_name, ps.am_pm, ps.bta, ps.session_time, ps.rpe_enabled, ps.training_load_enabled,
+      `select ps.id as session_id, ps.logical_session_id, ps.name as session_name, ps.am_pm, ps.bta, ps.session_time, ps.rpe_enabled, ps.training_load_enabled, ps.rpe_explicit,
               pd.date as session_date, p.id as plan_id, p.name as plan_name, p.week_start, p.athlete_id,
               p.plan_type, p.status, p.is_active, p.is_edit_draft,
               coalesce(a.device_timezone, 'UTC') as device_timezone,
@@ -529,8 +531,8 @@ router.post("/sessions/:sessionId/rpe", closedTrainingLoadViewGate, trainingLoad
       [session.plan_id],
     );
     const workspaceEnabledResult = await client.query(
-      `select training_load.planned_rpe_effective_for_plan($1, $2) as enabled`,
-      [session.plan_id, session.session_date],
+      `select training_load.planned_rpe_actionable($1, $2, true, true, $3) as enabled`,
+      [session.plan_id, session.session_date, session.rpe_explicit],
     );
     if (!workspaceEnabledResult.rows[0].enabled) {
       await client.query("rollback");
@@ -578,6 +580,7 @@ router.post("/sessions/:sessionId/rpe", closedTrainingLoadViewGate, trainingLoad
       // coach view can never react to a materialization that then rolled
       // back.
       emitRealtimeEvent(athleteId, "training_load_changed", { sessionId: session.session_id });
+      if (session.rpe_explicit) emitPlannedRpeNotices([req.user.id]);
       return res.status(201).json({ feedback: formatFeedback({ feedback_id: insertResult.rows[0].id, ...insertResult.rows[0] }) });
     }
 
@@ -638,7 +641,7 @@ router.patch("/sessions/:sessionId/rpe-enabled", closedTrainingLoadViewGate, tra
     }
 
     const sessionResult = await client.query(
-      `select ps.id as session_id, ps.logical_session_id, ps.training_load_enabled, ps.rpe_enabled, p.id as plan_id, p.athlete_id,
+      `select ps.id as session_id, ps.logical_session_id, ps.training_load_enabled, ps.rpe_enabled, ps.rpe_explicit, p.id as plan_id, p.athlete_id,
               o.owner_scope, o.owner_user_id, o.owner_club_id, o.owner_team_id
        from plans.plan_sessions ps
        join plans.plan_days pd on pd.id = ps.plan_day_id
@@ -679,6 +682,10 @@ router.patch("/sessions/:sessionId/rpe-enabled", closedTrainingLoadViewGate, tra
     // invariant the DB's own plan_sessions_rpe_requires_training_load
     // CHECK enforces unconditionally) - checked here so this returns a
     // controlled 409, never a raw P0001 constraint violation.
+    if (rpeEnabled === true && (!session.owner_scope || session.owner_scope === "unresolved")) {
+      await client.query("rollback");
+      return res.status(409).json({ error: "unresolvedOwnership", message: "Assign an RPE workspace before requesting a rating." });
+    }
     if (rpeEnabled === true && !session.training_load_enabled) {
       await client.query("rollback");
       return res.status(409).json({ error: "sessionNotTracked", message: "Turn on Training Load tracking for this session before requesting RPE." });
@@ -706,16 +713,19 @@ router.patch("/sessions/:sessionId/rpe-enabled", closedTrainingLoadViewGate, tra
     // carried over by preserveLogicalId - see builder.js) in the SAME
     // transaction, or a later Builder "Save and finish" would silently
     // revert this quick toggle back to whatever the draft still has.
-    // Only rpe_enabled is written: every row, the draft copy included,
+    // The request updates RPE and its origin. Every row, the draft copy included,
     // keeps its own tracking, and a draft copy whose tracking is off keeps
     // RPE off (`draftRpeKeptOff`; before K2a-1b that case failed on the v14
     // CHECK with a 500).
     const { draftSessionUpdated, draftSessionsKeptRpeOff, draftFlagsChanged } = await writePublishedSessionFlags(client, {
       sessions: [{ sessionId: session.session_id, planId: session.plan_id, logicalSessionId: session.logical_session_id }],
       rpeEnabled,
+      explicitRequest: rpeEnabled,
     });
-    if (recordRpeUse && (session.rpe_enabled !== rpeEnabled || draftFlagsChanged)) await recordBuilderRpeUse(client);
+    if (recordRpeUse && (session.rpe_enabled !== rpeEnabled || (rpeEnabled && !session.rpe_explicit) || draftFlagsChanged)) await recordBuilderRpeUse(client);
+    const rpeRecipients = rpeEnabled ? await queuePlannedRpeNotices(client, [session.plan_id], req.user.id, session.logical_session_id) : [];
     await client.query("commit");
+    emitPlannedRpeNotices(rpeRecipients);
     return res.json({ sessionId: session.session_id, rpeEnabled, draftSessionUpdated, draftRpeKeptOff: draftSessionsKeptRpeOff > 0 });
   } catch (error) {
     if (client) {
@@ -1214,7 +1224,7 @@ router.get("/weekly", loadAthleteViewGate, async (req, res, next) => {
       // athlete's current memberships. Same shared eligibility function
       // (training_load.planned_rpe_actionable) as every other planned-RPE
       // read path now uses.
-      scopeSqlLive = `and p.athlete_id = $${params.length} and (training_load.planned_rpe_actionable(p.id, pd.date, ps.training_load_enabled, ps.rpe_enabled) or sf.id is not null)`;
+      scopeSqlLive = `and p.athlete_id = $${params.length} and (training_load.planned_rpe_actionable(p.id, pd.date, ps.training_load_enabled, ps.rpe_enabled, ps.rpe_explicit) or sf.id is not null)`;
       scopeSqlSf = `and sf.athlete_id = $${params.length}`;
       // Same rule as GET /athlete/today's own external-assignment fix: an
       // unrated row only shows here if it's genuinely actionable right
@@ -1265,7 +1275,7 @@ router.get("/weekly", loadAthleteViewGate, async (req, res, next) => {
     }
 
     const liveResult = await query(
-      `select ps.id as session_id, ps.logical_session_id, ps.name as session_name, ps.am_pm, ps.bta, ps.session_time, ps.rpe_enabled, ps.training_load_enabled, ps.session_order,
+      `select ps.id as session_id, ps.logical_session_id, ps.name as session_name, ps.am_pm, ps.bta, ps.session_time, ps.rpe_enabled, ps.training_load_enabled, ps.rpe_explicit, ps.session_order,
               pd.date as session_date, p.id as plan_id, p.name as plan_name, p.created_by_user_id as plan_created_by_user_id,
               a.id as athlete_id, coalesce(a.display_name, a.full_name, concat_ws(' ', a.first_name, a.last_name), a.athlete_id) as athlete_name,
               sf.id as feedback_id, sf.rpe, sf.duration_minutes, sf.srpe, sf.athlete_note, sf.submitted_at,
@@ -1278,6 +1288,7 @@ router.get("/weekly", loadAthleteViewGate, async (req, res, next) => {
               -- snapshot decides this, never the athlete's current
               -- memberships (see planned_rpe_effective_for_plan).
               training_load.planned_rpe_effective_for_plan(p.id, pd.date) as workspace_planned_rpe_enabled,
+              training_load.planned_rpe_actionable(p.id, pd.date, ps.training_load_enabled, ps.rpe_enabled, ps.rpe_explicit) as rpe_actionable,
               -- (correction round 2) Surfaces WHY a session is currently
               -- non-actionable: the workspace switch being off (see
               -- above) and "this plan's own ownership was never resolved"
@@ -1438,7 +1449,8 @@ router.get("/weekly", loadAthleteViewGate, async (req, res, next) => {
         // apart ("this session" vs. "this whole workspace") rather than
         // collapsing them into one ambiguous boolean.
         workspacePlannedRpeEnabled: row.workspace_planned_rpe_enabled === true,
-        actionable: row.training_load_enabled === true && row.rpe_enabled !== false && row.workspace_planned_rpe_enabled === true,
+        actionable: row.rpe_actionable === true,
+        ...(row.rpe_explicit ? { rpeExplicit: true } : {}),
         // One explicit, pre-computed label for the 4 states the Schedule
         // tab's own per-session status pill renders - never re-derived
         // client-side from the individual booleans above, so the UI and
@@ -1448,7 +1460,7 @@ router.get("/weekly", loadAthleteViewGate, async (req, res, next) => {
         // more specific state regardless of the workspace switch.
         status: row.training_load_enabled !== true ? "not_tracked"
           : row.rpe_enabled === false ? "tracked_rpe_off"
-          : row.workspace_planned_rpe_enabled !== true ? "workspace_off"
+          : !row.rpe_actionable ? "workspace_off"
           : "tracked_rpe_on",
         // (correction round 2) true when this session's own PLAN has
         // never been assigned a real workspace scope - workspace
@@ -1788,6 +1800,7 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
               pd.date as occurred_date, p.id as plan_id, ps.training_load_enabled,
               coalesce(o.owner_scope, 'unresolved') as plan_owner_scope,
               training_load.planned_rpe_effective_for_plan(p.id, pd.date) as workspace_planned_rpe_enabled,
+              training_load.planned_rpe_actionable(p.id, pd.date, ps.training_load_enabled, ps.rpe_enabled, ps.rpe_explicit) as rpe_actionable,
               sf.id is not null as rated,
               ath.id as athlete_id, coalesce(ath.display_name, ath.full_name, concat_ws(' ', ath.first_name, ath.last_name), ath.athlete_id) as athlete_name
        from plans.plan_sessions ps
@@ -1903,11 +1916,11 @@ router.get("/calendar", loadTeamViewGate, async (req, res, next) => {
           trainingLoadEnabled: row.training_load_enabled === true,
           ownershipUnresolved: row.plan_owner_scope === "unresolved",
           workspacePlannedRpeEnabled: row.workspace_planned_rpe_enabled === true,
-          actionable: row.training_load_enabled === true && row.rpe_enabled === true && row.workspace_planned_rpe_enabled === true,
+          actionable: row.rpe_actionable === true,
           rated: row.rated === true,
           status: !row.training_load_enabled ? "not_tracked"
             : !row.rpe_enabled ? "tracked_rpe_off"
-            : !row.workspace_planned_rpe_enabled ? "workspace_off" : "tracked_rpe_on",
+            : !row.rpe_actionable ? "workspace_off" : "tracked_rpe_on",
         } : {}),
         athleteId: row.athlete_id,
         athleteName: row.athlete_name,
@@ -3140,7 +3153,7 @@ router.post("/sessions/remind", closedTrainingLoadViewGate, trainingLoadCoachGat
   try {
     if (!await beginExternalScheduleWrite(client, req, res, scope)) return;
     const { rows } = await client.query(
-      `select ps.id, ps.logical_session_id, ps.name, ps.rpe_enabled, ps.training_load_enabled,
+      `select ps.id, ps.logical_session_id, ps.name, ps.rpe_enabled, ps.training_load_enabled, ps.rpe_explicit,
               pd.date::text as session_date, p.id as plan_id, p.athlete_id,
               a.user_id, a.is_active as athlete_active,
               (now() at time zone coalesce(a.device_timezone, 'UTC'))::date::text as athlete_today,
@@ -3178,7 +3191,7 @@ router.post("/sessions/remind", closedTrainingLoadViewGate, trainingLoadCoachGat
           || !row.logical_session_id || row.session_date > row.athlete_today || contacted.has(row.user_id)
           || !(await athleteTrainingLoadAllowed(row.athlete_id, client.query.bind(client)))) continue;
       const { rows: [eligible] } = await client.query(
-        `select training_load.planned_rpe_effective_for_plan($1, $2::date)
+        `select training_load.planned_rpe_actionable($1, $2::date, true, true, $7)
            and not exists (
              select 1 from training_load.session_feedback where logical_session_id = $3 and athlete_id = $4
            )
@@ -3190,7 +3203,7 @@ router.post("/sessions/remind", closedTrainingLoadViewGate, trainingLoadCoachGat
              where recipient_user_id = $5 and entity_type = 'training_load_planned_session' and entity_id = $3
                and type = 'training_load_planned_reminder' and created_at > now() - ($6 * interval '1 millisecond')
            ) as allowed`,
-        [row.plan_id, row.session_date, row.logical_session_id, row.athlete_id, row.user_id, MANUAL_REMINDER_COOLDOWN_MS],
+        [row.plan_id, row.session_date, row.logical_session_id, row.athlete_id, row.user_id, MANUAL_REMINDER_COOLDOWN_MS, row.rpe_explicit],
       );
       if (!eligible.allowed) continue;
       const { rows: [notification] } = await client.query(

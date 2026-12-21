@@ -360,6 +360,17 @@ test("2. Link from the event: one POST with the exact body; the calendar read ag
   assert.match(section().textContent, /A linked training shows inside this event on the calendar\. To unlink one, use ⋯ on its row\./);
 });
 
+test("Link warns that an event RPE question ends for the whole audience in either direction", async () => {
+  const items = defaultItems();
+  const event = items.find(i => i.eventId === E1);
+  event.links.externalScheduleId = "event-rpe";
+  await start({ items });
+  await openEvent();
+  assert.match(section().textContent, /RPE question for everyone/);
+  await openPlanned();
+  assert.match(dom().querySelector(".cc-panel-links").textContent, /RPE question for everyone/);
+});
+
 // --- 3. Link from a planned card --------------------------------------------------------------
 
 test("3a. a planned card with one covering event: the primary Link to “title”; after it the event's panel opens with the notice", async () => {

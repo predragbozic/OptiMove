@@ -310,15 +310,15 @@ function isInlineAddHere(session, parentId, context) {
 // plan without looking like it silently expects a Training Load result.
 function renderSessionTrainingLoadControls(session, canEdit) {
   const trackingOn = session.trackingEnabled === true;
-  const rpeOn = trackingOn && session.rpeEnabled !== false;
+  const rpeOn = trackingOn && (session.rpeRequested ?? session.rpeEnabled) !== false;
   if (!canEdit) return `<p class="builder-session-tracking-hint muted">Tracking ${trackingOn ? "on" : "off"} · RPE ${rpeOn ? "requested" : "off"}</p>`;
   return `
     <div class="builder-session-training-load-controls">
       <button type="button" class="plain-button compact-button builder-session-rpe-toggle builder-session-tracking-toggle ${trackingOn ? "is-on" : "is-off"}" data-action="builder-toggle-session-tracking" data-session-id="${escapeAttr(session.id)}" aria-pressed="${trackingOn ? "true" : "false"}" title="${trackingOn ? "This session is tracked in Training Load - click to turn it off" : "This session is not tracked in Training Load - click to turn it on"}">
         <span class="builder-session-rpe-toggle-dot" aria-hidden="true"></span>Track this session
       </button>
-      <button type="button" class="plain-button compact-button builder-session-rpe-toggle ${rpeOn ? "is-on" : "is-off"}" data-action="builder-toggle-session-rpe" data-session-id="${escapeAttr(session.id)}" aria-pressed="${rpeOn ? "true" : "false"}" ${trackingOn ? "" : "disabled"} title="${trackingOn ? (rpeOn ? "RPE is being collected for this session - click to turn it off" : "RPE is turned off for this session - click to turn it back on") : "Turn on tracking first to request RPE"}">
-        <span class="builder-session-rpe-toggle-dot" aria-hidden="true"></span>Request RPE
+      <button type="button" class="plain-button compact-button builder-session-rpe-toggle ${rpeOn ? "is-on" : "is-off"}" data-action="builder-toggle-session-rpe" data-session-id="${escapeAttr(session.id)}" aria-pressed="${rpeOn ? "true" : "false"}" ${trackingOn ? "" : "disabled"} title="${trackingOn ? (rpeOn ? "RPE is on. Apply the plan to save changes. Click to turn off." : "Request a rating on the athlete’s Home and in notifications when you apply this plan.") : "Turn on tracking first to request RPE"}">
+        <span class="builder-session-rpe-toggle-dot" aria-hidden="true"></span>${rpeOn && session.rpeRequested ? "RPE on" : "Request RPE"}
       </button>
       ${trackingOn ? "" : `<span class="builder-session-tracking-hint muted">Stays in the plan - won't automatically expect Training Load data or RPE</span>`}
     </div>
@@ -377,7 +377,7 @@ export function renderBuilderTrainingLoadSettings(draft) {
         </button>
       </div>
       ${trackOn ? "" : `<span class="builder-session-tracking-hint muted">Include sessions in Training Load first</span>`}
-      <p class="muted builder-training-load-note">Including a session in Training Load does not automatically request GPS or other metrics.</p>
+      <p class="muted builder-training-load-note">Including a session in Training Load does not automatically request GPS or other metrics. Request RPE on a session to notify the athlete on the training day after you apply the plan.</p>
       ${hasBulkActions ? `
       <div class="builder-training-load-bulk">
         <p class="eyebrow builder-training-load-bulk-label">Existing sessions</p>

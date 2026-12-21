@@ -11174,7 +11174,7 @@ body:not(.athlete-mode):not(.login-mode) .athlete-hero-compact .athlete-hero-fal
   letter-spacing: 0;
 }
 .athlete-home-week .training-load-week-button { color: #393f47; }
-.athlete-home-week .training-load-week-button.is-waiting { background: #fff; border: 1px solid #babfc6; }
+.athlete-home-week .training-load-week-button.is-waiting { color: #232a32; background: #fff; border: 1px solid #babfc6; }
 
 /* K2b-1e: the athlete's Upcoming events (athlete-home-events-view.js). One
    column at every width; every line wraps, so a long unbroken word stays
@@ -13789,6 +13789,7 @@ button.tests-assignment-card {
    already; every rule that carried WELLNESS's own accent color has its own
    .training-load-* class defined here instead. */
 
+.training-load-plan-tag,
 .training-load-outside-plan-tag {
   display: inline-block;
   margin-left: 6px;

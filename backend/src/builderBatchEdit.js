@@ -38,7 +38,7 @@ const ITEM_CONTENT_FIELDS = [
   "domain_note", "category_note", "section_note", "domain_order", "category_order", "section_order",
 ];
 const NODE_CONTENT_FIELDS = ["node_type", "name", "color", "icon_url", "short_note", "note", "node_order"];
-export const SESSION_FIELDS = ["name", "session_time", "rpe_enabled", "training_load_enabled"];
+export const SESSION_FIELDS = ["name", "session_time", "rpe_enabled", "training_load_enabled", "rpe_explicit"];
 export const DAY_FIELDS = ["day_note", "block_name"];
 export const PLAN_FIELDS = ["name", "note", "icon_url", "color", "track_training_load_default", "request_rpe_default"];
 
@@ -141,7 +141,7 @@ export async function loadWeeklyTree(client, planId) {
   const dayById = new Map(days.map((day) => [String(day.id), day]));
   const sessions = (await client.query(
     `select ps.id, ps.plan_day_id, ps.am_pm, ps.bta, ps.session_time, ps.session_order, ps.name,
-            ps.rpe_enabled, ps.training_load_enabled, ps.logical_session_id
+            ps.rpe_enabled, ps.training_load_enabled, ps.rpe_explicit, ps.logical_session_id
      from plans.plan_sessions ps join plans.plan_days pd on pd.id = ps.plan_day_id
      where pd.plan_id = $1 order by ps.id`,
     [planId],
@@ -274,8 +274,14 @@ export function planSiblingChange(before, after, sibling, facts = { results: new
     if (fieldDiff.length) {
       const merge = threeWay(b, a, s, SESSION_FIELDS);
       if (merge.diverged) { reasons.add("changed_separately"); continue; }
+      // A request alone must never switch a separately disabled sibling back on.
+      const mergedSession = { ...s, ...merge.set };
+      if (merge.set.rpe_explicit && (!mergedSession.rpe_enabled || !mergedSession.training_load_enabled)) {
+        reasons.add("changed_separately");
+        continue;
+      }
       if (Object.keys(merge.set).length) {
-        const carriesRpe = Object.hasOwn(merge.set, "training_load_enabled") || Object.hasOwn(merge.set, "rpe_enabled");
+        const carriesRpe = Object.hasOwn(merge.set, "training_load_enabled") || Object.hasOwn(merge.set, "rpe_enabled") || Object.hasOwn(merge.set, "rpe_explicit");
         ops.update.push({ sessionId: s.id, set: merge.set, ...(carriesRpe ? { liveSourceId: b.id, draftSessionId: a.id } : {}) });
       }
     }
@@ -554,13 +560,13 @@ export async function writeSiblingChange(client, siblingPlanId, ops, { assertReu
   const added = new Map();
   for (const add of ops.add) {
     const from = (await client.query(
-      "select name, session_time, rpe_enabled, training_load_enabled from plans.plan_sessions where id = $1",
+      "select name, session_time, rpe_enabled, training_load_enabled, rpe_explicit from plans.plan_sessions where id = $1",
       [add.fromSessionId],
     )).rows[0];
     const created = await client.query(
-      `insert into plans.plan_sessions (plan_day_id, am_pm, bta, session_time, session_order, name, rpe_enabled, training_load_enabled)
-       values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
-      [add.slot.dayId, add.slot.am_pm, add.slot.bta, from.session_time, add.slot.session_order, from.name, from.rpe_enabled, from.training_load_enabled],
+      `insert into plans.plan_sessions (plan_day_id, am_pm, bta, session_time, session_order, name, rpe_enabled, training_load_enabled, rpe_explicit)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
+      [add.slot.dayId, add.slot.am_pm, add.slot.bta, from.session_time, add.slot.session_order, from.name, from.rpe_enabled, from.training_load_enabled, from.rpe_explicit],
     );
     contentMap.set(add.fromSessionId, created.rows[0].id);
     added.set(add.fromSessionId, created.rows[0].id);

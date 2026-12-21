@@ -38,6 +38,7 @@ export const GPEXE_TEST_MIGRATIONS = [
   "202609071200_training_activity_v3_metrics_core_extensions.sql",
   "202609071300_training_activity_v4_canonical_functions.sql",
   "202609080900_training_load_v14_session_tracking_and_rpe_defaults.sql",
+  "202701151306_explicit_planned_rpe.sql",
   "202609100900_training_load_v15_dashboard_catalog_and_dashboards.sql",
   "202609101000_training_load_v16_dashboard_widgets_series_selection.sql",
   "202609101100_training_load_v17_dashboard_sanctioned_functions.sql",

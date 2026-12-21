@@ -87,7 +87,8 @@ function entryOf(row, kind, nowMs) {
   let asked;
   let state;
   if (kind === "session") {
-    asked = row.rpeEnabled !== false && row.workspacePlannedRpeEnabled === true;
+    asked = row.rpeEnabled !== false && row.trainingLoadEnabled !== false
+      && (row.workspacePlannedRpeEnabled === true || (row.rpeExplicit === true && row.actionable === true));
     state = rated ? "submitted" : "missing";
   } else {
     asked = !NOT_ASKED_ASSIGNMENT.has(String(row.assignmentStatus || ""));

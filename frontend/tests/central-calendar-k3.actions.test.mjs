@@ -339,6 +339,19 @@ test("7b. a new session on the event's day starts in its half; a time outside th
   assert.equal(k3.k3TimeRefusal("s1", "10:30"), "");
 });
 
+test("Builder warns once per day before linking a whole group RPE to a training", async () => {
+  state.activeTab = "builder";
+  state.builder = emptyBuilderState({ draft: draftOf({ isEditDraft: true }) });
+  const event = { ...EVENT, links: { ...EVENT.links, externalScheduleId: "rpe1" } };
+  installFetchMock(() => ({ status: 200, body: calendarAnswer([event]) }));
+  await row.loadBuilderEvents();
+  const { renderBuilderEventsRowHtml } = await import("../builder-events-row-view.js");
+  const draw = () => renderBuilderEventsRowHtml(state.builder.draft.blocks[0]);
+  assert.match(draw(), /RPE question for everyone/);
+  state.builder.events.events[0].links.externalScheduleId = null;
+  assert.doesNotMatch(draw(), /RPE question for everyone/);
+});
+
 test("8. Event: [▾] on a saved plan: one attach with the session's ids for every athlete of the batch; No event detaches its links", async () => {
   state.activeTab = "builder";
   state.builder = emptyBuilderState({ draft: draftOf({ isEditDraft: true }) });

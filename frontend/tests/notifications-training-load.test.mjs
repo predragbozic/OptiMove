@@ -239,9 +239,183 @@ test("planned reminder opens the current physical session after its weekly plan 
       { source:"planned", logicalSessionId:"logical-1", sessionId:"republished-new", actionable:true, rated:false },
       { source:"planned", logicalSessionId:"finished", sessionId:"finished-new", actionable:true, rated:true },
     ] }] } }));
+  // Home may already have cached an empty week just before the request arrived.
+  const { loadTrainingLoadAthleteWeekly } = await import("../training-load-data.js");
+  const live = globalThis.fetch;
+  installFetchMock(() => ({status:200, body:{ weekStart:"2026-09-07", weekEnd:"2026-09-13",
+    days:[{date:"2026-09-08", sessions:[]}] }}));
+  state.trainingLoad.athleteWeekly.weekStart = "2026-09-07";
+  await loadTrainingLoadAthleteWeekly();
+  assert.equal(state.trainingLoad.athleteWeekly.data.days[0].sessions.length, 0);
+  globalThis.fetch = live;
   assert.equal(await openPlannedRpeFromNotification("logical-1","2026-09-08"), true);
   assert.equal(state.trainingLoad.rpeForm.sessionId, "republished-new");
   state.trainingLoad.rpeForm = null;
   assert.equal(await openPlannedRpeFromNotification("finished","2026-09-08"), false);
   assert.equal(state.trainingLoad.rpeForm, null);
+});
+
+test("Calendar and notifications use the target kind, even with identical IDs, dates and names", async () => {
+  resetState();
+  const { openRpeFormOnDate } = await import("../training-load-actions.js");
+  const date="2026-12-21";
+  const planned={sessionId:"same",source:"planned",sessionName:"Recovery",rated:false};
+  const event={externalAssignmentId:"same",source:"scheduled_external",sessionName:"Recovery",rated:false};
+  installFetchMock(() => ({status:200,body:{date,sessions:[planned,event]}}));
+  await openExternalAssignmentFromNotification("same");
+  assert.equal(state.trainingLoad.rpeForm.externalAssignmentId,"same");
+  assert.equal(state.trainingLoad.rpeForm.sessionId,"");
+  state.trainingLoad.rpeForm=null;
+  assert.equal(await openRpeFormOnDate("same",date,"planned"),true);
+  assert.equal(state.trainingLoad.rpeForm.sessionId,"same");
+  assert.equal(state.trainingLoad.rpeForm.externalAssignmentId,"");
+  state.trainingLoad.rpeForm=null;
+  assert.equal(await openRpeFormOnDate("same",date,"scheduled_external"),true);
+  assert.equal(state.trainingLoad.rpeForm.source,"scheduled_external");
+});
+
+test("When Link removes only the event invitation, Home is notified even though the planned id is unchanged", async () => {
+  const { loadNotifications, onPlannedRpeChange } = await import("../notifications.js");
+  resetState();
+  const plan = baseRow({type:"training_load_planned_reminder",metadata:{ explicitRequest:true }});
+  state.notifications.rows = [plan, baseRow({id:"event",type:"calendar_question_asked",metadata:{kind:"rpe",questionId:"q"}})];
+  let changes=0;
+  onPlannedRpeChange(() => changes++);
+  try {
+    installFetchMock(() => ({ status:200, body:{notifications:[plan], unreadCount:1} }));
+    await loadNotifications();
+    await loadNotifications();
+    assert.equal(changes,1);
+  } finally { onPlannedRpeChange(null); }
+});
+
+for (const first of ["planned","event"]) {
+  test("A delayed "+first+" read cannot replace the other RPE form or discard typed values", async () => {
+    resetState();
+    const { handleTrainingLoadAction } = await import("../training-load-actions.js");
+    const date="2026-12-21";
+    const plan = {sessionId:"S", logicalSessionId:"L", source:"planned", sessionName:"Recovery", actionable:true, rated:false};
+    const event = {externalAssignmentId:"E", source:"scheduled_external", sessionName:"Recovery", rated:false};
+    state.trainingLoad.athleteToday = {date,sessions:[plan,event]};
+    let release, entered;
+    const waiting = new Promise(r => { entered=r; });
+    const gate = new Promise(r => { release=r; });
+    installFetchMock(async ({url}) => {
+      const isWeek=url.includes("/weekly?");
+      if (isWeek === (first==="planned")) { entered(); await gate; }
+      return {status:200,body:isWeek ? {days:[{date,sessions:[plan]}]} : {date,sessions:[plan,event]}};
+    });
+    const open = source => source==="planned"
+      ? handleTrainingLoadAction(fakeAction({action:"training-load-home-card-open",count:"1",sessionId:"S",rpeSource:"planned"}),{renderTrainingLoad() {}})
+      : openExternalAssignmentFromNotification("E");
+    const stale = open(first);
+    await waiting;
+    await open(first==="planned" ? "event" : "planned");
+    const live = state.trainingLoad.rpeForm;
+    assert.equal(live.source,first==="planned" ? "scheduled_external" : "planned");
+    Object.assign(live,{ rpe:8, durationMinutes:"55" });
+    release();
+    await stale;
+    assert.equal(state.trainingLoad.rpeForm,live);
+    assert.equal(live.rpe,8);
+    assert.equal(live.durationMinutes,"55");
+  });
+}
+
+test("Cancel during a delayed weekly read prevents reopening", async () => {
+  resetState();
+  const { handleTrainingLoadAction } = await import("../training-load-actions.js");
+  let release;
+  const gate = new Promise(r=>{release=r;});
+  installFetchMock(async () => {
+    await gate;
+    return {status:200,body:{days:[{date:"2026-12-21",sessions:[
+      {source:"planned",logicalSessionId:"L",sessionId:"S",actionable:true,rated:false},
+    ]}]}};
+  });
+  const opening = openPlannedRpeFromNotification("L","2026-12-21");
+  await handleTrainingLoadAction(fakeAction({action:"training-load-close-rpe-form"}),{renderTrainingLoad() {}});
+  release();
+  assert.equal(await opening,false);
+  assert.equal(state.trainingLoad.rpeForm,null);
+});
+
+for (const [action, target] of [
+  ["notification-open-planned-rpe", { logicalSessionId: "L", scheduledDate: "2026-12-21" }],
+  ["notification-open-training-load-assignment", { assignmentId: "E" }],
+  ["notification-open-calendar-question", { questionId: "Q" }],
+]) {
+  for (const cancel of [false, true]) {
+    test(action + " delayed mark-read yields to " + (cancel ? "Cancel" : "the newer rating"), async () => {
+      resetState();
+      const { handleTrainingLoadAction } = await import("../training-load-actions.js");
+      let release;
+      const gate = new Promise(resolve => { release = resolve; });
+      installFetchMock(async ({ url }) => {
+        if (url.endsWith("/old/read")) await gate;
+        if (url.endsWith("/read")) return { status: 200, body: {} };
+        return { status: 200, body: { date: "2026-12-21", sessions: [
+          { externalAssignmentId: "new", source: "scheduled_external", rated: false },
+        ] } };
+      });
+      let discarded = 0;
+      const stale = () => assert.fail("reopened an older notification");
+      const old = handleNotificationAction(fakeAction({ action, notificationId: "old", ...target }), {
+        discardLeave() { discarded++; },
+        openPlannedRpe: stale, openTrainingLoadAssignment: stale, openCalendarQuestion: stale,
+      });
+      if (cancel) {
+        await handleTrainingLoadAction(fakeAction({ action: "training-load-close-rpe-form" }), { renderTrainingLoad() {} });
+      } else {
+        await handleNotificationAction(fakeAction({
+          action: "notification-open-training-load-assignment", assignmentId: "new", notificationId: "second",
+        }), { openTrainingLoadAssignment: id => openExternalAssignmentFromNotification(id) });
+        Object.assign(state.trainingLoad.rpeForm, { rpe: 8, durationMinutes: "55" });
+      }
+      release();
+      assert.equal(await old, true);
+      assert.equal(discarded, 0);
+      const live = state.trainingLoad.rpeForm;
+      if (cancel) assert.equal(live, null);
+      else assert.deepEqual([live.externalAssignmentId, live.rpe, live.durationMinutes], ["new", 8, "55"]);
+    });
+  }
+}
+
+test("A question arriving late from another tab cannot take back Home after a weekly rating opens", async () => {
+  resetState();
+  const { openCalendarQuestion } = await import("../athlete-questions-actions.js");
+  const { handleTrainingLoadAction } = await import("../training-load-actions.js");
+  const date = "2026-12-21";
+  state.activeTab = "athlete-calendar";
+  state.athleteQuestions = { status: "ready", rows: [
+    { questionId: "Q", formKind: "rpe", formId: "E", closesAt: "2099-01-01T00:00:00Z" },
+  ] };
+  const plan = { sessionId: "S", logicalSessionId: "L", source: "planned", actionable: true, rated: false };
+  state.trainingLoad.athleteToday = { date, sessions: [plan] };
+  installFetchMock(async () => ({ status: 200, body: { days: [{ date, sessions: [plan] }] } }));
+  let release;
+  const old = openCalendarQuestion("Q", {
+    loadHome() {
+      state.activeTab = "athlete-home";
+      return new Promise(resolve => { release = resolve; });
+    },
+    openRpe() { assert.fail("reopened event after opening plan"); },
+  });
+  await handleTrainingLoadAction(fakeAction({
+    action: "training-load-home-card-open", count: "1", sessionId: "S", rpeSource: "planned",
+  }), { renderTrainingLoad() {} });
+  const live = state.trainingLoad.rpeForm;
+  Object.assign(live, { rpe: 8, durationMinutes: "55" });
+  release();
+  assert.equal(await old, false);
+  assert.equal(state.trainingLoad.rpeForm, live);
+  assert.deepEqual([live.source, live.rpe, live.durationMinutes], ["planned", 8, "55"]);
+  let opened;
+  state.activeTab = "athlete-calendar";
+  await openCalendarQuestion("Q", {
+    loadHome() { state.activeTab = "athlete-home"; },
+    openRpe(id) { opened = id; },
+  });
+  assert.equal(opened, "E");
 });

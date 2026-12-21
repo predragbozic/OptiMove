@@ -342,12 +342,13 @@ export async function loadTrainingLoadAthleteWeekly(onPainted) {
 
 // Athlete Home's "This week" row (owner, 2026-11-16, item 2): the same self-scoped weekly read, always for the current
 // week (the overlay keeps its own week), so Home can count the sessions still waiting for her rating.
-export async function loadTrainingLoadAthleteHomeWeek(onPainted) {
+export async function loadTrainingLoadAthleteHomeWeek(onPainted, { fresh = false } = {}) {
   const nav = state.trainingLoad.athleteHomeWeek;
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const today = localDateIsoInTimeZone(timezone);
   nav.weekStart = weekMondayIso(today);
   nav.selectedDate = today;
+  if (fresh) invalidateTrainingLoadAthleteWeeklyContext(captureTrainingLoadAthleteWeeklyMutationContext(today));
   return loadTrainingLoadWeeklyInto(nav, "athleteHome", "", onPainted);
 }
 
@@ -420,16 +421,20 @@ export async function resolvePlanOwnership(planIds) {
 // changes on nearly every visit, most of all right after the athlete
 // submits one, so a stale cache would routinely show a card that should
 // already be gone).
+let todayGeneration = 0;
 export async function loadTrainingLoadAthleteToday() {
+  const generation = ++todayGeneration;
   const nav = state.trainingLoad.athleteToday;
   nav.loading = true;
   nav.error = "";
   try {
     const data = await api("/api/training-load/athlete/today");
+    if (generation !== todayGeneration) return;
     nav.date = data.date;
     nav.sessions = data.sessions || [];
     nav.loading = false;
   } catch (error) {
+    if (generation !== todayGeneration) return;
     nav.error = error.message || "Could not load today's training feedback.";
     nav.loading = false;
   }
