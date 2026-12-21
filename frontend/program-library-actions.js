@@ -36,7 +36,7 @@ async function openTemplatePreviewWithRenderer(selected, renderAfter, options = 
     && state.templatePreview.open;
   const settingsOpen = options.settingsOpen === true;
   state.selectedTemplateId = selected.plan_id;
-  state.templatePreview = emptyTemplatePreview({ open: true, loading: true, settingsOpen });
+  state.templatePreview = emptyTemplatePreview({ planId: selected.plan_id, open: true, loading: true, settingsOpen });
   renderAfter();
   try {
     const detail = await api(`/api/plans/${encodeURIComponent(selected.plan_id)}/program`);

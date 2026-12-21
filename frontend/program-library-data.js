@@ -2,7 +2,7 @@ import { api } from "./api.js";
 import { currentUserWorkspaceContextParts } from "./access.js";
 import { els } from "./dom.js";
 import { ensureTemplateScopeIsVisible, templateScopeMeta } from "./navigation.js";
-import { TEMPLATE_SCOPES, state } from "./state.js";
+import { emptyTemplatePreview, TEMPLATE_SCOPES, state } from "./state.js";
 import { buildContextKey, invalidateCacheNamespace, loadCachedView } from "./view-cache.js";
 
 const TEMPLATES_CACHE_NAMESPACE = "templates";
@@ -71,6 +71,10 @@ function applyTemplatesResult(data, requestedScope, handlers, options) {
   state.lastTemplates = data.templates || [];
   if (!state.lastTemplates.some((template) => String(template.plan_id) === String(state.selectedTemplateId))) {
     state.selectedTemplateId = state.lastTemplates[0]?.plan_id || null;
+  }
+  // A refreshed list may select a different plan when returning from a section.
+  if (state.templatePreview.open && (!state.selectedTemplateId || String(state.templatePreview.planId) !== String(state.selectedTemplateId))) {
+    state.templatePreview = emptyTemplatePreview();
   }
   if (!state.templateOptions.loaded) loadTemplateOptionsInBackground({ renderTemplateLibraryResults: handlers.renderTemplateLibraryResults });
   handlers.renderTemplateLibrary(state.lastTemplates);

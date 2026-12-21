@@ -72,7 +72,65 @@ router.get("/:planId/program", async (req, res, next) => {
   }
 });
 
+// Keep day/session identity independent of their labels. Indexes reference
+// the existing, ordered rows array, without sending another copy of every exercise.
+function templateSchedule(rows) {
+  const templateDays = [];
+  const items = [];
+  let dayId, sessionId;
+  for (const row of rows) {
+    if (row.preview_day !== dayId) {
+      dayId = row.preview_day;
+      sessionId = null;
+      templateDays.push({
+        index: row.preview_index, name: row.preview_label || "", kind: row.preview_kind,
+        note: row.preview_note || "", sessions: [],
+      });
+    }
+    if (!row.preview_session) continue;
+    const sessions = templateDays.at(-1).sessions;
+    if (row.preview_session !== sessionId) {
+      sessionId = row.preview_session;
+      sessions.push({
+        name: row.preview_name || "", amPm: row.preview_slot || "", bta: row.preview_phase || "",
+        time: String(row.preview_time || "").slice(0, 5), itemIndexes: [],
+      });
+    }
+    if (row.plan_item_id) {
+      sessions.at(-1).itemIndexes.push(items.length);
+      items.push(row);
+    }
+  }
+  return { templateDays, items };
+}
+
 async function programAnswer(summaryRow, planId) {
+  if (summaryRow.is_template && summaryRow.plan_type === "program") {
+    // The item view alone drops empty days. Read the schedule and the same
+    // authorized item rows in one snapshot. Keep draft/inactive exclusions
+    // even for days with no match in the view.
+    const { rows } = await query(
+      `select i.*, d.id as preview_day, d.block_index as preview_index,
+              d.block_name as preview_label, d.block_type as preview_kind, d.day_note as preview_note,
+              s.id as preview_session, s.name as preview_name, s.am_pm as preview_slot,
+              s.bta as preview_phase, s.session_time as preview_time
+       from plans.plans p
+       join plans.plan_days d on d.plan_id = p.id
+       left join plans.plan_sessions s on s.plan_day_id = d.id
+       left join plans.v_program_plan_items i on i.plan_id = p.id
+             and i.plan_block_id = d.id and i.plan_session_id = s.id
+       left join plans.v_plan_node_sort_path nsp on nsp.plan_node_id = i.plan_node_id
+       where p.id = $1 and p.is_template and p.plan_type = 'program'
+             and coalesce(p.is_active, true) and not coalesce(p.is_edit_draft, false)
+       order by d.block_order nulls last, d.block_index, d.id,
+                s.session_order nulls last, s.id, nsp.sort_path, i.item_order, i.plan_item_id`,
+      [planId],
+    );
+    const { templateDays, items } = templateSchedule(rows);
+    await decorateMediaRows(items, 'plan_item', query);
+    await decoratePlanItemEnglish(items, query);
+    return { ...buildProgramData(summaryRow, items), templateDays };
+  }
   const items = await query(
     `
     select *

@@ -223,6 +223,51 @@ test("2. the library marks weekly templates and filters by kind", async () => {
   assert.ok(!onlyBlocks.some((t) => t.plan_id === weekly.plan.id));
 });
 
+test("program preview keeps numbered days, empty weeks, same-name blocks and distinct sessions", async () => {
+  const { coach: { cookie } } = await squad("preview", 0);
+  const weekly = await weeklyTemplate(cookie, 3);
+  const planId = weekly.plan.id;
+  const get = async (id, actor = cookie) => api(`/api/plans/${id}/program`, { cookie: actor });
+  for (const i of [1, 4, 8]) await addSession(cookie, weekly.blocks[i - 1].id, "Preparation", `Drill ${i}`);
+  await addSession(cookie, weekly.blocks[0].id, "Speed", "Drill 2");
+  await q("update plans.plan_days set day_note='Same note' where plan_id=$1 and block_index in (1,4,15)", [planId]);
+  const preview = ok(await get(planId));
+  const days = preview.templateDays;
+  assert.deepEqual(days.map(d => d.index), Array.from({length:21}, (_,i) => i + 1));
+  assert.equal(days[14].note, "Same note");
+  assert.equal(days[14].sessions.length, 0);
+  assert.equal(days[6].kind, "template_week_day");
+  assert.deepEqual(days[0].sessions.map(s => s.name), ["Preparation", "Speed"]);
+  const contents = (data, day) => data.templateDays[day - 1].sessions.flatMap(s => s.itemIndexes.map(i => data.rows[i].title));
+  assert.deepEqual(contents(preview, 1), ["Drill 1", "Drill 2"]);
+  assert.deepEqual(contents(preview, 4), ["Drill 4"]);
+  assert.deepEqual(contents(preview, 8), ["Drill 8"]);
+  assert.equal(preview.rows.length, 4);
+  // Moving a section changes its node_order without renumbering exercises.
+  const draft = await addSession(cookie, weekly.blocks[1].id, "Repeated", "First");
+  const repeated = sessionsOf(draft).find(x => x.name === "Repeated");
+  const create = (path, body) => api("/api/builder/" + path, { method: "POST", cookie, body });
+  const tree = ok(await create("sessions/" + repeated.id + "/nodes", {
+    nodeType: "section", name: "Lower body", parentId: repeated.nodes.find(n => n.type === "domain").id,
+  }), 201);
+  const second = sessionsOf(tree).find(x => x.id === repeated.id).nodes.find(n => !repeated.nodes.some(old => old.id === n.id));
+  assert.ok((await create("nodes/" + second.id + "/custom-exercise", { name: "Second" })).status < 300);
+  ok(await create("nodes/" + second.id + "/move", { direction: "up" }));
+  assert.deepEqual(contents(ok(await get(planId)), 2), ["Second", "First"]);
+  const other = await squad("elsewhere", 0);
+  assert.equal((await get(planId, other.coach.cookie)).status, 403);
+  const blocks = ok(await api("/api/builder/plans", { method: "POST", cookie, body: { planType: "program", name: "Blocks" } }), 201);
+  for (let i = 1; i <= 3; i++) {
+    const draft = ok(await api(`/api/builder/plans/${blocks.plan.id}/blocks`, { method: "POST", cookie, body: { name: "Tempo" } }), 201);
+    if (i !== 2) await addSession(cookie, draft.blocks.at(-1).id, "Run", `Run ${i}`);
+  }
+  const program = ok(await get(blocks.plan.id));
+  assert.deepEqual(program.templateDays.map(d => d.name), ["Tempo","Tempo","Tempo"]);
+  assert.deepEqual(contents(program, 1), ["Run 1"]);
+  assert.deepEqual(contents(program, 2), []);
+  assert.deepEqual(contents(program, 3), ["Run 3"]);
+});
+
 test("copy a day inside a weekly template, including across weeks, with independent sessions and overwrite protection", async () => {
   const { coach: { cookie } } = await squad("copyday", 0);
   let draft = await weeklyTemplate(cookie, 2);

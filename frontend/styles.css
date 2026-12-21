@@ -4125,6 +4125,122 @@ body.specific-program-open {
   overflow: visible;
 }
 
+/* Template preview. A week is relative to the assignment date. */
+.program-template-preview-modal .program-review-panel { background: #fff; }
+.program-template-preview-modal .program-created-by {
+  margin-top: 2px;
+  padding: 0;
+  min-height: 44px;
+  border: none;
+}
+.program-template-preview-modal .program-library-creator-initials { color: #38475b; background: #eef1f5; }
+.ts-access {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 16px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+.ts-access button {
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  min-height: 44px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.program-template-preview-modal .program-preview-body { container-type: inline-size; }
+.template-schedule {
+  --om-schedule-line: #e0e5eb;
+  --om-schedule-muted: #59677a;
+  color: #182332;
+  background: #fff;
+  overflow-wrap: anywhere;
+}
+.ts-toolbar, .ts-switch, .ts-entry { display: flex; align-items: center; }
+.ts-toolbar {
+  gap: 8px;
+  justify-content: space-between;
+  margin-bottom: 14px;
+  font-size: 17px;
+  flex-wrap: wrap;
+}
+.ts-toolbar [role="status"] { color: var(--om-schedule-muted); font-size: 13px; }
+.ts-switch { gap: 4px; max-width: 100%; }
+.ts-switch button, .ts-switch select {
+  color: inherit;
+  font: inherit;
+  font-weight: 650;
+  background: #fff;
+  border: 1px solid var(--om-schedule-line);
+  border-radius: 8px;
+  min-height: 44px;
+}
+.ts-switch button { width: 44px; flex: none; font-size: 23px; cursor: pointer; }
+.ts-switch select { width: auto; min-width: 0; max-width: 18em; padding: 0 10px; font-size: 16px; }
+.ts-switch button:disabled { color: #b3bbc6; cursor: default; }
+.ts-switch button:enabled:hover, .ts-entry:hover { background: #f3f5f8; }
+.template-schedule :is(button,select):focus-visible { outline: 2px solid #324861; outline-offset: -2px; }
+.ts-days {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+  border-top: 1px solid var(--om-schedule-line);
+  gap: 1px;
+  background: var(--om-schedule-line);
+}
+.ts-days.ts-week { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.ts-day { background: #fff; min-width: 0; }
+.ts-day header { padding: 12px 10px; background: #f6f7f9; }
+.ts-day h4, .ts-day header strong { display: block; font-size: 15px; margin: 0; color: inherit; }
+.ts-day header strong { margin-top: 4px; }
+.ts-note, .ts-time, .ts-empty, .ts-label small {
+  display: block;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--om-schedule-muted);
+  font-weight: 450;
+}
+.ts-note { margin-top: 3px; }
+.ts-contents { min-width: 0; padding: 12px 6px; }
+.ts-session + .ts-session { margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--om-schedule-line); }
+.ts-time, .ts-title, .ts-empty { margin-inline: 4px; }
+.ts-title { display: block; font-size: 13px; line-height: 1.4; margin-bottom: 6px; }
+.ts-entry {
+  width: 100%;
+  min-height: 44px;
+  padding: 7px 4px;
+  gap: 6px;
+  border-radius: 6px;
+  border: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: #fff;
+  cursor: pointer;
+}
+.ts-icon { width: 18px; flex: none; }
+.ts-icon-image { display: block; width: 18px; height: 18px; object-fit: contain; }
+.ts-label { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; line-height: 1.35; }
+.ts-go { font-size: 18px; color: var(--om-schedule-muted); }
+.ts-sr { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+
+@container (max-width: 1060px) {
+  .ts-days, .ts-days.ts-week { grid-template-columns: 1fr; }
+  .ts-day { display: grid; grid-template-columns: clamp(78px, 25%, 150px) minmax(0, 1fr); }
+  .ts-day header { padding: 12px 8px; background: #fff; }
+  .ts-contents { padding: 12px 0 12px 4px; }
+  .ts-title, .ts-label { font-size: 14px; }
+  .ts-switch select { max-width: 9em; }
+}
+@container (max-width: 350px) {
+  .ts-switch select { padding: 0 5px; }
+  .ts-switch { gap: 2px; }
+  .ts-toolbar { gap: 4px; }
+  .ts-toolbar [role="status"] { font-size: 12px; }
+}
+
 .program-metadata-form {
   padding: 14px 20px;
   border-bottom: 1px solid var(--line);
