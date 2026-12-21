@@ -3918,14 +3918,14 @@ function renderCoaches() {
   mountPreviewDays();
 }
 
-function mountPreviewDays() {
+function mountPreviewDays(refresh) {
   const preview = state.templatePreview;
   void mountTemplateSchedule(els.content, preview, node => {
     if (state.workspaceConflict || state.workspaceSwitcher.pending || preview !== state.templatePreview || !preview.open) return;
     pushAppHistory();
     state.navStack.push(node);
     renderCurrentNode();
-  });
+  }, refresh);
 }
 
 async function handleContentClick(event) {
@@ -5437,6 +5437,7 @@ function renderTemplateLibrary(templates) {
   els.toolbar.innerHTML = "";
 
   const keptScroll = capturePreviewScroll(document);
+  const keptEntry = document.activeElement?.dataset?.templateEntry;
   const keptDraft = captureMetadataFormDraft(document);
 
   els.content.innerHTML = renderTemplateLibraryPageHtml({
@@ -5451,8 +5452,8 @@ function renderTemplateLibrary(templates) {
   });
 
   restoreMetadataFormDraft(keptDraft, document);
+  mountPreviewDays({ scroll: keptScroll, key: keptEntry });
   restorePreviewScroll(keptScroll, document);
-  mountPreviewDays();
   // The scope tabs scroll sideways on a phone: keep the active one in view.
   revealActiveTab(els.content);
 }

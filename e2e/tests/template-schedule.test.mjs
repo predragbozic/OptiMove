@@ -93,7 +93,37 @@ test("the library separates days and equal labels, and returns to the chosen wee
         else await click(last);
         await page.locator(".breadcrumb").filter({ hasText: "Week 2 / Day 7" }).waitFor();
         await page.getByText("Calf stretch", { exact: true }).first().waitFor();
-        await click(page.locator('.node-detail-footer [data-action="back"]'));
+        if (width === 390 || width === 1366) {
+          // Returning from a longer drill-down paints the cached preview first.
+          // Hold only the background GET until the coach can see the last day.
+          await page.setViewportSize({ width, height: 500 });
+          await page.clock.setFixedTime(new Date(Date.now() + 60_000));
+          const endpoint = /\/api\/templates\?scope=/;
+          let release;
+          const gate = new Promise(resolve => { release = resolve; });
+          await page.route(endpoint, async route => { await gate; await route.continue(); });
+          const response = page.waitForResponse(endpoint);
+          try {
+            await click(page.locator('.node-detail-footer [data-action="back"]'));
+            await last.waitFor();
+            assert.equal(await last.evaluate(el => document.activeElement === el), true);
+          } finally { release(); }
+          const refreshed = await response;
+          assert.equal(refreshed.status(), 200);
+          await refreshed.finished();
+          await page.unroute(endpoint);
+          await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+          await last.waitFor();
+          await shot("refreshed");
+          assert.ok(await last.evaluate(el => {
+            const rect = el.getBoundingClientRect();
+            const modal = el.closest(".program-preview-modal").getBoundingClientRect();
+            return rect.top >= modal.top && rect.bottom <= modal.bottom && document.activeElement === el;
+          }), "fresh library response keeps the selected day visible and focused");
+          await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
+        } else {
+          await click(page.locator('.node-detail-footer [data-action="back"]'));
+        }
         await last.waitFor();
         assert.equal(await page.locator(".ts-switch select").inputValue(), "1");
         assert.equal(await last.evaluate(e => document.activeElement === e), true);

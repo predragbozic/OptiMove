@@ -48,7 +48,7 @@ export function templatePages(detail) {
   return result;
 }
 
-export async function mountTemplateSchedule(root, preview, openNode) {
+export async function mountTemplateSchedule(root, preview, openNode, refresh) {
   const host = root.querySelector("[data-template-schedule]");
   if (!host || !preview.open || !preview.detail) return;
   const fallback = () => { if (host.isConnected) host.textContent = "Could not load the schedule. Close and reopen the preview."; };
@@ -71,14 +71,18 @@ export async function mountTemplateSchedule(root, preview, openNode) {
       mounted.unmount();
     });
     cleanup.observe(root, { childList: true, subtree: true });
-    if (preview.scheduleReturn) {
-      const { key, scroll } = preview.scheduleReturn;
-      delete preview.scheduleReturn;
-      restorePreviewScroll(scroll, root);
-      const button = host.querySelector(`[data-template-entry="${key}"]`);
-      button?.focus({ preventScroll: true });
-      button?.scrollIntoView?.({ block: "nearest" });
-    }
+    // A stale list paints twice on Back. The loading placeholder is too short
+    // to restore the offset until the real week is mounted on the second paint.
+    const back = preview.scheduleReturn;
+    const { key, scroll } = back || refresh || {};
+    const region = host.closest("[data-program-preview-scroll]");
+    if (!region || !scroll || region.dataset.planId !== scroll.planId || region.dataset.previewPanels !== scroll.panels) return;
+    if (back) delete preview.scheduleReturn;
+    restorePreviewScroll(scroll, root);
+    if (!key || (!back && document.activeElement !== document.body)) return;
+    const button = host.querySelector(`[data-template-entry="${key}"]`);
+    button?.focus({ preventScroll: true });
+    if (back) button?.scrollIntoView?.({ block: "nearest" });
   } catch {
     fallback();
   }
