@@ -12,6 +12,7 @@ import {
 } from "./athlete-questions-data.js";
 import { ATHLETE_QUESTIONS_PROMPT_LIMIT, ATHLETE_QUESTIONS_TITLE_ID, renderAthleteQuestionsPromptHtml } from "./athlete-questions-view.js";
 import { state } from "./state.js";
+import { beginRpeOpening } from "./rpe-opening.js";
 
 // The GO's sentence (decision 3), then its next step (the UX review: one sentence and one step).
 export const ATHLETE_QUESTION_NOT_OPEN = "This question isn't open right now. Open questions show here at the top of Home.";
@@ -139,7 +140,7 @@ export async function answerAthleteQuestion(questionId, handlers = {}) {
   // The question's form, by its kind; a form that did not open is told the same way for both (#633's LOW (b)).
   const wellness = row.formKind === "wellness";
   if (wellness) await handlers.openWellness?.(row.formId);
-  else await handlers.openRpe?.(row.formId);
+  else if (await handlers.openRpe?.(row.formId) === "superseded") return false;
   const formOpenFor = wellness ? handlers.wellnessFormOpenFor : handlers.rpeFormOpenFor;
   if (formOpenFor && !formOpenFor(row.formId)) {
     await handlers.reload?.();
@@ -211,7 +212,11 @@ export function athleteQuestionsBack(handlers = {}) {
 // form, or one sentence at the top of Home when it is not listed.
 export async function openCalendarQuestion(questionId, handlers = {}) {
   closeAthleteQuestionsPrompt({ focus: "none" });
-  await handlers.loadHome?.();
+  // loadHome switches tabs synchronously, then waits for the Home data.
+  const home = handlers.loadHome?.();
+  const current = beginRpeOpening();
+  await home;
+  if (!current()) return false;
   if (!findAthleteQuestion(questionId)) {
     setAthleteQuestionsNotice(ATHLETE_QUESTION_NOT_OPEN);
     handlers.render?.();
@@ -225,5 +230,5 @@ export async function openCalendarQuestion(questionId, handlers = {}) {
 registerAthleteQuestionsPainter(() => {
   if (!athleteQuestionsPromptOpen()) return;
   const open = new Set(athleteOpenQuestionRows(state.athleteQuestions?.rows, athleteQuestionsNow()).map((row) => row.questionId));
-  if (!shownIds.some((id) => open.has(id))) closeAthleteQuestionsPrompt({ focus: "card" });
+  if (shownIds.some((id) => !open.has(id))) closeAthleteQuestionsPrompt({ focus: "card" });
 });

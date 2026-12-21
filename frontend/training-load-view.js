@@ -2,6 +2,7 @@ import { dashboardOrganizationFilterLabel, dashboardUsesOrganizationFilter } fro
 import { calendarRpeMissing, scheduleRpeFollowUpOccurrence } from "./training-load-calendar-data.js";
 import { canManageExternalSchedules } from "./permission-nav.js";
 import { state } from "./state.js";
+import { athleteQuestionHoldsAssignment } from "./athlete-questions-data.js";
 import { buildWeeklyCalendarMonth } from "./weekly-plan.js";
 import { addDaysIso, weekMondayIso, escapeAttr, escapeHtml, formatDate, formatDayMonth, formatWeekday, initialsFor, localDateIso, localDateIsoInTimeZone, localMonthIsoInTimeZone, monthMatrixIso } from "./utils.js";
 import { ICON_CHECK, ICON_X } from "./builder-structure.js";
@@ -86,10 +87,11 @@ export function athleteLoadPreviewHtml(livePreview) {
     : "Training load: enter the minutes";
 }
 
-function sessionLabel(session) {
+function sessionLabel(session, withTime = false) {
   const parts = [];
   if (session.sessionName) parts.push(session.sessionName);
-  if (session.amPm) parts.push(session.amPm);
+  if (withTime && session.sessionTime) parts.push(session.sessionTime.slice(0, 5));
+  else if (session.amPm) parts.push(session.amPm);
   if (session.bta) parts.push(session.bta);
   return parts.length ? parts.join(" · ") : "Training session";
 }
@@ -99,6 +101,25 @@ function sessionLabel(session) {
 // session_feedback), so exactly one of these is ever populated.
 function sessionRowId(session) {
   return session.sessionId || session.externalAssignmentId || "";
+}
+
+// Calendar questions already have an Answer button on Home. Keep unrelated
+// sessions, including ones with the same title and time, and fall back to
+// Session feedback whenever the questions card is unavailable.
+function homeFeedbackRows(today) {
+  return (today?.sessions || []).filter(s => s.source !== "scheduled_external"
+    || !athleteQuestionHoldsAssignment("rpe", s.externalAssignmentId));
+}
+
+function athleteSourceLabel(session) {
+  if (session.source !== "scheduled_external") return "Weekly plan";
+  return athleteQuestionHoldsAssignment("rpe", session.externalAssignmentId) ? "Calendar event" : "RPE request";
+}
+
+function athleteSourceTag(session) {
+  return session.source === "scheduled_external"
+    ? renderOutsidePlanTagHtml(session, { word: athleteSourceLabel(session) })
+    : '<span class="training-load-plan-tag">Weekly plan</span>';
 }
 
 // "OUTSIDE PLAN" - a small, neutral tag (no color-coding beyond the
@@ -131,15 +152,15 @@ export function renderTrainingLoadAthleteOverlaysHtml() {
 }
 
 export function renderTrainingLoadHomeCardHtml(athleteToday) {
-  const sessions = athleteToday?.sessions || [];
+  const sessions = homeFeedbackRows(athleteToday);
   const unrated = sessions.filter((s) => !s.rated);
   if (!unrated.length) return "";
   const multiple = unrated.length > 1;
   return `
-    <button type="button" class="panel training-load-home-card" data-action="training-load-home-card-open" data-count="${unrated.length}" data-session-id="${escapeAttr(unrated[0] ? sessionRowId(unrated[0]) : "")}">
+    <button type="button" class="panel training-load-home-card" data-action="training-load-home-card-open" data-count="${unrated.length}" data-session-id="${escapeAttr(sessionRowId(unrated[0]))}" data-rpe-source="${unrated[0].source === "scheduled_external" ? "scheduled_external" : "planned"}">
       <div class="training-load-home-card-body">
-        <p class="eyebrow">Session feedback</p>
-        <p class="muted">${multiple ? `${unrated.length} sessions waiting for RPE` : `Rate today's session: ${escapeHtml(sessionLabel(unrated[0]))}`}</p>
+        <p class="eyebrow">${multiple ? "Session feedback" : athleteSourceLabel(unrated[0]) + " · RPE"}</p>
+        <p class="muted">${multiple ? `${unrated.length} sessions waiting for RPE` : `Rate today's session: ${escapeHtml(sessionLabel(unrated[0], true))}`}</p>
       </div>
       <span class="training-load-home-card-cta">${multiple ? "View all" : "Rate session"} &rsaquo;</span>
     </button>
@@ -172,7 +193,7 @@ export function renderTrainingLoadWeekButtonHtml(homeWeek) {
 // form that would only end in a 409 - see training-load-actions.js's own
 // openRpeFormForSessionId guard, this is the matching render-side gate).
 export function renderTrainingLoadSessionListHtml(athleteToday) {
-  const sessions = athleteToday?.sessions || [];
+  const sessions = homeFeedbackRows(athleteToday);
   return `
     <div class="training-load-overlay">
       <button class="training-load-overlay-backdrop" type="button" data-action="training-load-close-list" aria-label="Close"></button>
@@ -193,15 +214,15 @@ function renderAthleteSessionRowHtml(session) {
   if (session.rated) {
     return `
       <div class="training-load-list-row is-rated">
-        <span class="training-load-list-row-name">${escapeHtml(sessionLabel(session))}${renderOutsidePlanTagHtml(session)}</span>
+        <span class="training-load-list-row-name">${escapeHtml(sessionLabel(session, true))}${athleteSourceTag(session)}</span>
         <span class="training-load-status-pill training-load-status-rated">${escapeHtml(formatAthleteFeedbackSummary(session.feedback))}</span>
         ${renderRpeAnswerLineHtml(session)}
       </div>
     `;
   }
   return `
-    <button type="button" class="training-load-list-row" data-action="training-load-open-rpe-form" data-session-id="${escapeAttr(sessionRowId(session))}">
-      <span class="training-load-list-row-name">${escapeHtml(sessionLabel(session))}${renderOutsidePlanTagHtml(session)}</span>
+    <button type="button" class="training-load-list-row" data-action="training-load-open-rpe-form" data-session-id="${escapeAttr(sessionRowId(session))}" data-rpe-source="${session.source === "scheduled_external" ? "scheduled_external" : "planned"}">
+      <span class="training-load-list-row-name">${escapeHtml(sessionLabel(session, true))}${athleteSourceTag(session)}</span>
       <span class="training-load-status-pill training-load-status-unrated">Rate session &rsaquo;</span>
     </button>
   `;
@@ -286,7 +307,7 @@ function renderAthleteWeeklySessionRowHtml(session, date, todayIso) {
       <div class="training-load-session-row">
         <span class="training-load-session-time">${escapeHtml((session.sessionTime || "").slice(0, 5))}</span>
         <span class="training-load-session-main">
-          <span class="training-load-session-name">${escapeHtml(sessionLabel(session))}${renderOutsidePlanTagHtml(session)}</span>
+          <span class="training-load-session-name">${escapeHtml(sessionLabel(session))}${athleteSourceTag(session)}</span>
         </span>
         <span class="training-load-status-pill training-load-status-rated">${escapeHtml(formatAthleteFeedbackSummary(session.feedback))}</span>
         ${renderRpeAnswerLineHtml(session)}
@@ -305,10 +326,10 @@ function renderAthleteWeeklySessionRowHtml(session, date, todayIso) {
     `;
   }
   return `
-    <button type="button" class="training-load-session-row is-clickable" data-action="training-load-open-rpe-form" data-session-id="${escapeAttr(sessionRowId(session))}">
+    <button type="button" class="training-load-session-row is-clickable" data-action="training-load-open-rpe-form" data-session-id="${escapeAttr(sessionRowId(session))}" data-rpe-source="${session.source === "scheduled_external" ? "scheduled_external" : "planned"}">
       <span class="training-load-session-time">${escapeHtml((session.sessionTime || "").slice(0, 5))}</span>
       <span class="training-load-session-main">
-        <span class="training-load-session-name">${escapeHtml(sessionLabel(session))}${renderOutsidePlanTagHtml(session)}</span>
+        <span class="training-load-session-name">${escapeHtml(sessionLabel(session))}${athleteSourceTag(session)}</span>
       </span>
       <span class="training-load-status-pill training-load-status-unrated">Rate session &rsaquo;</span>
     </button>
@@ -349,7 +370,7 @@ export function renderRpeFormHtml(form) {
         <div class="training-load-rpe-head">
           <div>
             <p class="eyebrow">Rate session</p>
-            <h3>${escapeHtml(sessionLabel(form))}${renderOutsidePlanTagHtml(form)}</h3>
+            <h3>${escapeHtml(sessionLabel(form, true))}${athleteSourceTag(form)}</h3>
             ${form.date ? `<p class="muted">${escapeHtml(formatDate(form.date))}</p>` : ""}
           </div>
           <button class="plain-button icon-button" type="button" data-action="training-load-close-rpe-form" aria-label="Cancel">&times;</button>
@@ -667,8 +688,8 @@ function renderScheduleSessionRowHtml(session, date, stale = false) {
           <button type="button" class="plain-button compact-button" data-action="training-load-toggle-session-tracking" data-session-id="${escapeAttr(session.sessionId)}" data-currently-enabled="${session.trainingLoadEnabled === true ? "true" : "false"}" ${stale ? "disabled" : ""}>
             ${session.trainingLoadEnabled === true ? "Turn tracking off" : "Turn tracking on"}
           </button>
-          <button type="button" class="plain-button compact-button" data-action="training-load-toggle-session-rpe" data-session-id="${escapeAttr(session.sessionId)}" data-currently-enabled="${session.rpeEnabled !== false ? "true" : "false"}" ${stale || session.trainingLoadEnabled !== true ? "disabled" : ""} title="${session.trainingLoadEnabled === true ? "" : "Turn tracking on first"}">
-            ${session.rpeEnabled !== false ? "Turn RPE off" : "Turn RPE on"}
+          <button type="button" class="plain-button compact-button" data-action="training-load-toggle-session-rpe" data-session-id="${escapeAttr(session.sessionId)}" data-currently-enabled="${(session.actionable ?? session.rpeEnabled) !== false ? "true" : "false"}" ${stale || session.trainingLoadEnabled !== true ? "disabled" : ""} title="${session.trainingLoadEnabled === true ? "" : "Turn tracking on first"}">
+            ${(session.actionable ?? session.rpeEnabled) !== false ? "Turn RPE off" : "Request RPE"}
           </button>
         </div>
       ` : ""}
@@ -799,7 +820,7 @@ export function renderPlannedRpeMasterToggleHtml() {
         </button>
         <span class="tests-notification-row-label">
           Automatically collect RPE for planned sessions
-          <span class="muted training-load-master-toggle-hint">Request RPE after sessions created in the Weekly Plan. Individual sessions can still be turned off.</span>
+          <span class="muted training-load-master-toggle-hint">Individual requests still work when automatic collection is off.</span>
         </span>
       </div>
       ${setting.error ? `<p class="builder-error">${escapeHtml(setting.error)}</p>` : ""}

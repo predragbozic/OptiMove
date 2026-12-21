@@ -575,7 +575,7 @@ test("planned reminder includes only a missing athlete with an unanswered action
   const item = eventItem(E1, { athletes });
   const weekly = weeklyOf({ [EV_DAY]: [
     plannedRow(ANA.athleteId, L1, { rpe: 5 }),
-    plannedRow(BEN.athleteId, L1),
+    { ...plannedRow(BEN.athleteId, L1, { ws: false }), rpeExplicit: true },
     plannedRow(CYRA.athleteId, L1, { ws: false }),
     plannedRow(DORA.athleteId, L1),
     { ...plannedRow(ELI.athleteId,L1), canSendPlannedRpeReminder:false },

@@ -4,6 +4,7 @@ import { els } from "./dom.js";
 import { openMessageConversation } from "./messages.js";
 import { fitPanelToViewport } from "./panel-fit.js";
 import { state } from "./state.js";
+import { beginRpeOpening } from "./rpe-opening.js";
 import { escapeAttr, escapeHtml } from "./utils.js";
 
 const weatherPreferencesPath = "/api/notifications/calendar-weather-preferences";
@@ -333,12 +334,26 @@ export async function openProgramPushNotice(id) {
   }
 }
 
+let plannedRpeChanged;
+export function onPlannedRpeChange(listener) {
+  plannedRpeChanged = listener;
+}
+const requestIds = rows => (rows || []).filter(n =>
+  (n.type === "training_load_planned_reminder" && n.metadata?.explicitRequest)
+  || (["calendar_question_asked", "calendar_question_moved"].includes(n.type) && n.metadata?.kind === "rpe"))
+  .map(n => [n.type, n.id, n.metadata?.questionId, n.body].join(":")).sort().join("|");
+
 export async function loadNotifications({ silent = false } = {}) {
   if (!state.currentUser) return;
+  const user = state.currentUser;
+  const inbox = state.notifications;
   state.notifications.loading = !silent;
   try {
     const data = await api("/api/notifications");
+    if (user !== state.currentUser || inbox !== state.notifications) return;
+    const previous = requestIds(inbox.rows);
     state.notifications.rows = data.notifications || [];
+    if (previous !== requestIds(inbox.rows)) plannedRpeChanged?.();
     state.notifications.unreadCount = data.unreadCount || 0;
     state.notifications.error = "";
   } catch (error) {
@@ -479,32 +494,23 @@ export async function handleNotificationAction(action, handlers = {}) {
   // RPE form (see trainingLoadNotificationWorker.js and trainingLoad.js's
   // own remind route, both write entity_type: 'training_load_external_
   // assignment').
-  if (type === "notification-open-planned-rpe") {
-    const { notificationId, logicalSessionId, scheduledDate } = action.dataset;
-    await markReadBeforeLeaving(notificationId, handlers);
+  if (type === "notification-open-planned-rpe" || type === "notification-open-training-load-assignment"
+      || type === "notification-open-calendar-question") {
+    // Order belongs to the click, even if marking a notification read is slow.
+    const current = beginRpeOpening();
+    const { notificationId, logicalSessionId, scheduledDate, assignmentId, questionId } = action.dataset;
+    if (notificationId) await markNotificationRead(notificationId);
+    if (!current()) return true;
+    handlers.discardLeave?.();
     state.notifications.open = false;
     renderNotifications();
-    if (logicalSessionId) await handlers.openPlannedRpe?.(logicalSessionId, scheduledDate);
-    return true;
-  }
-  if (type === "notification-open-training-load-assignment") {
-    const id = action.dataset.notificationId;
-    const assignmentId = action.dataset.assignmentId;
-    await markReadBeforeLeaving(id, handlers);
-    state.notifications.open = false;
-    renderNotifications();
-    if (assignmentId) await handlers.openTrainingLoadAssignment?.(assignmentId);
-    return true;
-  }
-  // K2b-2a-3: a calendar question (calendar_question_asked / _moved, athlete side) - Home, then the question's own
-  // form when it is open, or one sentence when it is not (athlete-questions-actions.js openCalendarQuestion).
-  if (type === "notification-open-calendar-question") {
-    const id = action.dataset.notificationId;
-    const questionId = action.dataset.questionId;
-    await markReadBeforeLeaving(id, handlers);
-    state.notifications.open = false;
-    renderNotifications();
-    if (questionId) await handlers.openCalendarQuestion?.(questionId);
+    if (type === "notification-open-planned-rpe") {
+      if (logicalSessionId) await handlers.openPlannedRpe?.(logicalSessionId, scheduledDate);
+    } else if (type === "notification-open-training-load-assignment") {
+      if (assignmentId) await handlers.openTrainingLoadAssignment?.(assignmentId);
+    } else if (questionId) {
+      await handlers.openCalendarQuestion?.(questionId);
+    }
     return true;
   }
   // Final digest (training_load_external_final_digest, coach side) - opens

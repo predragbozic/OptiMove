@@ -82,3 +82,16 @@ test("3. an unknown sessionId (not found in the current draft) is a safe no-op -
   assert.equal(result, true);
   assert.equal(calls.length, 0);
 });
+
+test("Request RPE on an inherited but inactive session asks on the first click and cancels on the next", async () => {
+  const inherited = { rpeEnabled: true, rpeRequested: false };
+  state.builder = { draft: makeDraft(inherited) };
+  const calls = installFetchMock([
+    { status: 200, body: makeDraft({ ...inherited, rpeRequested: true }) },
+    { status: 200, body: makeDraft({ ...inherited, rpeEnabled: false }) },
+  ]);
+  const click = () => handleBuilderWorkspaceAction(fakeAction({ action: "builder-toggle-session-rpe", sessionId: "session-1" }), handlers());
+  await click();
+  await click();
+  assert.deepEqual(calls.map(c => c.body.rpeEnabled), [true, false]);
+});

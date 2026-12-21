@@ -795,6 +795,48 @@ test("the first Submit platform exception requires a current workspace, holding 
   }
 });
 
+test("explicit requests respect separate sibling flags and require proven lineage with unchanged raw RPE", async () => {
+  const origin = await fixturePlan(athleteId, "active", "2032-06-07");
+  const { rows: [athlete] } = await db.query("select athlete_id from public.athletes where id=$1", [athleteId]);
+  const duplicate = async (weekStart) => {
+    const response = await http.api(coach.cookie, "/api/builder/plans/" + origin.id + "/duplicate", {
+      method: "POST", body: { athleteIds: [athlete.athlete_id], weekStart },
+    });
+    assert.equal(response.status, 201, response.text);
+    return response.body.plan.id;
+  };
+  const primary = await duplicate("2032-06-14");
+  const sibling = await duplicate("2032-06-21");
+  await db.query("update plans.plans set status='active',builder_batch_id=$1 where id=any($2::uuid[])", [randomUUID(), [primary,sibling]]);
+  const onlySession = async (id) => (await db.query(
+    "select ps.id,ps.logical_session_id from plans.plan_sessions ps join plans.plan_days pd on pd.id=ps.plan_day_id where pd.plan_id=$1", [id],
+  )).rows[0];
+  const draft = await openEditDraft(primary);
+  const draftRow = await onlySession(draft);
+  const changed = await http.api(coach.cookie, draftSession(draftRow.id), { method: "PATCH", body: { rpeEnabled: true } });
+  assert.equal(changed.status, 200, changed.text);
+  const siblingRow = await onlySession(sibling);
+
+  const submit = () => http.api(coach.cookie, "/api/builder/plans/" + draft + "/submit", { method: "POST", body: { batchScope: "all" } });
+  await db.query("update plans.plan_sessions set rpe_enabled=false where id=$1", [siblingRow.id]);
+  const choice = await submit();
+  assert.equal(choice.status, 409, choice.text);
+  assert.equal(choice.body.code, "batch_members_need_choice");
+  assert.equal((await flags(siblingRow.id)).rpe_enabled, false);
+  await db.query("update plans.plan_sessions set rpe_enabled=true,logical_session_id=$2 where id=$1", [siblingRow.id, randomUUID()]);
+  const refused = await submit();
+  assert.equal(refused.status, 409, refused.text);
+  assert.equal(refused.body.code, "rpe_sibling_unmatched");
+  assert.equal((await flags((await onlySession(primary)).id)).rpe_enabled, true);
+  assert.equal((await flags(siblingRow.id)).rpe_enabled, true);
+  assert.equal((await flags(draftRow.id)).rpe_enabled, true);
+  await db.query("update plans.plan_sessions set logical_session_id=$2 where id=$1", [siblingRow.id, siblingRow.logical_session_id]);
+  const saved = await submit();
+  assert.equal(saved.status, 200, saved.text);
+  const { rows } = await db.query("select rpe_explicit from plans.plan_sessions where id=any($1::uuid[])", [[(await onlySession(primary)).id, siblingRow.id]]);
+  assert.deepEqual(rows, [{rpe_explicit:true}, {rpe_explicit:true}]);
+});
+
 test("a weekly batch edit requires a proven sibling for a recorded RPE change, even in the same slot", async () => {
   const origin = await fixturePlan(athleteId, "active", "2027-06-07");
   const { rows: [athlete] } = await db.query("select athlete_id from public.athletes where id=$1", [athleteId]);

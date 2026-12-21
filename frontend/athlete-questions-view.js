@@ -28,7 +28,7 @@ export function athleteQuestionDayWord(iso, today) {
 // "Training · Today 17:00".
 export function athleteQuestionEventLine(row, today) {
   const when = [athleteQuestionDayWord(row.eventDay, today), row.eventStart].filter(Boolean).join(" ");
-  return [row.eventTitle || "Event", when].filter(Boolean).join(" · ");
+  return [row.kind === "rpe" && row.eventTitle ? "Calendar event" : "", row.eventTitle || "Event", when].filter(Boolean).join(" · ");
 }
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -127,7 +127,11 @@ export function renderAthleteQuestionsCardHtml(slice = state.athleteQuestions, n
 // the same question's button, or the card's title when that row has gone. Without the card on the page: nothing.
 export function repaintAthleteQuestionsCard(doc = globalThis.document) {
   const card = doc?.querySelector?.("section.athlete-questions-card");
-  if (!card) return false;
+  if (!card) {
+    const anchor = doc?.querySelector?.(".athlete-home [data-home-rpe]");
+    if (anchor) anchor.insertAdjacentHTML("beforebegin", renderAthleteQuestionsCardHtml());
+    return Boolean(anchor);
+  }
   const active = doc.activeElement;
   const inside = Boolean(active && card.contains(active));
   const focusQuestion = inside ? active.getAttribute("data-question-id") : null;

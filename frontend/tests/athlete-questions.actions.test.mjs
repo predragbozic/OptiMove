@@ -540,7 +540,7 @@ test("Q14. the card: at the top of Home with one Answer per open question; gone 
   assert.equal(section.children[1], card(), "right after the header");
   assert.equal($("#athleteQuestionsTitle").textContent, "Questions from your coach");
   assert.equal($$("section.athlete-questions-card [data-action='athlete-questions-answer']").length, 2);
-  assert.match($$("section.athlete-questions-card [data-action='athlete-questions-answer']")[0].getAttribute("aria-label"), /^Answer: How hard was it\? Training · Today 16:00$/);
+  assert.match($$("section.athlete-questions-card [data-action='athlete-questions-answer']")[0].getAttribute("aria-label"), /^Answer: How hard was it\? Calendar event · Training · Today 16:00$/);
   world.questions[0].answered = true;
   const before = mineCalls(calls).length;
   const reading = athleteQuestionsAnswered("ext-1");

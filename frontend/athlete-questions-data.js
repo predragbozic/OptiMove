@@ -120,10 +120,10 @@ export function resetAthleteQuestions() {
 
 // The read. `render` paints Home again (only while Home is on screen; the caller's own check). Resolves when the read
 // has settled; never throws.
-export function loadAthleteQuestions({ render } = {}) {
+export function loadAthleteQuestions({ render, fresh = false } = {}) {
   if (render) lastRender = render;
   const contextKey = athleteQuestionsContextKey();
-  if (inFlight && inFlight.contextKey === contextKey && inFlight.generation === generation) return inFlight.promise;
+  if (!fresh && inFlight && inFlight.contextKey === contextKey && inFlight.generation === generation) return inFlight.promise;
   const run = ++generation;
   const current = () => run === generation && athleteQuestionsContextKey() === contextKey;
   if (g().contextKey !== contextKey) state.athleteQuestions = { ...emptyAthleteQuestionsState(), contextKey };
@@ -224,13 +224,13 @@ export function startAthleteQuestionsTick() {
   tickTimer = globalThis.setInterval(athleteQuestionsTick, ATHLETE_QUESTIONS_TICK_MS);
   tickTimer?.unref?.();
 }
-export function athleteQuestionsTick() {
+export function athleteQuestionsTick({ force = false } = {}) {
   if (state.activeTab !== "athlete-home") {
     stopAthleteQuestionsTick();
     return false;
   }
   const next = signatureOf();
-  if (next === tickSignature) return false;
+  if (!force && next === tickSignature) return false;
   tickSignature = next;
   for (const paint of painters) paint();
   return true;

@@ -5,7 +5,7 @@ import { insertRows, ITEM_FIELDS } from "./builderTreeBatch.js";
 import { completeCopiedExerciseImages } from "./exerciseSnapshotMedia.js";
 
 const dayFields = ["date", "day_order", "day_note", "block_index", "block_order", "block_name", "block_type"];
-const sessionFields = ["am_pm", "bta", "session_time", "session_order", "name", "rpe_enabled", "training_load_enabled"];
+const sessionFields = ["am_pm", "bta", "session_time", "session_order", "name", "rpe_enabled", "training_load_enabled", "rpe_explicit"];
 const nodeFields = ["node_type", "node_order", "name", "color", "icon_url", "short_note", "note"];
 const values = (row, fields) => fields.map(field => row[field] ?? (field.endsWith("_source") ? "legacy" : null));
 
@@ -112,7 +112,7 @@ function hasCanonicalWeeklyDays(tree) {
 
 function matchesWeeklyTrainingDefaults(session, plan) {
   const tracks = session.bta === "T" && plan.track_training_load_default === true;
-  return session.training_load_enabled === tracks && session.rpe_enabled === (tracks && plan.request_rpe_default === true);
+  return !session.rpe_explicit && session.training_load_enabled === tracks && session.rpe_enabled === (tracks && plan.request_rpe_default === true);
 }
 
 export async function appendWeeklyBatchSession(client, sourceId, siblingIds, sessionIds, { preserveIndividual = false } = {}) {

@@ -29,7 +29,7 @@
 // silently revert the flags. The copies are locked FOR UPDATE here, in
 // ascending id. One statement locks the copies and one writes, whatever the
 // number of sessions.
-export async function writePublishedSessionFlags(client, { sessions, trainingLoadEnabled, rpeEnabled }) {
+export async function writePublishedSessionFlags(client, { sessions, trainingLoadEnabled, rpeEnabled, explicitRequest = false }) {
   for (const flag of [trainingLoadEnabled, rpeEnabled]) {
     if (flag !== undefined && typeof flag !== "boolean") throw new TypeError("writePublishedSessionFlags: a flag is a boolean or undefined");
   }
@@ -61,10 +61,11 @@ export async function writePublishedSessionFlags(client, { sessions, trainingLoa
     `update plans.plan_sessions
         set training_load_enabled = coalesce($1::boolean, training_load_enabled),
             rpe_enabled = coalesce($2::boolean, rpe_enabled) and coalesce($1::boolean, training_load_enabled),
+            rpe_explicit = rpe_explicit or ($4::boolean and coalesce($1::boolean, training_load_enabled)),
             updated_at = now()
       where id = any($3::uuid[])
       returning id, rpe_enabled`,
-    [trainingLoadEnabled ?? null, rpeEnabled ?? null, idsToUpdate],
+    [trainingLoadEnabled ?? null, rpeEnabled ?? null, idsToUpdate, explicitRequest],
   );
   // The draft copies asked for RPE that kept it off (their own tracking is
   // off), so the caller can say so instead of claiming the copy follows.

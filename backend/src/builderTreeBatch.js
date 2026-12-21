@@ -109,11 +109,13 @@ export async function loadBuilderDaySessions(client, dayIds) {
   return rows;
 }
 
-export async function copyBuilderDaySessions(client, dayMap, { preserveLogicalId = false, sourceSessions = null } = {}) {
+export async function copyBuilderDaySessions(client, dayMap, { preserveLogicalId = false, copyExplicit = false, sourceSessions = null } = {}) {
   if (!dayMap.size) return new Map();
   const sessions = sourceSessions ?? await loadBuilderDaySessions(client, [...dayMap.keys()]);
   const fields = ["am_pm", "bta", "session_time", "session_order", "name", "rpe_enabled", "training_load_enabled"];
   if (preserveLogicalId) fields.push("logical_session_id");
+  // Only an edit round-trip or the chosen members of this weekly batch.
+  if (preserveLogicalId || copyExplicit) fields.push("rpe_explicit");
   const copies = new Map(sessions.map(session => [session.id, randomUUID()]));
   await insertRows(client, "plan_sessions", `id, plan_day_id, ${fields.join(", ")}`,
     sessions.map(session => [copies.get(session.id), dayMap.get(session.plan_day_id), ...fields.map(field => session[field])]));

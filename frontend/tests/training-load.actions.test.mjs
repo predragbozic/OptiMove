@@ -1150,7 +1150,13 @@ test("Q4. a RATED outside-plan row is a no-op, same guard as a rated planned row
 test("Q5. submitting an OUTSIDE-PLAN form posts to the external-assignment endpoint, never the planned one", async () => {
   resetState();
   renderCount = 0;
+  const date = "2026-08-24";
+  const sessions = [{ source: "scheduled_external", externalAssignmentId: "asg-9", rated: false },
+    { source: "planned", sessionId: "asg-9", rated: false }];
+  state.trainingLoad.athleteToday = { date, sessions };
+  state.trainingLoad.athleteHomeWeek.data = { days: [{ date, sessions }] };
   state.trainingLoad.rpeForm = emptyRpeForm({
+    date,
     externalAssignmentId: "asg-9",
     source: "scheduled_external",
     sessionName: "National team camp",
@@ -1170,6 +1176,8 @@ test("Q5. submitting an OUTSIDE-PLAN form posts to the external-assignment endpo
   assert.equal(fetchCalls[0].method, "POST");
   assert.deepEqual(Object.keys(fetchCalls[0].body).sort(), ["durationMinutes", "note", "rpe"], "never a client-computed sRPE, and never sessionId/externalAssignmentId in the body - identity is in the URL");
   assert.equal(state.trainingLoad.rpeForm.savedFeedback.srpe, 270);
+  assert.deepEqual(state.trainingLoad.athleteToday.sessions.map(s => s.rated), [true, false]);
+  assert.deepEqual(state.trainingLoad.athleteHomeWeek.data.days[0].sessions.map(s => s.rated), [true, false]);
   assert.equal(state.trainingLoad.rpeForm.saving, false);
 });
 
@@ -1502,7 +1510,7 @@ test("U1. the master toggle renders disabled and unchecked before the real value
   assert.ok(html.includes("disabled"));
   assert.ok(!html.includes("is-on"));
   assert.ok(html.includes("Automatically collect RPE for planned sessions"));
-  assert.ok(html.includes("Request RPE after sessions created in the Weekly Plan. Individual sessions can still be turned off."));
+  assert.ok(html.includes("Individual requests still work when automatic collection is off."));
 });
 
 test("U2. once loaded, the toggle reflects the real value and is clickable - ON shows is-on and no 'off' note, OFF shows neither is-on nor a checked switch but DOES show the off note", () => {
@@ -2419,4 +2427,30 @@ test("X5b. cross-section race, B resolves BEFORE A: Today ends up showing B's re
   const todaySession = state.trainingLoad.weekly.today.data.days[0].sessions.find((s) => s.sessionId === "sess-1");
   assert.ok(todaySession, "Today's own session must be present");
   assert.equal(todaySession.rpeEnabled, false, "Today must still show B's real, fresh rpeEnabled:false - A's later, stale response must never clobber it, regardless of resolution order");
+});
+
+test("Home shows an event assignment once, and keeps the matching weekly training and other schedules", async () => {
+  resetState();
+  const kept = state.athleteQuestions;
+  const date = "2026-12-21";
+  const planned = session({ sessionId:"s-one", sessionName:"Field", sessionTime:"14:20:00" });
+  const event = externalSession({ externalAssignmentId:"event-one",sessionName:"Field" });
+  const regular = externalSession({ externalAssignmentId:"other",sessionName:"Field" });
+  const today={date,sessions:[event,planned]};
+  try {
+    state.athleteQuestions = {status:"ready", rows:[{formKind:"rpe", formId:"event-one", closesAt:"2099-01-01T00:00:00Z"}]};
+    const html=renderTrainingLoadHomeCardHtml(today);
+    assert.match(html,/Weekly plan/);
+    assert.match(html,/14:20/);
+    assert.match(html,/data-count="1" data-session-id="s-one" data-rpe-source="planned"/);
+    assert.equal(renderTrainingLoadHomeCardHtml({date,sessions:[event]}),"");
+    const list=renderTrainingLoadSessionListHtml({date,sessions:[event,planned,regular]});
+    assert.doesNotMatch(list,/event-one/);
+    assert.match(list,/other" data-rpe-source="scheduled_external"/);
+    assert.match(list,/Weekly plan/);
+    assert.match(renderRpeFormHtml(emptyRpeForm(event)),/Calendar event/);
+    state.athleteQuestions = {status:"hidden", rows:[]};
+    assert.match(renderTrainingLoadHomeCardHtml(today),/data-count="2"/);
+    assert.match(renderRpeFormHtml(emptyRpeForm(regular)),/RPE request/);
+  } finally { state.athleteQuestions=kept; }
 });

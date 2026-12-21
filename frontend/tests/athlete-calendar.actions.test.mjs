@@ -467,3 +467,14 @@ test("K21. Open training hands its handler the session, the day and the card's t
   await handleAthleteCalendarAction(fakeAction({ action: "athlete-calendar-back" }), handlers);
   assert.deepEqual(seen, [["openTraining", { sessionId: "ps-9", date: TODAY, title: "Gym · upper body" }], ["back"]]);
 });
+
+test("Each linked training has its own distinct RPE action when two are missing", () => {
+  const event = eventCard({ sessions:[
+    session({sessionId:"s-am",time:"09:15"}), session({sessionId:"s-pm",time:"18:30"}),
+  ] });
+  const actions = data.athleteCalendarCard(event,{today:TODAY}).buttons.filter(b=>b.action==="rate-session");
+  assert.deepEqual(actions.map(b=>b.sessionId),["s-am","s-pm"]);
+  assert.match(actions[0].label,/09:15/);
+  assert.match(actions[1].label,/18:30/);
+  assert.equal(actions.filter(b=>b.primary).length,1);
+});

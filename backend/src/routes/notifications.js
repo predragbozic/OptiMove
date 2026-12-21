@@ -1,3 +1,4 @@
+import { plannedRpeVisibleSql } from "../plannedRpeNotices.js";
 import { Router } from "express";
 import { weatherNoticeEligibleSql, weatherTypeListSql } from "../calendarWeatherReminders.js";
 import { query } from "../db.js";
@@ -18,10 +19,10 @@ const router = Router();
 // Athlete is a workspace choice, not a property of every request by a dual-role account.
 // Older databases and restricted readers must still be able to use the ordinary inbox.
 // PostgreSQL resolves relations even in an inactive OR branch, so check first.
-async function weatherAthlete(req) {
+async function weatherAthlete(req, snapshot) {
   const athleteId = req.authz?.athleteId;
   if (!athleteId) return false;
-  const { workspace } = await resolveActiveWorkspaceReadOnly(req.user.id, req.authz);
+  const workspace = snapshot === undefined ? (await resolveActiveWorkspaceReadOnly(req.user.id, req.authz)).workspace : snapshot;
   if (workspace?.type !== "athlete") return false;
   const { rows } = await query(`
     select 1 from public.athletes a
@@ -35,16 +36,55 @@ async function weatherAthlete(req) {
   return rows.length > 0;
 }
 
-async function weatherAccessSql(req, delivery = false) {
+async function weatherAccessSql(req, delivery = false, snapshot) {
   if (delivery && process.env.OPTIMOVE_WEATHER_REMINDERS !== "deliver") return "false";
-  if (!(await weatherAthlete(req))) return "false";
+  if (!(await weatherAthlete(req, snapshot))) return "false";
   return delivery ? weatherNoticeEligibleSql("n", { delivery: true }) : weatherNoticeEligibleSql("n");
 }
 
 // Keep other types under their existing per-route rules. Eligibility belongs in
 // each SELECT/UPDATE predicate, before pagination and without a separate ID read.
-async function bellVisibilitySql(req) {
-  return `(case when n.type in (${weatherTypeListSql}) then ${await weatherAccessSql(req)} else true end)`;
+async function bellVisibilitySql(req, allowed) {
+  let planned = "false";
+  let calendarRpe = "false";
+  const athleteId = req.authz?.athleteId;
+  const workspace = athleteId ? (await resolveActiveWorkspaceReadOnly(req.user.id, req.authz)).workspace ?? null : null;
+  if (workspace?.type === "athlete" && (allowed ?? await athleteTrainingLoadAllowed(athleteId))) {
+    planned = plannedRpeVisibleSql;
+    // Match the exact question and this recipient's feedback. Someone else's
+    // answer to a team event must not close the question for this athlete.
+    calendarRpe = `exists (
+      select 1 from calendar.event_questions q
+        join calendar.events e on e.id = q.event_id and e.status = 'planned'
+        join public.athletes recipient on recipient.user_id = n.recipient_user_id and recipient.is_active
+       where q.event_id = n.entity_id and q.id::text = n.metadata->>'questionId'
+         and q.kind = 'rpe' and q.ended_at is null
+         and calendar.questions_enabled(calendar.event_club_id(q.event_id))
+         and calendar.athlete_reached_on_day(q.event_id, recipient.id, q.window_date)
+         -- A period still covers the day a member leaves. Recheck current access too.
+         and exists (
+           select 1 from calendar.event_targets t
+             join public.athlete_memberships m on m.athlete_id = recipient.id and m.status = 'active'
+            where t.event_id = q.event_id and m.club_id = calendar.event_club_id(q.event_id)
+              and (e.owner_scope <> 'team' or m.team_id = e.owner_team_id)
+              and ((t.target_kind = 'athlete' and t.target_athlete_id = recipient.id)
+                or (t.target_kind = 'team' and m.team_id = t.target_team_id)
+                or (t.target_kind = 'club' and m.membership_type = 'club' and m.club_id = t.target_club_id))
+         )
+         and not exists (
+           select 1 from training_load.external_schedule_occurrences o
+             join training_load.external_assignments ea on ea.occurrence_id = o.id
+             join training_load.session_feedback f on f.external_assignment_id = ea.id
+            where o.schedule_id = q.external_schedule_id and ea.athlete_id = recipient.id
+         )
+    )`;
+  }
+  return `(case when n.type in (${weatherTypeListSql}) then ${await weatherAccessSql(req, false, workspace)}
+    when n.type in ('calendar_question_asked','calendar_question_moved') and n.metadata->>'kind' = 'rpe'
+      then ${calendarRpe}
+    when n.type = 'training_load_planned_reminder' and n.metadata->>'explicitRequest' = 'true'
+      then ${planned}
+    else true end)`;
 }
 
 router.get("/calendar-weather-preferences", async (req, res, next) => {
@@ -129,10 +169,8 @@ router.get("/", async (req, res, next) => {
     res.set("Cache-Control", "no-store");
     const limit = Math.min(Math.max(Number(req.query.limit || 30), 1), 80);
     const athleteId = req.authz?.athleteId;
-    const [allowed, visible] = await Promise.all([
-      athleteId ? athleteTrainingLoadAllowed(athleteId) : true,
-      bellVisibilitySql(req),
-    ]);
+    const allowed = !athleteId || await athleteTrainingLoadAllowed(athleteId);
+    const visible = await bellVisibilitySql(req, allowed);
     const hiddenTypes = allowed ? [] : athleteRpePromptTypes;
     const [rows, unread] = await Promise.all([
       query(
@@ -142,7 +180,10 @@ router.get("/", async (req, res, next) => {
            and ${visible}
            and type <> 'message_received'
            and type <> all($3::text[])
-         order by created_at desc
+         order by case when n.type = 'training_load_planned_reminder'
+                               and n.metadata->>'explicitRequest' = 'true' and n.read_at is null
+                       then n.metadata->>'sessionDate' end desc nulls last,
+                  n.created_at desc, n.id
          limit $2`,
         [req.user.id, limit, hiddenTypes],
       ),

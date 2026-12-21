@@ -563,7 +563,7 @@ test("13. a Save racing an athlete's RPE submit on a session the edit removes, b
       await waitForLockWait((r) => /training_load\.plan_workspace_ownership/.test(r.query));
       const before = await digestOf([a, b]);
       const saving = save(s.coach.cookie, draft.plan.id, { batchScope: "all" });
-      await waitForLockWait((r) => /ps\.logical_session_id, ps\.training_load_enabled, ps\.rpe_enabled, pd\.plan_id[\s\S]*for update of ps/.test(r.query));
+      await waitForLockWait((r) => /ps\.logical_session_id, ps\.training_load_enabled, ps\.rpe_enabled, ps\.rpe_explicit, pd\.plan_id[\s\S]*for update of ps/.test(r.query));
       await holder.query("commit");
       const rated = await rating;
       assert.ok(rated.status < 300, rated.text);

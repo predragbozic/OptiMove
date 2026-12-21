@@ -6,6 +6,14 @@
 // the coach reads. Nothing here talks to the server or touches the state.
 import { k3EventHalf, k3HalfFits } from "./central-calendar-k3.js";
 
+// The event's RPE question, if any, ends for its whole audience on Link.
+// A manual schedule or an existing answer blocks the link on the server.
+export function rpeLinkNote(event) {
+  if (!event?.links?.externalScheduleId || !event.canManage) return "";
+  if (event.rpe?.submitted > 0) return "RPE already answered. This event cannot switch to weekly plan RPE.";
+  return "Linking ends the event’s RPE question for everyone. Only linked sessions with RPE on will ask for a rating.";
+}
+
 // The athletes an event reaches on its day. When the card carries its
 // athletes (the day's read), a linked athlete who is no target any more
 // (`targeted: false`, applyEventFold) does not count: the server refuses a

@@ -1019,7 +1019,7 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
     // some browsers/via keyboard) is a silent no-op rather than a request
     // the server would reject anyway.
     if (!session || !session.trackingEnabled) return true;
-    const payload = withBatchSyncPayload({ rpeEnabled: !session.rpeEnabled });
+    const payload = withBatchSyncPayload({ rpeEnabled: !(session.rpeRequested ?? session.rpeEnabled) });
     setBuilderDraft(await queuedBuilderApi(`/api/builder/sessions/${encodeURIComponent(sessionId)}`, { method: "PATCH", body: JSON.stringify(payload) }));
     handlers.renderBuilder();
     return true;

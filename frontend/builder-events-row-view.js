@@ -3,6 +3,7 @@
 // `Event: [▾]` with its note, and the "not saved yet" question. Every state has
 // words and a glyph, never colour alone; the selects are native (16 px).
 import { calendarColorIndex } from "./calendar-colors.js";
+import { rpeLinkNote } from "./central-calendar-links.js";
 import { k3SessionLabel } from "./central-calendar-k3.js";
 import { CENTRAL_CALENDAR_EVENT_KIND_ICONS } from "./central-calendar-view.js";
 import {
@@ -68,6 +69,10 @@ export function renderBuilderEventsRowHtml(block) {
         ${locked ? ICON_LOCK : iconOf(event)}<strong>${escapeHtml(event.title || "Event")}</strong>${meta ? `<span class="b-ev-meta">${escapeHtml(meta)}</span>` : ""}</button>`;
   }).join("");
   const managed = events.filter((event) => event.canManage === true);
+  const rpeNotes = (block.sessions || []).length ? managed.map(event => {
+    const note = rpeLinkNote(event);
+    return note ? `<p class="k3-note is-warning">${ICON_WARN}<span><strong>${escapeHtml(event.title || "Event")}</strong> · ${escapeHtml(note)}</span></p>` : "";
+  }).join("") : "";
   const wholeDay = (block.sessions || []).length >= 2 && managed.length
     ? `<label class="b-ev-whole">Whole day: <select class="b-ev-select" data-builder-events-day="${escapeAttr(block.date)}"${busy ? " disabled" : ""}>
         <option value="">Choose an event for every session…</option>
@@ -84,7 +89,7 @@ export function renderBuilderEventsRowHtml(block) {
       ${chips || `<span class="b-ev-quiet">None on this day.</span>`}
       ${canCreateCalendarEvents(state.currentUser?.activeWorkspace?.type) ? `<button type="button" class="plain-button b-ev-create" data-action="builder-events-create" data-date="${escapeAttr(block.date)}"${busy ? " disabled" : ""}>${ICON_CAL}<span>Create event →</span></button>` : ""}
     </div>
-    ${loading}${error}${made}
+    ${loading}${error}${made}${rpeNotes}
     ${wholeDay}
     ${messageHtml(`day:${block.date}`)}`;
 }

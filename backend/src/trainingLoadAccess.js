@@ -254,7 +254,7 @@ export const CALENDAR_LINKED_RPE_SQL = `
       join plans.plans p on p.id = pd.plan_id
       where ps.logical_session_id = l.logical_session_id and p.athlete_id = ap.athlete_id
         and ${WEEKLY_PLAN_SESSION_FILTER_SQL}
-        and training_load.planned_rpe_actionable(p.id, pd.date, ps.training_load_enabled, ps.rpe_enabled)
+        and training_load.planned_rpe_actionable(p.id, pd.date, ps.training_load_enabled, ps.rpe_enabled, ps.rpe_explicit)
     )) as requested,
   count(sf.id) as rated
 from training.activity_participants ap

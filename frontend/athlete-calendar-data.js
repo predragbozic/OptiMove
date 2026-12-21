@@ -214,7 +214,8 @@ const rateable = (date, today, rpe) => rpe === "missing" && Boolean(date) && dat
 // RPE is missing on today or a past day; then Open training; a wellness question is Wellness. One primary per card.
 function buttons({ rpe, wellness, training, test }) {
   const list = [];
-  if (rpe) list.push(rpe);
+  if (Array.isArray(rpe)) list.push(...rpe);
+  else if (rpe) list.push(rpe);
   if (wellness) list.push(wellness);
   if (training) list.push(training);
   if (test) list.push(test);
@@ -245,11 +246,14 @@ export function athleteCalendarCard(item, { questions = [], today = localDateIso
     const open = cancelled || !eventId ? [] : athleteOpenQuestionRows(questions).filter((q) => q.eventId === eventId);
     const rpeQuestion = open.find((q) => q.kind === "rpe");
     const wellnessQuestion = open.find((q) => q.kind === "wellness");
-    const missing = sessions.find((s) => s.sessionId && rateable(date, today, s.rpe));
+    const missing = sessions.filter((s) => s.sessionId && rateable(date, today, s.rpe));
     const firstSession = sessions.find((s) => s.sessionId);
     const rpe = rpeQuestion
       ? { action: "rate-question", label: "Rate RPE", questionId: rpeQuestion.questionId }
-      : missing ? { action: "rate-session", label: "Rate RPE", sessionId: missing.sessionId } : null;
+      : missing.length ? missing.map((s, i) => ({
+          action: "rate-session", sessionId: s.sessionId,
+          label: missing.length === 1 ? "Rate RPE" : ["Rate RPE " + (i + 1), s.time || s.slot, s.title].filter(Boolean).join(" · "),
+        })) : null;
     return {
       ...base,
       kind: "event",
