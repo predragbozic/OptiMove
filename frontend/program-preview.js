@@ -6,15 +6,10 @@ import { clean, escapeAttr, escapeHtml, programInitials, renderOption } from "./
 export function renderTemplatePreviewModalHtml(data) {
   const {
     currentUserRole,
-    detail,
-    groups,
-    isMicrocycle,
     preview,
     athletes,
     programTagEditor,
-    renderNodeButton,
     renderPlanMoreMenu,
-    renderProgramDayCard,
     selected,
     templateOptions,
     readOnly = false,
@@ -23,6 +18,9 @@ export function renderTemplatePreviewModalHtml(data) {
   const selectedMeta = selected ? [templateCategoryLabel(selected), programPriceLabel(selected)].filter(Boolean).join(" - ") : "Program template";
   const creatorName = clean(selected?.creator_name);
   const creatorProfileId = clean(selected?.creator_profile_id);
+  const showReview = selected && !preview.loading;
+  const quietAccess = showReview && !readOnly && currentUserRole !== "athlete" && !preview.accessRequests?.length
+    && !preview.reviews?.length && !preview.reviewsOpen && !preview.accessRequestError && !preview.reviewMessage && !preview.reviewError;
   // Everything below the header scrolls as ONE region: Library settings,
   // Assign, Program access and the program itself can together be taller
   // than any screen, and the modal itself never scrolls (overflow: hidden),
@@ -46,7 +44,7 @@ export function renderTemplatePreviewModalHtml(data) {
           </div>
           <div class="builder-source-actions">
             ${preview.loading ? `<span class="item-badge">Loading</span>` : ""}
-            ${selected ? `<span class="item-badge">${escapeHtml(ratingLabel(selected))}</span>` : ""}
+            ${Number(selected?.review_count) > 0 ? `<span class="item-badge">${escapeHtml(ratingLabel(selected))}</span>` : ""}
             ${selected && !readOnly && currentUserRole !== "athlete" && selected.can_assign_to_athlete !== false
               // A weekly program is assigned from a date into the athletes'
               // weekly plans, in the Builder (never as library access).
@@ -62,12 +60,14 @@ export function renderTemplatePreviewModalHtml(data) {
         <div class="program-preview-scroll" data-program-preview-scroll data-plan-id="${escapeAttr(selected?.plan_id || "")}" data-preview-panels="${preview.settingsOpen ? "settings" : ""}|${preview.assignOpen ? "assign" : ""}">
           ${selected && !readOnly && preview.settingsOpen ? renderTemplateMetadataForm(selected, templateOptions, programTagEditor, currentUserRole) : ""}
           ${selected && !readOnly && preview.assignOpen && currentUserRole !== "athlete" ? renderTemplateAssignmentPanel(selected, preview, athletes || []) : ""}
-          ${selected && !preview.loading ? (readOnly ? renderReadOnlyReviewPanel(preview) : renderTemplateReviewPanel(selected, preview, currentUserRole)) : ""}
+          ${showReview && !quietAccess ? (readOnly ? renderReadOnlyReviewPanel(preview) : renderTemplateReviewPanel(selected, preview, currentUserRole)) : ""}
           <div class="program-preview-body">
-            ${preview.loading ? `<div class="empty-state">Loading program...</div>` : preview.error ? `<div class="empty-state">${escapeHtml(preview.error)}</div>` : isMicrocycle
-              ? `<div class="node-grid">${groups.map(renderNodeButton).join("")}</div>`
-              : `<div class="program-day-grid">${groups.map(renderProgramDayCard).join("")}</div>`}
+            ${preview.loading ? `<div class="empty-state">Loading program...</div>` : preview.error ? `<div class="empty-state">${escapeHtml(preview.error)}</div>` : `<div data-template-schedule><span class="muted">Loading schedule...</span></div>`}
           </div>
+          ${quietAccess ? `<section class="program-access-request-panel ts-access">
+            <span>No access requests</span>
+            <button type="button" data-action="template-reviews-toggle">Reviews (0)</button>
+          </section>` : ""}
         </div>
       </section>
     </div>

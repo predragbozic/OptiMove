@@ -177,3 +177,17 @@ test("7. options.forceRefresh always bypasses the cache, even when fresh (post-m
   await loadTemplates(h, { forceRefresh: true });
   assert.equal(state.lastTemplates[0].name, "Renamed", "a forced refresh must never be satisfied from the pre-mutation cache");
 });
+
+test("Back cannot show a removed template's exercises under the next template's title or actions", async () => {
+  resetState();
+  state.activeTab = "templates";
+  mockFetchByScope({ my_programs: [{ plan_id: "A" }, { plan_id: "B" }] });
+  await loadTemplates(handlers());
+  state.templatePreview = { open: true, planId: "A", detail: { rows: [{ title: "A only" }] } };
+  state.navStack = [{ type: "section", label: "Activation" }];
+  mockFetchByScope({ my_programs: [{ plan_id: "B" }] });
+  await loadTemplates(handlers(), { forceRefresh: true });
+  assert.equal(state.selectedTemplateId, "B");
+  assert.equal(state.templatePreview.open, false);
+  assert.equal(state.templatePreview.detail, null);
+});

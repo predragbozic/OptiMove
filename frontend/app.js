@@ -1,3 +1,4 @@
+import { mountTemplateSchedule } from "./template-schedule.js";
 import { installInstructionTools } from "./exercise-instruction.js";
 import { beginAthleteEditor, athleteEditorProps, athleteManagerProps, returnFromAthleteEditor } from './athlete-dashboard-drafts.js';
 import { captureRecordedMetricsScroll, restoreRecordedMetricsScroll } from "./activity-recorded-metrics-scroll.js";
@@ -3914,6 +3915,17 @@ function renderCoaches() {
     renderProgramInfoModal,
     renderTemplatePreviewModal,
   });
+  mountPreviewDays();
+}
+
+function mountPreviewDays() {
+  const preview = state.templatePreview;
+  void mountTemplateSchedule(els.content, preview, node => {
+    if (state.workspaceConflict || state.workspaceSwitcher.pending || preview !== state.templatePreview || !preview.open) return;
+    pushAppHistory();
+    state.navStack.push(node);
+    renderCurrentNode();
+  });
 }
 
 async function handleContentClick(event) {
@@ -5311,7 +5323,7 @@ function renderProgramDayCard(node) {
 function renderNode(node) {
   unmountWeeklyLayout();
   const next = nextNodes(node);
-  const crumbs = state.navStack.map((entry) => entry.label);
+  const crumbs = state.navStack.flatMap(entry => [...(entry.templatePath || []), entry.label]);
   const siblingState = nodeSiblingState();
   // K6-2: the athlete switcher stays drawn at every level of a plan opened from the calendar.
   const detailHtml = renderWeeklyK6Html() + renderNodeDetailHtml({
@@ -5440,6 +5452,7 @@ function renderTemplateLibrary(templates) {
 
   restoreMetadataFormDraft(keptDraft, document);
   restorePreviewScroll(keptScroll, document);
+  mountPreviewDays();
   // The scope tabs scroll sideways on a phone: keep the active one in view.
   revealActiveTab(els.content);
 }
@@ -5448,7 +5461,8 @@ function renderTemplateLibraryResults() {
   const visibleTemplates = visibleTemplateLibraryRows(state.lastTemplates || []);
   const count = document.querySelector("[data-template-count]");
   if (count) count.textContent = isAthleteMode() && !visibleTemplates.length ? "" : `${visibleTemplates.length} ${visibleTemplates.length === 1 ? "program" : "programs"}`;
-  document.querySelector(".program-preview-overlay")?.remove();
+  // A late filter-options response must not close an open preview.
+  if (!state.templatePreview.open) document.querySelector(".program-preview-overlay")?.remove();
   const target = document.querySelector("[data-template-results]");
   if (target) target.innerHTML = renderTemplateLibraryResultsOnlyHtml(visibleTemplates, state.selectedTemplateId, state.currentUser, state.templateFilters);
 }
@@ -5487,26 +5501,12 @@ function renderTemplateFilters() {
 function renderTemplatePreviewModal() {
   if (!state.templatePreview.open) return "";
   const selected = state.lastTemplates.find((template) => String(template.plan_id) === String(state.selectedTemplateId));
-  const detail = state.templatePreview.detail || {};
-  const isMicrocycle = detail.mode === "microcycle";
-  const groups = state.templatePreview.loading || state.templatePreview.error
-    ? []
-    : isMicrocycle
-      ? (detail.microcycles || []).map((microcycle) => makeNode("microcycle", microcycle.name, flattenDayGroups(microcycle.dayGroups), {
-          subtitle: `${(microcycle.dayGroups || []).length} ${(microcycle.dayGroups || []).length === 1 ? "block" : "blocks"}`,
-        }))
-      : programDayGroupNodes(detail.dayGroups || []);
-
+  if (!selected || String(selected.plan_id) !== String(state.templatePreview.planId)) return "";
   return renderTemplatePreviewModalViewHtml({
     currentUserRole: state.currentUser?.accessScope || state.currentUser?.role,
-    detail,
-    groups,
-    isMicrocycle,
     preview: state.templatePreview,
     athletes: state.athletes,
     programTagEditor: state.programTagEditor,
-    renderNodeButton,
-    renderProgramDayCard,
     selected,
     templateOptions: state.templateOptions,
   });
@@ -6088,7 +6088,14 @@ function siblingNodes() {
 }
 
 function sameNodePosition(left, right) {
-  return left.type === right.type && clean(left.label) === clean(right.label);
+  if (left.type !== right.type) return false;
+  if (["domain", "category", "section"].includes(left.type)) {
+    const key = left.type + "_node_id";
+    const a = left.items?.[0]?.[key];
+    const b = right.items?.[0]?.[key];
+    if (a && b) return a === b;
+  }
+  return clean(left.label) === clean(right.label);
 }
 
 function setStatus(text) {

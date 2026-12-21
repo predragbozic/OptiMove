@@ -30,3 +30,4 @@ export { WeatherHydration } from "./weather-hydration.jsx";
 export { HomeWeather } from "./home-weather.jsx";
 
 export { GpsCoach } from "./gps-coach.jsx";
+export { TemplateSchedule } from "./template-schedule.jsx";
