@@ -57,3 +57,24 @@ test("read-only schedule opens only the chosen section, keeps two same-slot sess
   assert.deepEqual(opened.templatePath,["Week 1","Day 1","09:30 · AM · Before training · Primer"]);
   root.replaceChildren();
 });
+
+test("a background library refresh restores only the current template and panel after remount", async () => {
+  const templateDays = days(1);
+  templateDays[6].sessions = [session(0)];
+  const preview = {open:true, detail:{templateDays, rows:[{title:"Sprint", section:"Speed"}]}};
+  const root = document.querySelector("main");
+  const scroll = {planId:"p", panels:"|", modalTop:730, top:62};
+  const paint = async (plan_id, saved) => {
+    root.innerHTML = renderTemplatePreviewModalHtml({preview,selected:{plan_id,plan_name:"Test"},readOnly:true});
+    await mountTemplateSchedule(root, preview, () => {}, {key:"6-0-0",scroll:saved});
+    return [
+      root.querySelector(".program-preview-modal").scrollTop,
+      root.querySelector("[data-program-preview-scroll]").scrollTop,
+      document.activeElement === root.querySelector(".ts-entry"),
+    ];
+  };
+  assert.deepEqual(await paint("p", scroll), [730,62,true]);
+  assert.deepEqual(await paint("other", scroll), [0,0,false]);
+  assert.deepEqual(await paint("p", {...scroll, panels:"settings|"}), [0,0,false]);
+  root.replaceChildren();
+});
