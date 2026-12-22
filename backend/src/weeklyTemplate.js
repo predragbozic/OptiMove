@@ -16,7 +16,9 @@ export const MAX_TEMPLATE_WEEKS = 52;
 export const weekOfIndex = (blockIndex) => Math.floor((Number(blockIndex) - 1) / 7) + 1;
 export const dayOfIndex = (blockIndex) => ((Number(blockIndex) - 1) % 7) + 1;
 export const blockIndexOf = (week, day) => (week - 1) * 7 + day;
-export const weekDayName = (week, day) => `Week ${week} - Day ${day}`;
+// Derive the visible number from the position, including for older saved
+// template rows whose generated block_name used to restart every Monday.
+export const templateDayLabel = (index) => `Week ${weekOfIndex(index)} - Day ${index}`;
 
 // The plan's weekly-template facts, on the caller's connection: null when the
 // plan is not a weekly template (a program with no block, or any block of
@@ -37,7 +39,7 @@ export async function weeklyTemplateFacts(runQuery, planId) {
 export async function insertTemplateWeeks(client, planId, fromWeek, toWeek) {
   await client.query(
     `insert into plans.plan_days (plan_id, block_index, block_order, block_name, block_type)
-     select $1, i, i, 'Week ' || ((i - 1) / 7 + 1) || ' - Day ' || ((i - 1) % 7 + 1), $4
+     select $1, i, i, 'Week ' || ((i - 1) / 7 + 1) || ' - Day ' || i, $4
      from generate_series($2::int, $3::int) as i`,
     [planId, blockIndexOf(fromWeek, 1), blockIndexOf(toWeek, 7), WEEKLY_BLOCK_TYPE],
   );
@@ -57,7 +59,7 @@ export async function renumberTemplateWeeks(client, planId, order) {
     `update plans.plan_days pd
      set block_index = (m.new_week - 1) * 7 + ((-pd.block_index - 1) % 7 + 1),
          block_order = (m.new_week - 1) * 7 + ((-pd.block_index - 1) % 7 + 1),
-         block_name = 'Week ' || m.new_week || ' - Day ' || ((-pd.block_index - 1) % 7 + 1),
+         block_name = 'Week ' || m.new_week || ' - Day ' || ((m.new_week - 1) * 7 + ((-pd.block_index - 1) % 7 + 1)),
          updated_at = now()
      from jsonb_to_recordset($2::jsonb) as m(old_week int, new_week int)
      where pd.plan_id = $1 and pd.block_index < 0

@@ -236,3 +236,38 @@ test("a search started after a failure is never shown as failed while it runs, a
   assert.match(results.innerHTML, /could not be loaded/);
   globalThis.fetch = realFetch;
 });
+
+test("a workspace switch resets the Builder library and ignores a late club search even on return", async () => {
+  const { ensureBuilderExercises, resetBuilderExercisesForWorkspaceChange } = await import("../builder-data.js");
+  const previous = state.currentUser;
+  try {
+    const club = { type: "club", scopeId: "club-a" };
+    state.currentUser = { id: "coach", activeWorkspace: club };
+    state.builder.selectedNodeId = "S";
+    state.builder.draft = { blocks: [{ sessions: [{ nodes: [{ id: "S", type: "section" }] }] }] };
+    await loadBuilderExercises();
+    assert.equal(ensureBuilderExercises(), null);
+    const normal = globalThis.fetch;
+    let release;
+    globalThis.fetch = (url, options) => url.includes("/api/exercises?")
+      ? new Promise(resolve => { release = () => resolve(response({ exercises: [{id: "old", name: "Club only"}] })); })
+      : normal(url, options);
+    const delayed = loadBuilderExercises();
+    assert.equal(typeof release, "function");
+    state.currentUser.activeWorkspace = { type: "private_coach" };
+    resetBuilderExercisesForWorkspaceChange();
+    assert.equal(state.builder.exerciseLoading, false);
+    assert.equal(state.builder.exercises.length, 0);
+    globalThis.fetch = normal;
+    const refreshed = ensureBuilderExercises();
+    assert.ok(refreshed);
+    await refreshed;
+    assert.equal(state.builder.exercises.length, 18);
+    state.currentUser.activeWorkspace = club;
+    resetBuilderExercisesForWorkspaceChange();
+    release();
+    await delayed;
+    assert.equal(state.builder.exercises.length, 0);
+    assert.equal(state.builder.exerciseSearchKey, "");
+  } finally { state.currentUser = previous; }
+});

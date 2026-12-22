@@ -83,6 +83,7 @@ import {
   handleBuilderItemAction,
   handleBuilderPlanAction,
   handleBuilderWorkspaceAction,
+  resetTemplateCopyForWorkspaceChange,
   builderLibraryDropBlocked,
   dropBuilderLibraryExercise,
   moveBuilderItemTo,
@@ -92,7 +93,7 @@ import {
   submitBuilderPlanForK3,
 } from "./builder-actions.js";
 import { clearK3Memory, k3CheckResult, k3Context, k3KeepEditing, k3SaveAndLink, k3ToggleSession, k3TryLinking, setK3BuilderRender } from "./central-calendar-k3-actions.js";
-import { ensureBuilderExercises, invalidateBuilderDraftsCache, loadBuilderDrafts, loadBuilderExercises, loadBuilderExercisesDetached, loadBuilderNodePresets, refreshBuilderDraft } from "./builder-data.js";
+import { ensureBuilderExercises, resetBuilderExercisesForWorkspaceChange, invalidateBuilderDraftsCache, loadBuilderDrafts, loadBuilderExercises, loadBuilderExercisesDetached, loadBuilderNodePresets, refreshBuilderDraft } from "./builder-data.js";
 import { renderCopyPlanModal } from "./builder-modals.js";
 import { renderBuilder, renderBuilderAddFeedback, renderBuilderExerciseViewChange, renderBuilderFiltersChange, renderBuilderSectionItems, renderBuilderDiscardProgress, renderBuilderBatchSwitchProgress, renderBuilderDraftOpenProgress } from "./builder-view.js";
 import { clearBuilderItemEdits, rememberBuilderItemEdit } from "./builder-item-edits.js";
@@ -123,6 +124,7 @@ import { bindCentralCalendarTimePicker } from "./central-calendar-time-picker.js
 import { athleteMatches, clearAthleteFilters, handleAthleteFilter } from "./athlete-list-tools.js";
 import { handleWeeklyTemplateAction } from "./builder-weekly-template-actions.js";
 import { handleWeeklyAssignAction, updateWeeklyAssignStartDate } from "./builder-weekly-assign-actions.js";
+import { weeklyCopyPreviewText } from "./builder-weekly-assign-view.js";
 import { handleSaveWeeksAction, updateSaveWeeksName } from "./builder-weekly-save-actions.js";
 import { coachHomeViewRoster, invalidateCoachHomeCache, loadCoachHome as loadCoachHomeData, loadCoachHomeExtras, loadMoreCoachHomeExercises, resetCoachHomeForWorkspaceChange } from "./coach-home-data.js";
 import { bindEventWeatherPanels, eventWeatherPanelHtml } from "./event-weather-panel.js";
@@ -785,6 +787,11 @@ function bindEvents() {
       return;
     }
     if (!els.mediaModal?.hidden) { closeMedia(); return; }
+    if (state.activeTab === "templates" && state.templatePreview?.weeklyAssign?.open) {
+      event.preventDefault();
+      void handleBuilderAction({ dataset: { action: "builder-tw-assign-close" } });
+      return;
+    }
     // Same chain as handleAppBack(): the viewer, then handleMessagesBack().
     if (handleMessagesBack()) return;
     if (closeTopExerciseLayer(event)) return;
@@ -1501,6 +1508,9 @@ function handleContentInput(event) {
   const copyWeekStartInput = event.target.closest("[data-builder-copy-week-start]");
   if (copyWeekStartInput) {
     state.builder.copyWeekStart = copyWeekStartInput.value;
+    const label = copyWeekStartInput.closest("label");
+    label.querySelector("[data-copy-date-preview]").textContent = weeklyCopyPreviewText(copyWeekStartInput.value);
+    label.querySelector("[data-weekly-copy-error]").hidden = true;
     return;
   }
   const weekStartInput = event.target.closest("[data-builder-week-start]");
@@ -2247,6 +2257,13 @@ async function handleGlobalClick(event) {
   }
   // A workspace switch resets the central calendar too: its event form asks first (K2a-2).
   if (await handleWorkspaceAction(action, { onWorkspaceChanged, beforeSwitch: boardBeforeSwitch, afterSwitchFailed: boardSwitchFailed, confirmLeave: (leave) => askLeaveTrainingLoad() && centralCalendarMayBeLeft({ final: leave?.reload ? "switch" : false }) && calendarSettingsMayBeLeft({ final: "switch" }) && rolesMayBeLeft({ final: "switch" }) })) {
+    // This shortcut lives outside the workspace menu, so a failed switch
+    // must be visible here even when that menu is closed.
+    const hint = action.closest(".builder-template-copy-row")?.querySelector("[data-builder-workspace-hint]");
+    if (hint && state.workspaceSwitcher.error) {
+      hint.setAttribute("role", "alert");
+      hint.textContent = state.workspaceSwitcher.error;
+    }
     return;
   }
   if (await handleNotificationAction(action, { openEventWeather: openEventWeatherFromNotification, openProgramRequests: notInViewWorkspace(openProgramRequests), openTestAssignment: notInViewWorkspace(openTestAssignment), openTestsToday: notInViewWorkspace(openTestsToday), openTestsResults: notInViewWorkspace(openTestsResults), openTrainingLoadAssignment: notInViewWorkspace(openTrainingLoadAssignment), openPlannedRpe: notInViewWorkspace(openPlannedRpeNotification), openTrainingLoadResults: notInViewWorkspace(openTrainingLoadResults), openCalendarQuestion: notInViewWorkspace((questionId) => openCalendarQuestion(questionId, athleteQuestionHandlers())), openWeeklyPlanFromNotification: notInViewWorkspace(openWeeklyPlanOnDate), openSpecificProgramFromNotification: notInViewWorkspace(openSpecificProgramFromNotification), confirmLeave: askLeaveTrainingLoad, discardLeave: discardTrainingLoadLeaveDrafts })) {
@@ -2488,6 +2505,11 @@ function handleAppBack() {
   if (taxonomy !== null) return taxonomy || BACK_STAYED;
   if (!els.mediaModal?.hidden) {
     closeMedia();
+    return true;
+  }
+  if (state.activeTab === "templates" && state.templatePreview?.weeklyAssign?.open) {
+    if (state.templatePreview.weeklyAssign.sending) return BACK_STAYED;
+    void handleBuilderAction({ dataset: { action: "builder-tw-assign-close" } });
     return true;
   }
 
@@ -4239,6 +4261,27 @@ async function handleContentClick(event) {
     await handleAthleteHomeEventsAction(action, { render: renderAthleteHomeFromCache });
     return;
   }
+  if (type === "weekly-continue-copy") {
+    const builder = state.builder;
+    const remaining = builder.remainingWeek;
+    if (!remaining || remaining.planId !== action.dataset.planId || action.disabled || !action.isConnected) return;
+    action.disabled = true;
+    try {
+      const draft = await openExistingWeeklyPlan({ ...remaining, status: "draft" });
+      if (state.builder !== builder || state.activeTab !== "weekly" || !action.isConnected) return;
+      if (draft.plan.id !== remaining.planId || draft.plan.status !== "draft") {
+        action.textContent = "Draft no longer available";
+        return;
+      }
+      state.builder = emptyBuilderState({ planType: "weekly", entryType: "weekly", weekStart: remaining.weekStart, draft });
+      state.activeTab = "builder";
+      state.navStack = [];
+      renderTabs();
+      renderLibraryNav();
+      await loadBuilder();
+    } finally { action.disabled = false; }
+    return;
+  }
   if (type === "weekly-create-plan") {
     if (isAthleteMode() || state.currentUser?.role === "athlete") return;
     const athleteId = state.selectedAthleteId;
@@ -4526,7 +4569,7 @@ observeWorkspaceChanges(reason => {
     <button class="plain-button" type="button">Reload workspace</button>`;
   dialog.addEventListener("cancel", event => event.preventDefault());
   dialog.querySelector("button").onclick = () => window.location.reload();
-  if (state.activeTab === "organization") els.content.replaceChildren();
+  if (state.activeTab === "organization" || (state.activeTab === "builder" && state.builder.draft?.plan?.templateKind === "weekly")) els.content.replaceChildren();
   document.body.append(dialog);
   dialog.showModal();
 });
@@ -4827,6 +4870,8 @@ async function onWorkspaceChanged() {
   forgetOrganization();
   invalidateCacheEntry(ORGANIZATION_CACHE_NAMESPACE, organizationContextKey());
   resetExercisesForWorkspaceChange();
+  clearTimeout(builderSearchTimer);
+  resetBuilderExercisesForWorkspaceChange();
   resetDriveImportForWorkspaceChange();
   clearAthleteFilters();
   const generation = ++workspaceRosterGeneration;
@@ -4862,6 +4907,10 @@ async function onWorkspaceChanged() {
   // K3: an event's band and its session memory belong to the old workspace.
   clearK3Memory();
   if (state.builder) state.builder.k3 = null;
+  if (resetTemplateCopyForWorkspaceChange() && state.activeTab === "builder") {
+    renderBuilder();
+    ensureBuilderExercisesQuietly();
+  }
   state.athletes = [];
   state.selectedAthleteId = null;
   // The new workspace's roster is on its way: the list stays blank, never "No athletes here".
@@ -5136,6 +5185,14 @@ function renderWeeklyRoot(data) {
     weekSelectorMarkup,
     layout,
   });
+  const remaining = state.builder.remainingWeek;
+  if (remaining && remaining.fromWeek === viewedStart && remaining.athleteId === String(state.selectedAthleteId)
+      && !isAthleteMode() && !isViewWorkspace()) {
+    els.content.insertAdjacentHTML("afterbegin", `<div class="builder-copy-hint weekly-copy-weeks">
+      <span>One copied week left to save</span>
+      <button type="button" class="plain-button" data-action="weekly-continue-copy" data-plan-id="${escapeAttr(remaining.planId)}">Open draft · ${escapeHtml(remaining.label)}</button>
+    </div>`);
+  }
   mountWeeklyLayout(els.content, userId, layout);
   // K6 follow-up: a repaint redraws the pills at scroll 0, so the chosen pill is brought into view again.
   athleteSwitcherScrollIntoView(els.content);
@@ -5568,10 +5625,10 @@ async function handleBuilderAction(action) {
     // K2c-3: the events row, Event: [▾], Create event → (builder-events-row.js).
     if (await handleBuilderEventsAction(action)) return;
     if (await handleWeeklyTemplateAction(action, { renderBuilder, flushBuilderAutosaves })) return;
-    if (await handleWeeklyAssignAction(action, { renderBuilder, flushBuilderAutosaves })) return;
+    if (await handleWeeklyAssignAction(action, { renderBuilder, flushBuilderAutosaves, renderLibrary: () => renderTemplateLibrary(state.lastTemplates) })) return;
     if (await handleSaveWeeksAction(action, { renderBuilder, flushBuilderAutosaves })) return;
     if (await handleBuilderPlanAction(action, { renderBuilder, renderBuilderBatchSwitchProgress, renderBuilderDraftOpenProgress, flushBuilderAutosaves, renderCopyPlanSource, renderTabs, renderLibraryNav, loadBuilderExercises, loadBuilderDrafts })) return;
-    if (await handleBuilderWorkspaceAction(action, { renderBuilder, renderBuilderExerciseViewChange, renderBuilderFiltersChange, renderBuilderSectionItems, renderBuilderError, loadBuilderExercises, ensureBuilderExercises: ensureBuilderExercisesQuietly })) return;
+    if (await handleBuilderWorkspaceAction(action, { renderBuilder, renderBuilderExerciseViewChange, renderBuilderFiltersChange, renderBuilderSectionItems, renderBuilderError, showPasteResult, loadBuilderExercises, ensureBuilderExercises: ensureBuilderExercisesQuietly })) return;
     if (await handleBuilderDraftAction(action, { renderBuilder, renderBuilderDiscardProgress, renderBuilderError, renderTabs, renderLibraryNav, loadWeekly, loadPrograms, loadTemplates, refreshBuilderDraft, flushBuilderAutosaves, cancelBuilderAutosaves })) return;
     if (await handleBuilderItemAction(action, { renderBuilder, renderBuilderSectionItems, renderBuilderAddFeedback, renderBuilderError, refreshBuilderDraft, cancelBuilderItemAutosave })) return;
   } finally {
@@ -5833,6 +5890,18 @@ function openCentralCalendarFromBuilder(target) {
   openCentralCalendarAt(target);
   openCentralCalendarFromRail();
   if (state.activeTab !== "central-calendar" && cal && before) Object.assign(cal, before);
+}
+
+function showPasteResult(dayId, error) {
+  const result = els.content.querySelector(`[data-builder-paste-result="${CSS.escape(dayId)}"]`);
+  if (!result) return false;
+  result.className = error ? "builder-error" : "muted";
+  result.setAttribute("role", error ? "alert" : "status");
+  result.hidden = false;
+  result.textContent = !error ? "Pasted." : error.status === 404
+    ? "Could not paste. Check your workspace and reopen the template."
+    : error.message || "Could not paste. Try again.";
+  return true;
 }
 
 function renderBuilderError(error) {

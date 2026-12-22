@@ -21,7 +21,7 @@ import { builderFiltersToggleState, renderBuilderAddedPanelContent, renderBuilde
 import { ensureBuilderEvents } from "./builder-events-row.js";
 import { mountBuilderRpeReview } from "./builder-rpe-review.js";
 import { renderBuilderSessionsLockedHtml } from "./builder-sessions-locked.js";
-import { currentTemplateWeek, dayOfBlock, isWeeklyTemplateDraft, renderTemplateWeekStripHtml, templateWeekBlocks } from "./builder-weekly-template-view.js";
+import { currentTemplateWeek, dayOfBlock, isWeeklyTemplateDraft, templateEditSwitch, weeklyTemplateOwnerLabel, renderTemplateWeekStripHtml, templateWeekBlocks } from "./builder-weekly-template-view.js";
 import { renderWeeklyAssignModalHtml } from "./builder-weekly-assign-view.js";
 import { renderSaveWeeksModalHtml } from "./builder-weekly-save-view.js";
 import { renderBuilderEventsAskHtml, renderBuilderEventsRowHtml, renderBuilderSessionEventHtml, renderBuilderSessionEventNoteHtml } from "./builder-events-row-view.js";
@@ -96,6 +96,7 @@ function builderStructureContext() {
     builderNodeMarker,
     canPasteNodeType,
     clipboard: state.builder.clipboard,
+    editSwitch: templateEditSwitch(state.builder.draft, state.currentUser),
     exerciseNodeLabel,
     findBuilderSession: (id) => findBuilderSession(state.builder.draft, id),
     selectedSessionId: state.builder.selectedSessionId,
@@ -438,7 +439,7 @@ function renderBuilderBlockNavigation(blocks, { isWeekly, isWeeklyTemplate }) {
 
 let builderBlockResizeObserver;
 
-function bindBuilderBlockNavigation() {
+function bindBuilderBlockNavigation(copyIndex, previousLeft) {
   builderBlockResizeObserver?.disconnect();
   builderBlockResizeObserver = null;
   const nav = els.content.querySelector(".builder-block-nav");
@@ -493,7 +494,14 @@ function bindBuilderBlockNavigation() {
     builderBlockResizeObserver = new ResizeObserver(sync);
     builderBlockResizeObserver.observe(grid);
   }
-  sync();
+  if (cards[copyIndex] && previousLeft != null) {
+    // The exercise list can repaint the same draft. Two days can share the
+    // rightmost scroll position on desktop. Keep the actual day selection.
+    grid.scrollLeft = previousLeft;
+    jumpTarget = { index: copyIndex, left: grid.scrollLeft };
+    sync();
+  } else if (copyIndex > 0 && grid.scrollTo) jump(copyIndex);
+  else sync();
 }
 
 function focusTemplateCopyDialog(wasPicking) {
@@ -528,18 +536,31 @@ function focusTemplateCopyDialog(wasPicking) {
 export function renderBuilder() {
   preserveBuilderItemEdits(state.builder.draft);
   const scrollState = captureBuilderScrollState();
+  const copied = state.builder.copiedWeeks?.find(row => row.planId === state.builder.draft?.plan?.id);
+  const sameCopy = copied && scrollState.horizontal?.samePlan;
+  const copyIndex = !copied ? -1 : sameCopy
+    ? Number(els.content.querySelector("[data-builder-block-jump]")?.value)
+    : state.builder.draft.blocks.findIndex(block => String(block.date).slice(0, 10) === copied.firstDate);
   const weeklyTemplate = isWeeklyTemplateDraft(state.builder.draft);
   const wasPicking = weeklyTemplate && Boolean(els.content.querySelector(".builder-block-picker-modal"));
   renderBuilderInner();
   if (weeklyTemplate) focusTemplateCopyDialog(wasPicking);
   void mountBuilderRpeReview(els.content);
-  bindBuilderBlockNavigation();
+  bindBuilderBlockNavigation(copyIndex, sameCopy ? scrollState.horizontal.left : null);
   autosizeTextareas(els.content);
   restoreBuilderScrollState(scrollState);
   disablePendingMoveButtons();
   renderBuilderDiscardProgress();
   renderBuilderBatchSwitchProgress();
   renderBuilderDraftOpenProgress();
+  const unsaved = state.builder.unsavedWeekName;
+  if (unsaved && unsaved.planId === state.builder.draft?.plan?.id) {
+    const field = els.content.querySelector(".builder-plan-title-input");
+    if (field?.form && !field.form.querySelector("[data-week-name-retry]")) {
+      field.value = unsaved.value;
+      field.form.insertAdjacentHTML("beforeend", '<span data-week-name-retry role="alert">Week name not saved. <button type="submit" class="plain-button compact-button">Retry</button></span>');
+    }
+  }
   if (state.builder.leaving) els.content.querySelector(".builder-workspace")?.setAttribute("inert", "");
   syncK3StickyHeights();
 }
@@ -558,6 +579,16 @@ function syncK3StickyHeights() {
 
 export function renderBuilderDraftOpenProgress() {
   const pending = state.builder.openingDraftId;
+  const editor = els.content?.querySelector(".builder-workspace");
+  if (editor && pending && state.builder.copiedWeeks?.some(row => row.planId === pending) && !editor.hasAttribute("inert")) {
+    editor.setAttribute("inert", "");
+    editor.setAttribute("aria-busy", "true");
+    editor.dataset.openingWeek = "true";
+  } else if (editor?.dataset.openingWeek && !pending) {
+    editor.removeAttribute("inert");
+    editor.removeAttribute("aria-busy");
+    delete editor.dataset.openingWeek;
+  }
   const start = els.content?.querySelector(".builder-start");
   if (!start) return;
   const panel = start.querySelector(".builder-drafts-panel");
@@ -865,6 +896,10 @@ function renderBuilderInner() {
   // A weekly program template (docs/ai/weekly-program-template-plan.md): one
   // template week on screen at a time, chosen in the week strip.
   const isWeeklyTemplate = isWeeklyTemplateDraft(draft);
+  const ownerLabel = isWeeklyTemplate ? weeklyTemplateOwnerLabel(draft.plan) : "";
+  const draftCaption = isEditDraft
+    ? `${ownerLabel ? ownerLabel + " · " : ""}Changes are saved only when applied.`
+    : draft.plan.athleteName || ownerLabel || "Private coach template";
   const shownBlocks = isWeeklyTemplate ? templateWeekBlocks(draft, currentTemplateWeek(state)) : draft.blocks;
   const saveLabel = "Save";
   const structureContext = builderStructureContext();
@@ -894,7 +929,7 @@ function renderBuilderInner() {
       ${k3 ? renderK3BandHtml(k3) : ""}
       ${k3 ? renderK3OutcomeHtml(k3) : ""}
       <header class="builder-program-bar">
-        <div><p class="eyebrow">${isEditDraft ? "Editing original" : isWeekly ? "Weekly plan" : isWeeklyTemplate ? `Weekly program · ${Number(draft.plan.weekCount) || 1} week${Number(draft.plan.weekCount) === 1 ? "" : "s"}` : (draft.plan.isTemplate ? "Reusable template" : "Athlete program")}</p><form class="builder-plan-name-inline" data-builder-form="update-plan" data-builder-autosave><input name="name" class="builder-plan-title-input" value="${escapeAttr(draft.plan.name || "")}" placeholder="${isWeekly ? "e.g. Match week" : "Program name"}" aria-label="${isWeekly ? "Weekly plan name" : "Program name"}">${isWeekly ? "" : `${renderProgramCoverField(draft.plan.coverImageUrl || "", "", draft.plan.programCoverUploadAvailable, draft.plan.coverImageRevision)}`}</form><p class="muted">${escapeHtml(isEditDraft ? "Changes are saved only when applied." : draft.plan.athleteName || "Private coach template")}</p></div>
+        <div><p class="eyebrow">${isEditDraft ? "Editing original" : isWeekly ? "Weekly plan" : isWeeklyTemplate ? `Weekly program · ${Number(draft.plan.weekCount) || 1} week${Number(draft.plan.weekCount) === 1 ? "" : "s"}` : (draft.plan.isTemplate ? "Reusable template" : "Athlete program")}</p><form class="builder-plan-name-inline" data-builder-form="update-plan" data-builder-autosave><input name="name" class="builder-plan-title-input" value="${escapeAttr(draft.plan.name || "")}" placeholder="${isWeekly ? "e.g. Match week" : "Program name"}" aria-label="${isWeekly ? "Weekly plan name" : "Program name"}">${isWeekly ? "" : `${renderProgramCoverField(draft.plan.coverImageUrl || "", "", draft.plan.programCoverUploadAvailable, draft.plan.coverImageRevision)}`}</form><p class="muted">${escapeHtml(draftCaption)}</p></div>
         <div class="builder-program-actions">
           <span class="item-badge builder-status-chip${isEditDraft || (draft.plan.status || "draft") === "draft" ? " is-draft" : ""}">${isEditDraft ? "edit draft" : escapeHtml(draft.plan.status || "draft")}</span>
           <button class="plain-button icon-button builder-exit-button" type="button" data-action="builder-cancel" aria-label="Exit" aria-description="Exit and keep this draft for later.">${ICON_DOOR_EXIT}</button>
@@ -913,6 +948,7 @@ function renderBuilderInner() {
       ${draft.batchSyncMessage ? `<p class="muted" role="status">${escapeHtml(draft.batchSyncMessage)}</p>` : ""}
       ${renderBuilderSessionsLockedHtml()}
       ${state.builder.assignResult ? renderBuilderAssignResultBanner(state.builder.assignResult) : ""}
+      ${isWeekly ? renderCopiedWeeks(state.builder.copiedWeeks, draft.plan.id) : ""}
       ${hasBatch ? renderBuilderBatchSwitcher(batchPlans, batchIndex)
         : batchEditPanel ? batchEditPanel + (hiddenCount > 0 ? `<p class="builder-batch-hidden-alone">${renderBuilderBatchHiddenNote(hiddenCount)}</p>` : "")
         : isEditDraftOfBatch ? renderBuilderEditDraftBatchNote() + (hiddenCount > 0 ? `<p class="builder-batch-hidden-alone">${renderBuilderBatchHiddenNote(hiddenCount)}</p>` : "")
@@ -930,8 +966,9 @@ function renderBuilderInner() {
           </div>
           ${isWeeklyTemplate ? `
             <div class="builder-template-copy-row">
-              ${renderImportBlockIconButton(true)}
-              ${["day", "cross-plan-block"].includes(state.builder.clipboard?.type) ? '<span>Choose a day to paste the copied sessions.</span>'
+              ${structureContext.editSwitch || renderImportBlockIconButton(true)}
+              ${structureContext.editSwitch ? '<span data-builder-workspace-hint>Switch workspaces to paste into this template.</span>'
+                : ["day", "cross-plan-block"].includes(state.builder.clipboard?.type) ? '<span>Choose a day to paste the copied sessions.</span>'
                 : state.builder.clipboard?.type === "cross-plan-session" ? '<span>Choose a day to add this session.</span>'
                 : ["domain", "category", "section"].includes(state.builder.clipboard?.type) ? '<span>Use Paste beside a session, or add a session first.</span>' : ""}
             </div>
@@ -976,6 +1013,18 @@ function renderTemplateKindFieldsHtml(kind) {
       ${weekly ? `<label class="search-field builder-template-weeks"><span>Number of weeks</span><input name="weeks" type="number" min="1" max="52" value="4" required><small>You can add, duplicate or remove weeks later.</small></label>` : ""}
     </fieldset>
   `;
+}
+
+function renderCopiedWeeks(entries, planId) {
+  const current = entries?.find(row => row.planId === planId);
+  if (!current) return "";
+  const weeks = entries.filter(row => row.athleteId === current.athleteId);
+  return `<div class="builder-copy-hint builder-assign-result weekly-copy-weeks">
+    <span>Two drafts · Save each week separately</span>
+    <div class="builder-assign-result-links">
+      ${weeks.map(row => `<button type="button" class="plain-button compact-button" data-action="builder-open-draft" data-plan-id="${escapeAttr(row.planId)}" ${row.planId === planId ? 'disabled aria-current="true"' : ""}>${escapeHtml(row.label)}</button>`).join("")}
+    </div>
+  </div>`;
 }
 
 export function renderBuilderAssignResultBanner(result) {

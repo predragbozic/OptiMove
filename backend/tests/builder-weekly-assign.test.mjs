@@ -528,21 +528,27 @@ test("10. the transaction's recorded SQL: exercise-reuse lock, template, request
   assert.ok(weekA && weekB);
 });
 
-test("11. the template's flags and the free-week rule: can_copy false and can_assign_to_athlete false refuse another coach (403), and another coach's empty draft week is asked about, never deleted", async () => {
+test("11. a saved template can be assigned without copy rights, while a disabled assignment and a private source are refused", async () => {
   const s = await squad("flags", 1);
   const athlete = s.athletes[0];
   const owner = s.coach;
   const other = await coachOf("flags-other", s.teamId);
   let draft = await weeklyTemplate(owner.cookie, 1, "Flagged");
   draft = await addSession(owner.cookie, blockOf(draft, 1, 1).id, "T Monday");
-  await q(`update plans.plans set visibility = 'public', status = 'active' where id = $1`, [draft.plan.id]);
-  for (const flag of ["can_copy", "can_assign_to_athlete"]) {
-    await q(`update plans.plans set can_copy = true, can_assign_to_athlete = true where id = $1`, [draft.plan.id]);
-    await q(`update plans.plans set ${flag} = false where id = $1`, [draft.plan.id]);
-    const refused = await assign(other.cookie, draft.plan.id, { athleteIds: [athlete.externalId], startDate: "2027-10-04" });
-    assert.equal(refused.status, 403, `${flag}: ${refused.text}`);
-    assert.equal((await weekPlans(athlete.athleteId)).length, 0);
-  }
+  const body = { athleteIds: [athlete.externalId], startDate: "2027-09-06" };
+  await q(`update plans.plans set visibility = 'private', status = 'active', can_copy = false, can_assign_to_athlete = true where id = $1`, [draft.plan.id]);
+  assert.equal((await assign(other.cookie, draft.plan.id, body)).status, 404);
+  await q(`update plans.plans set visibility = 'public', can_assign_to_athlete = false where id = $1`, [draft.plan.id]);
+  assert.equal((await assign(other.cookie, draft.plan.id, body)).status, 403);
+  await q(`update plans.plans set can_assign_to_athlete = true where id = $1`, [draft.plan.id]);
+  const copy = await api(`/api/builder/plans/${draft.plan.id}/duplicate`, { method: "POST", cookie: other.cookie, body: {} });
+  assert.equal(copy.status, 403, copy.text);
+  assert.equal((await weekPlans(athlete.athleteId)).length, 0);
+  assert.equal((await assign(other.cookie, draft.plan.id, body)).status, 403);
+  const assigned = ok(await assign(other.cookie, draft.plan.id, {
+    ...body, libraryContext:{actorId:other.id,type:"team",scopeId:s.teamId},
+  }), 201);
+  assert.equal(assigned.created.length, 1);
   await q(`update plans.plans set can_copy = true, can_assign_to_athlete = true where id = $1`, [draft.plan.id]);
   // Another coach's empty draft week of this athlete: an existing week, not a free one.
   const theirs = ok(await api("/api/builder/plans", { method: "POST", cookie: other.cookie, body: { planType: "weekly", weekStart: "2027-10-04", athleteIds: [athlete.externalId], name: "Their empty draft" } }), 201);
@@ -603,4 +609,142 @@ test("14. a database error inside the assign is answered with the route's own se
   assert.deepEqual(res.body, { error: "The program could not be assigned. Nothing was saved.", code: "assign_failed" });
   assert.doesNotMatch(res.text, /constraint|duplicate|plan_sessions/);
   assert.equal((await weekPlans(athlete.athleteId)).length, 0);
+});
+
+test("Library requires a saved original and Can assign, Builder preserves owner and platform access", async () => {
+  const s = await squad("Owner", 1);
+  const tpl = await weeklyTemplate(s.coach.cookie);
+  await addSession(s.coach.cookie, tpl.blocks[0].id, "Work");
+  const payload = { athleteIds:[s.athletes[0].externalId], startDate:"2027-05-03" };
+  const libraryContext = { actorId:s.coach.id, type:"team", scopeId:s.teamId };
+  const ownerAssign = () => assign(s.coach.cookie, tpl.plan.id, {...payload,libraryContext});
+  assert.equal((await ownerAssign()).status,404);
+  await q("update plans.plans set status='active', visibility='public', can_assign_to_athlete=false where id=$1",[tpl.plan.id]);
+  assert.equal((await ownerAssign()).status,403);
+  const other = await coachOf("Viewer", s.teamId);
+  assert.equal((await assign(other.cookie,tpl.plan.id,payload)).status,403);
+  const adminId = await makeUser("Platform");
+  await q("insert into public.user_global_roles(user_id,role,is_active) values ($1,'platform_admin',true)",[adminId]);
+  await setWorkspace(adminId, "platform", null);
+  const cookie = await cookieOf(adminId);
+  assert.equal((await assign(cookie,tpl.plan.id,{...payload,libraryContext:{actorId:adminId,type:"platform",scopeId:null}})).status,403);
+  assert.equal((await weekPlans(s.athletes[0].athleteId)).length,0);
+  ok(await assign(s.coach.cookie,tpl.plan.id,payload),201);
+  ok(await assign(cookie,tpl.plan.id,{...payload,startDate:"2027-05-10"}),201);
+  await q("insert into public.user_club_roles(user_id,club_id,role,is_active) values ($1,$2,'club_admin',true)",[adminId,s.clubId]);
+  await setWorkspace(adminId, "club", s.clubId);
+  await q("update plans.plans set can_copy=false where id=$1",[tpl.plan.id]);
+  const club = {...payload,startDate:"2027-05-17"};
+  assert.equal((await assign(cookie,tpl.plan.id,{...club,libraryContext:{actorId:adminId,type:"club",scopeId:s.clubId}})).status,403);
+  ok(await assign(cookie,tpl.plan.id,club),201);
+  const [last] = await q("select o.owner_scope,o.owner_club_id from training_load.plan_workspace_ownership o join plans.plans p on p.id=o.plan_id where p.athlete_id=$1 and p.week_start=$2", [s.athletes[0].athleteId,club.startDate]);
+  assert.deepEqual(last,{owner_scope:"club",owner_club_id:s.clubId});
+});
+
+test("An occupied or empty week belonging to another workspace is skipped before offering replacement", async () => {
+  const s = await squad("OtherSpace", 3);
+  const [a,b,c] = s.athletes;
+  const existing = await publishedWeek(s,a,"2027-05-03",[[1,"Other space"]]);
+  const empty = ok(await api("/api/builder/plans", { method:"POST",cookie:s.coach.cookie,body:{
+    planType:"weekly",weekStart:"2027-05-03",athleteIds:[b.externalId],name:"Empty week",
+  }}),201).plan.id;
+  await q("insert into public.user_club_roles(user_id,club_id,role,is_active) values ($1,$2,'club_admin',true)",[s.coach.id,s.clubId]);
+  await setWorkspace(s.coach.id, "club", s.clubId);
+  const tpl = await weeklyTemplate(s.coach.cookie);
+  await addSession(s.coach.cookie, tpl.blocks[0].id, "Work");
+  const payload = {athleteIds:s.athletes.map(x=>x.externalId),startDate:"2027-05-03"};
+  const ask = await assign(s.coach.cookie,tpl.plan.id,payload);
+  assert.equal(ask.status,409,ask.text);
+  assert.deepEqual(ask.body.athletes.map(a=>a.weeks[0].cannot),["not_editable","not_editable"]);
+  assert.doesNotMatch(ask.text,/Other space/);
+  const done = ok(await assign(s.coach.cookie,tpl.plan.id,{...payload,choice:"skip",choiceToken:ask.body.choiceToken}),201);
+  assert.equal(done.skipped.length,2);
+  assert.equal((await planSessions(existing))[0].name,"Other space");
+  assert.equal((await weekPlans(b.athleteId))[0].id,empty);
+  assert.equal((await weekPlans(c.athleteId)).length,1);
+});
+
+test("Replace never partially copies a template into an incomplete calendar week", async () => {
+  const s = await squad("Sparse", 1);
+  const [athlete] = s.athletes;
+  const original = await publishedWeek(s, athlete, "2027-05-03", [[1, "Existing"]]);
+  await q("delete from plans.plan_days where plan_id=$1 and day_order=2", [original]);
+  const tpl = await weeklyTemplate(s.coach.cookie);
+  await addSession(s.coach.cookie, tpl.blocks[1].id, "Would be lost");
+  const payload = { athleteIds: [athlete.externalId], startDate: "2027-05-03" };
+  const ask = await assign(s.coach.cookie, tpl.plan.id, payload);
+  assert.equal(ask.status, 409, ask.text);
+  assert.equal(ask.body.athletes[0].weeks[0].cannot, "not_editable");
+  const result = ok(await assign(s.coach.cookie, tpl.plan.id, { ...payload, choice:"replace", choiceToken:ask.body.choiceToken }), 201);
+  assert.equal(result.skipped.length, 1);
+  assert.deepEqual((await planSessions(original)).map(session => session.name), ["Existing"]);
+});
+
+test("a coach who is also an athlete can assign a public coach template in the team, never a private one", async () => {
+  const s = await squad("Mixed", 1);
+  const coach = await coachOf("Both", s.teamId);
+  await q(`insert into public.athletes (athlete_id,user_id,first_name,last_name,full_name,display_name)
+           values (nextval('public.athlete_generated_id_seq')::text,$1,'Both','Roles','Both Roles','Both Roles')`, [coach.id]);
+  const tpl = await weeklyTemplate(s.coach.cookie);
+  await addSession(s.coach.cookie, tpl.blocks[0].id, "Mixed roles");
+  await q(`update plans.plans set status='active', visibility='private', can_copy=false, can_assign_to_athlete=true, athlete_can_view_directly=false where id=$1`, [tpl.plan.id]);
+  const payload = { athleteIds: [s.athletes[0].externalId], startDate: "2027-10-04",
+    libraryContext: { actorId: coach.id, type: "team", scopeId: s.teamId } };
+  assert.equal((await assign(coach.cookie, tpl.plan.id, payload)).status, 404);
+  await q(`update plans.plans set visibility='public' where id=$1`, [tpl.plan.id]);
+  const response = await assign(coach.cookie, tpl.plan.id, payload);
+  assert.equal(response.status, 201, response.text);
+  await setWorkspace(coach.id, "athlete", null);
+  assert.ok([403,404,409].includes((await assign(coach.cookie, tpl.plan.id, {...payload, startDate:"2027-11-01"})).status));
+  assert.equal((await weekPlans(s.athletes[0].athleteId)).length, 1);
+});
+
+test("Weekly Copy starts on the selected Wednesday even when Day 1 is empty, splitting batches at Monday", async () => {
+  const s = await squad("ExactStart", 4);
+  const [original, a, b, busy] = s.athletes;
+  const source = await publishedWeek(s, original, "2026-12-07", [[2, "First"], [6, "Sixth"], [7, "Seventh"]]);
+  const previous = await planSessions(source);
+  const copy = (athletes, weekStart = "2026-12-30") => api(`/api/builder/plans/${source}/duplicate`, {
+    method: "POST", cookie: s.coach.cookie, body: { intent: "copy", weekStart, athleteIds: athletes.map(x => x.externalId) },
+  });
+  assert.equal((await copy([a], "9999-12-31")).status, 400);
+  const result = ok(await copy([a, b]), 201);
+  const dates = ["2026-12-28", "2027-01-04"];
+  const plans = await weekPlans(a.athleteId);
+  assert.equal(result.plan.id, plans[0].id);
+  assert.equal(result.assignments.length, 4);
+  assert.notEqual(plans[0].builder_batch_id, plans[1].builder_batch_id);
+  for (const athlete of [a, b]) {
+    const weeks = await weekPlans(athlete.athleteId);
+    assert.deepEqual(weeks.map(w => w.week_start), dates);
+    assert.deepEqual(weeks.map(w => w.status), ["draft", "draft"]);
+    assert.deepEqual(weeks.map(w => w.builder_batch_id), plans.map(w => w.builder_batch_id));
+    assert.deepEqual(result.assignments.filter(x => x.athleteId === athlete.externalId),
+      weeks.map(w => ({ athleteId: athlete.externalId, planId: w.id, weekStart: w.week_start })));
+    const sessions = (await Promise.all(weeks.map(w => planSessions(w.id)))).flat();
+    assert.deepEqual(sessions.map(r => [r.date, r.name]), [
+      ["2026-12-31", "First"], ["2027-01-04", "Sixth"], ["2027-01-05", "Seventh"],
+    ]);
+  }
+  assert.equal((await copy([a, b])).status, 409);
+  const protectedWeek = await publishedWeek(s, busy, "2027-01-04", [[1, "Existing"]]);
+  const refused = await copy([busy]);
+  assert.equal(refused.status, 409, refused.text);
+  assert.equal(refused.body.code, "weekly_copy_conflict");
+  assert.deepEqual((await weekPlans(busy.athleteId)).map(w => w.id), [protectedWeek]);
+  assert.equal((await planSessions(protectedWeek))[0].name, "Existing");
+  const monday = ok(await copy([busy], "2027-02-01"), 201);
+  assert.equal(monday.assignments.length, 1);
+  for (const [start, occupied] of [["2027-03-03","2027-03-01"],["2027-04-07","2027-04-12"]]) {
+    ok(await api("/api/builder/plans", {method:"POST",cookie:s.coach.cookie,body:{
+      planType:"weekly",weekStart:occupied,athleteIds:[busy.externalId],name:"Keep the empty draft",
+    }}),201);
+    const before = await weekPlans(busy.athleteId);
+    const refused = await copy([busy],start);
+    assert.equal(refused.status,409,refused.text);
+    assert.equal(refused.body.code,"weekly_copy_conflict");
+    assert.deepEqual(await weekPlans(busy.athleteId),before);
+  }
+  assert.deepEqual((await planSessions(monday.plan.id)).map(r => r.date), ["2027-02-02", "2027-02-06", "2027-02-07"]);
+  assert.deepEqual(await planSessions(source), previous);
 });

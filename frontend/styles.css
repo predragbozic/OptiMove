@@ -32147,7 +32147,8 @@ body.athlete-questions-prompt-open {
 .builder-template-copy .builder-icon-svg { width: 18px; height: 18px; flex: none; }
 .builder-template-copy-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 .builder-template-copy-row > span { color: #4b5563; font-size: 14px; }
-.is-weekly-template .builder-copy-hint {
+.is-weekly-template .builder-copy-hint,
+.builder-copy-hint.weekly-copy-weeks {
   flex-flow: row wrap;
   align-items: center;
   color: #20262e;
@@ -32175,6 +32176,32 @@ body.athlete-questions-prompt-open {
 /* Weekly program templates, part WT-B: the dated assign dialog and its question
    (the question scrolls inside the dialog on a short phone). */
 .builder-tw-assign-modal input[type="date"] { font-size: 16px; }
+/* Keep the picker reachable even when the date preview or an error wraps
+   on a short phone. Scroll the sheet once the list reaches two rows. */
+.builder-copy-plan-modal[data-athlete-filter-scope]:has(.builder-copy-week),
+.builder-tw-assign-modal[data-athlete-filter-scope] {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.builder-copy-plan-modal[data-athlete-filter-scope]:has(.builder-copy-week) > .builder-athlete-options,
+.builder-tw-assign-modal[data-athlete-filter-scope] > .builder-athlete-options {
+  min-height: min(120px, 42dvh);
+}
+.builder-copy-plan-modal:has(.builder-copy-week) .builder-athlete-trigger-icon,
+.builder-copy-plan-modal:has(.builder-copy-week) .builder-athlete-option:hover,
+.builder-copy-plan-modal:has(.builder-copy-week) .builder-athlete-option.is-selected {
+  color: var(--ink, #1e293b);
+  border-color: currentColor;
+  background: #f7f8fa;
+}
+.builder-copy-plan-modal:has(.builder-copy-week) .is-selected .builder-checkmark,
+.builder-tw-assign-modal .checkbox-toggle-all.is-checked {
+  background: var(--ink, #1e293b);
+  border-color: transparent;
+  color: white;
+}
+.builder-copy-week [data-weekly-copy-error]:not([hidden]) { color: var(--danger, #9c2727); }
+.builder-copy-week [data-weekly-copy-error][hidden] { display: none; }
 .builder-tw-assign-modal .builder-copy-plan-footer .plain-button,
 .builder-tw-assign-modal .builder-modal-head .icon-button { min-height: 44px; min-width: 44px; }
 .builder-tw-assign-modal .checkbox-toggle-all { width: 44px; height: 44px; min-width: 44px; }

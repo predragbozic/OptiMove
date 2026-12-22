@@ -67,6 +67,7 @@ test("1. the week strip: one template week on screen, Day 1..Day 7, no add-block
   assert.ok(content().querySelector('[data-action="builder-tw-assign-open"]'));
   assert.equal(content().querySelector('[data-action="builder-duplicate-plan"][data-intent="assign"]'), null);
   await handleWeeklyTemplateAction(button("builder-tw-select-week", { week: "2" }), handlers);
+  assert.deepEqual(shownDays(), ["Day 8", "Day 9", "Day 10", "Day 11", "Day 12", "Day 13", "Day 14"]);
   assert.match(text(), /W2 Tue/);
   assert.doesNotMatch(text(), /Tue easy/);
   assert.match(text(), /Week 2/);
@@ -164,7 +165,7 @@ test("copy a populated template day and confirm replacement in another week", as
   await handleWeeklyTemplateAction(button("builder-tw-select-week", { week: "2" }), handlers);
   answers.push({ status: 409, body: { error: "Day already has sessions" } });
   await handleBuilderWorkspaceAction(dayButton("paste", "d9"), handlers);
-  assert.match(text(), /Replace sessions in Week 2, Day 2\?/);
+  assert.match(text(), /Replace sessions in Week 2, Day 9\?/);
   assert.match(text(), /source day will stay unchanged/);
   assert.equal(calls.length, 1);
   answers.push({ status: 200, body: template(2, { 2: ["Tue easy"], 9: ["Tue easy"] }) });
@@ -173,4 +174,52 @@ test("copy a populated template day and confirm replacement in another week", as
   assert.equal(calls.at(-1).body.confirmOverwrite, true);
   assert.match(text(), /Tue easy/);
   assert.doesNotMatch(text(), /W2 Tue/);
+});
+
+test("a personal or system weekly template offers one explicit workspace switch for both paste paths", async () => {
+  const { handleBuilderWorkspaceAction, resetTemplateCopyForWorkspaceChange } = await import("../builder-actions.js");
+  const saved = state.currentUser;
+  try {
+    const club = { type: "club", scopeId: "Club1" };
+    const personal = { type: "private_coach" };
+    const platform = { type: "platform" };
+    state.currentUser = { activeWorkspace: club, availableWorkspaces: [club, personal, platform] };
+    const plan = state.builder.draft.plan;
+    plan.editWorkspaceType = personal.type;
+    renderBuilder();
+    const switches = () => content().querySelectorAll('[data-action="workspace-select"]');
+    const action = name => content().querySelector(`[data-action="builder-${name}"]`);
+    assert.equal(action("open-block-picker"), null);
+    await handleBuilderWorkspaceAction(action("copy-day"), handlers);
+    assert.equal(switches().length, 1);
+    assert.equal(switches()[0].dataset.workspaceType, personal.type);
+    assert.equal(document.activeElement, switches()[0]);
+    assert.equal(action("paste-day"), null);
+    state.currentUser.activeWorkspace = personal;
+    assert.equal(resetTemplateCopyForWorkspaceChange(), true);
+    renderBuilder();
+    assert.equal(switches().length, 0);
+    assert.equal(state.builder.clipboard.dayId, "d2");
+    assert.equal(action("paste-day").textContent.trim(), "Paste");
+    assert.ok(action("open-block-picker"));
+    state.builder.clipboard = { type: "cross-plan-block", blockId: "other" };
+    state.builder.blockPicker = { open: true, blocks: [{ id: "other" }] };
+    state.builder.overwriteDayConfirm = { targetDayId: "d1" };
+    state.currentUser.activeWorkspace = platform;
+    resetTemplateCopyForWorkspaceChange();
+    renderBuilder();
+    assert.equal(state.builder.clipboard, null);
+    assert.equal(state.builder.blockPicker.open, false);
+    assert.equal(state.builder.overwriteDayConfirm, null);
+    assert.ok(action("open-block-picker"));
+    plan.editWorkspaceType = platform.type;
+    state.currentUser.activeWorkspace = personal;
+    renderBuilder();
+    assert.equal(switches()[0].dataset.workspaceType, platform.type);
+    state.currentUser.availableWorkspaces = [personal, club];
+    renderBuilder();
+    assert.equal(switches().length, 0);
+    assert.match(text(), /editing workspace .* unavailable/);
+    assert.equal(calls.length, 0);
+  } finally { state.currentUser = saved; }
 });

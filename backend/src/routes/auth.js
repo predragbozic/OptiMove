@@ -147,6 +147,10 @@ router.put("/me/content-language", async (req, res, next) => {
 router.put("/workspace", async (req, res, next) => {
   try {
     if (!req.user) return res.status(401).json({ error: "Unauthorized" });
+    // A tab with a draft may outlive a change of signed-in account. Check
+    // the expected actor against the cookie on this write, before saving.
+    const expectedActor = req.get("X-OptiMove-Actor");
+    if (expectedActor && expectedActor !== String(req.user.id)) return res.status(409).json({ error: "workspace_changed" });
     const type = typeof req.body?.type === "string" ? req.body.type : "";
     const scopeId = req.body?.scopeId != null ? String(req.body.scopeId) : null;
     const validated = await validateWorkspaceSelection(req.authz || {}, type, scopeId);

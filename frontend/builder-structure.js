@@ -65,9 +65,11 @@ export function renderImportBlockIconButton(showLabel = false) {
 }
 
 function renderTemplateDayPaste(block, context) {
-  if (context.clipboard?.type === "day") return renderPasteDayIconButton(block.id, context);
+  const samePlan = context.clipboard?.type === "day";
+  if (samePlan && block.id === context.clipboard.dayId) return "";
   const session = context.clipboard?.type === "cross-plan-session";
-  if (!session && context.clipboard?.type !== "cross-plan-block") return "";
+  if (!samePlan && !session && context.clipboard?.type !== "cross-plan-block") return "";
+  if (context.editSwitch) return "";
   const label = session ? "Add session" : "Paste";
   return `<button class="plain-button compact-button builder-template-copy" type="button"
     data-action="${session ? "builder-paste-session" : "builder-paste-day"}" data-day-id="${escapeAttr(block.id)}"
@@ -412,6 +414,7 @@ export function renderBuilderBlock(block, selectedSessionId, selectedNodeId, isW
           ? `<div class="builder-block-head-actions">${renderCopyDayIconButton(block.id)}${renderPasteDayIconButton(block.id, context)}${renderPasteSessionIconButton(block.id, context)}</div>`
           : `<div class="builder-block-head-actions">${renderCopyBlockIconButton(block.id)}${renderPasteDayIconButton(block.id, context, { crossPlanOnly: true })}${renderPasteSessionIconButton(block.id, context, { weeklySourceOnly: true })}${renderDeleteIconButton("builder-delete-block", `data-block-id="${escapeAttr(block.id)}"`, "Delete block")}</div>`}
       </div>
+      ${templateDay ? `<span role="status" data-builder-paste-result="${escapeAttr(block.id)}" hidden></span>` : ""}
       ${isWeekly ? context.eventsRow?.(block) || "" : ""}
       <div class="builder-sessions">
         ${block.sessions.length ? block.sessions.map((session) => `

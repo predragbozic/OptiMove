@@ -28,7 +28,7 @@ export function signalWorkspaceChange() {
   } catch { /* The response checks also work without a channel. */ }
 }
 
-function conflict(reason = "changed") {
+export function conflict(reason = "changed") {
   if (state.workspaceConflict) return;
   state.workspaceConflict = true;
   suspendWorkspaceWrites();

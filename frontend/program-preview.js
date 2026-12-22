@@ -1,4 +1,5 @@
 import { renderImage } from "./media.js";
+import { renderWeeklyAssignModalHtml } from "./builder-weekly-assign-view.js";
 import { templateAccessActionLabel, templateAccessHelperText, templateAccessStatusCode, templateAccessStatusLabel } from "./program-access-ui.js";
 import { inferProgramCategory, programPriceLabel, ratingLabel, templateCategoryLabel } from "./program-library.js";
 import { clean, escapeAttr, escapeHtml, programInitials, renderOption } from "./utils.js";
@@ -15,6 +16,8 @@ export function renderTemplatePreviewModalHtml(data) {
     readOnly = false,
   } = data;
   if (!preview?.open) return "";
+  const weeklyAssign = !readOnly && currentUserRole !== "athlete" && preview.weeklyAssign?.open
+    && preview.weeklyAssign.planId === selected?.plan_id ? preview.weeklyAssign : null;
   const selectedMeta = selected ? [templateCategoryLabel(selected), programPriceLabel(selected)].filter(Boolean).join(" - ") : "Program template";
   const creatorName = clean(selected?.creator_name);
   const creatorProfileId = clean(selected?.creator_profile_id);
@@ -27,7 +30,7 @@ export function renderTemplatePreviewModalHtml(data) {
   // so a region of its own is the only way the bottom of the settings
   // (Save, Program access) stays reachable on every device.
   return `
-    <div class="program-preview-overlay">
+    <div class="program-preview-overlay"${weeklyAssign ? " inert" : ""}>
       <button class="program-preview-backdrop" type="button" data-action="template-close" aria-label="Close program preview"></button>
       <section class="program-preview-modal program-template-preview-modal" role="dialog" aria-modal="true" aria-label="${escapeAttr(selected?.plan_name || "Program preview")}">
         <div class="program-preview-head">
@@ -46,10 +49,10 @@ export function renderTemplatePreviewModalHtml(data) {
             ${preview.loading ? `<span class="item-badge">Loading</span>` : ""}
             ${Number(selected?.review_count) > 0 ? `<span class="item-badge">${escapeHtml(ratingLabel(selected))}</span>` : ""}
             ${selected && !readOnly && currentUserRole !== "athlete" && selected.can_assign_to_athlete !== false
-              // A weekly program is assigned from a date into the athletes'
-              // weekly plans, in the Builder (never as library access).
+              && (selected.template_kind !== "weekly" || !selected.status || selected.status === "active")
+              // Assign the saved week directly, without entering edit mode.
               ? (selected.template_kind === "weekly"
-                ? `<button class="plain-button compact-button" type="button" data-action="builder-edit-plan" data-plan-id="${escapeAttr(selected.plan_id)}" data-open-weekly-assign="true"><span>Assign to athletes</span></button>`
+                ? `<button class="plain-button compact-button" type="button" data-action="builder-tw-assign-library" data-plan-id="${escapeAttr(selected.plan_id)}"><span>Assign to athletes</span></button>`
                 : `<button class="plain-button compact-button" type="button" data-action="template-assign" data-template-id="${escapeAttr(selected.plan_id)}">${preview.assignOpen ? "Hide assign" : "Assign"}</button>`)
               : ""}
             ${selected && !readOnly && currentUserRole !== "athlete" ? `<button class="plain-button compact-button" type="button" data-action="template-settings-toggle">${preview.settingsOpen ? "Hide settings" : "Library settings"}</button>` : ""}
@@ -71,6 +74,7 @@ export function renderTemplatePreviewModalHtml(data) {
         </div>
       </section>
     </div>
+    ${weeklyAssign ? renderWeeklyAssignModalHtml({ athletes }, weeklyAssign) : ""}
   `;
 }
 

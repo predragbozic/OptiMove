@@ -3,8 +3,13 @@
 // (Replace / Skip weeks that already have a plan / Back). The view is
 // builder-weekly-assign-view.js.
 import { api } from "./api.js";
+import { currentUserWorkspaceContextParts, isViewWorkspace } from "./access.js";
 import { matchingAthletes } from "./athlete-list-tools.js";
 import { invalidateBuilderDraftsCache } from "./builder-data.js";
+import { invalidateWeeklyCache } from "./weekly-data.js";
+import { invalidateCoachHomeCache } from "./coach-home-data.js";
+import { invalidateAthleteHomeCache } from "./athlete-home-data.js";
+import { invalidateCentralCalendarCache } from "./central-calendar-data.js";
 import { queuedBuilderApi, setBuilderDraft } from "./builder-actions.js";
 import { weeklyAssignPreviewText } from "./builder-weekly-assign-view.js";
 import { state } from "./state.js";
@@ -14,6 +19,7 @@ const planUrl = (suffix = "") => `/api/builder/plans/${encodeURIComponent(state.
 
 // Keeps the assign dialog's state for the template on screen.
 function assignState() {
+  if (state.activeTab === "templates") return state.templatePreview?.weeklyAssign;
   const planId = state.builder.draft?.plan?.id || "";
   if (!state.builder.weeklyAssign || state.builder.weeklyAssign.planId !== planId) {
     state.builder.weeklyAssign = { planId, open: false, startDate: localDateIso(), athleteIds: [], requestId: "", sending: false, conflict: null, error: "", result: null };
@@ -23,20 +29,23 @@ function assignState() {
 
 export function updateWeeklyAssignStartDate(input) {
   const assign = assignState();
+  if (!assign || assign.sending) return;
   assign.startDate = input.value;
   // A new date is a new request: its key and any earlier question go.
   assign.requestId = "";
   const preview = input.closest("label")?.querySelector("[data-tw-start-preview]");
-  if (preview) preview.textContent = weeklyAssignPreviewText(input.value, Number(state.builder.draft?.plan?.weekCount) || 1);
+  if (preview) preview.textContent = weeklyAssignPreviewText(input.value, Number(assign.weekCount ?? state.builder.draft?.plan?.weekCount) || 1);
 }
 
 // The sentence a coach reads for a refusal: never a server sentence, an id or a code.
 function assignRefusalText(error) {
   const code = error?.data?.code || "";
+  if (code === "weekly_assign_context") return "Your account or workspace changed. Reload the library before assigning.";
+  if (code === "weekly_assign_disabled") return "The owner has turned off assignment for this template.";
   if (code === "start_date") return "Choose the date of Day 1.";
   if (code === "try_again") return "The plans are busy. Nothing was saved. Try again.";
   if (code === "not_weekly_template") return "This template is no longer a weekly program. Close and open it again.";
-  if (error?.status === 403) return "One of the athletes is not in your current workspace, or the template can't be assigned. Remove that athlete and assign again.";
+  if (error?.status === 403) return "Check your assignment and publishing permissions, the template’s Can assign setting and the athletes in this workspace.";
   if (error?.status === 404) return "The template or one of the athletes was not found. Close, reload and assign again.";
   if (error?.status === 409) return "This assignment was already sent with other choices. Close and assign again.";
   return "The program could not be assigned. Check the date and the athletes, then assign again.";
@@ -61,13 +70,12 @@ async function sendAssign(handlers, { choice, choiceToken } = {}) {
   if (!assign.requestId) assign.requestId = crypto.randomUUID();
   handlers.renderBuilder();
   try {
-    await handlers.flushBuilderAutosaves?.();
-    let templateId = state.builder.draft.plan.id;
-    if (assign.fromLibrary && state.builder.draft.plan.isEditDraft && state.builder.draft.plan.editSourcePlanId) {
-      // Opened from the library only to assign: the saved template is
-      // assigned, and the edit copy made to show it is not applied.
-      templateId = state.builder.draft.plan.editSourcePlanId;
-    } else if (state.builder.draft.plan.isEditDraft) {
+    let templateId = assign.planId;
+    if (!assign.libraryContext) {
+      await handlers.flushBuilderAutosaves?.();
+      templateId = state.builder.draft.plan.id;
+    }
+    if (!assign.libraryContext && state.builder.draft.plan.isEditDraft) {
       // The athletes get the saved template: apply the open edit first (the
       // same step Builder's Assign to athlete takes).
       const applied = await queuedBuilderApi(planUrl("/submit"), { method: "POST", body: JSON.stringify({}) });
@@ -77,12 +85,16 @@ async function sendAssign(handlers, { choice, choiceToken } = {}) {
     }
     const result = await api(`/api/builder/plans/${encodeURIComponent(templateId)}/assign-weekly`, {
       method: "POST",
-      body: JSON.stringify({ athleteIds: assign.athleteIds, startDate: assign.startDate, assignmentRequestId: assign.requestId, ...(choice ? { choice, choiceToken } : {}) }),
+      body: JSON.stringify({ athleteIds: assign.athleteIds, startDate: assign.startDate, assignmentRequestId: assign.requestId, libraryContext: assign.libraryContext, ...(choice ? { choice, choiceToken } : {}) }),
     });
     assign.result = result;
     assign.conflict = null;
     assign.requestId = "";
     invalidateBuilderDraftsCache();
+    invalidateWeeklyCache();
+    invalidateCoachHomeCache();
+    invalidateAthleteHomeCache();
+    invalidateCentralCalendarCache();
   } catch (error) {
     if (error?.status === 409 && error.data?.code === "weekly_assign_conflicts") {
       // Asked again after a choice: the plans changed since the coach looked.
@@ -99,15 +111,44 @@ async function sendAssign(handlers, { choice, choiceToken } = {}) {
     }
   } finally {
     assign.sending = false;
-    handlers.renderBuilder();
-    if (assign.conflict) document.querySelector?.("[data-tw-conflict]")?.focus?.();
+    if (!assign.libraryContext || (state.activeTab === "templates" && state.templatePreview?.weeklyAssign === assign)) {
+      handlers.renderBuilder();
+      if (assign.conflict) document.querySelector?.("[data-tw-conflict]")?.focus?.();
+      if (assign.result) document.querySelector?.(".builder-tw-assign-modal .builder-copy-plan-footer button")?.focus?.();
+    }
   }
 }
 
 export async function handleWeeklyAssignAction(action, handlers) {
   const type = action.dataset.action || "";
   if (!type.startsWith("builder-tw-assign-")) return false;
-  if (!state.builder.draft) return true;
+  if (state.activeTab === "templates") {
+    const preview = state.templatePreview;
+    if (!preview?.open || isViewWorkspace() || preview.weeklyAssign?.sending) return true;
+    if (type === "builder-tw-assign-library") {
+      const source = state.lastTemplates.find(row => row.plan_id === preview.planId);
+      if (!source || source.plan_id !== action.dataset.planId || source.template_kind !== "weekly"
+          || (source.status && source.status !== "active")
+          || source.can_assign_to_athlete === false || source.plan_id !== state.selectedTemplateId) return true;
+      const [actorId, workspaceType, scopeId] = currentUserWorkspaceContextParts();
+      preview.weeklyAssign = {
+        planId: source.plan_id, name: source.plan_name, weekCount: source.week_count,
+        libraryContext: { actorId, type: workspaceType, scopeId: scopeId ?? null },
+        open: true, startDate: localDateIso(), athleteIds: [], requestId: "", sending: false,
+      };
+      handlers.renderLibrary();
+      document.querySelector?.("[data-tw-start-date]")?.focus?.();
+      return true;
+    }
+    if (!preview.weeklyAssign || preview.weeklyAssign.planId !== preview.planId) return true;
+    if (type === "builder-tw-assign-close") {
+      preview.weeklyAssign = null;
+      handlers.renderLibrary();
+      document.querySelector?.('[data-action="builder-tw-assign-library"]')?.focus?.();
+      return true;
+    }
+    handlers = { ...handlers, renderBuilder: handlers.renderLibrary };
+  } else if (state.activeTab !== "builder" || !state.builder.draft || state.builder.weeklyAssign?.sending) return true;
   if (type === "builder-tw-assign-open") {
     const assign = assignState();
     Object.assign(assign, { open: true, conflict: null, error: "", result: null, requestId: "" });
@@ -117,18 +158,7 @@ export async function handleWeeklyAssignAction(action, handlers) {
   if (type === "builder-tw-assign-close") {
     const assign = assignState();
     if (assign.sending) return true;
-    const fromLibrary = assign.fromLibrary;
-    Object.assign(assign, { open: false, conflict: null, error: "", result: null, requestId: "", athleteIds: [], fromLibrary: false, changedAgain: false, lastChoice: "" });
-    // Opened from the library only to assign: the edit copy made to show the
-    // template is removed again, so no draft the coach never asked for stays.
-    if (fromLibrary && state.builder.draft?.plan?.isEditDraft) {
-      const draftId = state.builder.draft.plan.id;
-      try {
-        await queuedBuilderApi(`/api/builder/plans/${encodeURIComponent(draftId)}`, { method: "DELETE" });
-        state.builder.draft = null;
-        invalidateBuilderDraftsCache();
-      } catch { /* the draft stays; it is listed under Continue where you left off */ }
-    }
+    Object.assign(assign, { open: false, conflict: null, error: "", result: null, requestId: "", athleteIds: [], changedAgain: false, lastChoice: "" });
     handlers.renderBuilder();
     return true;
   }

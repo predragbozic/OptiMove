@@ -16,10 +16,11 @@ test("day indexes are relative to assignment and preserve all empty days, includ
   templateDays[7].note = "Recovery";
   const pages = templatePages({templateDays, rows: []});
   assert.equal(pages.length, 52);
-  assert.deepEqual(pages[1].days.map(d => d.label), ["Day 1","Day 2","Day 3","Day 4","Day 5","Day 6","Day 7"]);
+  assert.deepEqual(pages[1].days.map(d => d.label), ["Day 8","Day 9","Day 10","Day 11","Day 12","Day 13","Day 14"]);
+  assert.equal(pages[2].days[0].label, "Day 15");
   assert.equal(pages[1].days[0].note, "Recovery");
   assert.equal(pages[51].title, "Week 52");
-  assert.equal(pages[51].days[6].label, "Day 7");
+  assert.equal(pages[51].days[6].label, "Day 364");
 });
 test("equal named blocks use the order supplied by Builder, even if the second is empty", () => {
   const templateDays = [3, 1, 2].map(index => ({ ...day(index), kind: "session", name: "Tempo", note: "Note " + index }));
