@@ -314,13 +314,22 @@ for (const library of [false, true]) test(`Weekly Assign locks the date and athl
   } else state.builder.weeklyAssign = assign;
   const actions = { ...handlers, renderLibrary() { content().innerHTML = renderWeeklyAssignModalHtml(state, assign); } };
   const click = (action, fields) => handleWeeklyTemplateAction(button("builder-tw-assign-" + action, fields), actions);
+  if (library) actions.renderLibrary();
+  else actions.renderBuilder();
+  const date = content().querySelector("[data-tw-start-date]");
   answers.push({ status: 403, body: { error: "Access denied" } });
   const { sent, release } = delayWeeklyResponse();
   const pending = click("submit");
   await sent;
   try {
-    const date = content().querySelector("[data-tw-start-date]");
-    assert.ok(date.disabled);
+    const status = content().querySelector(".builder-tw-assign-modal [role=status]");
+    assert.match(status?.textContent ?? "", /Assigning weekly program…/);
+    assert.match(status.textContent, /1 athlete selected.*03\.01\.2027/s);
+    assert.ok(document.activeElement === status);
+    assert.equal(status.closest('[aria-busy="true"]'), null);
+    assert.equal(content().querySelector("[data-tw-start-date]"), null);
+    assert.equal(content().querySelector(".builder-tw-assign-modal button"), null);
+    // A late input from the detached form also cannot change the date.
     date.value = "2027-01-04";
     updateWeeklyAssignStartDate(date);
     await click("toggle", { athleteId: "12" });
@@ -333,4 +342,39 @@ for (const library of [false, true]) test(`Weekly Assign locks the date and athl
   } finally { release(); await pending; }
   assert.equal(content().querySelector("[data-tw-start-date]").disabled, false);
   assert.equal(content().querySelector("[data-tw-start-date]").value, "2027-01-03");
+  assert.equal(content().querySelector(".builder-tw-progress"), null);
+  assert.ok(document.activeElement === content().querySelector(".builder-tw-assign-modal .builder-error"));
 });
+
+for (const [choice, message] of [["replace", "Replacing editable days…"], ["skip", "Skipping weeks with existing plans…"]]) {
+  test(`Weekly ${choice}: show the pending choice once, then restore the question on failure`, async () => {
+    const assign = state.builder.weeklyAssign = {
+      planId: "T1", open: true, startDate: "2027-01-20", athleteIds: ["11", "12"],
+      conflict: { choiceToken: "confirmed", newWeeks: 1, athletes: [{ name: "Example Alpha", weeks: [{ weekStart: "2027-01-18" }] }] },
+    };
+    const choose = () => handleWeeklyTemplateAction(button("builder-tw-assign-choice", {choice}), handlers);
+    answers.push({status: 503, body: {}});
+    const { sent, release } = delayWeeklyResponse();
+    const pending = choose();
+    await sent;
+    try {
+      const status = content().querySelector(".builder-tw-assign-modal [role=status]");
+      assert.ok(status?.textContent.includes(message));
+      assert.match(status.textContent, /Base block.*2 athletes selected.*20\.01\.2027/s);
+      assert.ok(document.activeElement === status);
+      assert.equal(content().querySelector("[data-tw-conflict]"), null);
+      await choose();
+      await handleWeeklyTemplateAction(button("builder-tw-assign-back"), handlers);
+      assert.equal(calls.length, 1);
+    } finally { release(); await pending; }
+    assert.equal(content().querySelector(".builder-tw-progress"), null);
+    assert.ok(document.activeElement === content().querySelector(".builder-tw-assign-modal .builder-error"));
+    assert.ok(content().querySelector(`[data-choice="${choice}"]`));
+    assert.equal(assign.conflict.choiceToken, "confirmed");
+    answers.push({ status: 201, body: { created: [{}], replaced: [], skipped: [] } });
+    await choose();
+    assert.ok(assign.result);
+    assert.deepEqual(calls[1].body, calls[0].body);
+    assert.match(content().querySelector(".builder-tw-assign-modal [role=status]").textContent, /Assigned\./);
+  });
+}
