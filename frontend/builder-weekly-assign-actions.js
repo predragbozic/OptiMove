@@ -51,6 +51,16 @@ function assignRefusalText(error) {
   return "The program could not be assigned. Check the date and the athletes, then assign again.";
 }
 
+// A click on the backdrop can clear focus, and a repaint can replace the
+// status node. Keep Tab inside the waiting dialog in either case.
+function keepWeeklyProgressFocus(event) {
+  if (event.key !== "Tab") return;
+  const progress = document.querySelector(".builder-tw-progress");
+  if (!progress) return;
+  event.preventDefault();
+  progress.focus();
+}
+
 async function sendAssign(handlers, { choice, choiceToken } = {}) {
   const assign = assignState();
   if (assign.sending || !assign.athleteIds.length) return;
@@ -70,6 +80,8 @@ async function sendAssign(handlers, { choice, choiceToken } = {}) {
   if (!assign.requestId) assign.requestId = crypto.randomUUID();
   handlers.renderBuilder();
   try {
+    document.addEventListener("keydown", keepWeeklyProgressFocus, true);
+    document.querySelector(".builder-tw-progress")?.focus();
     let templateId = assign.planId;
     if (!assign.libraryContext) {
       await handlers.flushBuilderAutosaves?.();
@@ -110,10 +122,12 @@ async function sendAssign(handlers, { choice, choiceToken } = {}) {
       assign.error = `No answer from the server. Press ${again} again: nothing is written twice. Or close: it may already be assigned, so check the athletes' weeks.`;
     }
   } finally {
+    document.removeEventListener("keydown", keepWeeklyProgressFocus, true);
     assign.sending = false;
     if (!assign.libraryContext || (state.activeTab === "templates" && state.templatePreview?.weeklyAssign === assign)) {
       handlers.renderBuilder();
-      if (assign.conflict) document.querySelector?.("[data-tw-conflict]")?.focus?.();
+      if (assign.error) document.querySelector?.(".builder-tw-assign-modal .builder-error")?.focus?.();
+      else if (assign.conflict) document.querySelector?.("[data-tw-conflict]")?.focus?.();
       if (assign.result) document.querySelector?.(".builder-tw-assign-modal .builder-copy-plan-footer button")?.focus?.();
     }
   }

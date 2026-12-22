@@ -37,7 +37,7 @@ const CANNOT_TEXT = {
   several_plans: "This week has more than one plan. It stays as it is.",
 };
 
-function renderConflictHtml(conflict, changedAgain = false, sending = false) {
+function renderConflictHtml(conflict, changedAgain = false) {
   const canReplace = conflict.athletes.some(a => a.weeks.some(w => !w.cannot));
   const keptCount = conflict.athletes.reduce((n, a) => n + a.weeks.reduce((m, w) => m + (w.kept || []).length, 0), 0);
   return `
@@ -57,7 +57,7 @@ function renderConflictHtml(conflict, changedAgain = false, sending = false) {
           </li>`).join("")}
       </ul>
       ${canReplace ? `<p class="muted">Replace updates the editable days in this program. ${keptCount ? "Sessions with results or an event link stay before the new sessions. " : ""}Days outside the program stay unchanged.</p>` : ""}
-      <div class="builder-tw-conflict-actions" ${sending ? "inert" : ""}>
+      <div class="builder-tw-conflict-actions">
         ${canReplace ? '<button class="plain-button danger-action" type="button" data-action="builder-tw-assign-choice" data-choice="replace">Replace</button>' : ""}
         ${canReplace || conflict.newWeeks ? '<button class="plain-button" type="button" data-action="builder-tw-assign-choice" data-choice="skip">Skip weeks that already have a plan</button>' : ""}
         <button class="plain-button" type="button" data-action="builder-tw-assign-back">Back</button>
@@ -72,9 +72,24 @@ export function renderWeeklyAssignModalHtml(state, libraryAssign = null) {
   const plan = libraryAssign || state.builder.draft.plan;
   const weekCount = Number(plan.weekCount) || 1;
   const selected = new Set((assign.athleteIds || []).map(String));
-  const shown = matchingAthletes(state.athletes || [], "builder-tw-assign").map((a) => String(a.athlete_id)).filter(Boolean);
-  const allShown = shown.length > 0 && shown.every((id) => selected.has(id));
   const startDate = assign.startDate ?? localDateIso();
+  // The confirmation list can be several screens long. Keep the pending
+  // action in view even when the coach clicked at the end of that list.
+  if (assign.sending) {
+    const message = assign.lastChoice === "replace" ? "Replacing editable days…"
+      : assign.lastChoice === "skip" ? "Skipping weeks with existing plans…" : "Assigning weekly program…";
+    return `
+      <div class="builder-modal-overlay">
+        <div class="builder-modal-backdrop"></div>
+        <section class="panel builder-compact-modal builder-tw-assign-modal is-sending" role="dialog" aria-modal="true" aria-label="Assign weekly program">
+          <div class="builder-tw-progress" role="status" aria-atomic="true" tabindex="-1">
+            <strong>${message}</strong>
+            <span>${escapeHtml(plan.name || "Weekly program")}</span>
+            <span class="muted">${selected.size} athlete${selected.size === 1 ? "" : "s"} selected · Starts ${escapeHtml(formatDate(startDate))}</span>
+          </div>
+        </section>
+      </div>`;
+  }
   if (assign.result) {
     const r = assign.result;
     return `
@@ -90,10 +105,12 @@ export function renderWeeklyAssignModalHtml(state, libraryAssign = null) {
         </section>
       </div>`;
   }
+  const shown = matchingAthletes(state.athletes || [], "builder-tw-assign").map((a) => String(a.athlete_id)).filter(Boolean);
+  const allShown = shown.length > 0 && shown.every((id) => selected.has(id));
   return `
     <div class="builder-modal-overlay">
-      <button class="builder-modal-backdrop" type="button" data-action="builder-tw-assign-close" aria-label="Close assignment setup" ${assign.sending ? "disabled" : ""}></button>
-      <section class="panel builder-compact-modal builder-tw-assign-modal${assign.conflict ? " is-question" : " builder-copy-plan-modal"}" ${assign.conflict ? "" : "data-athlete-filter-scope"} role="dialog" aria-modal="true" aria-label="Assign weekly program" ${assign.sending ? 'aria-busy="true"' : ""}>
+      <button class="builder-modal-backdrop" type="button" data-action="builder-tw-assign-close" aria-label="Close assignment setup"></button>
+      <section class="panel builder-compact-modal builder-tw-assign-modal${assign.conflict ? " is-question" : " builder-copy-plan-modal"}" ${assign.conflict ? "" : "data-athlete-filter-scope"} role="dialog" aria-modal="true" aria-label="Assign weekly program">
         <div class="builder-modal-head">
           <div>
             <p class="eyebrow">Assign weekly program</p>
@@ -102,30 +119,30 @@ export function renderWeeklyAssignModalHtml(state, libraryAssign = null) {
               ? `Saved template · ${weekCount} week${weekCount === 1 ? "" : "s"}. Draft changes are excluded.`
               : `${weekCount} week${weekCount === 1 ? "" : "s"} go into each athlete's weekly plans, starting on the date you choose.`}</p>
           </div>
-          <button class="plain-button icon-button" type="button" data-action="builder-tw-assign-close" aria-label="Close" ${assign.sending ? "disabled" : ""}><span class="button-icon">x</span></button>
+          <button class="plain-button icon-button" type="button" data-action="builder-tw-assign-close" aria-label="Close"><span class="button-icon">x</span></button>
         </div>
-        ${assign.conflict ? renderConflictHtml(assign.conflict, assign.changedAgain, assign.sending) : `
-          <label class="search-field builder-copy-week"><span>Start date (Day 1)</span><input data-tw-start-date type="date" min="2000-01-01" max="2099-12-31" value="${escapeAttr(startDate)}" required ${assign.sending ? "disabled" : ""}><small data-tw-start-preview>${escapeHtml(weeklyAssignPreviewText(startDate, weekCount))}</small></label>
+        ${assign.conflict ? renderConflictHtml(assign.conflict, assign.changedAgain) : `
+          <label class="search-field builder-copy-week"><span>Start date (Day 1)</span><input data-tw-start-date type="date" min="2000-01-01" max="2099-12-31" value="${escapeAttr(startDate)}" required><small data-tw-start-preview>${escapeHtml(weeklyAssignPreviewText(startDate, weekCount))}</small></label>
           ${renderAthleteFilter("builder-tw-assign", state.athletes || [])}
-          <div class="builder-athlete-select-all" ${assign.sending ? "inert" : ""}>
-            <button class="checkbox-toggle-all ${allShown ? "is-checked" : ""}" type="button" data-athlete-select-all data-action="builder-tw-assign-toggle-all" aria-label="${allShown ? "Uncheck all shown athletes" : "Check all shown athletes"}" ${shown.length && !assign.sending ? "" : "disabled"}><span aria-hidden="true">${allShown ? "&#10003;" : ""}</span></button>
+          <div class="builder-athlete-select-all">
+            <button class="checkbox-toggle-all ${allShown ? "is-checked" : ""}" type="button" data-athlete-select-all data-action="builder-tw-assign-toggle-all" aria-label="${allShown ? "Uncheck all shown athletes" : "Check all shown athletes"}" ${shown.length ? "" : "disabled"}><span aria-hidden="true">${allShown ? "&#10003;" : ""}</span></button>
             <span class="muted">Select all shown athletes</span>
           </div>
           <div class="builder-athlete-options">
             ${sortAthletes(state.athletes || []).map((athlete) => {
               const isSelected = selected.has(String(athlete.athlete_id));
-              return `<button class="builder-athlete-option ${isSelected ? "is-selected" : ""}" ${athleteFilterAttrs(athlete, "builder-tw-assign")} type="button" data-action="builder-tw-assign-toggle" data-athlete-id="${escapeAttr(athlete.athlete_id)}" aria-pressed="${isSelected}" ${assign.sending ? "disabled" : ""}>
+              return `<button class="builder-athlete-option ${isSelected ? "is-selected" : ""}" ${athleteFilterAttrs(athlete, "builder-tw-assign")} type="button" data-action="builder-tw-assign-toggle" data-athlete-id="${escapeAttr(athlete.athlete_id)}" aria-pressed="${isSelected}">
                 ${athlete.athlete_image_url || athlete.image_url ? renderImage(athlete.athlete_image_url || athlete.image_url, "builder-athlete-avatar") : `<span class="builder-athlete-trigger-icon">${escapeHtml(initialsFor(athlete.athlete))}</span>`}
                 <span><strong>${escapeHtml(athlete.athlete)}</strong><small>ID ${escapeHtml(athlete.athlete_id)}</small></span>
                 <span class="builder-checkmark" aria-hidden="true">${isSelected ? "&#10003;" : ""}</span>
               </button>`;
             }).join("")}
           </div>`}
-        ${assign.error ? `<p class="builder-error" role="alert">${escapeHtml(assign.error)}</p>` : ""}
+        ${assign.error ? `<p class="builder-error" role="alert" tabindex="-1">${escapeHtml(assign.error)}</p>` : ""}
         ${assign.conflict ? "" : `
           <div class="builder-copy-plan-footer">
             <span class="muted">${selected.size ? `${selected.size} athlete${selected.size === 1 ? "" : "s"} selected` : "Choose at least one athlete"}</span>
-            <button class="plain-button" type="button" data-action="builder-tw-assign-submit" ${selected.size && !assign.sending ? "" : "disabled"}>${assign.sending ? "Assigning…" : "Assign"}</button>
+            <button class="plain-button" type="button" data-action="builder-tw-assign-submit" ${selected.size ? "" : "disabled"}>Assign</button>
           </div>`}
       </section>
     </div>

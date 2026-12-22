@@ -69,6 +69,48 @@ async function shot(page, name) {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true }).catch(() => {});
 }
 
+// Hold only the outgoing POST long enough to inspect the waiting state.
+// Every answer still comes from the test server.
+async function submitAndInspect(page, button, message, name) {
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const url = "**/assign-weekly";
+  const hold = async route => { await wait; await route.continue(); };
+  await page.route(url, hold, {times: 1});
+  try {
+    const sent = page.waitForRequest(url);
+    await button.click();
+    await sent;
+    const progress = page.locator(".builder-tw-progress[role=status]");
+    await progress.waitFor({ timeout: 5000 });
+    assert.match(await progress.innerText(), message);
+    assert.equal(await progress.evaluate(el => document.activeElement === el), true);
+    if (page.viewportSize().width === 390) {
+      await page.evaluate(() => new Promise(resolve => {
+        window.addEventListener("popstate", () => requestAnimationFrame(() => resolve()), { once: true });
+        history.back();
+      }));
+      assert.equal(await progress.isVisible(), true);
+    }
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await page.mouse.click(6, 6);
+      await page.keyboard.press(key);
+      assert.equal(await progress.evaluate(el => document.activeElement === el), true);
+    }
+    const box = await progress.boundingBox();
+    const {width, height} = page.viewportSize();
+    assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height);
+    assert.equal(await overflow(page, width), 0);
+    assert.equal(await page.locator(".builder-tw-assign-modal button").count(), 0);
+    const animation = await progress.evaluate(el => getComputedStyle(el, "::before").animationName);
+    const reduced = await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
+    assert.equal(animation !== "none", !reduced);
+    if (SHOTS) await page.screenshot({path: `${SHOTS}/${name}.png`});
+  } finally {
+    release();
+  }
+}
+
 for (const width of [1280, 390, 375, 360]) {
   test(`(${width} px) the dated assign of a weekly template: the question, Skip, the own week untouched`, async () => {
     const world = await startWorld();
@@ -90,15 +132,18 @@ for (const width of [1280, 390, 375, 360]) {
         assert.deepEqual(await smallTargets(page, ".builder-tw-assign-modal .builder-copy-plan-footer button"), []);
         assert.equal(await overflow(page, width), 0, "no horizontal page scroll with the assign dialog");
         await shot(page, `wt-02-assign-${width}`);
-        await modal.locator('[data-action="builder-tw-assign-submit"]').click();
+        if (width === 375) await page.emulateMedia({reducedMotion:"reduce"});
+        await submitAndInspect(page, modal.locator('[data-action="builder-tw-assign-submit"]'),
+          /Assigning weekly program…/, `pending-assign-${width}`);
         const question = modal.locator("[data-tw-conflict]");
-        await modal.locator("[data-tw-conflict], [role=alert], [role=status]").first().waitFor({ timeout: 20_000 });
+        await question.waitFor({ timeout: 20_000 });
         assert.equal(await question.count(), 1, (await modal.textContent()).replace(/\s+/g, " "));
         assert.match((await question.textContent()).replace(/\s+/g, " "), /1 athlete already has plans in these weeks\./);
         assert.deepEqual(await smallTargets(page, ".builder-tw-conflict-actions button"), [], "the three answers are 44 px");
         assert.equal(await overflow(page, width), 0, "no horizontal page scroll with the question");
         await shot(page, `wt-03-question-${width}`);
-        await question.locator('[data-action="builder-tw-assign-choice"][data-choice="skip"]').click();
+        await submitAndInspect(page, question.locator('[data-action="builder-tw-assign-choice"][data-choice="skip"]'),
+          /Skipping weeks with existing plans…/, `pending-skip-${width}`);
         await modal.getByText("Assigned.").waitFor({ timeout: 20_000 });
         // The own week is untouched; the following weeks are new.
         const own = await call(world, "team_coach", "GET", `/api/builder/plans/${weekPlanId}`);
@@ -160,8 +205,10 @@ test("(360x640) the question with three athletes: Replace and Skip can be reache
       }
       assert.equal(await overflow(page, 360), 0, "no horizontal page scroll");
       await shot(page, "wt-05-question-3-athletes-360x640");
-      await modal.locator('[data-action="builder-tw-assign-choice"][data-choice="skip"]').click();
-      await modal.getByText(/Assigned\.|Nothing was assigned/).first().waitFor({ timeout: 20_000 });
+      await submitAndInspect(page, modal.locator('[data-action="builder-tw-assign-choice"][data-choice="replace"]'),
+        /Replacing editable days…[\s\S]*3 athletes selected/, "pending-replace-360");
+      await modal.getByText("Assigned.").waitFor({ timeout: 20_000 });
+      assert.match(await modal.innerText(), /3 weeks replaced/);
       assert.deepEqual(pageErrors, []);
     } finally {
       await context.close();

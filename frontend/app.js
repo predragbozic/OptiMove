@@ -2530,6 +2530,7 @@ function handleAppBack() {
     return true;
   }
 
+  if (state.activeTab === "builder" && state.builder.weeklyAssign?.sending) return BACK_STAYED;
   const exerciseLayer = closeTopExerciseLayer();
   if (exerciseLayer) return exerciseLayer;
 

@@ -32176,6 +32176,34 @@ body.athlete-questions-prompt-open {
 /* Weekly program templates, part WT-B: the dated assign dialog and its question
    (the question scrolls inside the dialog on a short phone). */
 .builder-tw-assign-modal input[type="date"] { font-size: 16px; }
+.builder-tw-assign-modal.is-sending {
+  align-self: center;
+  width: min(100%, 400px);
+  background: #fff;
+}
+.builder-tw-progress {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 10px 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+  outline: none;
+}
+.builder-tw-progress strong { font-size: 18px; margin-bottom: 4px; }
+.builder-tw-progress::before {
+  content: "";
+  width: 30px;
+  height: 30px;
+  margin-bottom: 8px;
+  border: 3px solid var(--line);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: builder-discard-spin 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .builder-tw-progress::before { animation: none; }
+}
 /* Keep the picker reachable even when the date preview or an error wraps
    on a short phone. Scroll the sheet once the list reaches two rows. */
 .builder-copy-plan-modal[data-athlete-filter-scope]:has(.builder-copy-week),
