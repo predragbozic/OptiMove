@@ -12,7 +12,7 @@ import { escapeAttr, escapeHtml } from "./utils.js";
 // what this renders. See backend/src/workspace.js for the same boundary
 // documented server-side.
 
-import { sameWorkspace, signalWorkspaceChange } from "./workspace-sync.js";
+import { conflict as workspaceConflict, sameWorkspace, signalWorkspaceChange } from "./workspace-sync.js";
 
 function workspaceLabel(workspace) {
   if (!workspace) return "";
@@ -105,6 +105,12 @@ export async function handleWorkspaceAction(action, handlers = {}) {
   }
   if (type === "workspace-select") {
     if (state.workspaceSwitcher.pending) return true;
+    const guardDraft = state.builder?.draft?.plan?.templateKind === "weekly";
+    const draftActor = guardDraft && state.currentUser?.id;
+    if (guardDraft && !draftActor) {
+      workspaceConflict("unverified");
+      return true;
+    }
     const nextType = action.dataset.workspaceType || "";
     const nextScopeId = action.dataset.workspaceScopeId || null;
     const current = state.currentUser?.activeWorkspace || null;
@@ -132,6 +138,7 @@ export async function handleWorkspaceAction(action, handlers = {}) {
     try {
       const data = await api("/api/auth/workspace", {
         method: "PUT",
+        ...(draftActor ? { headers: { "Content-Type": "application/json", "X-OptiMove-Actor": String(draftActor) } } : {}),
         body: JSON.stringify({ type: nextType, scopeId: nextScopeId }),
       });
       // The words of /me belong to the workspace they were read for (roles R3): drop them with the old workspace
@@ -146,10 +153,18 @@ export async function handleWorkspaceAction(action, handlers = {}) {
       try {
         const me = await api("/api/auth/me");
         const same = sameWorkspace(state.currentUser?.activeWorkspace, me?.user?.activeWorkspace);
+        if (draftActor && (me?.user?.id !== draftActor || !same || state.workspaceConflict)) {
+          workspaceConflict();
+          return true;
+        }
         if (same && Array.isArray(me.user.permissions)) {
           state.currentUser = { ...state.currentUser, permissions: me.user.permissions, permissionsUnavailable: me.user.permissionsUnavailable === true };
         }
       } catch {
+        if (draftActor) {
+          workspaceConflict("unverified");
+          return true;
+        }
         // No words: the navigation falls back to what it showed before permissions existed; the server decides anyway.
       }
       state.workspaceSwitcher.pending = false;
@@ -175,11 +190,16 @@ export async function handleWorkspaceAction(action, handlers = {}) {
     } catch (error) {
       handlers.afterSwitchFailed?.();
       state.workspaceSwitcher.pending = false;
+      if (draftActor && (error.status === 401 || error.data?.error === "workspace_changed")) {
+        workspaceConflict();
+        return true;
+      }
       state.workspaceSwitcher.error = error?.message === "WORKSPACE_NOT_AVAILABLE"
         ? "That workspace is no longer available."
         : (error?.message || "Could not switch workspace.");
       renderWorkspaceSwitcher();
     } finally {
+      if (state.workspaceConflict) state.workspaceSwitcher.pending = false;
       if (els.content) els.content.inert = false;
     }
     return true;

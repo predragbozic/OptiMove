@@ -158,7 +158,7 @@ test("1. a weekly template changes by whole weeks: create, add, duplicate, move,
   assert.equal(draft.plan.weekCount, 2);
   assert.equal(draft.blocks.length, 14);
   assert.deepEqual(draft.blocks.map((b) => b.index), Array.from({ length: 14 }, (_, i) => i + 1));
-  assert.equal(blockOf(draft, 2, 3).name, "Week 2 - Day 3");
+  assert.equal(blockOf(draft, 2, 3).name, "Week 2 - Day 10");
   const planId = draft.plan.id;
 
   // The block-shape routes keep it whole weeks.
@@ -295,7 +295,7 @@ test("copy a day inside a weekly template, including across weeks, with independ
   assert.equal((await paste(source, nextWeek)).status, 409);
   draft = ok(await paste(source, nextWeek, true));
   assert.equal(draft.blocks.length, 14);
-  assert.equal(blockOf(draft, 2, 2).name, "Week 2 - Day 2");
+  assert.equal(blockOf(draft, 2, 2).name, "Week 2 - Day 9");
   assert.deepEqual(blockOf(draft, 2, 2).sessions.map(s => s.name), ["Morning", "Evening"]);
   assert.deepEqual(blockOf(draft, 1, 2).sessions.map(s => s.id), initial.map(s => s.id));
   const other = await weeklyTemplate(cookie);

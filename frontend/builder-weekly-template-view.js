@@ -5,6 +5,31 @@ import { escapeHtml } from "./utils.js";
 
 export const isWeeklyTemplateDraft = (draft) => draft?.plan?.planType === "program" && draft?.plan?.templateKind === "weekly";
 
+export function weeklyTemplateOwnerLabel(plan) {
+  switch (plan?.editWorkspaceType) {
+    case "club": return "Club template";
+    case "team": return "Team template";
+    case "private_coach": return "Private coaching";
+    case "platform": return "Platform administration";
+    default: return "Weekly template";
+  }
+}
+
+// Offer switches only for the creator's personal and system drafts.
+// Platform administrators can also edit their own personal drafts on the platform.
+export function templateEditSwitch(draft, user) {
+  const owner = draft?.plan?.editWorkspaceType;
+  const current = user?.activeWorkspace?.type;
+  if (!isWeeklyTemplateDraft(draft) || !["private_coach", "platform"].includes(owner) ||
+      !current || current === owner || current === "platform") return "";
+  const available = type => user.availableWorkspaces?.some(w => w.type === type && !w.scopeId);
+  const type = available(owner) ? owner : "platform";
+  if (!available(type)) return '<span role="status">The editing workspace for this template is unavailable. Check your access.</span>';
+  const label = type === "private_coach" ? "Private coaching" : "Platform administration";
+  return `<button type="button" class="plain-button compact-button builder-template-copy"
+    data-action="workspace-select" data-workspace-type="${type}">Switch to ${label}</button>`;
+}
+
 // A confirmation is valid only in the draft that produced it. A week may
 // have been removed while the server was checking for existing sessions.
 export function canConfirmDayPaste(draft, pending) {
@@ -20,7 +45,8 @@ export function pickerSourceLocked(state) {
   return Boolean(draft?.plan?.planType) && draft.plan.planType !== "weekly" && !isWeeklyTemplateDraft(draft);
 }
 export const weekOfBlock = (block) => Math.floor((Number(block.index) - 1) / 7) + 1;
-export const dayOfBlock = (block) => ((Number(block.index) - 1) % 7) + 1;
+// An empty day still occupies a position, including at either end of a week.
+export const dayOfBlock = (block) => Number(block.index);
 
 // The week on screen, kept inside the template's weeks.
 export function currentTemplateWeek(state) {

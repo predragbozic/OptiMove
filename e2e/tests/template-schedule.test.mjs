@@ -91,7 +91,7 @@ test("the library separates days and equal labels, and returns to the chosen wee
         const last = days.last().locator(".ts-entry");
         if (width >= 600) await last.press("Enter");
         else await click(last);
-        await page.locator(".breadcrumb").filter({ hasText: "Week 2 / Day 7" }).waitFor();
+        await page.locator(".breadcrumb").filter({ hasText: "Week 2 / Day 14" }).waitFor();
         await page.getByText("Calf stretch", { exact: true }).first().waitFor();
         if (width === 390 || width === 1366) {
           // Returning from a longer drill-down paints the cached preview first.

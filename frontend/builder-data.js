@@ -24,8 +24,20 @@ let builderExerciseController;
 // The search key of the library load in flight (ensureBuilderExercises).
 let builderExercisePendingKey = "";
 
+export function resetBuilderExercisesForWorkspaceChange() {
+  ++builderExerciseRequestId;
+  builderExerciseController?.abort();
+  builderExerciseController = null;
+  builderExercisePendingKey = "";
+  Object.assign(state.builder, {
+    exercises: [], exerciseSearchKey: "", exerciseLoading: false, exerciseLoadFailed: false,
+    exerciseHasMore: false, exerciseOffset: 0,
+  });
+}
+
 function builderExerciseSearchKey() {
-  return JSON.stringify([state.currentUser?.id, state.builder.exerciseQuery.trim(), state.builder.exerciseFilters]);
+  const workspace = state.currentUser?.activeWorkspace;
+  return JSON.stringify([state.currentUser?.id, workspace?.type, workspace?.scopeId, state.builder.exerciseQuery.trim(), state.builder.exerciseFilters]);
 }
 
 export async function loadBuilderExercises(options = {}) {

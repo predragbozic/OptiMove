@@ -7,7 +7,8 @@ import { ICON_CHECK, ICON_X } from "./builder-structure.js";
 import { renderImage } from "./media.js";
 import { renderExerciseThumb } from "./exercise-view-modes.js";
 import { planItemText } from "./exercise-text.js";
-import { escapeAttr, escapeHtml, initialsFor, localDateIso, weekMondayIso, NO_REFERRER } from "./utils.js";
+import { escapeAttr, escapeHtml, initialsFor, NO_REFERRER } from "./utils.js";
+import { weeklyCopyPreviewText } from "./builder-weekly-assign-view.js";
 
 export function renderBuilderAthletePicker(state) {
   const selectedIds = new Set((state.builder.createAthleteIds || []).map(String));
@@ -66,6 +67,7 @@ export function renderCopyPlanModal(state) {
   const selectedAthletes = state.athletes.filter((athlete) => selectedIds.has(String(athlete.athlete_id)));
   const selectedCount = selectedAthletes.length;
   const isWeeklyCopy = state.builder.copyPlanType === "weekly";
+  const sending = isWeeklyCopy && state.builder.weeklyCopySending;
   const isAssign = state.builder.copyIntent === "assign";
   // Assigning always targets one or more specific athletes - "reusable
   // template" (no athlete) isn't a valid outcome of "Assign to athlete", so
@@ -74,26 +76,26 @@ export function renderCopyPlanModal(state) {
   const requiresAthlete = isWeeklyCopy || isAssign;
   return `
     <div class="builder-modal-overlay">
-      <button class="builder-modal-backdrop" type="button" data-action="builder-close-copy-plan" aria-label="Close ${isAssign ? "assignment" : "copy"} setup"></button>
-      <section class="panel builder-compact-modal builder-copy-plan-modal" data-athlete-filter-scope role="dialog" aria-modal="true" aria-label="${isAssign ? "Assign to athlete" : "Create editable copy"}">
+      <button class="builder-modal-backdrop" type="button" data-action="builder-close-copy-plan" aria-label="Close ${isAssign ? "assignment" : "copy"} setup" ${sending ? "disabled" : ""}></button>
+      <section class="panel builder-compact-modal builder-copy-plan-modal" data-athlete-filter-scope role="dialog" aria-modal="true" aria-label="${isAssign ? "Assign to athlete" : "Create editable copy"}" ${sending ? 'aria-busy="true"' : ""}>
         <div class="builder-modal-head">
           <div>
             <p class="eyebrow">${isAssign ? "Assign to athlete" : "Editable copy"}</p>
             <h3>${escapeHtml(state.builder.copyPlanName || "Program")}</h3>
             <p class="muted">${isAssign
               ? "The athlete gets an independent copy of the latest saved version of this template. Editing the template later never changes it."
-              : isWeeklyCopy ? "Choose athletes and the new week. Each athlete gets an independent copy." : "Choose athletes for specific copies, or keep the copy reusable as a template."}</p>
+              : isWeeklyCopy ? "Choose athletes and a start date for the seven days." : "Choose athletes for specific copies, or keep the copy reusable as a template."}</p>
           </div>
-          <button class="plain-button icon-button" type="button" data-action="builder-close-copy-plan" aria-label="Close"><span class="button-icon">x</span></button>
+          <button class="plain-button icon-button" type="button" data-action="builder-close-copy-plan" aria-label="Close" ${sending ? "disabled" : ""}><span class="button-icon">x</span></button>
         </div>
-        ${isWeeklyCopy ? `<label class="search-field builder-copy-week"><span>Target week</span><input data-builder-copy-week-start type="date" value="${escapeAttr(state.builder.copyWeekStart || weekMondayIso(localDateIso()))}"><small>The copied week will begin on Monday.</small></label>` : ""}
+        ${isWeeklyCopy ? `<label class="search-field builder-copy-week"><span>Start date (Day 1)</span><input data-builder-copy-week-start type="date" min="2000-01-01" max="2099-12-31" value="${escapeAttr(state.builder.copyWeekStart)}" required ${sending ? "disabled" : ""}><small data-copy-date-preview>${escapeHtml(weeklyCopyPreviewText(state.builder.copyWeekStart))}</small><small role="alert" class="error" data-weekly-copy-error hidden></small></label>` : ""}
         ${!isWeeklyCopy && !isAssign ? `<button class="builder-athlete-option ${selectedCount ? "" : "is-selected"}" type="button" data-action="builder-select-copy-athlete" data-athlete-id=""><span class="builder-athlete-trigger-icon">+</span><span><strong>Reusable template</strong><small>Keep this editable copy unassigned</small></span></button>` : ""}
         ${renderAthleteFilter("builder-copy", state.athletes || [])}
         <div class="builder-athlete-options">
           ${sortAthletes(state.athletes).map((athlete) => {
             const isSelected = selectedIds.has(String(athlete.athlete_id));
             return `
-              <button class="builder-athlete-option ${isSelected ? "is-selected" : ""}" ${athleteFilterAttrs(athlete, "builder-copy")} type="button" data-action="builder-select-copy-athlete" data-athlete-id="${escapeAttr(athlete.athlete_id)}">
+              <button class="builder-athlete-option ${isSelected ? "is-selected" : ""}" ${athleteFilterAttrs(athlete, "builder-copy")} type="button" data-action="builder-select-copy-athlete" data-athlete-id="${escapeAttr(athlete.athlete_id)}" ${sending ? "disabled" : ""}>
                 ${athlete.athlete_image_url || athlete.image_url ? renderImage(athlete.athlete_image_url || athlete.image_url, "builder-athlete-avatar") : `<span class="builder-athlete-trigger-icon">${escapeHtml(initialsFor(athlete.athlete))}</span>`}
                 <span><strong>${escapeHtml(athlete.athlete)}</strong><small>ID ${escapeHtml(athlete.athlete_id)}</small></span>
                 <span class="builder-checkmark" aria-hidden="true">${isSelected ? "&#10003;" : ""}</span>
@@ -103,7 +105,7 @@ export function renderCopyPlanModal(state) {
         </div>
         <div class="builder-copy-plan-footer">
           <span class="muted">${selectedCount ? `${selectedCount} athlete${selectedCount === 1 ? "" : "s"} selected` : requiresAthlete ? "Choose at least one athlete" : "Reusable template"}</span>
-          <button class="plain-button" type="button" data-action="builder-confirm-duplicate-plan" ${requiresAthlete && !selectedCount ? "disabled" : ""}>${isAssign ? "Assign" : "Create editable copy"}</button>
+          <button class="plain-button" type="button" data-action="builder-confirm-duplicate-plan" ${sending || (requiresAthlete && !selectedCount) ? "disabled" : ""}>${sending ? "Copying…" : isAssign ? "Assign" : "Create editable copy"}</button>
         </div>
       </section>
     </div>

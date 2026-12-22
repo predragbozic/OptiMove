@@ -161,7 +161,7 @@ test("a queued overwrite must not start after switching templates", async () => 
 const ctx = (clipboard) => ({ clipboard, sessionLabel: () => "", blockAddOpen: false });
 
 test("weekly template offers three sources, hides itself and its original, and names the actual destination", async () => {
-  const day = { ...programBlock, index: 9, name: "Week 2 - Day 2" };
+  const day = { ...programBlock, index: 9, name: "Week 2 - Day 9" };
   state.builder.draft = { plan: { id: "draft", planType: "program", templateKind: "weekly", editSourcePlanId: "original" }, blocks: [day] };
   const run = (action, data = {}) => handleBuilderWorkspaceAction(fakeAction({ action, ...data }), handlers());
   await run("builder-open-block-picker");
@@ -183,12 +183,12 @@ test("weekly template offers three sources, hides itself and its original, and n
   assert.match(failed, /builder-block-picker-back-to-sessions/);
   assert.doesNotMatch(failed, /Copy this whole session|no domains/);
   for (const [type, label] of [["cross-plan-block", "Paste"], ["cross-plan-session", "Add session"]]) {
-    const row = renderBuilderBlock(day, "", "", false, { ...ctx({ type, sourcePlanType: "program" }), templateDayOf: () => 2 });
-    assert.match(row, new RegExp(`aria-label="${label} · Week 2 - Day 2"`));
+    const row = renderBuilderBlock(day, "", "", false, { ...ctx({ type, sourcePlanType: "program" }), templateDayOf: () => 9 });
+    assert.match(row, new RegExp(`aria-label="${label} · Week 2 - Day 9"`));
     assert.doesNotMatch(row, /builder-delete-block|builder-copy-day|builder-copy-block/);
   }
   state.builder.overwriteDayConfirm = { targetDayId: day.id, targetPlanId: "draft" };
-  assert.match(renderOverwriteDayConfirmHtml(state), /Replace sessions in Week 2, Day 2/);
+  assert.match(renderOverwriteDayConfirmHtml(state), /Replace sessions in Week 2, Day 9/);
 });
 
 test("a late template response cannot populate a different source after Back", async () => {

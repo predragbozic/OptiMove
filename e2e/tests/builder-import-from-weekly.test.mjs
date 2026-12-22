@@ -14,8 +14,8 @@ import { launch, navTo, openAs } from "../lib/browser.mjs";
 
 const SHOTS = process.env.E2E_SHOTS || "";
 const cookieOf = (world, role) => `optimove_session=${world.accounts.find((a) => a.role === role).sessionToken}`;
-async function call(world, method, path, body) {
-  const res = await fetch(`${world.baseUrl}${path}`, { method, headers: { "Content-Type": "application/json", Cookie: cookieOf(world, "team_coach") }, body: body === undefined ? undefined : JSON.stringify(body) });
+async function call(world, method, path, body, role = "team_coach") {
+  const res = await fetch(`${world.baseUrl}${path}`, { method, headers: { "Content-Type": "application/json", Cookie: cookieOf(world, role) }, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
   let parsed = {};
   try { parsed = JSON.parse(text); } catch { parsed = {}; }
@@ -171,7 +171,7 @@ for (const width of [390, 320, 1280]) {
         await choose("template", template.plan.id);
         await action("block-picker-copy-whole-block").click();
         await pasteDay.click();
-        await page.getByRole("alertdialog", { name: "Replace sessions in Week 2, Day 1?" }).waitFor();
+        await page.getByRole("alertdialog", { name: "Replace sessions in Week 2, Day 8?" }).waitFor();
         await page.keyboard.press("Shift+Tab");
         assert.ok(await action("overwrite-day-confirm").evaluate(el => el === document.activeElement));
         await page.keyboard.press("Tab");
@@ -324,3 +324,165 @@ for (const width of [1280, 390, 375, 360]) {
     });
   }
 }
+
+// A private weekly edit draft can still be listed when its creator opens a club.
+// Switch explicitly, keep the copied day and never retry a write automatically.
+test("Weekly template pastes a day from the workspace that owns the draft", { timeout: 120000 }, async () => {
+  const world = await startWorld();
+  try {
+    const role = "platform_admin";
+    const actor = world.accounts.find(a => a.role === role);
+    const db = new pg.Client({ connectionString: world.databaseUrl });
+    await db.connect();
+    try {
+      await db.query("insert into public.user_club_roles(user_id,club_id,role,is_active) values ($1,$2,'club_admin',true)", [actor.id, world.ids.clubA]);
+      await db.query("insert into public.user_global_roles(user_id,role,is_active) values ($1,'independent_coach',true) on conflict do nothing", [actor.id]);
+    } finally { await db.end(); }
+    const request = (method, path, body) => call(world, method, "/api/" + path, body, role);
+    const post = async (part, body = {}) => ok(await request("POST", "builder/" + part, body), 200, 201);
+    const read = async id => ok(await request("GET", "builder/plans/" + id));
+    const setSpace = async (type, scopeId) => ok(await request("PUT", "auth/workspace", { type, scopeId }));
+    await setSpace("private_coach", null);
+    const create = name => post("plans", { planType: "program", templateKind: "weekly", weeks: 1, name });
+    const source = await create("Source template");
+    const original = await create("Private week");
+    const add = async (day, name, amPm) => {
+      const draft = await post("blocks/" + day.id + "/sessions", { name, amPm, bta: "T" });
+      const session = sessionsOf(draft).find(s => s.name === name);
+      const tree = await post("sessions/" + session.id + "/nodes", { nodeType: "section", name: "Technique" });
+      const section = sessionsOf(tree).find(s => s.id === session.id).nodes.find(n => n.type === "section");
+      await post("nodes/" + section.id + "/custom-exercise", { name: "Movement " + name });
+    };
+    await add(source.blocks[0], "Other template", "AM");
+    await add(original.blocks[2], "Morning", "AM");
+    await add(original.blocks[2], "Evening", "PM");
+    for (const draft of [source, original]) await post("plans/" + draft.plan.id + "/submit", { responseMode: "summary" });
+    const edit = await post("plans/" + original.plan.id + "/edit");
+    assert.equal(edit.plan.editWorkspaceType, "private_coach");
+    const [first, second, third] = edit.blocks;
+    const otherDay = (await read(source.plan.id)).blocks[0];
+    await setSpace("club", world.ids.clubA);
+    // A stale tab cannot change another user's workspace.
+    const rejected = await fetch(world.baseUrl + "/api/auth/workspace", {
+      method: "PUT", headers: { "Content-Type": "application/json", Cookie: cookieOf(world, role),
+        "X-OptiMove-Actor": world.accounts.find(a => a.role === "team_coach").id },
+      body: JSON.stringify({ type: "private_coach" }),
+    });
+    assert.equal(rejected.status, 409);
+    assert.equal(ok(await request("GET", "auth/me")).user.activeWorkspace.scopeId, world.ids.clubA);
+    // A client bypassing the UI still cannot paste into the personal draft from the club.
+    for (const path of ["days/" + third.id, "blocks/" + otherDay.id]) {
+      const res = await request("POST", "builder/" + path + "/copy-into/" + first.id, {});
+      assert.equal(res.status, 404, res.text);
+    }
+    assert.equal((await read(edit.plan.id)).blocks[0].sessions.length, 0);
+    const club = await openAs(browser, world, role, 1280);
+    try {
+      const { page } = club;
+      page.setDefaultTimeout(6500);
+      await navTo(page, 'button.sidebar-nav-button[data-library-tab="templates"]');
+      await page.locator(`[data-action="template-open"][data-template-id="${original.plan.id}"]`).first().click();
+      await page.getByLabel("template actions", { exact: true }).click();
+      if (SHOTS) await page.screenshot({ path: SHOTS + "/editing-copy.png" });
+      await page.locator('[data-action="builder-duplicate-plan"]').click();
+      const createCopy = page.getByRole("button", { name: "Create editable copy" });
+      await createCopy.waitFor();
+      if (SHOTS) await page.screenshot({ path: SHOTS + "/reusable-template.png" });
+      const finished = page.waitForResponse(r => r.url().includes("/duplicate"));
+      await createCopy.click();
+      const response = await finished;
+      const copy = ok({ status: response.status(), body: await response.json() }, 200, 201);
+      assert.equal(copy.plan.templateKind, "weekly");
+      assert.equal(copy.plan.editWorkspaceType, "club");
+      await page.locator(".builder-program-bar").getByText("Club template", { exact: true }).waitFor();
+      assert.notEqual(copy.plan.id, edit.plan.id);
+      assert.equal(copy.blocks[2].sessions.length, 2);
+      const verify = new pg.Client({ connectionString: world.databaseUrl });
+      await verify.connect();
+      try {
+        const { rows } = await verify.query("select owner_scope, owner_club_id from training_load.plan_workspace_ownership where plan_id=$1", [copy.plan.id]);
+        assert.deepEqual(rows, [{ owner_scope: "club", owner_club_id: world.ids.clubA }]);
+      } finally { await verify.end(); }
+      await page.locator(`[data-action="builder-copy-day"][data-day-id="${copy.blocks[2].id}"]`).click();
+      await page.locator(`[data-action="builder-paste-day"][data-day-id="${copy.blocks[0].id}"]`).click();
+      await page.locator(`[data-builder-paste-result="${copy.blocks[0].id}"]`, { hasText: "Pasted" }).waitFor();
+      assert.equal((await read(copy.plan.id)).blocks[0].sessions.length, 2);
+      assert.equal((await read(edit.plan.id)).blocks[0].sessions.length, 0);
+      if (SHOTS) await page.screenshot({ path: SHOTS + "/club-copy.png" });
+      const persisted = page.waitForResponse(r => r.url().includes("/submit"));
+      await page.locator('[data-action="builder-submit-plan"]').first().click();
+      assert.equal((await persisted).status(), 200);
+      const reopened = await post("plans/" + copy.plan.id + "/edit");
+      assert.equal(reopened.plan.editWorkspaceType, "club");
+      assert.equal(reopened.blocks[0].sessions.length, 2);
+      assert.equal(reopened.blocks[2].sessions.length, 2);
+      assert.deepEqual(club.pageErrors, []);
+    } finally { await club.context.close(); }
+    const { context, page, pageErrors } = await openAs(browser, world, role, 1280);
+    try {
+      page.setDefaultTimeout(8500);
+      const action = name => page.locator(`[data-action="builder-${name}"]`);
+      const onDay = (name, day) => page.locator(`[data-action="builder-${name}"][data-day-id="${day.id}"]`);
+      const copied = [];
+      page.on("request", req => { if (req.url().includes("/copy-into/")) copied.push(req.url()); });
+      await navTo(page, '[data-library-tab="builder"]');
+      await page.getByText("Continue where you left off").first().click();
+      await page.locator(`[data-action="builder-open-draft"][data-plan-id="${edit.plan.id}"]`).click();
+      await onDay("copy-day", third).click();
+      const change = page.locator(".builder-template-copy-row").getByRole("button", { name: "Switch to Private coaching" });
+      await change.waitFor();
+      assert.match(await page.locator(".builder-program-bar").innerText(), /Private coaching/);
+      assert.equal(await action("open-block-picker").count(), 0);
+      assert.equal(await action("paste-day").count(), 0);
+      if (SHOTS) await page.screenshot({ path: SHOTS + "/choose-workspace.png" });
+      await page.route("**/api/auth/workspace", route => {
+        assert.equal(route.request().headers()["x-optimove-actor"], actor.id);
+        return route.fulfill({ status: 403, json: { error: "WORKSPACE_NOT_AVAILABLE" } });
+      }, { times: 1 });
+      await change.click();
+      await page.locator('[data-builder-workspace-hint][role="alert"]', { hasText: "no longer available" }).waitFor();
+      assert.equal(await action("paste-day").count(), 0);
+      assert.deepEqual(copied, []);
+      await change.click();
+      await onDay("paste-day", first).waitFor();
+      assert.deepEqual(copied, []);
+      const paste = async (day, kind) => {
+        const response = page.waitForResponse(r => r.url().includes("/builder/" + kind + "/") && r.url().endsWith("/copy-into/" + day.id));
+        await onDay("paste-day", day).click();
+        assert.equal((await response).status(), 200);
+        await page.locator(`[data-builder-paste-result="${day.id}"]`, { hasText: "Pasted" }).waitFor();
+      };
+      await paste(first, "days");
+      if (SHOTS) await page.screenshot({ path: SHOTS + "/day-three-to-day-one.png" });
+      await action("open-block-picker").click();
+      await page.locator('[data-source-type="template"]').click();
+      await page.locator(`[data-action="builder-block-picker-choose-plan"][data-plan-id="${source.plan.id}"]`).click();
+      await action("block-picker-drill-block").first().click();
+      await action("block-picker-copy-whole-block").click();
+      await paste(second, "blocks");
+      assert.equal(copied.length, 2);
+      const result = await read(edit.plan.id);
+      const items = day => day.sessions.map(s => [s.name, s.amPm, s.nodes.flatMap(n => n.items.map(i => i.title))]);
+      assert.deepEqual(items(result.blocks[0]), [["Morning", "AM", ["Movement Morning"]], ["Evening", "PM", ["Movement Evening"]]]);
+      assert.deepEqual(items(result.blocks[2]), items(third));
+      assert.notEqual(result.blocks[0].sessions[0].id, third.sessions[0].id);
+      assert.deepEqual(items(result.blocks[1]), items(otherDay));
+      assert.deepEqual(items((await read(source.plan.id)).blocks[0]), items(otherDay));
+      assert.equal((await read(original.plan.id)).blocks[0].sessions.length, 0);
+      // Another tab signs in as someone else during the switch. Even if the
+      // workspace matches, no old template may remain visible to the new user.
+      await page.route("**/api/auth/me", async route => {
+        const response = await route.fetch();
+        const body = await response.json();
+        body.user.id = world.accounts.find(a => a.role === "team_coach").id;
+        await route.fulfill({ response, json: body });
+      }, { times: 1 });
+      await page.locator("#workspaceToggle").click();
+      await page.locator('#workspacePanel [data-workspace-type="club"]').first().click();
+      await page.getByRole("button", { name: "Reload workspace" }).waitFor();
+      assert.equal(await page.locator(".builder-workspace").count(), 0);
+      assert.equal(copied.length, 2);
+      assert.deepEqual(pageErrors, []);
+    } finally { await context.close(); }
+  } finally { await world.stop(); }
+});

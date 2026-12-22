@@ -29,7 +29,7 @@ export function templatePages(detail) {
   const pages = new Map();
   for (const [pos, day] of days.entries()) {
     const week = weekly ? Math.ceil(day.index / 7) : null;
-    const number = weekly ? ((day.index - 1) % 7) + 1 : pos + 1;
+    const number = weekly ? Number(day.index) : pos + 1;
     const [group, ...rest] = legacy ? day.name.split(" - ") : [];
     const title = weekly ? `Week ${week}` : group || "";
     if (!pages.has(title)) pages.set(title, { title, weekly, days: [] });

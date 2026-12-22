@@ -11,7 +11,7 @@ import { confirmBuilderRpeRecovery, refuseBuilderRpeRecovery } from "../builderR
 import { assertBuilderRpeActivationProvenance, assertBuilderRpeBatchReplacementProvenance, assertBuilderRpeCopyProvenance, assertBuilderRpeReplacementProvenance, beginBuilderRpeProvenance, hasBuilderRpeSiblingLineage, inspectBuilderRpeSubmitEffects, listBuilderRpeBatchEffects, listBuilderRpeExplicitSessions, listBuilderRpeSiblingLineage, recordBuilderRpeCopyIfTracked, recordBuilderRpeNewLogicalCopies, recordBuilderRpeOpening, recordBuilderRpePlanEffect, recordBuilderRpeSessionEffect, recordBuilderRpeSessionOpening, recordBuilderRpeSyncedCopy, recordBuilderRpeUse } from "../builderRpeProvenance.js";
 import { insertRows, loadBuilderDaySessions, loadBuilderSessionContents, copyBuilderSessionContents, deleteBuilderPlanContent, copyBuilderDaySessions, updateBuilderWeeklyDays } from "../builderTreeBatch.js";
 import { athleteAccessPredicate, canAccessAllAthletes, canAccessPlan, programViewScopes } from "../access.js";
-import { privateOrganizationTemplateScopeSql } from "../programTemplateWorkspace.js";
+import { currentProgramWorkspace, privateOrganizationTemplateScopeSql } from "../programTemplateWorkspace.js";
 import { emitRealtimeEvent } from "../realtime.js";
 import { lockExerciseReuse, assertExerciseReuseAllowed } from "../exerciseAccess.js";
 import { clubExerciseWorkspace, exerciseProgramActor, lockExerciseWriter, recordExerciseWriterUse, resolveExerciseWriteWorkspace } from "../exerciseWriteAccess.js";
@@ -22,7 +22,7 @@ import { lockProgramRpeActor, lockProgramRpeSettingsActor, nativeProgramRpeScope
 import { assertProgramAssignmentHeld, assertProgramEditHeld, assertProgramEditOwnership, combinedProgramEditIsChecked, lockProgramEditActor, recordProgramAssignmentUse, recordProgramEditUse, refuseProgramEdit } from "../programEditAccess.js";
 import { decoratePlanItemEnglish } from "../planItemEnglish.js";
 import { pickFallbackWorkspace, resolveActiveWorkspaceReadOnly } from "../workspace.js";
-import { MAX_TEMPLATE_WEEKS, WEEKLY_BLOCK_TYPE, assignChoiceToken, blockIndexOf, copyTemplateDaySessions, insertTemplateWeeks, isoDate, placeTemplateDays, renumberTemplateWeeks, weekOfIndex, weeklyTemplateFacts } from "../weeklyTemplate.js";
+import { MAX_TEMPLATE_WEEKS, WEEKLY_BLOCK_TYPE, addDays, assignChoiceToken, blockIndexOf, copyTemplateDaySessions, insertTemplateWeeks, isoDate, mondayOf, placeTemplateDays, renumberTemplateWeeks, templateDayLabel, weekdayOf, weekOfIndex, weeklyTemplateFacts } from "../weeklyTemplate.js";
 
 async function resolveBuilderRpeWorkspace(client, req) {
   const { workspace, availableWorkspaces } = await resolveActiveWorkspaceReadOnly(req.user.id, req.authz, client.query.bind(client));
@@ -1033,9 +1033,14 @@ router.post("/plans/:planId/duplicate", withBatchReuseGuard(async (req, res, nex
     if (intent === "assign" && !targetAthletes.length) {
       return res.status(400).json({ error: "Choose at least one athlete to assign this template to." });
     }
-    const targetWeekStart = source.plan_type === "weekly" ? normalizedWeekStart(req.body?.weekStart) : null;
+    // The picker supplies the first day of the copy. Calendar plans themselves
+    // remain Monday-based, so a non-Monday start spans two separate drafts.
+    const firstDay = source.plan_type === "weekly" ? isoDate(req.body?.weekStart) : null;
+    const targetWeekStart = firstDay && mondayOf(firstDay);
     if (source.plan_type === "weekly" && !targetAthletes.length) return res.status(400).json({ error: "Choose at least one athlete for a weekly plan copy." });
-    if (source.plan_type === "weekly" && !targetWeekStart) return res.status(400).json({ error: "Choose the target week for this copy." });
+    if (source.plan_type === "weekly" && (!targetWeekStart || firstDay < "2000-01-01" || firstDay > "2099-12-31")) {
+      return res.status(400).json({ error: "Choose a start date between 2000 and 2099.", code: "start_date" });
+    }
 
     // A genuine copy/assign of a WEEKLY plan needs the same real,
     // active-workspace authorization as a brand-new create (see
@@ -1083,7 +1088,13 @@ router.post("/plans/:planId/duplicate", withBatchReuseGuard(async (req, res, nex
     }
 
     const targets = targetAthletes.length ? targetAthletes : [null];
-    const batchId = targets.length > 1 ? randomUUID() : null;
+    const weekStarts = [targetWeekStart];
+    if (firstDay && firstDay !== targetWeekStart) weekStarts.push(addDays(targetWeekStart, 7));
+    const destinations = weekStarts.flatMap(weekStart => {
+      // Cross-athlete edits must never propagate from one week into the next.
+      const batchId = targets.length > 1 ? randomUUID() : null;
+      return targets.map(target => ({ target, weekStart, batchId }));
+    });
     // "Assign" activates every created copy immediately, in the SAME
     // transaction as the copy itself - there is no intermediate draft state
     // an athlete could ever see for an assigned plan. A plain Copy is
@@ -1197,13 +1208,27 @@ router.post("/plans/:planId/duplicate", withBatchReuseGuard(async (req, res, nex
       }
     }
 
+    let shiftedDays;
     if (source.plan_type === "weekly") {
+      if (weekStarts.length > 1) {
+        shiftedDays = new Map(weekStarts.map(week => [week, []]));
+        for (const day of await readWeeklyCopyDays(client, source.id)) {
+          // Use the slot, not the position among populated days. Older weeks
+          // may omit rest days or have an unrelated block_index.
+          const date = addDays(firstDay, normalizedWeekday(day.day_order) - 1);
+          const order = weekdayOf(date);
+          shiftedDays.get(mondayOf(date)).push({ ...day, day_order: order, block_order: order });
+        }
+      }
       const conflicts = [];
       try {
-        for (const target of targets) {
-          const conflict = await timing.measure("slot", () => ensureWeeklySlot(client, req.user.id, target, targetWeekStart,
-            plan => assertProgramEditTargets(client, writer, [plan])));
-          if (conflict) conflicts.push(conflict);
+        for (const {target, weekStart} of destinations) {
+          const conflict = await timing.measure("slot", () => ensureWeeklySlot(client, req.user.id, target, weekStart,
+            plan => {
+              if (plan.id === source.id) throw refuseProgramEdit(409, "Choose a different week from the original.");
+              return assertProgramEditTargets(client, writer, [plan]);
+            }, { preserveDraft: Boolean(shiftedDays) }));
+          if (conflict) conflicts.push(shiftedDays ? `Week of ${weekStart}: ${conflict}` : conflict);
         }
       } catch (error) {
         if (!weeklySlotBusy(error)) throw error;
@@ -1216,10 +1241,10 @@ router.post("/plans/:planId/duplicate", withBatchReuseGuard(async (req, res, nex
         await client.query("rollback");
         client.release();
         client = null;
-        return res.status(409).json({ error: conflicts.join(" ") });
+        return res.status(409).json({ error: conflicts.join(" "), ...(shiftedDays ? { code: "weekly_copy_conflict" } : {}) });
       }
     }
-    for (const target of targets) {
+    for (const {target, weekStart, batchId} of destinations) {
       const isTemplate = source.plan_type === "program" && !target;
       // Assign keeps the template's own name - the athlete is receiving
       // exactly that program, not "a copy of" it. Only a plain Copy still
@@ -1236,13 +1261,15 @@ router.post("/plans/:planId/duplicate", withBatchReuseGuard(async (req, res, nex
         `insert into plans.plans (plan_type, created_by_user_id, athlete_id, name, note, icon_url, color, visibility, is_template, status, source_type, start_date, duration_days, week_start, builder_batch_id, track_training_load_default, request_rpe_default)
          values ($1, $2, $3, $4, $5, $6, $7, 'private', $8, $9, 'builder', $10, $11, $12, $13, $14, $15)
          returning id`,
-        [source.plan_type, req.user.id, target?.id || null, planName, source.note, source.icon_url, source.color, isTemplate, status, source.start_date, source.duration_days, targetWeekStart, batchId, Boolean(sourceDefaults.track_training_load_default), Boolean(sourceDefaults.request_rpe_default)],
+        [source.plan_type, req.user.id, target?.id || null, planName, source.note, source.icon_url, source.color, isTemplate, status, source.start_date, source.duration_days, weekStart, batchId, Boolean(sourceDefaults.track_training_load_default), Boolean(sourceDefaults.request_rpe_default)],
       );
       createdIds.push(created.rows[0].id);
       await timing.measure("copy", async () => {
         const planId = created.rows[0].id;
         const copies = source.plan_type === "weekly"
-          ? await copyWeeklyPlanTree(client, source.id, planId, targetWeekStart, { targetIsNew: true })
+          ? await copyWeeklyPlanTree(client, source.id, planId, weekStart, {
+            targetIsNew: true, sourceTree: shiftedDays ? { days: shiftedDays.get(weekStart) } : null,
+          })
           : await copyProgramTree(client, source.id, planId);
         if (recordRpeOpening && !planOwner) await assertBuilderRpeCopyProvenance(client, source.id, copies);
         if (planOwner) {
@@ -1276,7 +1303,9 @@ router.post("/plans/:planId/duplicate", withBatchReuseGuard(async (req, res, nex
     // Purely additive: existing callers of this endpoint only ever read the
     // top-level plan/blocks/batch fields (the first created plan's own
     // draft shape, unchanged), so this doesn't affect them.
-    const assignments = targets.map((target, index) => ({ athleteId: target?.externalId || null, planId: createdIds[index] }));
+    const assignments = destinations.map(({target, weekStart}, index) => ({
+      athleteId: target?.externalId || null, planId: createdIds[index], ...(shiftedDays ? { weekStart } : {}),
+    }));
     if (intent === "assign") {
       // Marked 'completed' in the SAME transaction/commit as the plans and
       // notifications themselves - a rollback anywhere above undoes the
@@ -1316,17 +1345,47 @@ router.post("/plans/:planId/duplicate", withBatchReuseGuard(async (req, res, nex
 export const weeklyAssignTestHooks = { afterPlanLocks: null };
 const MAX_ASSIGN_PLACEMENTS = 400;
 
+// A dated assignment writes athletes' plans, never an editable library template.
+// The source must still be readable. Only the author can use their own working
+// draft from Builder. Library actions always refer to the saved original.
+function weeklySourceAllowed(actor, plan, fromLibrary) {
+  if (!plan?.is_template || plan.plan_type !== "program") return false;
+  if (fromLibrary && (plan.is_edit_draft || plan.status !== "active")) return false;
+  const own = plan.created_by_user_id === actor.user.id;
+  if (plan.is_edit_draft) return own && !fromLibrary;
+  if (own || canAccessAllAthletes(actor)) return true;
+  return plan.visibility === "public" && !["draft", "archived"].includes(plan.status)
+    && plan.library_scope !== "workspace";
+}
+
+function weeklyAssignmentEnabled(actor, plan, fromLibrary) {
+  // The saved-library action always respects the owner's switch. Preserve
+  // Builder's existing exception for the author and platform staff.
+  if (!fromLibrary && !canCopyFromPlan(actor, plan)) return false;
+  return plan.can_assign_to_athlete !== false || (!fromLibrary &&
+    (plan.created_by_user_id === actor.user.id || canAccessAllAthletes(actor)));
+}
+
+async function weeklyAssignmentSource(actor, planId, runQuery = query) {
+  // Match the library's coach view for a dual-role account. Keep the real
+  // workspace for private templates and the full actor for every write check.
+  if (actor.authz?.isAthlete) {
+    const workspace = await currentProgramWorkspace(actor, runQuery);
+    if (["team", "club", "private_coach", "platform"].includes(workspace?.type)) {
+      return getCopySource({ ...actor, workspace, authz: { ...actor.authz, isAthlete: false } }, planId, runQuery);
+    }
+  }
+  return getCopySource(actor, planId, runQuery);
+}
+
 router.post("/plans/:planId/assign-weekly", withBatchReuseGuard(async (req, res, next) => {
   let client;
   try {
-    const source = await getCopySource(req, req.params.planId);
-    if (!source || !source.is_template || source.plan_type !== "program") return res.status(404).json({ error: "Template not found." });
-    // An open edit draft carries unsaved changes and none of the template's
-    // library flags: only its creator may assign from it (security review).
-    if (source.is_edit_draft && String(source.created_by_user_id) !== String(req.user.id)) return res.status(404).json({ error: "Template not found." });
-    const isOwnerOrAll = canAccessAllAthletes(req) || String(source.created_by_user_id) === String(req.user.id);
-    if (source.can_copy === false && !isOwnerOrAll) return res.status(403).json({ error: "This template cannot be copied." });
-    if (source.can_assign_to_athlete === false && !isOwnerOrAll) return res.status(403).json({ error: "This program cannot be assigned." });
+    const context = req.body?.libraryContext;
+    const source = context == null ? await getCopySource(req, req.params.planId)
+      : await weeklyAssignmentSource(req, req.params.planId);
+    if (!weeklySourceAllowed(req, source, context != null)) return res.status(404).json({ error: "Template not found." });
+    if (!weeklyAssignmentEnabled(req, source, context != null)) return res.status(403).json({ error: "This program cannot be assigned.", code: "weekly_assign_disabled" });
     if (!(await weeklyTemplateFacts(query, source.id))) return res.status(400).json({ error: "This plan is not a weekly program template.", code: "not_weekly_template" });
     const startDate = isoDate(req.body?.startDate);
     // A sane range, so a template's last day is still a real date (revizor LOW-2).
@@ -1347,6 +1406,12 @@ router.post("/plans/:planId/assign-weekly", withBatchReuseGuard(async (req, res,
     // The same active-workspace rule as every weekly plan create / assign.
     const scope = await resolveWeeklyPlanOwnerScope(req, res);
     if (!scope) return;
+    // This snapshot can only reject a stale dialog. The server resolves and
+    // locks the actual actor and workspace independently of the client.
+    if (context != null && (context.actorId !== req.user.id || context.type !== scope.type ||
+        context.scopeId !== nativeProgramRpeScope(scope))) {
+      return res.status(409).json({ error: "Your workspace changed. Reload the library.", code: "weekly_assign_context" });
+    }
     const outsider = await findAthleteOutsideScope(scope, athletes);
     if (outsider) return res.status(403).json({ error: `Athlete ${outsider.externalId || outsider.id} is outside your current workspace.` });
     const payloadKey = JSON.stringify({ kind: "weekly-template", sourcePlanId: source.id, athleteIds: athletes.map((a) => a.id).sort(), startDate, choice });
@@ -1374,15 +1439,16 @@ router.post("/plans/:planId/assign-weekly", withBatchReuseGuard(async (req, res,
       throw refuseProgramEdit(409, "Your workspace changed. Open the plan again.");
     }
     const runQuery = client.query.bind(client);
-    const liveSource = await getCopySource(writer.sourceActor, source.id, runQuery);
-    if (!liveSource?.is_template || liveSource.plan_type !== "program" ||
-        (liveSource.is_edit_draft && liveSource.created_by_user_id !== writer.actor.user.id) ||
+    // Keep the original source ACL for Builder. Library uses the scoped
+    // coach view. All destination checks continue to use writer.actor.
+    const reader = context == null ? writer.sourceActor : writer.actor;
+    const liveSource = context == null ? await getCopySource(reader, source.id, runQuery)
+      : await weeklyAssignmentSource(reader, source.id, runQuery);
+    if (!weeklySourceAllowed(reader, liveSource, context != null) ||
         !(await weeklyTemplateFacts(runQuery, source.id))) {
       throw refuseProgramEdit(404, "Template not found.");
     }
-    if (!canCopyFromPlan(writer.sourceActor, liveSource) ||
-        (liveSource.can_assign_to_athlete === false &&
-          !canAccessAllAthletes(writer.sourceActor) && liveSource.created_by_user_id !== writer.actor.user.id)) {
+    if (!weeklyAssignmentEnabled(reader, liveSource, context != null)) {
       throw refuseProgramEdit();
     }
     if (await findAthleteOutsideScope(writer.scope, athletes, runQuery)) throw refuseProgramEdit(404, "Athlete not found.");
@@ -1445,6 +1511,12 @@ router.post("/plans/:planId/assign-weekly", withBatchReuseGuard(async (req, res,
       [found],
     )).rows : [];
     if (weeklyAssignTestHooks.afterPlanLocks) await weeklyAssignTestHooks.afterPlanLocks({ client });
+    // Membership can make a different workspace's plan readable. Never offer
+    // to replace that plan or reuse its slot, even if it is an empty draft.
+    // The actual write still rechecks and locks ownership below.
+    const ownersByPlan = new Map(found.length ? (await client.query(
+      "select * from training_load.plan_workspace_ownership where plan_id=any($1::uuid[])", [found],
+    )).rows.map(o => [String(o.plan_id), o]) : []);
     const names = new Map((await client.query(
       `select id, coalesce(display_name, full_name, concat_ws(' ', first_name, last_name), athlete_id) as name from public.athletes where id = any($1::uuid[])`,
       [athleteIds],
@@ -1457,6 +1529,10 @@ router.post("/plans/:planId/assign-weekly", withBatchReuseGuard(async (req, res,
         const days = placed.filter((p) => p.weekStart === weekStart);
         const entry = { athleteUuid: String(athlete.id), athleteId: athlete.externalId, weekStart, days: days.map((d) => d.date), placed: days, kind: "new", kept: [] };
         let live = lockedPlans.filter((p) => String(p.athlete_id) === String(athlete.id) && p.week_start.slice(0, 10) === weekStart);
+        if (live.some(p => !canManagePlanTrainingLoadInScope(writer.scope, ownersByPlan.get(String(p.id))))) {
+          entries.push({ ...entry, kind: "existing", cannot: "not_editable" });
+          continue;
+        }
         // Only this coach's own builder DRAFT with no session and no day note
         // counts as free (it is replaced by the new plan) - the same rule as
         // ensureWeeklySlot's weeklySlotPlanIsFree: a published week, or one
@@ -1488,11 +1564,18 @@ router.post("/plans/:planId/assign-weekly", withBatchReuseGuard(async (req, res,
           // The owner's decision (2026-11-22): Replace may write a week another
           // coach made; the question marks it as not the caller's.
           entry.madeByOther = String(plan.created_by_user_id) !== String(req.user.id);
-          if (!(await getEditablePlan(req, plan.id, client.query.bind(client)))) { entry.cannot = "not_editable"; entries.push(entry); continue; }
+          if (!(await getEditablePlan(writer.actor, plan.id, runQuery))) { entry.cannot = "not_editable"; entries.push(entry); continue; }
           const openDraft = (await client.query("select 1 from plans.plans where edit_source_plan_id = $1 and is_edit_draft = true limit 1", [plan.id])).rowCount > 0;
           if (openDraft) { entry.cannot = "being_edited"; entries.push(entry); continue; }
           const targetDays = (await client.query("select id, date::text as date from plans.plan_days where plan_id = $1 and date = any($2::date[])", [plan.id, entry.days])).rows;
           entry.targetDays = new Map(targetDays.map((d) => [d.date.slice(0, 10), d.id]));
+          // Some older imported plans lack a day row. Never replace a subset
+          // and silently lose the sessions for a missing date.
+          if (entry.days.some(date => !entry.targetDays.has(date))) {
+            entry.cannot = "not_editable";
+            entries.push(entry);
+            continue;
+          }
           const touched = new Set(targetDays.map((d) => String(d.id)));
           const touchedSessions = (await client.query(
             "select ps.id, pd.date::text as date from plans.plan_sessions ps join plans.plan_days pd on pd.id = ps.plan_day_id where pd.id = any($1::uuid[]) order by ps.id",
@@ -2391,6 +2474,7 @@ const PICKER_WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thurs
 // program/template block never does (no `date` column meaning at all for
 // those), so it keeps the plain "Block N" fallback.
 function pickerBlockLabel(row) {
+  if (row.block_type === WEEKLY_BLOCK_TYPE) return templateDayLabel(row.block_index);
   if (row.block_name) return row.block_name;
   if (row.date) {
     const parsed = new Date(`${String(row.date).slice(0, 10)}T12:00:00Z`);
@@ -2408,7 +2492,7 @@ router.get("/plans/:planId/blocks", async (req, res, next) => {
     const plan = await getCopySource(req, req.params.planId);
     if (!plan || !canCopyFromPlan(req, plan)) return res.status(404).json({ error: "Program not found." });
     const result = await query(
-      `select pd.id, pd.block_index, pd.block_name, pd.day_note, pd.date,
+      `select pd.id, pd.block_index, pd.block_name, pd.block_type, pd.day_note, pd.date,
               (select count(*)::int from plans.plan_sessions ps where ps.plan_day_id = pd.id) as session_count,
               (select count(*)::int from plans.plan_items pi join plans.plan_sessions ps2 on ps2.id = pi.plan_session_id where ps2.plan_day_id = pd.id) as item_count
        from plans.plan_days pd
@@ -3416,7 +3500,11 @@ async function buildDraft(plan, req) {
   await decoratePlanItemEnglish(result.rows, query);
   const blocks = new Map();
   result.rows.forEach((row) => {
-    if (!blocks.has(row.block_id)) blocks.set(row.block_id, { id: row.block_id, index: row.block_index, name: row.block_name, type: row.block_type, date: row.date || "", dayOrder: Number(row.day_order || 0), note: row.day_note, sessions: [] });
+    if (!blocks.has(row.block_id)) blocks.set(row.block_id, {
+      id: row.block_id, index: row.block_index,
+      name: row.block_type === WEEKLY_BLOCK_TYPE ? templateDayLabel(row.block_index) : row.block_name,
+      type: row.block_type, date: row.date || "", dayOrder: Number(row.day_order || 0), note: row.day_note, sessions: [],
+    });
     const block = blocks.get(row.block_id);
     if (!row.session_id) return;
     let session = block.sessions.find((value) => value.id === row.session_id);
@@ -3471,6 +3559,9 @@ async function buildDraft(plan, req) {
       // A weekly program template (docs/ai/weekly-program-template-plan.md):
       // its blocks are whole template weeks.
       templateKind: plan.plan_type !== "program" ? "" : (isWeeklyTemplate ? "weekly" : "blocks"),
+      // A creator can resume a draft outside its editing workspace. Only a navigation
+      // hint, never an authorization decision. Writes still check the locked owner.
+      ...(isWeeklyTemplate && plan.template_edit_workspace ? { editWorkspaceType: plan.template_edit_workspace } : {}),
       weekCount: isWeeklyTemplate ? Math.ceil(Math.max(...blockList.map((block) => Number(block.index) || 0)) / 7) : 0,
       weekStart: plan.week_start || "",
       name: plan.name,
@@ -5498,6 +5589,13 @@ async function getEditablePlan(req, planId, runQuery = query) {
     `select p.id, p.plan_type, p.week_start, p.name, p.note, p.icon_url, p.color, p.cover_image_url, p.visibility, p.is_template, p.status,
             p.source_type, p.created_by_user_id, p.start_date, p.duration_days, p.athlete_id as athlete_uuid, p.is_edit_draft, p.edit_source_plan_id,
             p.builder_batch_id, p.track_training_load_default, p.request_rpe_default,
+            case when p.plan_type = 'program' and p.is_template and p.status = 'draft'
+                       and p.athlete_id is null and p.created_by_user_id = $2 then (
+              select case when o.owner_scope = 'system' then 'platform'
+                          when o.owner_scope = 'user' and o.owner_user_id = $2 then 'private_coach'
+                          when o.owner_scope in ('club', 'team') then o.owner_scope::text end
+              from training_load.plan_workspace_ownership o where o.plan_id = p.id
+            ) end as template_edit_workspace,
             a.athlete_id, a.source_external_id as athlete_source_external_id,
             coalesce(a.display_name, a.full_name, concat_ws(' ', a.first_name, a.last_name)) as athlete_name
      from plans.plans p left join public.athletes a on a.id = p.athlete_id
@@ -5561,6 +5659,7 @@ async function getCopySource(req, planId, runQuery = query) {
     // and re-opened at least once (i.e. almost always, for anything but a
     // brand-new never-yet-saved draft).
     `select id, created_by_user_id, athlete_id, plan_type, name, note, icon_url, color, is_template, start_date, duration_days, can_copy, can_edit_copy, can_assign_to_athlete, is_edit_draft,
+            status, visibility, library_scope,
             track_training_load_default, request_rpe_default
      from plans.plans
      where id = $1 and plan_type in ('program', 'weekly') and (coalesce(is_active, true) or is_edit_draft = true)`,
@@ -5822,7 +5921,7 @@ async function findRequestedAthletes(externalIds) {
   return { athletes, missing, archived };
 }
 
-async function ensureWeeklySlot(client, userId, athlete, weekStart, beforeCleanup) {
+async function ensureWeeklySlot(client, userId, athlete, weekStart, beforeCleanup, { preserveDraft = false } = {}) {
   if (!athlete?.id) return "Choose an athlete for a weekly plan.";
   const existing = await client.query(
     `select p.id, p.created_by_user_id, p.source_type, p.status
@@ -5836,7 +5935,7 @@ async function ensureWeeklySlot(client, userId, athlete, weekStart, beforeCleanu
 
   for (const existingPlan of existing.rows) {
     if (
-      existingPlan.source_type === "builder"
+      !preserveDraft && existingPlan.source_type === "builder"
       && String(existingPlan.created_by_user_id) === String(userId)
     ) {
       if (await weeklySlotPlanIsFree(client, existingPlan, userId)) {

@@ -14,7 +14,7 @@ import { exerciseText, planItemText } from "./exercise-text.js";
 import { isK3CalendarWorkingDraft, k3AdoptDraft, k3DefaultAmPm, k3SetTimeMessage, k3TimeRefusal } from "./central-calendar-k3-actions.js";
 import { emptyBlockPicker, emptyBuilderState, state } from "./state.js";
 import { focusBuilderSessionsLocked, planSessionsLockedText } from "./builder-sessions-locked.js";
-import { localDateIso, weekMondayIso } from "./utils.js";
+import { addDaysIso, formatDayMonth, localDateIso, weekMondayIso } from "./utils.js";
 
 // feature/mobile-builder-section-workflow: replaces the old post-add
 // helper, which used to blur the search input and scroll to the (CSS-
@@ -48,6 +48,22 @@ function renderBuilderPreservingAthleteListScroll(handlers) {
   handlers.renderBuilder();
   const nextList = document.querySelector("[data-builder-athlete-list]");
   if (nextList) nextList.scrollTop = scrollTop;
+}
+
+// Show the actual copied dates, including empty days. The calendar weeks
+// containing those dates still use Monday as their storage key.
+function copiedWeekLinks(assignments, start) {
+  const weeks = (assignments || []).filter(row => row.weekStart);
+  if (!weeks.length) return [];
+  const dates = Array.from({ length: 7 }, (_, i) => addDaysIso(start, i));
+  return weeks.map(row => {
+    const first = Math.max(0, dates.indexOf(row.weekStart));
+    const end = dates.indexOf(addDaysIso(row.weekStart, 6));
+    const last = end < 0 ? 6 : end;
+    const days = first === last ? `Day ${first + 1}` : `Days ${first + 1}–${last + 1}`;
+    const range = first === last ? formatDayMonth(dates[first]) : `${formatDayMonth(dates[first])}–${formatDayMonth(dates[last])}`;
+    return { ...row, firstDate: dates[first], label: `${days} · ${range}` };
+  });
 }
 
 function resetBuilderCopyState() {
@@ -88,6 +104,18 @@ function shouldSyncBuilderBatch({ onSave = false } = {}) {
 // Track switches even when the same plan is reopened (A -> B -> A).
 let pasteGeneration = 0;
 let lastDayPaste = 0;
+// A day copied within this draft is still valid when the coach switches
+// workspaces. Sources from another plan must be chosen in the new workspace.
+export function resetTemplateCopyForWorkspaceChange() {
+  const builder = state.builder;
+  if (!isWeeklyTemplateDraft(builder?.draft)) return false;
+  pasteGeneration++;
+  builder.blockPicker = emptyBlockPicker();
+  builder.overwriteDayConfirm = null;
+  if (builder.clipboard?.type !== "day") builder.clipboard = null;
+  return true;
+}
+
 function pasteTarget(hasDestination = () => true) {
   const builder = state.builder;
   const planId = builder.draft?.plan?.id;
@@ -97,6 +125,7 @@ function pasteTarget(hasDestination = () => true) {
 }
 
 export function setBuilderDraft(nextDraft, options = {}) {
+  if (!state.builder.copiedWeeks?.some(row => row.planId === nextDraft?.plan?.id)) state.builder.copiedWeeks = [];
   if (!nextDraft || state.builder.draft?.plan?.id !== nextDraft.plan?.id) {
     pasteGeneration++;
     state.builder.overwriteDayConfirm = null;
@@ -365,9 +394,11 @@ function forgetBatchPlan(planId) {
   batch.plans = batch.plans.filter((plan) => String(plan.id) !== String(planId));
 }
 
-async function exitBuilderToPlanContext(plan, handlers) {
+async function exitBuilderToPlanContext(plan, handlers, { finishedId } = {}) {
+  const current = finishedId && state.builder.copiedWeeks?.find(row => row.planId === finishedId);
+  const other = current && state.builder.copiedWeeks.find(row => row.athleteId === current.athleteId && row.weekStart !== current.weekStart);
   clearBuilderItemEdits();
-  state.builder = emptyBuilderState();
+  state.builder = emptyBuilderState({ remainingWeek: other ? { ...other, fromWeek: current.weekStart } : null });
   state.navStack = [];
   if (plan?.athleteId) state.selectedAthleteId = String(plan.athleteId);
   if (plan?.planType === "weekly") {
@@ -452,11 +483,6 @@ export async function handleBuilderPlanAction(action, handlers) {
       state.builder.selectedSessionId = "";
       state.builder.selectedNodeId = "";
       state.builder.exerciseQuery = "";
-      // The library's "Assign to athletes" of a weekly program opens it here
-      // with the dated assign (builder-weekly-template-actions.js).
-      if (action.dataset.openWeeklyAssign === "true" && state.builder.draft?.plan?.templateKind === "weekly") {
-        state.builder.weeklyAssign = { planId: state.builder.draft.plan.id, open: true, fromLibrary: true, startDate: localDateIso(), athleteIds: [], requestId: "", sending: false, conflict: null, error: "", result: null };
-      }
       // A stale "Assigned to ..." banner from whatever was open before must
       // not follow the coach into a different plan (including - the common
       // case right after an assign - the newly assigned Specific Program
@@ -473,11 +499,6 @@ export async function handleBuilderPlanAction(action, handlers) {
     } catch (error) {
       action.disabled = false;
       if (label) label.textContent = originalLabel;
-      // The library's "Assign to athletes" of a weekly program the coach may
-      // not open in the Builder: its own sentence, not the batch one.
-      if (isNotFoundError(error) && action.dataset.openWeeklyAssign === "true") {
-        throw new Error("You can't open this weekly program in the Builder, so it can't be assigned from here. Ask its owner, or make a copy and assign the copy.");
-      }
       if (isNotFoundError(error)) {
         forgetBatchPlan(planId);
         state.builder.error = "That athlete copy is no longer available in this group.";
@@ -488,6 +509,9 @@ export async function handleBuilderPlanAction(action, handlers) {
     }
     return true;
   }
+  // Athlete selection replaces the dialog, including its submit button.
+  // Keep the lock on the copy itself until the request settles.
+  if (state.builder.weeklyCopySending && ["builder-duplicate-plan", "builder-close-copy-plan", "builder-select-copy-athlete", "builder-confirm-duplicate-plan"].includes(type)) return true;
   if (type === "builder-duplicate-plan") {
     const intent = action.dataset.intent === "assign" ? "assign" : "copy";
     state.builder.copyPlanId = action.dataset.planId || "";
@@ -497,7 +521,7 @@ export async function handleBuilderPlanAction(action, handlers) {
     // ".section-heading h3" ancestor to find from inside the Builder.
     state.builder.copyPlanName = intent === "assign"
       ? (state.builder.draft?.plan.name || "Template")
-      : (action.closest(".section-heading")?.querySelector("h3")?.textContent || "Program");
+      : (action.closest(".section-heading")?.querySelector("h3")?.textContent || (action.dataset.planType === "weekly" ? "Weekly plan" : "Program"));
     state.builder.copyAthleteId = "";
     state.builder.copyAthleteIds = [];
     state.builder.copyPlanType = action.dataset.planType === "weekly" ? "weekly" : "program";
@@ -541,9 +565,14 @@ export async function handleBuilderPlanAction(action, handlers) {
     if (action.disabled) return true;
     action.disabled = true;
     const isAssign = state.builder.copyIntent === "assign";
+    const weeklyCopy = state.builder.copyPlanType === "weekly" ? state.builder : null;
     const originalLabel = action.textContent;
     if (isAssign) action.textContent = "Assigning…";
     try {
+      if (weeklyCopy) {
+        weeklyCopy.weeklyCopySending = true;
+        handlers.renderCopyPlanSource?.();
+      }
       const athleteIds = state.builder.copyAthleteIds?.length
         ? state.builder.copyAthleteIds
         : (state.builder.copyAthleteId ? [state.builder.copyAthleteId] : []);
@@ -575,12 +604,13 @@ export async function handleBuilderPlanAction(action, handlers) {
       if (isAssign && !state.builder.copyAssignmentRequestId) {
         state.builder.copyAssignmentRequestId = crypto.randomUUID();
       }
+      const copyStart = state.builder.copyWeekStart;
       const created = await queuedBuilderApi(`/api/builder/plans/${encodeURIComponent(duplicateSourceId)}/duplicate`, {
         method: "POST",
         body: JSON.stringify({
           athleteId: athleteIds[0] || "",
           athleteIds,
-          weekStart: state.builder.copyWeekStart,
+          weekStart: copyStart,
           intent: isAssign ? "assign" : "copy",
           ...(isAssign ? { assignmentRequestId: state.builder.copyAssignmentRequestId } : {}),
         }),
@@ -588,6 +618,7 @@ export async function handleBuilderPlanAction(action, handlers) {
       // A plain Copy always creates a new 'draft' row - the cached drafts
       // list must never be missing it.
       invalidateBuilderDraftsCache();
+      if (weeklyCopy && state.builder !== weeklyCopy) return true;
       if (isAssign) {
         // Unlike a plain "Copy", assigning a template doesn't navigate the
         // coach away into the new copy - the template they were just
@@ -610,6 +641,8 @@ export async function handleBuilderPlanAction(action, handlers) {
         handlers.renderBuilder();
         return true;
       }
+      state.builder.assignResult = null;
+      state.builder.copiedWeeks = copiedWeekLinks(created.assignments, copyStart);
       setBuilderDraft(created, { preserveBatch: false });
       state.builder.selectedSessionId = "";
       state.builder.selectedNodeId = "";
@@ -628,6 +661,18 @@ export async function handleBuilderPlanAction(action, handlers) {
     } catch (error) {
       action.disabled = false;
       action.textContent = originalLabel;
+      if (weeklyCopy && state.builder !== weeklyCopy) return true;
+      if (weeklyCopy?.copyPlanId) {
+        weeklyCopy.weeklyCopySending = false;
+        handlers.renderCopyPlanSource?.();
+      }
+      const message = weeklyCopy && globalThis.document?.querySelector?.(".builder-copy-plan-modal [data-weekly-copy-error]");
+      if (message && [400, 409].includes(error.status)) {
+        message.textContent = error.message;
+        message.hidden = false;
+        message.scrollIntoView?.({ block: "nearest" });
+        return true;
+      }
       if (isNotFoundError(error)) {
         forgetBatchPlan(state.builder.copyPlanId);
         state.builder.error = "That athlete copy is no longer available in this group.";
@@ -635,6 +680,8 @@ export async function handleBuilderPlanAction(action, handlers) {
         return true;
       }
       throw error;
+    } finally {
+      if (weeklyCopy) weeklyCopy.weeklyCopySending = false;
     }
     return true;
   }
@@ -642,12 +689,27 @@ export async function handleBuilderPlanAction(action, handlers) {
     const planId = action.dataset.planId || "";
     if (!planId || state.builder.openingDraftId || action.disabled) return true;
     const builder = state.builder;
+    const copiedWeek = builder.copiedWeeks?.some(row => row.planId === planId);
     const originalDraft = builder.draft;
-    const stillCurrent = () => state.builder === builder && state.activeTab === "builder" && builder.draft === originalDraft;
+    const previousId = originalDraft?.plan?.id;
+    const stillCurrent = () => state.builder === builder && state.activeTab === "builder" &&
+      (copiedWeek && previousId ? builder.draft?.plan?.id === previousId : builder.draft === originalDraft);
     builder.openingDraftId = planId;
     action.disabled = true;
     try {
       handlers.renderBuilderDraftOpenProgress?.();
+      if (copiedWeek && previousId) {
+        // A blur can replace the draft object with a saved version of the same week.
+        await handlers.flushBuilderAutosaves?.();
+        await builderMutationQueue;
+        if (!stillCurrent()) return true;
+        if (builder.unsavedWeekName?.planId === previousId) {
+          document.querySelector("[data-week-name-retry]")?.scrollIntoView?.({ block: "center" });
+          return true;
+        }
+        await flushBuilderExerciseSync(previousId);
+        if (!stillCurrent()) return true;
+      }
       const draft = await queuedBuilderApi(`/api/builder/plans/${encodeURIComponent(planId)}`);
       if (!stillCurrent()) return true;
       setBuilderDraft(draft, { preserveBatch: false });
@@ -1293,6 +1355,10 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
     if (!block) return true;
     state.builder.clipboard = { type: "day", dayId: block.id, name: block.name || block.date || "Day" };
     handlers.renderBuilder();
+    // Bring the single switch into reach even when the week heading is off screen.
+    if (isWeeklyTemplateDraft(state.builder.draft)) {
+      globalThis.document?.querySelector?.('.builder-template-copy-row [data-action="workspace-select"]')?.focus();
+    }
     return true;
   }
   if (type === "builder-paste-day") {
@@ -1309,7 +1375,10 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
       const draft = await requestDayPaste(source, targetDayId, false, current);
       if (!draft || !current()) return true;
       setBuilderDraft(draft);
-      if (state.activeTab === tab) handlers.renderBuilder();
+      if (state.activeTab === tab) {
+        handlers.renderBuilder();
+        handlers.showPasteResult?.(targetDayId);
+      }
     } catch (error) {
       action.disabled = false;
       if (!current() || state.activeTab !== tab) return true;
@@ -1326,7 +1395,7 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
         handlers.renderBuilder();
         return true;
       }
-      handlers.renderBuilderError(error);
+      if (!handlers.showPasteResult?.(targetDayId, error)) handlers.renderBuilderError(error);
     }
     return true;
   }
@@ -1348,11 +1417,14 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
       }, current);
       if (!draft || !current()) return true;
       setBuilderDraft(draft);
-      if (state.activeTab === tab) handlers.renderBuilder();
+      if (state.activeTab === tab) {
+        handlers.renderBuilder();
+        handlers.showPasteResult?.(targetDayId);
+      }
     } catch (error) {
       action.disabled = false;
       if (!current() || state.activeTab !== tab) return true;
-      handlers.renderBuilderError(error);
+      if (!handlers.showPasteResult?.(targetDayId, error)) handlers.renderBuilderError(error);
     }
     return true;
   }
@@ -1390,12 +1462,15 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
       const draft = await requestDayPaste({ type: pending.sourceType, id: pending.sourceId }, pending.targetDayId, true, current);
       if (!draft || !current()) return true;
       setBuilderDraft(draft);
-      if (state.activeTab === tab) handlers.renderBuilder();
+      if (state.activeTab === tab) {
+        handlers.renderBuilder();
+        handlers.showPasteResult?.(pending.targetDayId);
+      }
     } catch (error) {
       action.disabled = false;
       if (!current() || state.activeTab !== tab) return true;
       if (modal) handlers.renderBuilder();
-      handlers.renderBuilderError(error);
+      if (!handlers.showPasteResult?.(pending.targetDayId, error)) handlers.renderBuilderError(error);
     }
     return true;
   }
@@ -1820,7 +1895,7 @@ export async function handleBuilderDraftAction(action, handlers) {
       }
       state.builder.sessionsLocked = null;
       if (result?.deleted && result?.empty) {
-        await exitBuilderToPlanContext(draft.plan, handlers);
+        await exitBuilderToPlanContext(draft.plan, handlers, { finishedId: currentDraft.plan.id });
         return true;
       }
       // Finishing an edit draft (re-opening an already-published plan)
@@ -1840,7 +1915,7 @@ export async function handleBuilderDraftAction(action, handlers) {
         return true;
       }
       state.builder.batchEditChoice = null;
-      await exitBuilderToPlanContext(result?.plan || draft.plan, handlers);
+      await exitBuilderToPlanContext(result?.plan || draft.plan, handlers, { finishedId: currentDraft.plan.id });
     } catch (error) {
       if (confirming) {
         closeBuilderRpeReview(review);
@@ -2215,6 +2290,26 @@ export async function submitBuilderForm(form, handlers) {
     setBuilderDraft(await queuedBuilderApi(`/api/builder/blocks/${encodeURIComponent(form.dataset.blockId)}`, { method: "PATCH", body: JSON.stringify(withBatchSyncPayload(data)) }));
   }
   if (mode === "update-plan") {
+    const builder = state.builder;
+    if (builder.copiedWeeks?.some(row => row.planId === draft.plan.id)) {
+      // A title change fires on blur, sometimes between pointerdown and click.
+      // Do not replace the destination button while it is being pressed.
+      const current = () => state.builder === builder && builder.draft?.plan?.id === draft.plan.id;
+      try {
+        const saved = await queuedBuilderApi(`/api/builder/plans/${encodeURIComponent(draft.plan.id)}`, {
+          method: "PATCH", body: JSON.stringify(withBatchSyncPayload(data)),
+        });
+        if (!current()) return;
+        setBuilderDraft(saved);
+        builder.unsavedWeekName = null;
+        document.querySelector("[data-week-name-retry]")?.remove();
+      } catch {
+        if (!current()) return;
+        builder.unsavedWeekName = { planId: draft.plan.id, value: data.name };
+        handlers.renderBuilder();
+      }
+      return;
+    }
     setBuilderDraft(await queuedBuilderApi(`/api/builder/plans/${encodeURIComponent(draft.plan.id)}`, { method: "PATCH", body: JSON.stringify(withBatchSyncPayload(data)) }));
   }
   if (mode === "update-node") {

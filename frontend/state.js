@@ -342,6 +342,8 @@ export const emptyBuilderState = (overrides = {}) => ({
   copyAthleteIds: [],
   copyPlanType: "program",
   copyWeekStart: "",
+  copiedWeeks: [],
+  remainingWeek: null,
   // "copy" (existing "Copy" action from a plan's more-menu) vs "assign"
   // (the open-Builder "Assign to athlete" button) - both share this same
   // modal/state and the same /duplicate endpoint; intent only changes the
