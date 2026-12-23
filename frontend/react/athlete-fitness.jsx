@@ -37,7 +37,7 @@ function cells(person, teams, positions, team) {
   };
 }
 
-export function FitnessRoster({ context, teams, athletes, fixed, clubId, positions, search, load, save, onExpanded }) {
+export function FitnessRoster({ context, teams, athletes, fixed, clubId, positions, search, load, save, onExpanded, reads }) {
   const [mode, setMode] = useState("basic");
   const [prefs, setPrefs] = useState(()=>preferences(context));
   const [original, showOriginal] = useState(false);
@@ -72,12 +72,17 @@ export function FitnessRoster({ context, teams, athletes, fixed, clubId, positio
     return () => search.removeEventListener("input",update);
   }, [classic,search]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!team || classic) {
       setRecord(null);
       return;
     }
     const controller = new AbortController();
+    reads.cancel = () => controller.abort();
+    reads.accept = rows => {
+      controller.abort();
+      setRecord({id:team.id,round:refresh,rows});
+    };
     load(team.id,controller.signal).then(result => {
       if (controller.signal.aborted) return;
       if (result.context !== context) throw new Error("context");
@@ -85,8 +90,12 @@ export function FitnessRoster({ context, teams, athletes, fixed, clubId, positio
     }).catch(error=>{
       if (!controller.signal.aborted) setRecord({id:team.id,round:refresh,error:error.status || 500});
     });
-    return () => controller.abort();
-  }, [context,team?.id,classic,refresh]);
+    return () => {
+      controller.abort();
+      delete reads.cancel;
+      delete reads.accept;
+    };
+  }, [context,team?.id,classic,refresh,reads]);
 
   useEffect(()=>{
     if (panel) {

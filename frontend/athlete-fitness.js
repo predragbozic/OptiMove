@@ -8,6 +8,7 @@ import { readOrganization, verifyWorkspace } from "./workspace-sync.js";
 function protectRoster(host) {
   const events = new window.AbortController();
   const { signal } = events;
+  const scope = () => host.closest(".organization-browser") || host;
   let generation = 0;
   let retry;
   const pause = () => {
@@ -15,7 +16,10 @@ function protectRoster(host) {
     retry?.remove();
     host.inert = true;
     host.hidden = true;
-    host.dataset.fitnessLocked = "";
+    scope().hidden = true;
+    scope().inert = true;
+    scope().dataset.fitnessLocked = "";
+    host.fitnessReads.cancel?.();
   };
   const resume = async () => {
     pause();
@@ -37,9 +41,14 @@ function protectRoster(host) {
         const versions = host.querySelector(".af")?.dataset.versions;
         const actual = fresh.rows.map(p=>p.id+"@"+p.revision).sort().join(",");
         if (versions != null && actual !== versions) throw new Error("Newer data");
+        if (team !== host.querySelector(".af")?.dataset.team || !host.fitnessReads.accept) throw new Error("Selection changed");
+        // The original read may still be in flight. Only this post-verification result can complete it.
+        host.fitnessReads.accept(fresh.rows);
       }
       if (!current()) return;
-      delete host.dataset.fitnessLocked;
+      delete scope().dataset.fitnessLocked;
+      scope().hidden = false;
+      scope().inert = false;
       host.inert = false;
       host.hidden = false;
     } catch {
@@ -48,7 +57,7 @@ function protectRoster(host) {
       retry.className = "plain-button";
       retry.textContent = "Could not verify the current roster. Reload Settings";
       retry.onclick = () => window.location.reload();
-      host.before(retry);
+      scope().before(retry);
     }
   };
   const block = event => {
@@ -95,10 +104,16 @@ export function syncFitnessRoster(root, previous, data) {
     host = previous;
   }
   host.dataset.fitnessHost = scope;
+  host.fitnessReads ??= {};
+  if (host.hidden) {
+    const browser = host.closest(".organization-browser");
+    if (browser) { browser.hidden = true; browser.inert = true; browser.dataset.fitnessLocked = ""; }
+  }
   host.rosterKey = rosterKey(data);
   host.actorKey = context;
   const search = host.nextElementSibling?.querySelector('[data-athlete-filter="settings-athletes"]');
   const props = {
+    reads: host.fitnessReads,
     onExpanded(expanded) {
       const wrapper = host.closest(".organization-browser");
       const access = wrapper?.querySelector('.organization-browser-head [data-action="organization-toggle-athlete-access"]');

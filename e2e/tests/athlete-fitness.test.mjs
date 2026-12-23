@@ -219,6 +219,49 @@ test("a filtered team never carries the unfiltered access action",async()=>{
     await access.click();
     await page.locator(".athlete-access-modal").getByText(/Applies to all 4 athletes/).waitFor();
     assert.equal((await page.locator("[data-organization-access-form]").getAttribute("data-athlete-ids")).split(",").length,4);
+    await visibility(page,true);
+    assert.equal(await page.locator(".athlete-access-modal").isVisible(),false);
+    let resume;
+    const delayed=new Promise(r=>{resume=r;});
+    await page.route("**/api/auth/me",async r=>{await delayed;await r.continue();},{times:1});
+    await visibility(page,false);
+    assert.equal(await page.locator(".athlete-access-modal").isVisible(),false);
+    resume();
+    await page.locator(".athlete-access-modal").waitFor();
+    assert.deepEqual(pageErrors,[]);
+  } finally {await context.close();}
+});
+
+test("a slow initial list cannot replace the newly verified rating",async()=>{
+  const {page,context,pageErrors}=await openAs(browser,world,"coach",1280);
+  page.setDefaultTimeout(6000);
+  try {
+    await openSettings(page);
+    const app=page.locator(".af");
+    if (!(await app.count())) await openSettingsSection(page,"athletes");
+    let release,notify,finished;
+    const slow=new Promise(r=>{release=r;});
+    const firstRead=new Promise(r=>{notify=r;});
+    const done=new Promise(r=>{finished=r;});
+    await page.route("**/api/athlete-fitness/*",async r=>{
+      const reply=await r.fetch();
+      notify(await reply.json());
+      await slow;
+      try {await r.fulfill({response:reply});} catch { /* already aborted on hide */ }
+      finished();
+    },{times:1});
+    await app.getByText("Detailed",{exact:true}).click();
+    const prior=await firstRead;
+    await visibility(page,true);
+    const person=prior.rows.find(p=>p.id===env.ids[0]);
+    const response=await env.call("coach",env.team,{kind:"manual",requestId:crypto.randomUUID(),context:prior.context,
+      date:new Date().toISOString().slice(0,10),rows:[{id:person.id,revision:person.revision,value:95.1}]});
+    assert.equal(response.status,200,response.text);
+    await visibility(page,false);
+    await app.getByText("95.1 / 100",{exact:true}).waitFor();
+    release();await done;
+    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    assert.equal(await app.getByText("95.1 / 100",{exact:true}).count(),1);
     assert.deepEqual(pageErrors,[]);
   } finally {await context.close();}
 });
