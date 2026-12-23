@@ -71,11 +71,17 @@ export function FitnessRoster({ context, teams, athletes, fixed, clubId, positio
   const all = roster.filter(p=>byId.has(p.id));
   const picked = all.filter(p=>selection.includes(p.id));
   const group = selection.length ? picked : eligible;
+  function syncBasicSearch(value) {
+    if (!search) return;
+    search.value=value;
+    // The original roster keeps its own filter and hides rows on input.
+    search.dispatchEvent(new Event("input",{bubbles:true}));
+  }
   function replaceMembers(ids) {
     select(ids);
     setQuery("");
     setFilter("");
-    if (search) search.value="";
+    syncBasicSearch("");
   }
   const setColumns = list => updatePrefs({...prefs,[mode]:colKeys.filter(k=>list.includes(k))});
   function edit(id,key="") { focusField(key); open(id); }
@@ -127,7 +133,7 @@ export function FitnessRoster({ context, teams, athletes, fixed, clubId, positio
   function open(next) { setFailure(""); setNotice(""); setOptions(false); setPanel(next); }
   function manage() {
     select([]); setPanel(null); setFailure(""); setRecord(null); setOptions(false); setFilter(""); setTeam(fixed); setMode("basic"); showOriginal(true);
-    if (search) { search.value=query; search.dispatchEvent(new Event("input",{ bubbles:true })); }
+    syncBasicSearch(query);
   }
   function reload() { open(null); setRefresh(r=>r+1); }
   async function submit(payload,nextId) {

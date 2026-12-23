@@ -447,3 +447,42 @@ test("changing group members replaces the filtered roster selection and keeps ot
     assert.deepEqual(pageErrors,[]);
   }finally{await context.close();}
 });
+
+for (const width of [360,1280]) test("Basic resets the roster filter after changing members · "+width,async()=>{
+  const {page,context,pageErrors}=await openAs(browser,world,"coach",width);
+  page.setDefaultTimeout(5500);
+  const app=page.locator(".af");
+  const hit=name=>{
+    const button=app.getByRole("button",{name,exact:true});
+    return width===360?button.tap():button.click();
+  };
+  const box=name=>app.getByLabel(name,{exact:true});
+  const search=page.locator('[data-athlete-filter="settings-athletes"]:visible');
+  const visible=page.locator('[data-athlete-filter-row="settings-athletes"]:visible');
+  const ana="Ana Kostić",igor="Igor Ilić";
+  try {
+    await openSettings(page);
+    if(!(await app.count()))await openSettingsSection(page,"athletes");
+    await search.waitFor();
+    assert.equal(await visible.count(),4);
+    await search.fill("Ana");
+    assert.equal(await visible.count(),1);
+    await hit("Group entry");await hit("Change athletes (1)");
+    await box(ana).uncheck();await box(igor).check();await hit("Apply selection (1)");
+    if(width===360){
+      const before=(await env.call("coach")).body.rows;
+      await box("Value · "+igor).fill("61.7");
+      await hit("Review changes");await hit("Save for 1 athlete");
+      await app.getByText(/Saved · 1/).waitFor();
+      const after=(await env.call("coach")).body.rows;
+      assert.equal(after.find(p=>p.id===env.ids[1]).history[0].level,61.7);
+      assert.deepEqual(after.filter(p=>p.id!==env.ids[1]),before.filter(p=>p.id!==env.ids[1]));
+    }else{
+      await hit("← Athletes");await hit("Clear selection");
+    }
+    await search.waitFor();
+    assert.equal(await search.inputValue(),"");
+    assert.equal(await visible.count(),4);
+    assert.deepEqual(pageErrors,[]);
+  }finally{await context.close();}
+});
