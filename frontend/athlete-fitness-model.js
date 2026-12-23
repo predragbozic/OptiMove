@@ -5,12 +5,16 @@ export const purposes = {
   press: ["High press · 90 min", 40, 35, 10],
   control: ["Protect a lead · 20 min", 25, 20, 15],
 };
+export const defaultMatchLength = 97;
+export const periods = { recent: "Last 6 months", old: "Previous 6 months" };
 export const fields = {
+  recentGames: ["Total matches · last 6 months", 99999], recentLength: ["Minutes per match · last 6 months", 99999],
+  oldGames: ["Total matches · previous 6 months", 99999], oldLength: ["Minutes per match · previous 6 months", 99999],
   usual: ["Full training week (h)", 168],
   total: ["Average hours per week · last 30 days", 168],
   group: ["Team hours per week", 168], individual: ["Individual hours per week", 168],
-  recent: ["Played · last 6 months (min)", 99999], recentMax: ["Possible · last 6 months (min)", 99999],
-  old: ["Played · 7–12 months ago (min)", 99999], oldMax: ["Possible · 7–12 months ago (min)", 99999],
+  recent: ["Minutes played · last 6 months", 99999], recentMax: ["Total match minutes · last 6 months", 99999],
+  old: ["Minutes played · previous 6 months", 99999], oldMax: ["Total match minutes · previous 6 months", 99999],
   seasons: ["Regular seasons in this role at this level or higher · last 4", 4],
   week: ["Hours in last 7 days", 168], maximum: ["Peak hours per week", 168],
   breakWeeks: ["Weeks since last match", 520], participation: ["Participation over four years (%)", 100],
@@ -36,15 +40,33 @@ export function inputError(data) {
       if (typeof value !== "string" || !value.trim() || value.length > 64 || /[\u0000-\u001f]/.test(value)) return notes[key] + " · Use up to 64 characters.";
     } else if (key !== "foot" || !["Left", "Right", "Both"].includes(value)) return "Check the inputs.";
   }
+  for (const period of Object.keys(periods)) {
+    const count = data[period+"Games"], length = data[period+"Length"];
+    if (count == null && length == null) continue; // Previously saved or directly entered total.
+    if (count == null || !length || count * length !== data[period+"Max"]) {
+      return periods[period] + " · Check the match count and minutes per match.";
+    }
+  }
   if (data.usual === 0) return "A full training week must be above zero.";
   if (data.total != null && (data.group != null || data.individual != null)) return "Use either a total or a training breakdown.";
   const average = weeklyAverage(data);
   if (average > 168) return "Combined training hours exceed 168.";
   if (average != null && data.week > average * 30 / 7 + 0.05) return "Seven days cannot exceed the full 30-day total.";
-  if (data.recent > data.recentMax || data.old > data.oldMax) return "Minutes played exceed possible minutes.";
+  if (data.recent > data.recentMax || data.old > data.oldMax) return "Minutes played cannot exceed total match minutes.";
   return "";
 }
-function weeklyAverage(d) {
+// Group entry sends a patch. A direct total intentionally replaces its calculation.
+export function mergeInputs(before, changes) {
+  const next = { ...before };
+  for (const p of Object.keys(periods)) {
+    if (Object.hasOwn(changes, p+"Max")) {
+      delete next[p+"Games"];
+      delete next[p+"Length"];
+    }
+  }
+  return { ...next, ...changes };
+}
+export function weeklyAverage(d) {
   return d.total ?? (d.group != null && d.individual != null ? d.group + d.individual : null);
 }
 

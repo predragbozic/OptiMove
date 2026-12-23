@@ -30,3 +30,15 @@ test("only known fields and consistent numbers are accepted",()=>{
   assert.equal(inputError({...active,week:10,maximum:12,league:"First",foot:"Right"}),"");
   assert.deepEqual([0,83.6,100,101,83.61,null,""].map(validLevel),[true,true,true,false,false,false,false]);
 });
+
+test("97-minute schedule keeps incomplete values separate from a confirmed score",()=>{
+  const base={usual:8,total:6.5,recent:630,recentMax:970,recentGames:10,recentLength:97};
+  assert.equal(inputError(base),"");
+  for (const change of [{recentMax:900},{recentLength:0},{recentGames:1.5},{recentGames:null}]) {
+    assert.ok(inputError({...base,...change}));
+  }
+  const {low,high,level}=assessment(base);
+  assert.deepEqual([low,high,level],[50.6,83,null]);
+  assert.equal(assessment({...base,old:300,oldMax:450,seasons:1}).level,62.4);
+  assert.equal(inputError({oldGames:0,oldLength:97,oldMax:0}),"");
+});
