@@ -302,6 +302,9 @@ for (const width of [1280,360,375,390]) test("Athletes V6 · "+width, async()=>{
     assert.equal(await duration.inputValue(),String(existing??97));
     await duration.fill("97");
     await games.fill("10");await app.getByText("50.6–83 / 100",{exact:true}).waitFor();
+    await app.getByText("This range reflects missing information and cannot be saved as a rating.",{exact:true}).waitFor();
+    assert.ok(await action("Confirm estimate").isDisabled());
+    assert.ok(await action("Save inputs only").isEnabled());
     await check("range");
     await hit("Add missing details");
     assert(await box("Total matches · Previous 6 months").evaluate(el=>el===document.activeElement));

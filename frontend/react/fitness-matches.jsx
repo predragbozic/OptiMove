@@ -97,7 +97,7 @@ export function Feedback({data:d, result, purpose, split, jump, manual}) {
   return <section className="af-report" aria-live="polite">
     <div className="af-between"><h4>{title}</h4>
       {result.low!=null&&<strong>{range?result.low+"–"+result.high:result.level} / 100</strong>}</div>
-    {range&&<p>These are the lowest and highest possible scores with the data entered.</p>}
+    {range&&<p>This range reflects missing information and cannot be saved as a rating.</p>}
     {!result.error&&<>
       {average!=null&&<div className="af-between">Training<b>{average}{d.usual?" of "+d.usual:""} h/week</b></div>}
       {Object.entries(periods).map(([k,label])=> (d[k]!=null||d[k+"Max"]!=null)&&
