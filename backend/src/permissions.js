@@ -213,7 +213,7 @@ export const ENFORCED_PERMISSIONS = Object.freeze({
   "org.view": Object.freeze(["routes/organization.js", "permissionLayersService.js"]),
   "org.teams.manage": Object.freeze(["routes/organization.js"]),
   "org.club.edit": Object.freeze(["routes/organization.js"]),
-  "athletes.manage": Object.freeze(["routes/organization.js"]),
+  "athletes.manage": Object.freeze(["routes/athleteFitness.js", "routes/organization.js"]),
   "athletes.remove": Object.freeze(["routes/organization.js"]),
   "staff.assign": Object.freeze(["routes/organization.js", "permissionRolesService.js", "permissionLayersService.js"]),
   "roles.manage": Object.freeze(["permissionRolesService.js", "permissionLayersService.js"]),

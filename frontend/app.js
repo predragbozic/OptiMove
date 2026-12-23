@@ -3,6 +3,7 @@ import { installInstructionTools } from "./exercise-instruction.js";
 import { beginAthleteEditor, athleteEditorProps, athleteManagerProps, returnFromAthleteEditor } from './athlete-dashboard-drafts.js';
 import { captureRecordedMetricsScroll, restoreRecordedMetricsScroll } from "./activity-recorded-metrics-scroll.js";
 import { disposeGpsSources, mountGpsSources } from "./gps-source-ui.js";
+import { syncFitnessRoster } from "./athlete-fitness.js";
 import { observeImportReviews, presentReviewLock } from "./gpexe-visibility.js";
 import { activityCalendarFocus, restoreActivityCalendarFocus, bindActivityCalendarSwipe, disposeActivityMetricsControls, mountActivityMetricsControls } from "./training-load-calendar-view.js";
 import { disposeDataConfigSearch, mountDataConfigSearch } from "./data-config-home-view.js";
@@ -4779,6 +4780,7 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     // F1: what the person typed in an open form survives the repaint (form-keep.js); only for this one repaint.
     const keptFields = captureChangedFields(els.content);
     const previousCalendarDefaults = els.content.querySelector("[data-calendar-defaults]");
+    const previousFitness = els.content.querySelector("[data-fitness-host]");
     const previousNewAccountScope = els.content.querySelector("[data-new-account-scope]");
     if (!stillHere()) return;
     disposeGpsSources();
@@ -4793,6 +4795,7 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     restoreChangedFields(els.content, keptFields);
     void restoreNewAccountScope(els.content.querySelector("[data-new-account-scope]"), previousNewAccountScope);
     syncCalendarDefaults(els.content, previousCalendarDefaults);
+    syncFitnessRoster(els.content, previousFitness, data);
     const clubAllocationHosts = [...els.content.querySelectorAll("[data-club-storage-allocations]")];
     if (clubAllocationHosts.length) {
       void import("./react-build/islands.js").then(({ mountIsland, ClubStorageAllocations }) => {

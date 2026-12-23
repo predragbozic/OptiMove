@@ -1,0 +1,60 @@
+/* The original account and membership actions remain in the roster beside the React island. */
+[data-fitness-host]:has(.af[data-expanded="true"]) + .organization-lists { display:none !important; }
+[data-fitness-host], .af, .af * { min-width:0; box-sizing:border-box; }
+.af { color:#232326; background:white; font-size:15px; line-height:1.45; padding:12px 16px; border-radius:14px; overflow-wrap:anywhere; scroll-margin-top:84px; }
+.af :is(h3,h4,p,label,summary,small,th,td) { margin:0; color:inherit; text-transform:none; letter-spacing:normal; }
+.af p,.af small { color:#515157; font-size:14px; margin:7px 0; }
+.af h4 { font-size:17px; margin-top:14px; }
+.af label { display:grid; gap:5px; font-weight:550; font-size:14px; }
+.af fieldset { margin:0; padding:0; border:0; }
+.af .af-bar,.af .af-fields,.af .af-common,.af .af-delta,.af [data-af-row],.af .af-options { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:10px 0; }
+.af .af-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr)); align-items:end; }
+.af .af-options,.af .af-report,.af .af-common { padding:12px; border-radius:12px; background:#f6f6f7; margin:12px 0; }
+.af .af-options label,.af .af-check { display:flex; align-items:center; min-height:44px; gap:8px; cursor:pointer; }
+.af :is(button, input, select) { box-sizing:border-box; min-height:44px; padding:8px 12px; border:0; border-radius:11px; background:#f4f4f5; color:#222225; font:inherit; font-size:16px; box-shadow:none; max-width:100%; }
+.af :is(input:not([type=checkbox]), select) { width:100%; }
+.af input[type=checkbox] { width:19px; min-width:19px; height:19px; min-height:0; margin:0; padding:0; accent-color:#202023; }
+.af button { width:auto; cursor:pointer; font-size:14px; font-weight:600; -webkit-tap-highlight-color:transparent; }
+.af .af-fields select,.af label select { background:#f4f4f5; border:0; font-size:16px; }
+.af button:not(:disabled):hover { background:#e8e8ea; }
+.af button:is(.af-primary,[aria-pressed=true]),.af button:is(.af-primary,[aria-pressed=true]):hover { color:white; background:#242427; }
+.af :is(input,button,select):disabled { cursor:default; opacity:.6; }
+.af :is(input,button,select,summary):focus-visible { outline:2px solid #19191a; outline-offset:2px; }
+.af :is(.af-group,.af-edit) { max-width:1040px; margin:auto; scroll-margin-top:86px; }
+.af .af-edit { max-width:770px; }
+.af summary { padding:12px 0; cursor:pointer; font-weight:600; min-height:44px; }
+.af .af-scroll { overflow-x:auto; }
+.af table { width:100%; border-collapse:collapse; text-align:left; font-size:14px; font-variant-numeric:tabular-nums; }
+.af :is(th,td) { padding:10px; white-space:nowrap; background:white; border:none; border-bottom:1px solid #eeeef0; text-align:left; }
+.af thead th { color:#5a5a60; font-weight:500; }
+.af .af-delta,.af [data-af-row] { border-bottom:1px solid #eeeef0; padding:10px; justify-content:space-between; }
+.af [data-af-row][data-highlight=true] { background:#f5f5f6; }
+.af [data-af-row] .af-check,.af .af-common .af-check { flex:1 1 185px; }
+.af small { display:block; margin:0; font-weight:400; }
+.af .af-value { display:flex; align-items:center; justify-content:end; gap:10px; flex:2 1 210px; }
+.af .af-value input[type=text] { width:90px; flex-shrink:0; background:#efeff1; text-align:center; font-weight:600; }
+.af .af-common input[type=text] { background:white; }
+.af .af-value input[type=range] { margin:0; padding:0; min-width:60px; background:transparent; accent-color:#242427; touch-action:pan-y; cursor:ew-resize; }
+.af .af-value input[type=range][data-blank=true] { opacity:.45; }
+.af .af-pull { width:46px; min-height:46px; font-size:20px; touch-action:none; user-select:none; cursor:ns-resize; }
+.af .af-foot { justify-content:flex-end; }
+.af .af-foot span { margin-right:auto; }
+.af [role=alert] { color:#852b20; flex-basis:100%; margin:8px 0; }
+@media(max-width:760px) {
+  .af { padding:6px 8px; }
+  .af .af-bar { gap:6px; }
+  .af .af-bar button { flex:1 1 auto; }
+  .af .af-group [data-af-row] { gap:4px; }
+  .af [data-af-row] .af-check, .af .af-common .af-check { flex-basis:100%; }
+  .af .af-group .af-value { flex-basis:130px; gap:7px; }
+  .af .af-value input[type=text] { width:70px; padding:5px; }
+  .af .af-check small { display:inline; margin-left:7px; }
+  .af .af-common .af-value,.af .af-common button,.af .af-fields { flex-basis:100%; }
+  .af table,.af tbody,.af tr,.af tbody th { display:block; }
+  .af :is(th,td) { white-space:normal; padding:4px; border:none; }
+  .af tr { padding:10px 0; border-bottom:1px solid #eeeef0; }
+  .af thead { display:none; }
+  .af td { display:flex; justify-content:space-between; gap:16px; }
+  .af td[data-caption]::before { content:attr(data-caption); color:#5a5a60; }
+  .af td button { width:100%; }
+}

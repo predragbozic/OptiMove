@@ -6,6 +6,7 @@ export { GpsSourceIdentity, GpsTeamList } from "./gps-source.jsx";
 export { BottomNav } from "./bottom-nav.jsx";
 export { WeeklyLayoutControls } from "./weekly-layout-controls.jsx";
 export { SettingsNavigation } from "./settings-navigation.jsx";
+export { FitnessRoster } from "./athlete-fitness.jsx";
 export { ManageAccountNavigation } from "./manage-account-navigation.jsx";
 export { CalendarDefaults } from "./calendar-defaults.jsx";
 export { PresetIconChoice } from "./preset-icon-choice.jsx";

@@ -114,6 +114,7 @@ export const WORKSPACE_BRANCH = new RegExp([
 // on an invitation's context and check the inviter's role rows; dashboardShellFilter.js and trainingLoadDashboardQuery.js
 // read the dashboard's data workspace (one of the five existing types, anything else refused).
 const REVIEWED = Object.freeze({
+  "routes/athleteFitness.js": 5, // Active native staff scope only. Rechecked under the session and permission locks.
   "activityRoster.js": 6, // M-3a reads the active scope for roster write projection.
   "activityRosterCommands.js": 2, // M-3a checks native View and Roster Decide at the request-bound scope under lock.
   // V-2: the view branch reads only the athletes gate's scope (req.moduleView, can(athletes.view)), never an offered
