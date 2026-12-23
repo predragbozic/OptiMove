@@ -410,3 +410,37 @@ test("preserve direct totals and personal schedule edits when the selection chan
     console.log("Schedule screen",(await app.innerText()).slice(-1100));throw error;
   } finally {await context.close();}
 });
+
+test("changing group members replaces the filtered roster selection and keeps other edits",async()=>{
+  const {page,context,pageErrors}=await openAs(browser,world,"coach",360);
+  page.setDefaultTimeout(5500);
+  const app=page.locator(".af");
+  const tap=name=>app.getByRole("button",{name,exact:true}).tap();
+  const box=name=>app.getByLabel(name,{exact:true});
+  const ana="Ana Kostić",igor="Igor Ilić",marko="Marko Šarić";
+  try {
+    await openSettings(page);
+    if(!(await app.count()))await openSettingsSection(page,"athletes");
+    await tap("Detailed");
+    const search=app.getByPlaceholder("Name or ID");
+    await search.fill("Ana");await box("Select "+ana).check();
+    await tap("Group entry (1)");await tap("Change athletes (1)");
+    await box(ana).uncheck();await box(igor).check();await tap("Apply selection (1)");
+    assert.equal(await app.locator("[data-af-row]").count(),1);
+    assert(!(await app.innerText()).includes("Ana"));
+    await tap("← Athletes");
+    assert.equal(await search.inputValue(),"");
+    assert(await box("Select "+igor).isChecked());
+    assert(!(await box("Select "+ana).isChecked()));
+    await tap("Group entry (1)");
+    assert.equal(await app.locator("[data-af-row]").count(),1);
+    await box("Value · "+igor).fill("66.4");
+    await tap("Change athletes (1)");await box(marko).check();await tap("Apply selection (2)");
+    assert.equal(await box("Value · "+igor).inputValue(),"66.4");
+    await tap("Review changes");
+    assert.equal(await app.locator(".af-delta").count(),1);
+    assert((await app.innerText()).includes(igor));
+    assert(!(await app.innerText()).includes(marko));
+    assert.deepEqual(pageErrors,[]);
+  }finally{await context.close();}
+});

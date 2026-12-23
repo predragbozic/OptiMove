@@ -58,7 +58,7 @@ export function FitnessRoster({ context, teams, athletes, fixed, clubId, positio
   const top = useRef(null), request = useRef(null);
   const team = teams.find(t=>t.id === teamId);
   const selected = prefs[mode] ?? defaults[mode];
-  const classic = mode === "basic" && (!prefs.basic || original) && !panel && !options;
+  const classic = mode === "basic" && (!prefs.basic || original) && !panel && !options && !selection.length;
   useLayoutEffect(()=>{ onExpanded(!classic); },[classic,onExpanded]);
   const ready = team && record?.id === teamId && record.round === refresh;
   const byId = new Map((ready && record.rows || []).map(row=>[row.id,row]));
@@ -71,6 +71,12 @@ export function FitnessRoster({ context, teams, athletes, fixed, clubId, positio
   const all = roster.filter(p=>byId.has(p.id));
   const picked = all.filter(p=>selection.includes(p.id));
   const group = selection.length ? picked : eligible;
+  function replaceMembers(ids) {
+    select(ids);
+    setQuery("");
+    setFilter("");
+    if (search) search.value="";
+  }
   const setColumns = list => updatePrefs({...prefs,[mode]:colKeys.filter(k=>list.includes(k))});
   function edit(id,key="") { focusField(key); open(id); }
   function togglePick(id) { select(selection.includes(id)?selection.filter(x=>x!==id):[...selection,id]); }
@@ -199,7 +205,8 @@ export function FitnessRoster({ context, teams, athletes, fixed, clubId, positio
       <div className="af-bar"><button onClick={()=>open(null)}>Back to athletes</button><h3>{panel==="group"?"Group entry":"Fitness"}</h3></div>
       {teamPicker}{status}{!editor && ready && !failed && <p>Athlete unavailable. Return to the roster.</p>}
     </>}
-    {panel === "group" && ready && !failed && <GroupEntry {...shared} key={teamId + ":" + eligible.map(p=>p.id+"@"+p.revision).join(",")} people={group} selected={selected} setColumns={setColumns} preselected={!!selection.length} all={all} query={query} filter={filter}
+    {panel === "group" && ready && !failed && <GroupEntry {...shared} key={teamId + ":" + all.map(p=>p.id+"@"+p.revision).join(",")}
+      people={group} replaceMembers={replaceMembers} selected={selected} setColumns={setColumns} preselected={!!selection.length} all={all} query={query} filter={filter}
       teamPicker={teamPicker}/>}
     {panel && panel !== "group" && editor && <Single key={panel+"@"+byId.get(panel).revision} {...shared} person={roster.find(p=>p.id===panel)} peers={eligible} target={target}/>}
   </div>;

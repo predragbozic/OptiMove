@@ -47,9 +47,8 @@ function diff(p,edits) {
   return {p,inputs,value,lines,error:error||inputError(inputs)};
 }
 
-export function GroupEntry({people,all,team,teamPicker,close,submit,messages,busy,query,filter,selected,setColumns,preselected}) {
-  const [ids,setIds]=useState(()=>people.map(p=>p.id));
-  const rows=all.filter(p=>ids.includes(p.id));
+export function GroupEntry({people,all,team,teamPicker,close,submit,messages,busy,query,filter,selected,setColumns,preselected,replaceMembers}) {
+  const rows=people, ids=rows.map(p=>p.id);
   const [members,setMembers]=useState(null), [remove,confirmRemove]=useState(false);
   const [edits,edit]=useState({}), [history,saveHistory]=useState([]);
   const [only,protect]=useState(true);
@@ -134,7 +133,8 @@ export function GroupEntry({people,all,team,teamPicker,close,submit,messages,bus
   }
   function updateMembers(){
     if(removed.length&&!remove){confirmRemove(true);return;}
-    setIds(members);select(picked.filter(id=>members.includes(id)));
+    replaceMembers(members);
+    select(picked.filter(id=>members.includes(id)));
     edit(Object.fromEntries(Object.entries(edits).filter(([id])=>members.includes(id))));
     saveHistory([]);setMembers(null);tell("Draft values kept for the remaining athletes.");
   }
@@ -255,7 +255,7 @@ export function GroupEntry({people,all,team,teamPicker,close,submit,messages,bus
           onChange={()=>columns(keys.includes(k)?keys.filter(c=>c!==k):[...keys,k])}/>{editableColumns[k]}</label>)}
         <p>These fields also appear on your roster. Edited fields stay visible until you save or reset.</p>
         <button onClick={()=>showOptions(false)}>Done</button></div>}
-      <p>{rows.length} shown{query&&" · "+query}{filter&&" · "+filter}. Enter by row or paste a spreadsheet column. Drag ↕ to fill rows.</p>
+      <p>{rows.length} {preselected?"selected":"shown"}{!preselected&&query&&" · "+query}{!preselected&&filter&&" · "+filter}. Enter by row or paste a spreadsheet column. Drag ↕ to fill rows.</p>
       {keys.includes("level")&&<label>Assessment date<input type="date" max={dateNow()} min="1900-01-01" value={when} onChange={e=>setWhen(e.target.value)}/></label>}
       {badDate&&<p role="alert">Enter a valid date up to today.</p>}
       <div className="af-common">
