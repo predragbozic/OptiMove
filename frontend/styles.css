@@ -1,3 +1,4 @@
+@import "./athlete-fitness.css";
 [data-athlete-filter-row][hidden], [data-athlete-filter-empty][hidden] { display: none !important; }
 .athlete-list-search { display: grid; gap: 6px; margin: 12px 0; }
 .athlete-list-search input { width: 100%; min-height: 44px; box-sizing: border-box; }

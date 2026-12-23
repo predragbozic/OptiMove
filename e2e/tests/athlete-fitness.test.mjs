@@ -1,0 +1,267 @@
+import assert from "node:assert/strict";
+import { before, after, test } from "node:test";
+import { fitnessWorld } from "../../backend/tests/support/fitness-world.mjs";
+import { launch, openAs, openSettings, openSettingsSection } from "../lib/browser.mjs";
+
+let env, world, browser;
+before(async () => {
+  env = await fitnessWorld();
+  world = { baseUrl:env.http.base, accounts:Object.entries(env.cookies).map(([role,value])=>({role,sessionToken:value.split("=")[1]})) };
+  browser = await launch();
+});
+after(async()=>{ await browser?.close(); await env?.close(); });
+
+for (const width of [1280,360,375,390]) test("Athletes · " + width,async()=>{
+  const { context, page, pageErrors } = await openAs(browser, world, "coach", width);
+  page.setDefaultTimeout(6500);
+  const app = page.locator(".af");
+  const action = name=>app.getByRole("button",{name,exact:true});
+  const click = name=>width<600?action(name).tap():action(name).click();
+  const overflow = async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+  const shot = async label => {
+    if (process.env.FITNESS_EVIDENCE) await app.screenshot({path:process.env.FITNESS_EVIDENCE+"/fitness-"+width+"-"+label+".png"});
+  };
+  try {
+    await openSettings(page);
+    if (!(await app.count())) await openSettingsSection(page,"athletes");
+    await click("Detailed");
+    await action("Fitness · Ana Kostić").waitFor();
+    await overflow();
+    if (width===1280) {
+      await click("Basic");
+      let release;
+      const hold=new Promise(resolve=>{release=resolve;});
+      await page.route("**/api/athlete-fitness/*",async route=>{await hold;await route.continue();},{times:1});
+      await click("Detailed");
+      try {
+        await app.getByText("Loading team…").waitFor();
+        assert.equal(await action("Fitness · Ana Kostić").count(),0);
+      } finally { release(); }
+      await action("Fitness · Ana Kostić").waitFor();
+    }
+    await click("Columns");
+    await app.getByLabel("Source",{exact:true}).check();
+    await click("Done");
+    await click("Fitness · Ana Kostić");
+    if (width===1280) {
+      await app.getByLabel("Full training week (h)").fill("10");
+      await app.getByLabel(/Average hours per week/).fill("9");
+      await app.getByLabel(/Possible · last 6/).fill("0");
+      await click("Use manual rating");
+      await app.getByText(/Only the rating will be saved/).waitFor();
+      await click("Estimate");
+      await app.getByLabel(/Played · last 6/).fill("360");
+      await app.getByLabel(/Possible · last 6/).fill("1800");
+      assert.ok(await action("Confirm estimate").isDisabled());
+      await app.getByLabel(/Possible · 7–12/).fill("0");
+      await app.getByText(/100% of match rhythm/).waitFor();
+      await app.getByLabel(/Played · 7–12/).fill("1080");
+      await app.getByLabel(/Possible · 7–12/).fill("1800");
+      await app.getByLabel(/Regular seasons/).fill("4");
+      await app.getByText("71.2 / 100",{exact:true}).waitFor();
+      await shot("estimate");
+      for (const purpose of ["press","control"]) {
+        await app.locator(".af-edit select").first().selectOption(purpose);
+        assert.equal(await action("Confirm estimate").count(),0);
+        await click("Return to general");
+      }
+      await click("Confirm estimate");
+      await app.getByText("71.2 / 100",{exact:true}).waitFor();
+      await click("Fitness · Ana Kostić");
+    }
+    await click("Enter manually");
+    const input = app.getByLabel("Value · Ana Kostić");
+    await input.fill("82,5");
+    const slider=app.getByLabel("Slider · Ana Kostić");
+    assert.equal(await slider.inputValue(),"82.5");
+    await slider.press("End");
+    assert.equal(await input.inputValue(),"100");
+    await input.fill("82,5");
+    await overflow();await shot("manual");
+    await input.fill(String(80+width%11));
+    await click("Save manual rating");
+    await app.getByText(String(80+width%11)+" / 100",{exact:true}).first().waitFor();
+    await click("Group entry");
+
+    const row = name=>app.locator("[data-af-row]").filter({hasText:name});
+    const empty=app.getByLabel("Empty fields only");
+    assert.ok(await row("Ana Kostić").getByRole("checkbox").isDisabled());
+    await empty.uncheck();
+    await row("Igor Ilić").getByRole("checkbox").check();
+    await row("Zoran Antić").getByRole("checkbox").check();
+    await app.getByLabel("Value · Shared").fill(String(70+width%9));
+    await click("Apply to 2");
+    await overflow();await shot("group");
+    await click("Review changes");
+    assert.equal(await app.locator(".af-delta").count(),2);
+    await click("Back to editing");
+    await click("Reset");
+    await row("Igor Ilić").evaluate(el=>el.scrollIntoView({block:"center"}));
+    const a=await row("Ana Kostić").locator(".af-pull").boundingBox();
+    const b=await row("Marko Šarić").locator(".af-pull").boundingBox();
+    if(width<600){
+      const cdp=await context.newCDPSession(page);
+      const send=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:type==="touchEnd"?[]:[{x:a.x+20,y}]});
+      await send("touchStart",a.y+20);
+      for(let i=1;i<=12;i++)await send("touchMove",a.y+20+(b.y-a.y)*i/12);
+      await send("touchEnd");
+    } else {
+      await page.mouse.move(a.x+20,a.y+20);await page.mouse.down();await page.mouse.move(b.x+20,b.y+20,{steps:12});await page.mouse.up();
+    }
+    assert.equal(await row("Marko Šarić").locator('input[type=text]').inputValue(),String(80+width%11));
+    await click("Review changes");
+    assert.equal(await app.locator(".af-delta").count(),2);
+    if (width===360) {
+      await page.route("**/api/athlete-fitness/*",route=>route.abort(),{times:1});
+      await click("Confirm changes (2)");
+      await app.getByText(/Could not confirm/).waitFor();
+      assert.equal(await app.locator(".af-delta").count(),2);
+    }
+    await click("Confirm changes (2)");
+    await app.getByText(/Saved · 2/).waitFor();
+    await action("Fitness · Ana Kostić").waitFor();
+    await shot("roster");
+    await app.getByPlaceholder("Name or ID").fill("Igor");
+    await click("Group entry");
+    assert.equal(await app.locator("[data-af-row]").count(),1);
+    await app.getByLabel("Field",{exact:true}).selectOption("usual");
+    await app.getByLabel("Empty fields only").uncheck();
+    await row("Igor Ilić").getByRole("checkbox").check();
+    await app.getByLabel("Value · Shared").fill(String(8+width%11));
+    await click("Apply to 1");
+    await click("Review changes");
+    await click("Confirm changes (1)");
+    await app.getByText(/Saved · 1/).waitFor();
+    assert.deepEqual(pageErrors,[]);
+  } catch (error) {
+    console.log("Screen", (await page.locator("body").innerText()).slice(-960), pageErrors);
+    throw error;
+  } finally { await context.close(); }
+});
+
+// Drive the same visibility and page lifecycle events as an inactive browser tab.
+// The previous editor must not be usable while any actor/team check is pending.
+const visibility = (page,hidden) => page.evaluate(value=>{
+  Object.defineProperty(document,"hidden",{value,configurable:true});
+  document.dispatchEvent(new Event("visibilitychange"));
+},hidden);
+test("return to the roster rechecks identity and permissions before revealing any draft",async()=>{
+  const { page, context, pageErrors }=await openAs(browser,world,"coach",1280);
+  page.setDefaultTimeout(6000);
+  try {
+    await openSettings(page);
+    const app=page.locator(".af"),host=page.locator("[data-fitness-host]");
+    const click=name=>app.getByRole("button",{name,exact:true}).click();
+    if (!(await app.count())) await openSettingsSection(page,"athletes");
+    await click("Detailed"); await click("Fitness · Ana Kostić");
+    await click("Enter manually");
+    const draft=app.getByLabel("Value · Ana Kostić",{exact:true});
+    await draft.fill("77.5");
+    const hold=async (path)=>{
+      let release,notify;
+      const done=new Promise(r=>{release=r;});
+      const started=new Promise(r=>{notify=r;});
+      await page.route(path,async r=>{notify();await done;await r.continue().catch(()=>{});},{times:1});
+      return {started,release};
+    };
+    const me=await hold("**/api/auth/me"),fresh=await hold("**/api/athlete-fitness/*");
+    await visibility(page,true);
+    assert.equal(await host.isVisible(),false);
+    assert.equal(await host.evaluate(el=>el.inert),true);
+    await visibility(page,false);
+    await me.started;
+    assert.equal(await draft.isVisible(),false);
+    me.release();
+    await fresh.started;
+    assert.equal(await draft.isVisible(),false);
+    fresh.release();
+    await draft.waitFor();
+    assert.equal(await draft.inputValue(),"77.5");
+    await click("Cancel");
+    await click("Group entry");
+    await app.getByLabel("Empty fields only").uncheck();
+    await app.getByLabel("Value · Ana Kostić",{exact:true}).fill("73");
+    await click("Review changes");
+    const old=await hold("**/api/athlete-fitness/*");
+    await visibility(page,true);
+    await visibility(page,false);await old.started;
+    await visibility(page,true);
+    const token=world.accounts.find(a=>a.role==="admin").sessionToken;
+    await context.addCookies([{name:"optimove_session",value:token,url:world.baseUrl}]);
+    const changed=await hold("**/api/auth/me");
+    await visibility(page,false);await changed.started;
+    old.release();
+    assert.equal(await app.isVisible(),false);
+    changed.release();
+    await page.locator(".workspace-conflict").waitFor();
+    assert.equal(await app.isVisible(),false);
+    assert.deepEqual(pageErrors,[]);
+  } finally {await context.close();}
+});
+
+test("a filtered team never carries the unfiltered access action",async()=>{
+  const {page,context,pageErrors}=await openAs(browser,world,"admin",1280);
+  page.setDefaultTimeout(6000);
+  try {
+    await openSettings(page);
+    const app=page.locator(".af");
+    if (!(await app.count())) await openSettingsSection(page,"athletes");
+    const access=page.locator('.organization-browser-head [data-action="organization-toggle-athlete-access"]');
+    await app.getByText("Detailed",{exact:true}).click();
+    await app.getByLabel("Fitness team").selectOption(env.youth);
+    await app.getByRole("button",{name:"Fitness · Ana Kostić"}).waitFor();
+    await app.getByPlaceholder("Name or ID").fill("Ana");
+    await app.locator("select").last().selectOption("empty");
+    assert.equal(await app.locator("tbody tr").count(),1);
+    assert.equal(await access.isVisible(),false);
+    assert.ok(await access.isDisabled());
+    await app.getByText("Manage roster",{exact:true}).click();
+    await access.click();
+    await page.locator(".athlete-access-modal").getByText(/Applies to all 4 athletes/).waitFor();
+    assert.equal((await page.locator("[data-organization-access-form]").getAttribute("data-athlete-ids")).split(",").length,4);
+    await visibility(page,true);
+    assert.equal(await page.locator(".athlete-access-modal").isVisible(),false);
+    let resume;
+    const delayed=new Promise(r=>{resume=r;});
+    await page.route("**/api/auth/me",async r=>{await delayed;await r.continue();},{times:1});
+    await visibility(page,false);
+    assert.equal(await page.locator(".athlete-access-modal").isVisible(),false);
+    resume();
+    await page.locator(".athlete-access-modal").waitFor();
+    assert.deepEqual(pageErrors,[]);
+  } finally {await context.close();}
+});
+
+test("a slow initial list cannot replace the newly verified rating",async()=>{
+  const {page,context,pageErrors}=await openAs(browser,world,"coach",1280);
+  page.setDefaultTimeout(6000);
+  try {
+    await openSettings(page);
+    const app=page.locator(".af");
+    if (!(await app.count())) await openSettingsSection(page,"athletes");
+    let release,notify,finished;
+    const slow=new Promise(r=>{release=r;});
+    const firstRead=new Promise(r=>{notify=r;});
+    const done=new Promise(r=>{finished=r;});
+    await page.route("**/api/athlete-fitness/*",async r=>{
+      const reply=await r.fetch();
+      notify(await reply.json());
+      await slow;
+      try {await r.fulfill({response:reply});} catch { /* already aborted on hide */ }
+      finished();
+    },{times:1});
+    await app.getByText("Detailed",{exact:true}).click();
+    const prior=await firstRead;
+    await visibility(page,true);
+    const person=prior.rows.find(p=>p.id===env.ids[0]);
+    const response=await env.call("coach",env.team,{kind:"manual",requestId:crypto.randomUUID(),context:prior.context,
+      date:new Date().toISOString().slice(0,10),rows:[{id:person.id,revision:person.revision,value:95.1}]});
+    assert.equal(response.status,200,response.text);
+    await visibility(page,false);
+    await app.getByText("95.1 / 100",{exact:true}).waitFor();
+    release();await done;
+    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    assert.equal(await app.getByText("95.1 / 100",{exact:true}).count(),1);
+    assert.deepEqual(pageErrors,[]);
+  } finally {await context.close();}
+});

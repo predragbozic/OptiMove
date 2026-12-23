@@ -502,6 +502,8 @@ export function renderOrganizationBrowser(data) {
     const access = section === "athletes" && visibleAthletes.length && !viewOnly ? `<button class="plain-button compact-button" type="button" data-action="organization-toggle-athlete-access">Access control</button>` : "";
     const archived = section === "athletes" && !selectedClub && !selectedTeam && !viewOnly ? `<button class="plain-button compact-button" type="button" data-action="organization-toggle-archived-athletes">${state.organization.showArchivedAthletes ? "Hide archived" : `Show archived (${myArchivedCoachRelationships.length + archivedProfiles.length})`}</button>` : "";
     body = `${head(coach ? "Athletes" : selectedTeam ? `Athletes - ${selectedTeam.name}` : selectedClub ? `Athletes - ${selectedClub.name}` : "Athletes", coach ? countLabel(visibleAthletes.length, "athlete") : selectedTeam ? `${countLabel(visibleAthletes.length, "athlete")} in team` : selectedClub ? `${countLabel(visibleTeams.length, "team")} - ${countLabel(visibleAthletes.length, "athlete")}` : countLabel(activeAthletes.length, "athlete"), `${access}${archived}${coach ? "" : `${showAll}${selectedTeam ? sectionLink("teams", "Back to team") : ""}`}`)}
+      ${section === "athletes" && !viewOnly && ["team","club","platform"].includes(state.currentUser?.activeWorkspace?.type)
+        ? '<div data-fitness-host></div>' : ""}
       <section class="organization-lists organization-lists-browser">${athletesBlock()}</section>`;
   }
   return `
@@ -509,7 +511,7 @@ export function renderOrganizationBrowser(data) {
       ${body}
       ${section === "teams" && state.organization.showArchivedTeams && archivedTeamsOffered(data, isPlatformAdmin) ? renderArchivedTeamsList(data.archivedTeams) : ""}
       ${section === "athletes" && !selectedClub && !selectedTeam && state.organization.showArchivedAthletes ? renderArchivedAthletesList(myArchivedCoachRelationships, archivedProfiles, isPlatformAdmin) : ""}
-      ${section === "athletes" && state.organization.accessOpen ? renderAthleteAccessModal(visibleAthletes) : ""}
+      ${section === "athletes" && state.organization.accessOpen ? renderAthleteAccessModal(visibleAthletes, selectedTeam?.name || selectedClub?.name || state.currentUser?.activeWorkspace?.label || "Current workspace") : ""}
       ${state.organizationInvite.open ? renderAthleteInviteModal(activeAthletes) : ""}
       ${state.organizationUserManage.open ? renderManageAccountModal(data) : ""}
       ${state.athleteAccountManage.open ? renderAthleteAccountModal(data) : ""}
@@ -653,7 +655,7 @@ const accessControlGroups = [
   },
 ];
 
-function renderAthleteAccessModal(athletes) {
+function renderAthleteAccessModal(athletes, scope) {
   const ids = athletes.map((athlete) => athlete.id).filter(Boolean).join(",");
   if (!athletes.length) return "";
   return `
@@ -664,7 +666,7 @@ function renderAthleteAccessModal(athletes) {
           <div>
             <p class="eyebrow">Athlete access</p>
             <h3>Access control</h3>
-            <p class="muted">Choose what the shown athletes can browse, then save the access profile.</p>
+              <p class="muted">Applies to all ${athletes.length} athletes in ${escapeHtml(scope)}. Search filters do not limit this change.</p>
           </div>
           <button class="icon-button" type="button" data-action="organization-toggle-athlete-access" aria-label="Close">X</button>
         </div>
