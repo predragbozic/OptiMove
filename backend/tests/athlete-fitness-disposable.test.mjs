@@ -93,6 +93,42 @@ test("club and platform writes stay in the selected team, partial inputs can be 
   assert.equal((await roster()).find(p=>p.id===a).history[0].level,0);
 });
 
+test("mixed group writes are atomic, revision checked and replayable", async () => {
+  const matches = { recentGames:10, recentLength:97, recentMax:970 };
+  const rows = [row(b,{changes:{...matches,recent:630},manual:0},1), row(d,{changes:matches},1)];
+  const body = batch(rows,"entry");
+  for (const v of [{changes:{recentGames:10}}, {changes:{recent:971,...matches}}, {changes:{...matches,recentMax:900}},
+    {changes:{role:"admin"}}, {changes:{},manual:101}, {changes:{}}, {changes:null}, {changes:matches,level:32}]) {
+    assert.equal((await call("coach",team,batch([rows[0],row(d,v,1)],"entry"))).status,400);
+  }
+  assert.equal((await call("coach",team,batch([rows[0],row(foreign,rows[1].value)],"entry"))).status,404);
+  assert.equal((await roster()).find(x=>x.id===b).revision,1);
+  assert.equal((await call("coach",team,body)).status,200);
+  assert.equal((await call("coach",team,body)).body.replayed,true);
+  assert.equal((await call("coach",team,{...body,requestId:randomUUID()})).status,409);
+  const after = await roster();
+  assert.equal(after.find(x=>x.id===b).history[0].level,0);
+  assert.equal(after.find(x=>x.id===d).history.length,1);
+  assert.deepEqual(after.find(x=>x.id===d).inputs,matches);
+  const patch = {...batch([row(b,{changes:{recentMax:850}},2)],"entry"),date:undefined};
+  assert.equal((await call("coach",team,patch)).status,200);
+  assert.deepEqual((await roster()).find(x=>x.id===b).inputs,{recentMax:850,recent:630});
+});
+
+test("manual rating can include the reviewed partial snapshot",async()=>{
+  const old=(await roster()).find(x=>x.id===b);
+  const payload=value=>batch([row(b,value,old.revision)],"manualInputs");
+  for(const v of [{manual:null,inputs:{}},{manual:80,inputs:{recent:45,recentMax:3}},{manual:45,inputs:{birthDate:"2001-01-01"}}]) {
+    assert.equal((await call("coach",team,payload(v))).status,400);
+  }
+  const body=payload({manual:72.5,inputs:{recent:630}});
+  assert.equal((await call("coach",team,body)).status,200);
+  assert.equal((await call("coach",team,body)).body.replayed,true);
+  const saved=(await roster()).find(x=>x.id===b);
+  assert.equal(saved.history[0].level,72.5);
+  assert.deepEqual(saved.inputs,{recent:630});
+});
+
 test("ending access blocks retries", async () => {
   const command=batch([row(a,20,1)]);
   assert.equal((await call("coach",team,command)).status,200);

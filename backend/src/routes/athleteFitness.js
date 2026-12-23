@@ -6,7 +6,7 @@ import { holdsClubAdminRole, holdsTeamCoachRole, isPlatformAdministrator } from 
 import { canViewAthletesAt } from "../access.js";
 import { can, clubScope, teamScope } from "../permissions.js";
 import { lockProgramRpeActor } from "../programRpeSettingsAccess.js";
-import { assessment, bulkFields, inputError, validLevel } from "../../../frontend/athlete-fitness-model.js";
+import { assessment, bulkFields, mergeInputs, inputError, validLevel } from "../../../frontend/athlete-fitness-model.js";
 
 const router = Router();
 const uuid = value => typeof value === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
@@ -92,10 +92,17 @@ function parse(body) {
     || !Array.isArray(body.rows) || !body.rows.length || body.rows.length > 250
     || typeof body.kind !== "string") throw invalid();
   const { kind, rows, date, purpose } = body;
-  if (!Object.hasOwn(bulkFields, kind) && !["inputs", "estimate"].includes(kind)) throw invalid();
-  if (["inputs","estimate"].includes(kind) && rows.length !== 1) throw invalid();
+  if (!Object.hasOwn(bulkFields, kind) && !["inputs", "estimate", "entry", "manualInputs"].includes(kind)) throw invalid();
+  if (["inputs","estimate","manualInputs"].includes(kind) && rows.length !== 1) throw invalid();
   if (kind === "estimate" ? purpose !== "general" : purpose !== undefined) throw invalid();
-  if (kind === "manual" || kind === "estimate") {
+  if (kind === "entry") {
+    for (const row of rows) {
+      const v = row?.value;
+      if (!shape(v, ["changes", "manual"]) || !v.changes || typeof v.changes !== "object" || Array.isArray(v.changes)) throw invalid();
+      if (Object.hasOwn(v, "manual") ? !validLevel(v.manual) : !Object.keys(v.changes).length) throw invalid();
+    }
+  }
+  if (kind === "manual" || kind === "manualInputs" || kind === "estimate" || kind === "entry" && rows.some(r => r.value.manual != null)) {
     if (typeof date !== "string" || !/^\d{4}-\d\d-\d\d$/.test(date) || !Number.isFinite(Date.parse(date))
       || new Date(date).toISOString().slice(0,10) !== date || date < "1900-01-01"
       || date > new Date(Date.now() + 14 * 3600000).toISOString().slice(0,10)) throw invalid();
@@ -113,11 +120,21 @@ function nextSnapshot(body, row, previous) {
   if (row.revision !== (previous?.revision ?? 0)) throw conflict();
   const { kind, purpose } = body;
   let inputs = previous?.inputs ?? {};
+  if (kind === "manualInputs") {
+    if (!shape(row.value, ["inputs","manual"]) || !validLevel(row.value.manual) || inputError(row.value.inputs)) throw invalid();
+    return { inputs: row.value.inputs, source: "manual", level: row.value.manual };
+  }
   if (kind === "manual") {
     if (!validLevel(row.value)) throw invalid();
     return { inputs, source: "manual", level: row.value };
   }
-  inputs = kind === "estimate" || kind === "inputs" ? row.value : { ...inputs, [kind]: row.value };
+  if (kind === "entry") {
+    inputs = mergeInputs(inputs, row.value.changes);
+    if (inputError(inputs)) throw invalid();
+    if (row.value.manual != null) return { inputs, source: "manual", level: row.value.manual };
+    return { inputs, source: "inputs", level: null };
+  }
+  inputs = kind === "estimate" || kind === "inputs" ? row.value : mergeInputs(inputs, { [kind]: row.value });
   if (inputError(inputs)) throw invalid();
   if (kind === "estimate") {
     // Backdated ratings belong in history. Do not let an older estimate replace current training inputs.
@@ -157,7 +174,8 @@ async function save(req, client, teamId, clubId, requireClub) {
     if (seen.rows[0].request_hash !== hash) throw conflict();
     return { saved: ids.length, replayed: true };
   }
-  if (body.date && athletes.rows.some(a=>a.birth && a.birth > body.date)) throw invalid();
+  const dated = new Set(body.rows.filter(row => body.kind !== "entry" || row.value.manual != null).map(row => row.id));
+  if (body.date && athletes.rows.some(a=>dated.has(a.id) && a.birth && a.birth > body.date)) throw invalid();
   // An accepted estimate is for today at the coach's location. Historical dates are manual only.
   if (body.kind === "estimate" && body.date < new Date(Date.now() - 12 * 3600000).toISOString().slice(0,10)) throw invalid();
   const { rows } = await client.query(`
@@ -170,7 +188,7 @@ async function save(req, client, teamId, clubId, requireClub) {
   await client.query(`
     insert into public.athlete_team_fitness
     (team_id,athlete_id,revision,author_id,request_id,request_hash,inputs,source,level,assessed_on,purpose,formula_version)
-    select $1,b.id,b.revision,$2,$3,$4,b.inputs,b.source,b.level,$5,$6,$7
+    select $1,b.id,b.revision,$2,$3,$4,b.inputs,b.source,b.level,case when b.level is not null then $5::date end,$6,$7
     from jsonb_to_recordset($8::jsonb) b(id uuid,revision integer,inputs jsonb,source text,level numeric)`,
     [teamId,author,body.requestId,hash,body.date ?? null,body.purpose ?? null,body.kind === "estimate" ? 1 : null,JSON.stringify(batch)]);
   return { saved: ids.length, replayed: false };

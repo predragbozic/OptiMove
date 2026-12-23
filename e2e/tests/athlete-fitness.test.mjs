@@ -46,17 +46,20 @@ for (const width of [1280,360,375,390]) test("Athletes · " + width,async()=>{
     if (width===1280) {
       await app.getByLabel("Full training week (h)").fill("10");
       await app.getByLabel(/Average hours per week/).fill("9");
-      await app.getByLabel(/Possible · last 6/).fill("0");
+      await app.getByLabel("Total matches · Last 6 months").fill("0");
       await click("Use manual rating");
+      await app.getByLabel("Save training changes with the rating").uncheck();
       await app.getByText(/Only the rating will be saved/).waitFor();
       await click("Estimate");
-      await app.getByLabel(/Played · last 6/).fill("360");
-      await app.getByLabel(/Possible · last 6/).fill("1800");
+      await click("Enter total minutes · Last 6 months");
+      await app.getByLabel(/Minutes played · Last 6/).fill("360");
+      await app.getByLabel(/Total match minutes · Last 6/).fill("1800");
       assert.ok(await action("Confirm estimate").isDisabled());
-      await app.getByLabel(/Possible · 7–12/).fill("0");
+      await app.getByLabel("Total matches · Previous 6 months").fill("0");
       await app.getByText(/100% of match rhythm/).waitFor();
-      await app.getByLabel(/Played · 7–12/).fill("1080");
-      await app.getByLabel(/Possible · 7–12/).fill("1800");
+      await click("Enter total minutes · Previous 6 months");
+      await app.getByLabel(/Minutes played · Previous 6/).fill("1080");
+      await app.getByLabel(/Total match minutes · Previous 6/).fill("1800");
       await app.getByLabel(/Regular seasons/).fill("4");
       await app.getByText("71.2 / 100",{exact:true}).waitFor();
       await shot("estimate");
@@ -65,7 +68,7 @@ for (const width of [1280,360,375,390]) test("Athletes · " + width,async()=>{
         assert.equal(await action("Confirm estimate").count(),0);
         await click("Return to general");
       }
-      await click("Confirm estimate");
+      await click("Confirm estimate");await click("Save changes");
       await app.getByText("71.2 / 100",{exact:true}).waitFor();
       await click("Fitness · Ana Kostić");
     }
@@ -79,7 +82,7 @@ for (const width of [1280,360,375,390]) test("Athletes · " + width,async()=>{
     await input.fill("82,5");
     await overflow();await shot("manual");
     await input.fill(String(80+width%11));
-    await click("Save manual rating");
+    await click("Save manual rating");await click("Save changes");
     await app.getByText(String(80+width%11)+" / 100",{exact:true}).first().waitFor();
     await click("Group entry");
 
@@ -127,7 +130,7 @@ for (const width of [1280,360,375,390]) test("Athletes · " + width,async()=>{
     await app.getByLabel("Field",{exact:true}).selectOption("usual");
     await app.getByLabel("Empty fields only").uncheck();
     await row("Igor Ilić").getByRole("checkbox").check();
-    await app.getByLabel("Value · Shared").fill(String(8+width%11));
+    await app.getByLabel("Full training week (h) · Shared").fill(String(8+width%11));
     await click("Apply to 1");
     await click("Review changes");
     await click("Confirm changes (1)");
@@ -177,7 +180,7 @@ test("return to the roster rechecks identity and permissions before revealing an
     fresh.release();
     await draft.waitFor();
     assert.equal(await draft.inputValue(),"77.5");
-    await click("Cancel");
+    await click("Cancel");await click("Discard");
     await click("Group entry");
     await app.getByLabel("Empty fields only").uncheck();
     await app.getByLabel("Value · Ana Kostić",{exact:true}).fill("73");
@@ -264,4 +267,84 @@ test("a slow initial list cannot replace the newly verified rating",async()=>{
     assert.equal(await app.getByText("95.1 / 100",{exact:true}).count(),1);
     assert.deepEqual(pageErrors,[]);
   } finally {await context.close();}
+});
+
+for (const width of [1280,360,375,390]) test("Athletes V6 · "+width, async()=>{
+  const {page,context,pageErrors}=await openAs(browser,world,"coach",width);
+  page.setDefaultTimeout(5500);
+  const app=page.locator(".af");
+  const action=name=>app.getByRole("button",{name,exact:true});
+  const hit=name=>width===1280?action(name).click():action(name).tap();
+  const box=name=>app.getByLabel(name,{exact:true});
+  const row=name=>app.locator("[data-af-row]").filter({hasText:name});
+  const ana="Ana Kostić",igor="Igor Ilić",marko="Marko Šarić";
+  const check=async label=>{
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    assert.deepEqual(await app.locator("input:visible, select:visible").evaluateAll(xs=>xs.filter(x=>parseFloat(getComputedStyle(x).fontSize)<16).map(x=>[x.type,x.getAttribute("aria-label"),getComputedStyle(x).fontSize])),[]);
+    if(process.env.FITNESS_EVIDENCE)await app.screenshot({path:process.env.FITNESS_EVIDENCE+"/v6-"+width+"-"+label+".png"});
+  };
+  try{
+    await openSettings(page);
+    if(!(await app.count()))await openSettingsSection(page,"athletes");
+    await hit("Detailed");
+    await hit("Fitness · Zoran Antić");
+    const recent=box("Minutes played · Last 6 months"), games=box("Total matches · Last 6 months");
+    await games.fill("");await recent.fill("630");
+    await app.getByText(/630 min entered/).first().waitFor();
+    await box("Full training week (h)").fill("8");
+    await app.getByLabel(/Average hours per week/).fill("6.5");
+    await app.getByLabel(/Regular seasons/).fill("");
+    await box("Total matches · Previous 6 months").fill("");
+    await box("Minutes played · Previous 6 months").fill("");
+    const duration=box("Minutes per match · Last 6 months");
+    assert.equal(await duration.inputValue(),width===1280?"97":"80");
+    await duration.fill("97");
+    await games.fill("10");await app.getByText("50.6–83 / 100",{exact:true}).waitFor();
+    await check("range");
+    await hit("Add missing details");
+    assert(await box("Total matches · Previous 6 months").evaluate(el=>el===document.activeElement));
+    await hit("Save inputs only");await hit("Save changes");
+    await app.getByText(/Saved · 1/).waitFor();
+    await hit("Fitness · Zoran Antić");
+    assert.equal(await games.inputValue(),"10");
+    assert.equal(await recent.inputValue(),"630");
+    await box("Minutes per match · Last 6 months").fill("80");
+    await app.getByText(/630 of 800 min · 78.8%/).first().waitFor();
+    await hit("Enter manually");await box("Value · Zoran Antić").fill("75.5");
+    await hit("Save manual rating");await hit("Save changes");
+    await app.getByText(/Saved · 1/).waitFor();
+    await hit("Columns");await box("Minutes played · last 6 months").check();
+    await box("Total matches · last 6 months").check();await hit("Done");
+    const search=app.getByPlaceholder("Name or ID");
+    await search.fill("Ana");await box("Select "+ana).check();
+    await search.fill("Igor");await box("Select "+igor).check();
+    await search.fill("");await box("Select "+marko).check();
+    await hit("Group entry (3)");
+    await box("Field").selectOption("recentMax");
+    await box("Empty fields only").uncheck();
+    const count=app.locator(".af-common").getByLabel(/^Total matches/);
+    await count.fill(String(12+[1280,360,375,390].indexOf(width)));await hit("Apply to 3");
+    await row(marko).getByRole("checkbox").uncheck();
+    await row(igor).getByLabel(/^Minutes played/).fill(String(230+width%9));
+    await check("group");
+    await hit("Review changes");
+    assert.equal(await app.locator(".af-delta").count(),2);
+    assert.equal(await app.getByText(marko,{exact:true}).count(),0);
+    await check("review");await hit("Confirm changes (2)");
+    await app.getByText(/Saved · 2/).waitFor();
+    await hit("Fitness · "+igor);
+    assert.equal(await games.inputValue(),String(12+[1280,360,375,390].indexOf(width)));
+    assert.equal(await recent.inputValue(),String(230+width%9));
+    await hit("Profile and permissions · "+igor);
+    const modal=page.locator(".organization-edit-modal");
+    await modal.waitFor();
+    assert.equal(await modal.locator(".athlete-access-form input[type=checkbox]").count(),17);
+    await modal.getByRole("button",{name:"Close",exact:true}).first().click();
+    await games.waitFor();
+    assert.equal(await games.inputValue(),String(12+[1280,360,375,390].indexOf(width)));
+    assert.deepEqual(pageErrors,[]);
+  }catch(error){
+    console.log("V6 screen",(await page.locator("body").innerText()).slice(-1000),pageErrors);
+    throw error;
+  }finally{await context.close();}
 });
