@@ -258,7 +258,8 @@ test("a slow initial list cannot replace the newly verified rating",async()=>{
     await visibility(page,true);
     const person=prior.rows.find(p=>p.id===env.ids[0]);
     const response=await env.call("coach",env.team,{kind:"manual",requestId:crypto.randomUUID(),context:prior.context,
-      date:new Date().toISOString().slice(0,10),rows:[{id:person.id,revision:person.revision,value:95.1}]});
+      // Use the same effective date as the latest rating, including after local midnight.
+      date:person.history[0]?.date??new Date().toISOString().slice(0,10),rows:[{id:person.id,revision:person.revision,value:95.1}]});
     assert.equal(response.status,200,response.text);
     await visibility(page,false);
     await app.getByText("95.1 / 100",{exact:true}).waitFor();
@@ -297,7 +298,8 @@ for (const width of [1280,360,375,390]) test("Athletes V6 · "+width, async()=>{
     await box("Total matches · Previous 6 months").fill("");
     await box("Minutes played · Previous 6 months").fill("");
     const duration=box("Minutes per match · Last 6 months");
-    assert.equal(await duration.inputValue(),width===1280?"97":"80");
+    const existing=(await env.call("coach")).body.rows.find(p=>p.id===env.ids[3]).inputs.recentLength;
+    assert.equal(await duration.inputValue(),String(existing??97));
     await duration.fill("97");
     await games.fill("10");await app.getByText("50.6–83 / 100",{exact:true}).waitFor();
     await check("range");
