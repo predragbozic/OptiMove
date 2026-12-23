@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { fields, inputError, mergeInputs, validLevel, weeklyAverage } from "../athlete-fitness-model.js";
 import { dateNow, numberFrom, RatingInput } from "./fitness-controls.jsx";
-import { Schedule, blankSchedule, empty, isSchedule, readSchedule, scheduleInputs, scheduleText, share } from "./fitness-matches.jsx";
+import { Schedule, usesTotal, blankSchedule, empty, isSchedule, readSchedule, scheduleInputs, scheduleText, share } from "./fitness-matches.jsx";
 
 export const editableColumns = {
   level:"Fitness level", foot:"Dominant foot", usual:fields.usual[0], total:fields.total[0],
@@ -24,8 +24,7 @@ function diff(p,edits) {
   for(const [k,entry] of Object.entries(edits||{})) {
     const raw=entry.value, old=initial(p,k);
     if (isSchedule(k) && !blank(k,old)) {
-      if (raw.direct && !old.direct && numberFrom(raw.total)===p.inputs[k]) continue;
-      if (old.direct && !raw.direct && empty(raw.games)) continue;
+      if (usesTotal(raw) && !old.direct && numberFrom(raw.total)===p.inputs[k]) continue;
     }
     if (blank(k,raw)) {
       if (!blank(k,old)) error="Restore the previous value or undo this edit.";
@@ -75,7 +74,7 @@ export function GroupEntry({people,all,team,teamPicker,close,submit,messages,bus
   const hasRating=changed.some(x=>x.value.manual!=null);
   const badDate=hasRating&&(!when||when<"1900-01-01"||when>dateNow());
   const dirty=invalid||changed.length>0;
-  const eligible=(p,k)=>!only||blank(k,get(p,k));
+  const eligible=(p,k)=>!only||(blank(k,initial(p,k))&&blank(k,get(p,k)));
   const targets=rows.filter(p=>picked.includes(p.id));
   const included=active?targets.filter(p=>eligible(p,active)):[];
   const omitted=targets.filter(p=>!included.includes(p));
@@ -94,10 +93,20 @@ export function GroupEntry({people,all,team,teamPicker,close,submit,messages,bus
   function write(entries,note="") {
     if (!entries.length) return;
     const next={...edits};
-    for (const [p,k,value,bulk=false] of entries) {
+    for (const [p,k,value,bulk=false,part] of entries) {
       const current=next[p.id]?.[k];
-      const previous=bulk?(current?.bulk?current.previous:current):undefined;
-      next[p.id]={...next[p.id],[k]:{value,bulk,previous}};
+      let previous=bulk?(current?.bulk?current.previous:current):undefined;
+      // A schedule contains two independent inputs. Keep the personal version
+      // updated as each field is typed, even while a shared schedule is visible.
+      const partial=current?.bulk && !bulk && isSchedule(k) && part && part!=="total";
+      if (partial) {
+        previous=current.previous;
+        if (part!=="mode") {
+          const personal=previous?.value??initial(p,k);
+          previous={value:{...personal,[part]:value[part],...(part==="games"?{direct:false}:{})}};
+        }
+      }
+      next[p.id]={...next[p.id],[k]:{value,bulk:bulk||!!partial,previous}};
     }
     saveHistory(h=>[...h.slice(-39),{edits,picked}]);
     edit(next);tell(note);confirm(false);
@@ -141,7 +150,7 @@ export function GroupEntry({people,all,team,teamPicker,close,submit,messages,bus
         if(!key||!p||key==="total"&&splitHours(p)) return tell("Check the paste area. Nothing was pasted.");
         if(key==="foot"&&!["Right","Left","Both"].includes(v))return tell("Unknown foot. Nothing was pasted.");
         if(isSchedule(key)&&get(p,key).direct)return tell("Switch total minutes to match count first. Nothing was pasted.");
-        batch.push([p,key,isSchedule(key)?{...get(p,key),games:v}:v]);
+        batch.push([p,key,isSchedule(key)?{...get(p,key),games:v}:v,false,"games"]);
       }
     }
     write(batch,"Pasted "+batch.length+" values. Check the roster order.");
@@ -200,7 +209,7 @@ export function GroupEntry({people,all,team,teamPicker,close,submit,messages,bus
     return <div key={k} data-key={k} className="af-cell">
       <small>{editableColumns[k]}{changed?" · edited":""}</small>
       {k==="total"&&splitHours(p)?<p>Split hours · edit in Fitness</p>:<div className="af-inline">
-        {control(k,v,value=>write([[p,k,value]]),p.name,{next,paste:e=>paste(e,i,k)})}
+        {control(k,v,(value,part)=>write([[p,k,value,false,part]]),p.name,{next,paste:e=>paste(e,i,k)})}
         {shareable.includes(k)&&<button className="af-pull" aria-label={"Copy "+editableColumns[k]+" · "+p.name}
           title="Drag across rows or use as shared value" disabled={blank(k,v)||!!x.error}
           onPointerDown={e=>{
@@ -230,10 +239,10 @@ export function GroupEntry({people,all,team,teamPicker,close,submit,messages,bus
       {hasRating&&<p>Manual ratings · {when}</p>}
       {changed.map(({p,lines,value})=><div className="af-delta" key={p.id}><strong>{p.name}</strong>
         <div>{lines.map(line=><div key={line.key}>{editableColumns[line.key]} · {line.from} → <b>{line.to}</b></div>)}
-        {value.manual!=null&&p.history[0]?.date>when&&<small>History only · newer rating stays current.</small>}</div></div>)}
+        {value.manual!=null&&p.history[0]?.date>when&&<small>Rating goes into history. The newer rating stays current. Input changes take effect now.</small>}</div></div>)}
       {messages}
       <div className="af-bar"><button disabled={busy} onClick={()=>preview(false)}>Back to editing</button>
-        <button className="af-primary" disabled={!canSave} onClick={save}>{busy?"Saving…":"Confirm changes ("+changed.length+")"}</button></div>
+        <button className="af-primary" disabled={!canSave} onClick={save}>{busy?"Saving…":"Save for "+changed.length+(changed.length===1?" athlete":" athletes")}</button></div>
     </section>:<>
       <div className="af-bar">
         <fieldset disabled={dirty}>{teamPicker}</fieldset>

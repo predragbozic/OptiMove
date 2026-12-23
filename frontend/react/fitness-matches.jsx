@@ -9,31 +9,33 @@ export const readSchedule = (inputs, key) => {
   const p = key.slice(0,-3);
   return {
     games: String(inputs[p+"Games"] ?? ""), length: String(inputs[p+"Length"] ?? defaultMatchLength),
-    direct: inputs[key] != null && inputs[p+"Games"] == null, total: String(inputs[key] ?? ""),
+    direct: inputs[key] != null && inputs[p+"Games"] == null, total: inputs[p+"Games"] == null ? String(inputs[key] ?? "") : "",
   };
 };
-export const blankSchedule = s => empty(s.direct ? s.total : s.games);
+// An explicit total remains authoritative until a replacement count is entered.
+export const usesTotal = s => s.direct || empty(s.games);
+export const blankSchedule = s => empty(usesTotal(s) ? s.total : s.games);
 export function scheduleInputs(s, key) {
   if (blankSchedule(s)) return {};
-  if (s.direct) return { [key]: numberFrom(s.total) };
+  if (usesTotal(s)) return { [key]: numberFrom(s.total) };
   const p = key.slice(0,-3), games=numberFrom(s.games), length=numberFrom(s.length);
   return { [p+"Games"]:games, [p+"Length"]:length, [key]:games*length };
 }
 export function scheduleText(s, key) {
   if (blankSchedule(s)) return "";
   const total = scheduleInputs(s,key)[key];
-  return (s.direct ? "" : s.games+" × "+s.length+" = ") + fmt(total)+" min";
+  return (usesTotal(s) ? "" : s.games+" × "+s.length+" = ") + fmt(total)+" min";
 }
 export function Schedule({ value:s, change, scope, disabled, paste, next }) {
   const box = (k,title,placeholder) => <label>{title}
     <input type="text" inputMode="numeric" aria-label={title+" · "+scope} value={s[k]} maxLength={5}
       placeholder={placeholder} disabled={disabled} onPaste={k==="length"?undefined:paste} onKeyDown={next}
-      onChange={event=>change({...s,[k]:event.target.value})}/>
+      onChange={event=>change({...s,[k]:event.target.value,...(k==="total"?{games:""}:{})},k)}/>
   </label>;
   const calc = scheduleInputs(s,"recentMax").recentMax;
   function toggle() {
-    if (s.direct) change({...s,direct:false});
-    else change({...s,direct:true,total:Number.isFinite(calc)?String(calc):s.total});
+    if (s.direct) change({...s,direct:false},"mode");
+    else change({...s,direct:true,total:Number.isFinite(calc)?String(calc):s.total},"mode");
   }
   return <div className="af-schedule">
     <div>{s.direct ? box("total","Total match minutes","e.g. 850") :

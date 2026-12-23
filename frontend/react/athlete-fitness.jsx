@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { athleteMatches } from "../athlete-list-tools.js";
 import { assessment, fields, hours, notes, purposes, validLevel, periods, defaultMatchLength, weeklyAverage } from "../athlete-fitness-model.js";
 import { GroupEntry, editableColumns } from "./fitness-group.jsx";
-import { Feedback, MatchPeriod, readSchedule, scheduleInputs, scheduleText, isSchedule } from "./fitness-matches.jsx";
+import { Feedback, MatchPeriod, readSchedule, scheduleInputs, scheduleText, usesTotal } from "./fitness-matches.jsx";
 import { RatingInput, dateNow, numberFrom, Field, levelText } from "./fitness-controls.jsx";
 
 const columns = { team:"Team", position:"Position", age:"Birth year · age", level:"Fitness level", date:"Rating date",
@@ -250,8 +250,7 @@ function Single({ person:p, team, close, peers, submit, busy, messages, target }
   for (const [k,schedule] of Object.entries(schedules)) {
     // Switching modes alone must not erase a known total or the original count.
     const prior=p.inputs[k+"Max"];
-    if (prior!=null && ((schedule.direct && numberFrom(schedule.total)===prior && p.inputs[k+"Games"]!=null)
-      || (!schedule.direct && !schedule.games && schedule.total!=="" && p.inputs[k+"Games"]==null))) continue;
+    if (prior!=null && usesTotal(schedule) && numberFrom(schedule.total)===prior && p.inputs[k+"Games"]!=null) continue;
     for (const suffix of ["Max","Games","Length"]) delete inputs[k+suffix];
     Object.assign(inputs,scheduleInputs(schedule,k+"Max"));
   }
@@ -274,8 +273,17 @@ function Single({ person:p, team, close, peers, submit, busy, messages, target }
   const combined=manual&&include&&differences.length>0;
   const commit = kind => submit({kind, rows:[{id:p.id,revision:p.revision,value:kind==="manualInputs"?{inputs,manual:numberFrom(score)}:manual?numberFrom(score):inputs}],
     ...(kind==="inputs"?{}:{date:manual ? when : dateNow()}), ...(kind==="estimate"?{purpose}:{})},follow?next?.id:undefined);
+  const priorReview=useRef(null);
   useEffect(()=>{
-    if(review) form.current?.scrollIntoView({block:"start"});
+    if(review) {
+      priorReview.current=review;
+      form.current?.querySelector("h3")?.focus({preventScroll:true});
+      form.current?.scrollIntoView({block:"start"});
+    } else if(priorReview.current) {
+      const button=priorReview.current==="inputs"?"inputs":"rating";
+      form.current?.querySelector('[data-review="'+button+'"]')?.focus();
+      priorReview.current=null;
+    }
   },[review]);
   useEffect(()=>{
     if(!dirty)return;
@@ -284,13 +292,13 @@ function Single({ person:p, team, close, peers, submit, busy, messages, target }
     return ()=>window.removeEventListener("beforeunload",guard);
   },[dirty]);
   if(review) return <div className="af-edit" ref={form}>
-    <div className="af-bar"><button disabled={busy} onClick={()=>setReview(null)}>Back to editing</button><h3>Review changes · {p.name} · {team.name}</h3></div>
+    <div className="af-bar"><button disabled={busy} onClick={()=>setReview(null)}>Back to editing</button><h3 tabIndex={-1}>Review changes · {p.name} · {team.name}</h3></div>
     {review!=="manual"&&differences.map(k=><div key={k} className="af-delta">
       <span>{fields[k]?.[0]||notes[k]||"Dominant foot"}</span>
       <span>{p.inputs[k]??"Empty"} → <b>{inputs[k]??"Clear value"}</b></span></div>)}
     {review!=="inputs"?<div className="af-delta"><b>{manual?"Manual":"Estimate"} · {manual?when:dateNow()}</b>
       <b>{levelText(manual?numberFrom(score):result.level)}</b></div>:<p>Inputs only. Your current rating stays unchanged.</p>}
-    {older&&<p>This goes into history. Your more recent rating stays current.</p>}
+    {older&&<p>The rating goes into history. Your newer rating stays current.{combined&&" Training changes take effect now."}</p>}
     {next&&<label className="af-check"><input type="checkbox" checked={follow} onChange={()=>setFollow(!follow)}/>After saving, open the next profile · {next.name}</label>}
     {messages}
     <button className="af-primary" disabled={busy} onClick={()=>commit(review)}>{busy?"Saving…":"Save changes"}</button>
@@ -342,12 +350,12 @@ function Single({ person:p, team, close, peers, submit, busy, messages, target }
       </>}
       {manual ? <label>Assessment date<input type="date" min="1900-01-01" max={dateNow()} value={when} onChange={e=>setWhen(e.target.value)}/></label>
         : !comparing && <p>Assessment date · {dateNow()}</p>}
-      {older && <p>This goes into history. Your more recent rating stays current.</p>}
+      {older && <p>The rating goes into history. Your newer rating stays current.{combined&&" Training changes take effect now."}</p>}
       {messages}
       <div className="af-bar">
-        {!manual && <button disabled={!!result.error || (!Object.keys(inputs).length && !Object.keys(p.inputs).length)} onClick={()=>setReview("inputs")}>Save inputs only</button>}
+        {!manual && <button data-review="inputs" disabled={!!result.error || (!Object.keys(inputs).length && !Object.keys(p.inputs).length)} onClick={()=>setReview("inputs")}>Save inputs only</button>}
         {comparing ? <button className="af-primary" onClick={()=>setPurpose("general")}>Return to general</button> :
-          <button className="af-primary" disabled={manual ? !validDate || !validLevel(numberFrom(score)) || combined&&!!result.error : result.level == null}
+          <button className="af-primary" data-review="rating" disabled={manual ? !validDate || !validLevel(numberFrom(score)) || combined&&!!result.error : result.level == null}
             onClick={()=>setReview(manual?(combined?"manualInputs":"manual"):"estimate")}>{busy?"Saving…":manual?"Save manual rating":"Confirm estimate"}</button>}
         <button onClick={leave}>Cancel</button>
       </div>
