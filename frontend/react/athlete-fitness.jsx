@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { athleteMatches } from "../athlete-list-tools.js";
 import { assessment, fields, hours, notes, purposes, validLevel } from "../athlete-fitness-model.js";
 import { GroupEntry, RatingInput, dateNow, numberFrom, Field, levelText } from "./fitness-controls.jsx";
@@ -37,7 +37,7 @@ function cells(person, teams, positions, team) {
   };
 }
 
-export function FitnessRoster({ context, teams, athletes, fixed, clubId, positions, search, load, save }) {
+export function FitnessRoster({ context, teams, athletes, fixed, clubId, positions, search, load, save, onExpanded }) {
   const [mode, setMode] = useState("basic");
   const [prefs, setPrefs] = useState(()=>preferences(context));
   const [original, showOriginal] = useState(false);
@@ -55,6 +55,7 @@ export function FitnessRoster({ context, teams, athletes, fixed, clubId, positio
   const team = teams.find(t=>t.id === teamId);
   const selected = prefs[mode] ?? defaults[mode];
   const classic = mode === "basic" && (!prefs.basic || original) && !panel && !options;
+  useLayoutEffect(()=>{ onExpanded(!classic); },[classic,onExpanded]);
   const ready = team && record?.id === teamId && record.round === refresh;
   const byId = new Map((ready && record.rows || []).map(row=>[row.id,row]));
   const failed = ready && Boolean(record.error);
@@ -105,7 +106,7 @@ export function FitnessRoster({ context, teams, athletes, fixed, clubId, positio
   }
   function reload() { open(null); setRefresh(r=>r+1); }
   async function submit(payload) {
-    if (busy || !ready || failed) return;
+    if (busy || !ready || failed || document.hidden || top.current?.closest("[inert]")) return;
     const encoded = JSON.stringify([teamId,payload]);
     if (request.current?.encoded !== encoded) request.current = { encoded, requestId:crypto.randomUUID() };
     setBusy(true); setFailure("");
@@ -133,7 +134,9 @@ export function FitnessRoster({ context, teams, athletes, fixed, clubId, positio
     showOriginal(false);setMode(next);setOptions(false);setNotice("");
     if (next === "basic" && !prefs.basic) manage();
   }
-  return <div className="af" ref={top} tabIndex={-1} data-expanded={!classic}>
+  return <div className="af" ref={top} tabIndex={-1} data-expanded={!classic}
+    data-team={classic ? undefined : team?.id}
+    data-versions={ready && !failed ? record.rows.map(p=>p.id+"@"+p.revision).sort().join(",") : undefined}>
     {!panel && <div className="af-bar">
       {Object.keys(defaults).map(key=><button key={key} aria-pressed={mode===key} onClick={()=>switchMode(key)}>{key==="basic"?"Basic":"Detailed"}</button>)}
       <button aria-expanded={options} onClick={()=>{showOriginal(false); if (!options && !prefs[mode]) updatePrefs({...prefs,[mode]:defaults[mode]}); setOptions(!options);}}>Columns</button>
@@ -223,7 +226,8 @@ function Single({ person:p, team, close, peers, submit, busy, messages }) {
         <div className="af-fields">{entry("usual")}{(split?["group","individual"]:["total"]).map(entry)}</div>
         <h4>2 · Match minutes</h4>
         <div className="af-fields">{["recent","recentMax","old","oldMax"].map(entry)}</div>
-        <p>Recent matches count for 75%, earlier matches for 25%. Enter 0 possible minutes if there were no matches.</p>
+        <p>{inputs.oldMax === 0 ? "No earlier matches. The most recent six months count for 100% of match rhythm." :
+          "Recent matches count for 75%, earlier matches for 25%. Enter 0 possible minutes if there were no matches."}</p>
         <h4>3 · Experience</h4>{entry("seasons")}
         <details><summary>Optional details · outside the score</summary>
           <div className="af-fields">{["week","maximum","breakWeeks","participation","league","topLeague","change","positionYears"].map(entry)}

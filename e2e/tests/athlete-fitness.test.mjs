@@ -53,6 +53,8 @@ for (const width of [1280,360,375,390]) test("Athletes · " + width,async()=>{
       await app.getByLabel(/Played · last 6/).fill("360");
       await app.getByLabel(/Possible · last 6/).fill("1800");
       assert.ok(await action("Confirm estimate").isDisabled());
+      await app.getByLabel(/Possible · 7–12/).fill("0");
+      await app.getByText(/100% of match rhythm/).waitFor();
       await app.getByLabel(/Played · 7–12/).fill("1080");
       await app.getByLabel(/Possible · 7–12/).fill("1800");
       await app.getByLabel(/Regular seasons/).fill("4");
@@ -135,4 +137,88 @@ for (const width of [1280,360,375,390]) test("Athletes · " + width,async()=>{
     console.log("Screen", (await page.locator("body").innerText()).slice(-960), pageErrors);
     throw error;
   } finally { await context.close(); }
+});
+
+// Drive the same visibility and page lifecycle events as an inactive browser tab.
+// The previous editor must not be usable while any actor/team check is pending.
+const visibility = (page,hidden) => page.evaluate(value=>{
+  Object.defineProperty(document,"hidden",{value,configurable:true});
+  document.dispatchEvent(new Event("visibilitychange"));
+},hidden);
+test("return to the roster rechecks identity and permissions before revealing any draft",async()=>{
+  const { page, context, pageErrors }=await openAs(browser,world,"coach",1280);
+  page.setDefaultTimeout(6000);
+  try {
+    await openSettings(page);
+    const app=page.locator(".af"),host=page.locator("[data-fitness-host]");
+    const click=name=>app.getByRole("button",{name,exact:true}).click();
+    if (!(await app.count())) await openSettingsSection(page,"athletes");
+    await click("Detailed"); await click("Fitness · Ana Kostić");
+    await click("Enter manually");
+    const draft=app.getByLabel("Value · Ana Kostić",{exact:true});
+    await draft.fill("77.5");
+    const hold=async (path)=>{
+      let release,notify;
+      const done=new Promise(r=>{release=r;});
+      const started=new Promise(r=>{notify=r;});
+      await page.route(path,async r=>{notify();await done;await r.continue().catch(()=>{});},{times:1});
+      return {started,release};
+    };
+    const me=await hold("**/api/auth/me"),fresh=await hold("**/api/athlete-fitness/*");
+    await visibility(page,true);
+    assert.equal(await host.isVisible(),false);
+    assert.equal(await host.evaluate(el=>el.inert),true);
+    await visibility(page,false);
+    await me.started;
+    assert.equal(await draft.isVisible(),false);
+    me.release();
+    await fresh.started;
+    assert.equal(await draft.isVisible(),false);
+    fresh.release();
+    await draft.waitFor();
+    assert.equal(await draft.inputValue(),"77.5");
+    await click("Cancel");
+    await click("Group entry");
+    await app.getByLabel("Empty fields only").uncheck();
+    await app.getByLabel("Value · Ana Kostić",{exact:true}).fill("73");
+    await click("Review changes");
+    const old=await hold("**/api/athlete-fitness/*");
+    await visibility(page,true);
+    await visibility(page,false);await old.started;
+    await visibility(page,true);
+    const token=world.accounts.find(a=>a.role==="admin").sessionToken;
+    await context.addCookies([{name:"optimove_session",value:token,url:world.baseUrl}]);
+    const changed=await hold("**/api/auth/me");
+    await visibility(page,false);await changed.started;
+    old.release();
+    assert.equal(await app.isVisible(),false);
+    changed.release();
+    await page.locator(".workspace-conflict").waitFor();
+    assert.equal(await app.isVisible(),false);
+    assert.deepEqual(pageErrors,[]);
+  } finally {await context.close();}
+});
+
+test("a filtered team never carries the unfiltered access action",async()=>{
+  const {page,context,pageErrors}=await openAs(browser,world,"admin",1280);
+  page.setDefaultTimeout(6000);
+  try {
+    await openSettings(page);
+    const app=page.locator(".af");
+    if (!(await app.count())) await openSettingsSection(page,"athletes");
+    const access=page.locator('.organization-browser-head [data-action="organization-toggle-athlete-access"]');
+    await app.getByText("Detailed",{exact:true}).click();
+    await app.getByLabel("Fitness team").selectOption(env.youth);
+    await app.getByRole("button",{name:"Fitness · Ana Kostić"}).waitFor();
+    await app.getByPlaceholder("Name or ID").fill("Ana");
+    await app.locator("select").last().selectOption("empty");
+    assert.equal(await app.locator("tbody tr").count(),1);
+    assert.equal(await access.isVisible(),false);
+    assert.ok(await access.isDisabled());
+    await app.getByText("Manage roster",{exact:true}).click();
+    await access.click();
+    await page.locator(".athlete-access-modal").getByText(/Applies to all 4 athletes/).waitFor();
+    assert.equal((await page.locator("[data-organization-access-form]").getAttribute("data-athlete-ids")).split(",").length,4);
+    assert.deepEqual(pageErrors,[]);
+  } finally {await context.close();}
 });

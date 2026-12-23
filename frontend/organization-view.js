@@ -511,7 +511,7 @@ export function renderOrganizationBrowser(data) {
       ${body}
       ${section === "teams" && state.organization.showArchivedTeams && archivedTeamsOffered(data, isPlatformAdmin) ? renderArchivedTeamsList(data.archivedTeams) : ""}
       ${section === "athletes" && !selectedClub && !selectedTeam && state.organization.showArchivedAthletes ? renderArchivedAthletesList(myArchivedCoachRelationships, archivedProfiles, isPlatformAdmin) : ""}
-      ${section === "athletes" && state.organization.accessOpen ? renderAthleteAccessModal(visibleAthletes) : ""}
+      ${section === "athletes" && state.organization.accessOpen ? renderAthleteAccessModal(visibleAthletes, selectedTeam?.name || selectedClub?.name || state.currentUser?.activeWorkspace?.label || "Current workspace") : ""}
       ${state.organizationInvite.open ? renderAthleteInviteModal(activeAthletes) : ""}
       ${state.organizationUserManage.open ? renderManageAccountModal(data) : ""}
       ${state.athleteAccountManage.open ? renderAthleteAccountModal(data) : ""}
@@ -655,7 +655,7 @@ const accessControlGroups = [
   },
 ];
 
-function renderAthleteAccessModal(athletes) {
+function renderAthleteAccessModal(athletes, scope) {
   const ids = athletes.map((athlete) => athlete.id).filter(Boolean).join(",");
   if (!athletes.length) return "";
   return `
@@ -666,7 +666,7 @@ function renderAthleteAccessModal(athletes) {
           <div>
             <p class="eyebrow">Athlete access</p>
             <h3>Access control</h3>
-            <p class="muted">Choose what the shown athletes can browse, then save the access profile.</p>
+              <p class="muted">Applies to all ${athletes.length} athletes in ${escapeHtml(scope)}. Search filters do not limit this change.</p>
           </div>
           <button class="icon-button" type="button" data-action="organization-toggle-athlete-access" aria-label="Close">X</button>
         </div>

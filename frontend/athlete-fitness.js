@@ -1,6 +1,80 @@
 import { state } from "./state.js";
 import { api } from "./api.js";
 import { sortAthletes } from "./athlete-list-tools.js";
+import { readOrganization, verifyWorkspace } from "./workspace-sync.js";
+
+// Keep an unsaved draft off screen on return until the session, roster and
+// team-specific authorization are confirmed again. Never reuse a pre-hide check.
+function protectRoster(host) {
+  const events = new window.AbortController();
+  const { signal } = events;
+  let generation = 0;
+  let retry;
+  const pause = () => {
+    generation++;
+    retry?.remove();
+    host.inert = true;
+    host.hidden = true;
+    host.dataset.fitnessLocked = "";
+  };
+  const resume = async () => {
+    pause();
+    if (document.hidden || !host.isConnected) return;
+    const ticket = generation;
+    const current = () => !signal.aborted && ticket===generation && host.isConnected && !document.hidden
+      && !state.workspaceSwitcher.pending && !state.workspaceConflict;
+    try {
+      await verifyWorkspace();
+      if (!current()) return;
+      const data = await readOrganization();
+      if (!current()) return;
+      if (rosterKey(data) !== host.rosterKey) throw new Error("Roster changed");
+      const team = host.querySelector(".af")?.dataset.team;
+      if (team) {
+        const fresh = await api("/api/athlete-fitness/" + team, { signal });
+        if (!current()) return;
+        if (fresh.context !== host.actorKey || !data.teams.some(t=>t.id === team)) throw new Error("Team changed");
+        const versions = host.querySelector(".af")?.dataset.versions;
+        const actual = fresh.rows.map(p=>p.id+"@"+p.revision).sort().join(",");
+        if (versions != null && actual !== versions) throw new Error("Newer data");
+      }
+      if (!current()) return;
+      delete host.dataset.fitnessLocked;
+      host.inert = false;
+      host.hidden = false;
+    } catch {
+      if (!current()) return;
+      retry = document.createElement("button");
+      retry.className = "plain-button";
+      retry.textContent = "Could not verify the current roster. Reload Settings";
+      retry.onclick = () => window.location.reload();
+      host.before(retry);
+    }
+  };
+  const block = event => {
+    if (!host.hidden) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  for (const action of ["click","input","change","keydown","pointerdown","submit"]) {
+    host.addEventListener(action,block,{signal,capture:true});
+  }
+  document.addEventListener("visibilitychange",()=>document.hidden ? pause() : void resume(),{signal});
+  window.addEventListener("pagehide",pause,{signal});
+  window.addEventListener("pageshow",event=>{ if (event.persisted || host.inert) void resume(); },{signal});
+  window.addEventListener("focus",resume,{signal});
+  if (document.hidden) pause();
+  return () => { events.abort(); retry?.remove(); };
+}
+
+function rosterKey(data) {
+  return JSON.stringify([
+    data.teams.map(t=>[t.id,t.is_active]).sort(),
+    data.athletes.filter(p=>p.has_active_access && p.is_active !== false).map(p=>[
+      p.id, p.user_id, p.login_active, (p.memberships || []).filter(m=>m.status==="active").map(m=>m.id).sort(),
+    ]).sort(),
+  ]);
+}
 
 // Reuse the island during Settings' normal repaints, never across accounts / workspaces / roster scopes.
 export function syncFitnessRoster(root, previous, data) {
@@ -21,8 +95,22 @@ export function syncFitnessRoster(root, previous, data) {
     host = previous;
   }
   host.dataset.fitnessHost = scope;
+  host.rosterKey = rosterKey(data);
+  host.actorKey = context;
   const search = host.nextElementSibling?.querySelector('[data-athlete-filter="settings-athletes"]');
   const props = {
+    onExpanded(expanded) {
+      const wrapper = host.closest(".organization-browser");
+      const access = wrapper?.querySelector('.organization-browser-head [data-action="organization-toggle-athlete-access"]');
+      if (access) {
+        access.hidden = expanded;
+        access.disabled = expanded;
+      }
+      if (expanded && wrapper?.querySelector(".athlete-access-modal-overlay")) {
+        state.organization.accessOpen = false;
+        wrapper.querySelector(".athlete-access-modal-overlay").remove();
+      }
+    },
     context, teams, athletes, clubId: selectedClubId, fixed: selectedTeamId || (teams.length === 1 ? teams[0].id : ""),
     search, positions: state.positions,
     load: (team, signal) => api("/api/athlete-fitness/" + team, { signal }),
@@ -32,9 +120,11 @@ export function syncFitnessRoster(root, previous, data) {
     if (!host.isConnected || host.dataset.fitnessHost !== scope) return;
     mountIsland(host, FitnessRoster, props, { name: "athlete-fitness" });
     if (host.fitnessObserver) return;
+    const dispose = protectRoster(host);
     const observer = new MutationObserver(() => {
       if (host.isConnected) return;
       observer.disconnect();
+      dispose();
       unmountIsland(host);
     });
     host.fitnessObserver = observer;
