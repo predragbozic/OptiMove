@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { Router } from "express";
 import { pool, query } from "../db.js";
+import { athleteIdTaken, athleteIdConflict } from "../athleteProfileId.js";
 import { withExerciseReuseTransaction } from "../exerciseAccess.js";
 import {
   isPlatformAdministrator,
@@ -1654,9 +1655,25 @@ router.put("/athletes/:athleteId", async (req, res, next) => {
       // archive endpoints to end a specific membership.
       if (clubId) await ensureActiveMembership(client, req.params.athleteId, clubId, null, "club", req.user.id);
       if (teamId) await ensureActiveMembership(client, req.params.athleteId, clubId, teamId, "team", req.user.id);
+      const expected = req.body?.expectedProfile;
+      if (expected !== undefined) {
+        const { rows: [current] } = await client.query(
+          `select coalesce(display_name, full_name, concat_ws(' ', first_name, last_name), athlete_id) as "fullName",
+                  coalesce(nullif(source_external_id, ''), athlete_id, '') as "athleteId", coalesce(image_url, '') as "imageUrl"
+             from public.athletes where id = $1 for no key update`, [req.params.athleteId]);
+        if (!current || Object.keys(current).some(key => current[key] !== expected?.[key])) {
+          await client.query("rollback");
+          return res.status(409).json({ error: "PROFILE_CHANGED", message: "Profile changed. Reopen this athlete before saving." });
+        }
+      }
+      if (await athleteIdTaken(client,req.params.athleteId,athleteId)) {
+        await client.query("rollback");
+        return res.status(409).json({ error: "identifierUnavailable", message: "External ID unavailable." });
+      }
       const result = await client.query(
         `update public.athletes
-         set athlete_id = coalesce(nullif($2, ''), athlete_id),
+         set athlete_id = case when source_external_id is null or athlete_id = source_external_id
+                               then coalesce(nullif($2, ''), athlete_id) else athlete_id end,
              source_external_id = coalesce(nullif($2, ''), source_external_id),
              first_name = $3,
              last_name = $4,
@@ -1704,6 +1721,7 @@ router.put("/athletes/:athleteId", async (req, res, next) => {
       res.json({ athlete: contentLanguage ? { ...result.rows[0], content_language: contentLanguage } : result.rows[0] });
     } catch (error) {
       await client.query("rollback").catch(() => {});
+      if (athleteIdConflict(error)) return res.status(409).json({ error: "identifierUnavailable", message: "External ID unavailable." });
       throw error;
     } finally {
       client.release();

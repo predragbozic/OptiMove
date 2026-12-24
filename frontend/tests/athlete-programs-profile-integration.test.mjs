@@ -63,18 +63,25 @@ test("clicking an athlete program card reuses the EXACT same state.selectedProgr
   assert.ok(body.includes("renderProgramRoot(programs.find((program) => program.id === state.selectedProgramId));"));
 });
 
-test("the personal-data form handler PATCHes /api/athlete-profile with exactly the 7 allowed fields and no other field", () => {
+import { personalPatch } from "../athlete-personal-patch.js";
+test("the personal-data handler sends only the changed allowlisted values", () => {
   const start = appJsSource.indexOf("data-account-form='personal-data'");
-  assert.ok(start >= 0);
   const body = appJsSource.slice(start, start + 2200);
-  assert.match(body, /api\("\/api\/athlete-profile", \{\s*method: "PATCH",\s*body: JSON\.stringify\(\{ firstName, lastName, birthDate, phone, country, city, imageUrl \}\),/);
+  assert.ok(body.includes("const patch = personalPatch(personalDataForm)"));
+  assert.ok(body.includes("body: JSON.stringify(patch)"));
+  const fields = Object.fromEntries(["firstName","lastName","birthDate","phone","country","city","imageUrl","userId","athleteId"].map(key=>[key,{value:"",defaultValue:""}]));
+  const form = {elements:{namedItem:key=>fields[key]}};
+  for(const k of ["firstName","lastName","phone","country","city","imageUrl","userId","athleteId"])fields[k].value="a";
+  assert.deepEqual(personalPatch(form),{firstName:"a",lastName:"a",phone:"a",country:"a",city:"a",imageUrl:"a"});
 });
-
-test("every field read from the personal-data form via formData.get(...) is one of the 7 allowed fields - no stray input can smuggle an extra key into the PATCH body", () => {
-  const start = appJsSource.indexOf("data-account-form='personal-data'");
-  const body = appJsSource.slice(start, start + 2200);
-  const readFields = [...body.matchAll(/formData\.get\("(\w+)"\)/g)].map((m) => m[1]);
-  assert.deepEqual(new Set(readFields), new Set(["firstName", "lastName", "birthDate", "phone", "country", "city", "imageUrl"]));
+test("phone changes omit the date, date edits and intentional clears include the previous value",()=>{
+  const birthDate={defaultValue:"",value:""},phone={defaultValue:"123",value:"456"};
+  const form={elements:{namedItem:k=>({birthDate,phone})[k]}};
+  assert.deepEqual(personalPatch(form),{phone:"456"});
+  birthDate.value="2002-01-01";
+  assert.deepEqual(personalPatch(form),{phone:"456",birthDate:"2002-01-01",expectedBirthDate:""});
+  birthDate.defaultValue=birthDate.value;birthDate.value="";
+  assert.deepEqual(personalPatch(form),{phone:"456",birthDate:"",expectedBirthDate:"2002-01-01"});
 });
 
 test("a successful personal-data save invalidates the Home cache (so Home reflects the new name/photo on next visit)", () => {

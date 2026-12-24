@@ -99,3 +99,18 @@ export function assessment(d, purpose = "general") {
     reason: gap ? "Range only. Missing " + [unknownPast && "earlier minutes", d.seasons == null && "experience"].filter(Boolean).join(" and ") + "." : "",
   };
 }
+
+export function validRosterDate(date,today) {
+  return typeof date==="string" && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+    date>="1900-01-01" && date<=today && Number.isFinite(Date.parse(date)) &&
+    new Date(date).toISOString().slice(0,10)===date;
+}
+
+// Profile changes from a different team or from Account invalidate an old draft too.
+export const rosterRevision = p => [p.id,p.revision,p.profileVersion,p.positionId].join("@");
+export const rosterVersions = rows => rows.map(rosterRevision).sort().join(",");
+
+export function validRosterName(name) {
+  const [first,...last]=name.trim().split(/\s+/);
+  return Boolean(first) && first.length<=100 && last.join(" ").length<=100 && name.length<=150;
+}

@@ -73,6 +73,10 @@ export async function submitOrganizationForm(form, { loadAthletes, renderOrganiz
   const formData = new FormData(form);
   const payload = Object.fromEntries(formData.entries());
   const editId = form.dataset.organizationEditId;
+  if (type === "edit-athlete") {
+    // Compare the snapshot originally shown, including when another tab has since edited the roster.
+    payload.expectedProfile = Object.fromEntries(["fullName","athleteId","imageUrl"].map(key=>[key,form.elements.namedItem(key).defaultValue]));
+  }
   // An athlete's exercise language is sent only when it was changed here
   // (organization-view.js, renderAthleteContentLanguageField).
   const language = form.querySelector("select[name='contentLanguage']");
@@ -461,6 +465,7 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
       state.organization.selectedTeamId = "";
       delete state.organization.teamDirectoryClubId;
     }
+    if (next === "athletes" && state.organization.section === "teams") state.organization.rosterEntry = true;
     state.organization.section = next;
     state.organization.addFormOpen = false;
     // Opening Data sources reads the chosen team again: another admin may
@@ -524,6 +529,18 @@ export async function handleOrganizationAction(action, { loadAthletes, renderOrg
     state.organization.requestError = "";
     state.organization.requestMessage = "";
     void renderAccessState({ refresh: false });
+    return true;
+  }
+  if (type === "organization-roster-profile") {
+    const editor = state.organizationEditor;
+    const dialog = action.closest(".organization-edit-modal");
+    if (!editor.open || editor.type !== "athlete" || !dialog || editor.saving || state.positions.busy || dialog.querySelector('button[type="submit"]:disabled')) return true;
+    if (captureChangedFields(dialog).length && !window.confirm("Discard unsaved changes and open the athlete profile?")) return true;
+    state.organization.rosterPlayer = editor.row.id;
+    state.organization.rosterEntry = true;
+    state.organization.section = "athletes";
+    state.organizationEditor = { open: false, type: "", row: null };
+    void renderOrganizationPanel({ refresh: false });
     return true;
   }
   if (type === "organization-edit-close") {

@@ -346,7 +346,7 @@ test("13. an athlete can read and write birthDate, phone, country, and city", as
   const patchRes = await api("/api/athlete-profile", {
     method: "PATCH",
     cookie: cookieFor(token),
-    body: { birthDate: "2000-05-15", phone: "+381 60 123 4567", country: "Serbia", city: "Belgrade" },
+    body: { expectedBirthDate:"", birthDate: "2000-05-15", phone: "+381 60 123 4567", country: "Serbia", city: "Belgrade" },
   });
   assert.equal(patchRes.status, 200);
   assert.equal(patchRes.body.birthDate, "2000-05-15");
@@ -373,13 +373,13 @@ test("14. clearing optional values (empty string) stores null and GET reflects i
   await api("/api/athlete-profile", {
     method: "PATCH",
     cookie: cookieFor(token),
-    body: { birthDate: "1995-01-20", phone: "555-1234", country: "Croatia", city: "Zagreb" },
+    body: { expectedBirthDate:"", birthDate: "1995-01-20", phone: "555-1234", country: "Croatia", city: "Zagreb" },
   });
 
   const clearRes = await api("/api/athlete-profile", {
     method: "PATCH",
     cookie: cookieFor(token),
-    body: { birthDate: "", phone: "", country: "", city: "" },
+    body: { expectedBirthDate:"1995-01-20", birthDate: "", phone: "", country: "", city: "" },
   });
   assert.equal(clearRes.status, 200);
   assert.equal(clearRes.body.birthDate, "");
@@ -421,7 +421,7 @@ test("16. birthDate rejects any future date, accepts today, and never mutates on
   assert.equal(row.rows[0].birth_date, null);
 
   const today = new Date().toISOString().slice(0, 10);
-  const todayRes = await api("/api/athlete-profile", { method: "PATCH", cookie: cookieFor(token), body: { birthDate: today } });
+  const todayRes = await api("/api/athlete-profile", { method: "PATCH", cookie: cookieFor(token), body: { expectedBirthDate:"", birthDate: today } });
   assert.equal(todayRes.status, 200, "today itself must be a valid (non-future) date of birth");
 });
 
@@ -531,7 +531,7 @@ test("22. Login email, password, role, status, and memberships remain untouched 
   const res = await api("/api/athlete-profile", {
     method: "PATCH",
     cookie: cookieFor(token),
-    body: { firstName: "Sec", lastName: "Check", birthDate: "1990-01-01", phone: "555-0000", country: "Spain", city: "Madrid" },
+    body: { firstName: "Sec", lastName: "Check", expectedBirthDate:"", birthDate: "1990-01-01", phone: "555-0000", country: "Spain", city: "Madrid" },
   });
   assert.equal(res.status, 200);
 

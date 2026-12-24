@@ -40,31 +40,33 @@ for (const width of [1280,360,375,390]) test("Athletes · " + width,async()=>{
       await action("Fitness · Ana Kostić").waitFor();
     }
     await click("Columns");
+    for(const field of ["Date of birth","Position","Team matches · last 6 months","Minutes played · last 6 months"])
+      await app.getByLabel(field,{exact:true}).uncheck();
     await app.getByLabel("Source",{exact:true}).check();
     await click("Done");
     await click("Fitness · Ana Kostić");
     if (width===1280) {
       await app.getByLabel("Full training week (h)").fill("10");
       await app.getByLabel(/Average hours per week/).fill("9");
-      await app.getByLabel("Total matches · Last 6 months").fill("0");
+      await app.getByLabel("Team matches · Last 6 months").fill("0");
       await click("Use manual rating");
       await app.getByLabel("Save training changes with the rating").uncheck();
       await app.getByText(/Only the rating will be saved/).waitFor();
       await click("Estimate");
       await click("Enter total minutes · Last 6 months");
       await app.getByLabel(/Minutes played · Last 6/).fill("360");
-      await app.getByLabel(/Total match minutes · Last 6/).fill("1800");
+      await app.getByLabel(/Team minutes · Last 6/).fill("1800");
       assert.ok(await action("Confirm estimate").isDisabled());
-      await app.getByLabel("Total matches · Previous 6 months").fill("0");
+      await app.getByLabel("Team matches · Previous 6 months").fill("0");
       await app.getByText(/100% of match rhythm/).waitFor();
       await click("Enter total minutes · Previous 6 months");
       await app.getByLabel(/Minutes played · Previous 6/).fill("1080");
-      await app.getByLabel(/Total match minutes · Previous 6/).fill("1800");
+      await app.getByLabel(/Team minutes · Previous 6/).fill("1800");
       await app.getByLabel(/Regular seasons/).fill("4");
       await app.getByText("71.2 / 100",{exact:true}).waitFor();
       await shot("estimate");
       for (const purpose of ["press","control"]) {
-        await app.locator(".af-edit select").first().selectOption(purpose);
+        await app.getByLabel("Purpose",{exact:true}).selectOption(purpose);
         assert.equal(await action("Confirm estimate").count(),0);
         await click("Return to general");
       }
@@ -84,7 +86,7 @@ for (const width of [1280,360,375,390]) test("Athletes · " + width,async()=>{
     await input.fill(String(80+width%11));
     await click("Save manual rating");await click("Save changes");
     await app.getByText(String(80+width%11)+" / 100",{exact:true}).first().waitFor();
-    await click("Group entry");
+    await click("Group entry");await click("Apply to multiple");
 
     const row = name=>app.locator("[data-af-row]").filter({hasText:name});
     const empty=app.getByLabel("Empty fields only");
@@ -125,7 +127,7 @@ for (const width of [1280,360,375,390]) test("Athletes · " + width,async()=>{
     await action("Fitness · Ana Kostić").waitFor();
     await shot("roster");
     await app.getByPlaceholder("Name or ID").fill("Igor");
-    await click("Group entry");
+    await click("Group entry");await click("Apply to multiple");
     assert.equal(await app.locator("[data-af-row]").count(),1);
     await app.getByLabel("Field",{exact:true}).selectOption("usual");
     await app.getByLabel("Empty fields only").uncheck();
@@ -181,7 +183,7 @@ test("return to the roster rechecks identity and permissions before revealing an
     await draft.waitFor();
     assert.equal(await draft.inputValue(),"77.5");
     await click("Cancel");await click("Discard");
-    await click("Group entry");
+    await click("Group entry");await click("Apply to multiple");
     await app.getByLabel("Empty fields only").uncheck();
     await app.getByLabel("Value · Ana Kostić",{exact:true}).fill("73");
     await click("Review changes");
@@ -218,7 +220,7 @@ test("a filtered team never carries the unfiltered access action",async()=>{
     assert.equal(await app.locator("tbody tr").count(),1);
     assert.equal(await access.isVisible(),false);
     assert.ok(await access.isDisabled());
-    await app.getByText("Manage roster",{exact:true}).click();
+    await app.getByText("Memberships & logins",{exact:true}).click();
     await access.click();
     await page.locator(".athlete-access-modal").getByText(/Applies to all 4 athletes/).waitFor();
     assert.equal((await page.locator("[data-organization-access-form]").getAttribute("data-athlete-ids")).split(",").length,4);
@@ -289,13 +291,13 @@ for (const width of [1280,360,375,390]) test("Athletes V6 · "+width, async()=>{
     if(!(await app.count()))await openSettingsSection(page,"athletes");
     await hit("Detailed");
     await hit("Fitness · Zoran Antić");
-    const recent=box("Minutes played · Last 6 months"), games=box("Total matches · Last 6 months");
+    const recent=box("Minutes played · Last 6 months"), games=box("Team matches · Last 6 months");
     await games.fill("");await recent.fill("630");
     await app.getByText(/630 min entered/).first().waitFor();
     await box("Full training week (h)").fill("8");
     await app.getByLabel(/Average hours per week/).fill("6.5");
     await app.getByLabel(/Regular seasons/).fill("");
-    await box("Total matches · Previous 6 months").fill("");
+    await box("Team matches · Previous 6 months").fill("");
     await box("Minutes played · Previous 6 months").fill("");
     const duration=box("Minutes per match · Last 6 months");
     const existing=(await env.call("coach")).body.rows.find(p=>p.id===env.ids[3]).inputs.recentLength;
@@ -304,11 +306,11 @@ for (const width of [1280,360,375,390]) test("Athletes V6 · "+width, async()=>{
     await games.fill("10");await app.getByText("50.6–83 / 100",{exact:true}).waitFor();
     await app.getByText("This range reflects missing information and cannot be saved as a rating.",{exact:true}).waitFor();
     assert.ok(await action("Confirm estimate").isDisabled());
-    assert.ok(await action("Save inputs only").isEnabled());
+    assert.ok(await action("Review inputs only").isEnabled());
     await check("range");
     await hit("Add missing details");
-    assert(await box("Total matches · Previous 6 months").evaluate(el=>el===document.activeElement));
-    await hit("Save inputs only");await hit("Save changes");
+    assert(await box("Team matches · Previous 6 months").evaluate(el=>el===document.activeElement));
+    await hit("Review inputs only");await hit("Save changes");
     await app.getByText(/Saved · 1/).waitFor();
     await hit("Fitness · Zoran Antić");
     assert.equal(await games.inputValue(),"10");
@@ -319,15 +321,15 @@ for (const width of [1280,360,375,390]) test("Athletes V6 · "+width, async()=>{
     await hit("Save manual rating");await hit("Save changes");
     await app.getByText(/Saved · 1/).waitFor();
     await hit("Columns");await box("Minutes played · last 6 months").check();
-    await box("Total matches · last 6 months").check();await hit("Done");
+    await box("Team matches · last 6 months").check();await hit("Done");
     const search=app.getByPlaceholder("Name or ID");
     await search.fill("Ana");await box("Select "+ana).check();
     await search.fill("Igor");await box("Select "+igor).check();
     await search.fill("");await box("Select "+marko).check();
-    await hit("Group entry (3)");
+    await hit("Group entry (3)");await hit("Apply to multiple");
     await box("Field").selectOption("recentMax");
     await box("Empty fields only").uncheck();
-    const count=app.locator(".af-common").getByLabel(/^Total matches/);
+    const count=app.locator(".af-common").getByLabel(/^Team matches/);
     await count.fill(String(12+[1280,360,375,390].indexOf(width)));await hit("Apply to 3");
     await row(marko).getByRole("checkbox").uncheck();
     await row(igor).getByLabel(/^Minutes played/).fill(String(230+width%9));
@@ -340,7 +342,7 @@ for (const width of [1280,360,375,390]) test("Athletes V6 · "+width, async()=>{
     await hit("Fitness · "+igor);
     assert.equal(await games.inputValue(),String(12+[1280,360,375,390].indexOf(width)));
     assert.equal(await recent.inputValue(),String(230+width%9));
-    await hit("Profile and permissions · "+igor);
+    await hit("Membership and permissions · "+igor);
     const modal=page.locator(".organization-edit-modal");
     await modal.waitFor();
     assert.equal(await modal.locator(".athlete-access-form input[type=checkbox]").count(),17);
@@ -368,45 +370,45 @@ test("preserve direct totals and personal schedule edits when the selection chan
     for(const n of ["700","850"]){
       await hit("Fitness · "+player);
       if(n==="700")await hit("Enter total minutes · Previous 6 months");
-      await box("Total match minutes · Previous 6 months").fill(n);
+      await box("Team minutes · Previous 6 months").fill(n);
       await hit("Use match count · Previous 6 months");
-      await hit("Save inputs only");
+      await hit("Review inputs only");
       assert.equal(await app.getByRole("heading",{name:/Review changes/}).evaluate(x=>document.activeElement===x),true);
       assert((await app.innerText()).includes("→ "+n));
       await hit("Back to editing");
-      assert(await button("Save inputs only").evaluate(x=>document.activeElement===x));
-      await hit("Save inputs only");await hit("Save changes");await app.getByText(/Saved · 1/).waitFor();
+      assert(await button("Review inputs only").evaluate(x=>document.activeElement===x));
+      await hit("Review inputs only");await hit("Save changes");await app.getByText(/Saved · 1/).waitFor();
     }
-    await hit("Columns");await box("Total matches · previous 6 months").check();await hit("Done");
+    await hit("Columns");await box("Team matches · previous 6 months").check();await hit("Done");
     await box("Select "+player).check();await box("Select "+igor).check();
-    await hit("Group entry (2)");await box("Field").selectOption("oldMax");
+    await hit("Group entry (2)");await hit("Apply to multiple");await box("Field").selectOption("oldMax");
     const row=name=>app.locator("[data-af-row]").filter({hasText:name});
     const team=row(player), second=row(igor);
-    assert.equal(await team.getByLabel(/^Total match minutes/).inputValue(),"850");
+    assert.equal(await team.getByLabel(/^Team minutes/).inputValue(),"850");
     await team.getByRole("button",{name:/Use match count/}).click();
-    await app.locator(".af-common").getByLabel(/^Total matches/).fill("10");
+    await app.locator(".af-common").getByLabel(/^Team matches/).fill("10");
     assert(await button("Apply to 1").isEnabled());
     await hit("Apply to 1");
-    assert.equal(await team.getByLabel(/^Total matches/).inputValue(),"");
-    await second.getByLabel(/^Minutes per match/).fill("80");
+    assert.equal(await team.locator('[data-key="oldMax"]').getByLabel(/^Team matches/).inputValue(),"");
+    await second.locator('[data-key="oldMax"]').getByLabel(/^Minutes per match/).fill("80");
     await second.getByRole("checkbox").uncheck();
-    assert.equal(await second.getByLabel(/^Total matches/).inputValue(),"");
-    assert.equal(await second.getByLabel(/^Minutes per match/).inputValue(),"80");
+    assert.equal(await second.locator('[data-key="oldMax"]').getByLabel(/^Team matches/).inputValue(),"");
+    assert.equal(await second.locator('[data-key="oldMax"]').getByLabel(/^Minutes per match/).inputValue(),"80");
     assert(await button("Review changes").isDisabled());
     await box("Empty fields only").uncheck();
-    await team.getByLabel(/^Total matches/).fill("8");
+    await team.locator('[data-key="oldMax"]').getByLabel(/^Team matches/).fill("8");
     await hit("Apply to 1");
-    assert.equal(await team.getByLabel(/^Total matches/).inputValue(),"10");
-    await team.getByLabel(/^Minutes per match/).fill("80");
+    assert.equal(await team.locator('[data-key="oldMax"]').getByLabel(/^Team matches/).inputValue(),"10");
+    await team.locator('[data-key="oldMax"]').getByLabel(/^Minutes per match/).fill("80");
     await team.getByRole("checkbox").uncheck();
-    assert.equal(await team.getByLabel(/^Total matches/).inputValue(),"8");
-    assert.equal(await team.getByLabel(/^Minutes per match/).inputValue(),"80");
+    assert.equal(await team.locator('[data-key="oldMax"]').getByLabel(/^Team matches/).inputValue(),"8");
+    assert.equal(await team.locator('[data-key="oldMax"]').getByLabel(/^Minutes per match/).inputValue(),"80");
     await hit("Review changes");
     assert((await app.innerText()).includes("8 × 80 = 640 min"));
     assert.equal(await app.locator(".af-delta").count(),1);
     await hit("Save for 1 athlete");await app.getByText(/Saved · 1/).waitFor();
     await hit("Fitness · "+player);
-    assert.equal(await box("Total matches · Previous 6 months").inputValue(),"8");
+    assert.equal(await box("Team matches · Previous 6 months").inputValue(),"8");
     assert.equal(await box("Minutes per match · Previous 6 months").inputValue(),"80");
     assert.deepEqual(pageErrors,[]);
   } catch(error) {

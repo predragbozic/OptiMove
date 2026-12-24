@@ -129,8 +129,136 @@ test("manual rating can include the reviewed partial snapshot",async()=>{
   assert.deepEqual(saved.inputs,{recent:630});
 });
 
+test("club and team roster changes update the shared athlete without leaking into fitness inputs",async()=>{
+  const [first,second]=[b,c].map(id=>id);
+  const players=await roster();
+  const p=players.find(x=>x.id===first);
+  const q=players.find(x=>x.id===second);
+  assert.equal(p.birthDate,"2003-10-19");
+  const change=(p,after,extra={})=>({...row(p.id,{changes:{}},p.revision),profile:{birthDate:{before:p.birthDate,after},...extra}});
+  const post=rows=>({...batch(rows,"entry"),date:undefined});
+  for(const date of ["2023-02-29","9999-12-31","2021-11-31",null,""]) {
+    assert.equal((await call("coach",team,post([change(p,date)]))).status,400);
+  }
+  const stale=change(q,"2000-03-11");stale.profile.birthDate.before=null;
+  assert.equal((await call("coach",team,post([change(p,"2000-03-02"),stale]))).status,409);
+  assert.equal((await roster()).find(x=>x.id===first).birthDate,p.birthDate);
+  const body=post([change(p,"2000-03-02",{fullName:{before:p.fullName,after:"Test Player"}})]);
+  assert.equal((await call("coach",team,body)).status,200);
+  assert.equal((await call("coach",team,body)).body.replayed,true);
+  const read=await call("admin",team);
+  const fresh=read.body.rows.find(x=>x.id===first);
+  assert.equal(fresh.birthDate,"2000-03-02");assert.equal(fresh.fullName,"Test Player");
+  assert.deepEqual(fresh.inputs,p.inputs);assert.deepEqual(fresh.history,p.history);
+  const own=post([change(fresh,"2000-04-02")]);own.context=read.body.context;
+  assert.equal((await call("admin",team,own)).status,200);
+  const outsider=change({...q,id:foreign},"2000-03-01");
+  assert.equal((await call("coach",team,post([outsider]))).status,404);
+  assert.equal((await call("coach",team,post([change({...q,id:randomUUID()},"2000-03-01")]))).status,404);
+  const original=post([change(q,"1999-03-11")]);
+  await env.db.query("update public.athletes set birth_date='2001-02-02' where id=$1",[q.id]);
+  assert.equal((await call("coach",team,original)).status,409);
+});
+
+test("positions follow club and team rights and are atomic with training",async()=>{
+  const p=(await roster()).find(x=>x.id===d);
+  const {rows:[pos]}=await env.db.query("select id from public.sport_positions where owner_scope='system' and archived_at is null limit 1");
+  const body={...batch([{...row(d,{changes:{week:1}},p.revision),profile:{positionId:{before:null,after:pos.id}}}],"entry"),date:undefined};
+  const platform=(await call("platform",team)).body.context;
+  assert.equal((await call("platform",team,{...body,context:platform})).status,404);
+  const written=await call("coach",team,body);
+  assert.equal(written.status,200,written.text);
+  assert.equal((await call("coach",team,body)).body.replayed,true);
+  const fresh=(await roster()).find(x=>x.id===d);
+  assert.equal(fresh.positionId,pos.id);assert.equal(fresh.inputs.week,1);
+  assert.equal((await call("coach",team,{...body,requestId:randomUUID(),rows:[{...body.rows[0],revision:fresh.revision}]})).status,409);
+});
+
+test("preserve a distinct internal ID and reject stale, duplicate or invalid profile data",async()=>{
+  const players=await roster();
+  const p=players.find(x=>x.id===c), q=players.find(x=>x.id===b);
+  const post=(player,profile)=>call("coach",team,{...batch([{...row(player.id,{changes:{}},player.revision),profile}],"entry"),date:undefined});
+  const editId=(player,after)=>post(player,{externalId:{before:player.externalId,after}});
+  const read=async()=>(await roster()).find(a=>a.id===p.id);
+  const before=(await env.db.query("update public.athletes set source_external_id='LINK-001' where id=$1 returning athlete_id",[p.id])).rows[0].athlete_id;
+  assert.equal((await editId(p,"BAD-STALE")).status,409);
+  const current=await read();
+  assert.equal(current.externalId,"LINK-001");
+  for (const after of ["a".repeat(101),"A "+"b".repeat(101)])
+    assert.equal((await post(current,{fullName:{before:current.fullName,after}})).status,400);
+  await env.db.query("update public.athletes set source_external_id='LINK-TAKEN' where id=$1",[q.id]);
+  const internal=(await env.db.query("select athlete_id from public.athletes where id=$1",[foreign])).rows[0].athlete_id;
+  for (const unavailable of [foreign,internal]){
+    const rows=[{...row(q.id,{changes:{week:1}},q.revision)},
+      {...row(current.id,{changes:{}},current.revision),profile:{externalId:{before:current.externalId,after:unavailable}}}];
+    const denied=await call("coach",team,{...batch(rows,"entry"),date:undefined});
+    assert.equal(denied.status,409);assert.equal(denied.body.error,"identifierUnavailable");
+    assert.equal((await roster()).find(x=>x.id===q.id).revision,q.revision);
+    assert.equal((await read()).externalId,"LINK-001");
+  }
+  const clash=await editId(current,"LINK-TAKEN");
+  assert.equal(clash.status,409);assert.equal(clash.body.error,"identifierUnavailable");
+  assert.equal((await editId(current,"LINK-002")).status,200);
+  assert.equal((await read()).externalId,"LINK-002");
+  const legacy = (athleteId,next=athleteId) => {
+    const expectedProfile={fullName:current.fullName,athleteId,imageUrl:current.imageUrl||""};
+    return env.http.api(env.cookies.admin,"/api/organization/athletes/"+p.id,{method:"PUT",
+      body:{...expectedProfile,athleteId:next,expectedProfile,clubId:env.club,teamId:team}});
+  };
+  const stale=await legacy("LINK-001");
+  assert.equal(stale.status,409);assert.equal(stale.body.error,"PROFILE_CHANGED");
+  assert.equal((await read()).externalId,"LINK-002");
+  for (const next of [foreign,internal]){
+    const denied=await legacy("LINK-002",next);
+    assert.equal(denied.status,409);assert.equal(denied.body.error,"identifierUnavailable");
+  }
+  assert.equal((await legacy("LINK-002")).status,200);
+  assert.equal((await env.db.query("select athlete_id from public.athletes where id=$1",[p.id])).rows[0].athlete_id,before);
+});
+
+test("old Account tabs, simultaneous changes, deliberate clearing and a second club",async()=>{
+  const mine=body=>env.http.api(env.cookies.athleteUser,"/api/athlete-profile",body?{method:"PATCH",body}:{});
+  const person=async()=>(await roster()).find(x=>x.id===a);
+  const coach=(player,after)=>call("coach",team,{...batch([{...row(a,{changes:{}},player.revision),
+    profile:{birthDate:{before:player.birthDate,after}}}],"entry"),date:undefined});
+  const before=await person();
+  assert.equal((await mine()).body.birthDate,before.birthDate);
+  const clear=await mine({expectedBirthDate:before.birthDate,birthDate:""});
+  assert.equal(clear.status,200);
+  const empty=await person();assert.equal(empty.birthDate,null);
+  assert.equal((await coach(empty,"2001-03-11")).status,200);
+  for(const body of [{birthDate:"",phone:"991"},{birthDate:"2003-10-19",phone:"991"},
+      {expectedBirthDate:"",birthDate:"2003-10-19"},{expectedBirthDate:"2003-10-19",birthDate:""}]){
+    const stale=await mine(body);
+    assert.equal(stale.status,409);
+    assert.equal(stale.body.currentBirthDate,"2001-03-11");
+  }
+  assert.notEqual((await mine()).body.phone,"991");
+  assert.equal((await mine({phone:"999"})).body.birthDate,"2001-03-11");
+  const snapshot=await person();
+  assert.equal((await mine({expectedBirthDate:snapshot.birthDate,birthDate:"2000-01-03"})).status,200);
+  assert.equal((await coach(snapshot,"1999-01-01")).status,409);
+  const current=await person();
+  assert.equal(current.birthDate,"2000-01-03");
+  const race=await Promise.all([coach(current,"1999-01-01"),mine({expectedBirthDate:current.birthDate,birthDate:"2000-06-05"})]);
+  assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);
+  const winner=await person();
+  assert.equal(winner.birthDate,race[0].status===200?"1999-01-01":"2000-06-05");
+  const {rows:[other]}=await env.db.query("select club_id from public.teams where id=$1",[away]);
+  await env.db.query(`insert into public.athlete_memberships(athlete_id,club_id,team_id,membership_type,status)
+    values ($1,$2,null,'club','active'),($1,$2,$3,'team','active')`,[a,other.club_id,away]);
+  const otherRow=(await call("platform",away)).body.rows.find(x=>x.id===a);
+  assert.equal(otherRow.birthDate,winner.birthDate);
+  assert.deepEqual(otherRow.inputs,{});assert.deepEqual(otherRow.history,[]);
+  assert.deepEqual(winner.history,before.history);
+  for(const role of ["coach","admin"]) assert.equal((await call(role,away)).status,404);
+  assert.equal((await mine({expectedBirthDate:winner.birthDate,birthDate:null})).status,200);
+  assert.equal((await mine({birthDate:winner.birthDate})).status,409);
+  assert.equal((await person()).birthDate,null);
+});
+
 test("ending access blocks retries", async () => {
-  const command=batch([row(a,20,1)]);
+  const command=batch([row(a,20,(await roster()).find(x=>x.id===a).revision)]);
   assert.equal((await call("coach",team,command)).status,200);
   await env.db.query("update public.user_team_roles set is_active=false where user_id=$1",[env.coach]);
   assert.equal((await call("coach",team,command)).status,404);
