@@ -68,7 +68,7 @@ function serializeProfileRow(row) {
   };
 }
 
-const ALLOWED_FIELDS = new Set(["firstName", "lastName", "imageUrl", "birthDate", "phone", "country", "city"]);
+const ALLOWED_FIELDS = new Set(["firstName", "lastName", "imageUrl", "birthDate", "expectedBirthDate", "phone", "country", "city"]);
 
 // Real column limits, confirmed via information_schema against the live
 // dev DB before writing this (not assumed):
@@ -155,11 +155,19 @@ function validatePatchBody(body) {
     }
   }
 
+  if ("expectedBirthDate" in body) {
+    const before = body.expectedBirthDate;
+    if (!("birthDate" in body) || (before !== null && (typeof before !== "string" ||
+        (before !== "" && (!isValidIsoDateString(before) || before.startsWith("0000-")))))) {
+      errors.push("Check the previous date of birth.");
+    } else values.expectedBirthDate = before || null;
+  }
   if ("birthDate" in body) {
+    if (body.birthDate !== null && typeof body.birthDate !== "string") errors.push("Check the date of birth.");
     const raw = typeof body.birthDate === "string" ? body.birthDate.trim() : "";
     if (!raw) {
       values.birthDate = null;
-    } else if (!isValidIsoDateString(raw)) {
+    } else if (!isValidIsoDateString(raw) || raw.startsWith("0000-")) {
       errors.push("Date of birth must be a valid date (YYYY-MM-DD).");
     } else if (raw > todayIsoUtc()) {
       errors.push("Date of birth cannot be in the future.");
@@ -232,7 +240,7 @@ router.patch("/", async (req, res, next) => {
            country = case when $12 then nullif($13, '') else country end,
            city = case when $14 then nullif($15, '') else city end,
            updated_at = now()
-       where id = $1
+       where id = $1 and (not $8 or birth_date is not distinct from $16::date)
        returning first_name, last_name, image_url, birth_date, phone, country, city`,
       [
         athleteId,
@@ -243,9 +251,20 @@ router.patch("/", async (req, res, next) => {
         "phone" in values, values.phone ?? null,
         "country" in values, values.country ?? null,
         "city" in values, values.city ?? null,
+        // A legacy client can only resubmit the date already stored, never replace or erase it.
+        "expectedBirthDate" in values ? values.expectedBirthDate : values.birthDate ?? null,
       ],
     );
-    if (!result.rows[0]) return res.status(403).json({ error: "NO_ATHLETE_PROFILE" });
+    if (!result.rows[0]) {
+      if ("birthDate" in values) {
+        const current = await query("select birth_date::text as date from public.athletes where id=$1", [athleteId]);
+        if (current.rows[0]) return res.status(409).json({
+          error:"Date of birth changed. Review the current date or reload your profile before saving.",
+          currentBirthDate:current.rows[0].date || "",
+        });
+      }
+      return res.status(403).json({ error: "NO_ATHLETE_PROFILE" });
+    }
 
     res.json(serializeProfileRow(result.rows[0]));
   } catch (error) {

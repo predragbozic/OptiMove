@@ -492,7 +492,7 @@ export function renderOrganizationBrowser(data) {
       </section>`;
   } else if (section === "teams") {
     const archived = archivedTeamsOffered(data, isPlatformAdmin) ? `<button class="plain-button compact-button" type="button" data-action="organization-toggle-archived-teams">${state.organization.showArchivedTeams ? "Hide archived" : `Show archived (${data.archivedTeams.length})`}</button>` : "";
-    body = `${head(selectedTeam?.name || (selectedClub ? `Teams - ${selectedClub.name}` : "Teams"), selectedTeam ? `${countLabel(visibleAthletes.length, "athlete")} in team` : countLabel(visibleTeams.length, "team"), `${archived}${showAll}${selectedClub ? sectionLink("clubs", "Back to club", true) : ""}${selectedTeam ? sectionLink("athletes", "View athletes") : ""}`)}
+    body = `${head(selectedTeam?.name || (selectedClub ? `Teams - ${selectedClub.name}` : "Teams"), selectedTeam ? `${countLabel(visibleAthletes.length, "athlete")} in team` : countLabel(visibleTeams.length, "team"), `${archived}${showAll}${selectedClub ? sectionLink("clubs", "Back to club", true) : ""}${selectedTeam ? sectionLink("athletes", viewOnly ? "View athletes" : "Edit roster") : ""}`)}
       <section class="organization-lists organization-lists-browser">
         ${renderOrganizationSelectableList(teamDirectoryClubId && selectedClub ? `Teams - ${selectedClub.name}` : "Teams", teamDirectoryRows, "team", state.organization.selectedTeamId, { clubId: teamDirectoryClubId, canArchive: (team) => canArchiveTeam(data, team), bare: !selectedTeam })}
         ${selectedTeam && (!viewOnly || viewAthletes) ? athletesBlock() : ""}
@@ -2030,6 +2030,12 @@ export function renderOrganizationEditModal(data) {
       <section class="panel exercise-tag-modal organization-edit-modal" role="dialog" aria-modal="true" aria-label="${escapeAttr(title)}">
 ${renderDialogHead({ eyebrow: "Organization", title, subtitle: row.name || row.full_name || "", closeAction: "organization-edit-close" })}
         ${athleteNavigation}
+        ${type === "athlete" && row.has_active_access && row.is_active !== false && ["team","club","platform"].includes(state.currentUser?.activeWorkspace?.type)
+          ? (data.teams || []).some(t=>t.is_active !== false && hasActiveMembership(row,{teamId:t.id}) &&
+              (!state.organization.selectedTeamId || t.id===state.organization.selectedTeamId) && (!state.organization.selectedClubId || t.club_id===state.organization.selectedClubId))
+            ? '<button class="plain-button" type="button" data-action="organization-roster-profile">Edit profile · Date of birth, matches and fitness</button>'
+            : '<p class="muted">Select an active team membership to edit date of birth, matches and fitness.</p>'
+          : ""}
         ${type === "club" ? renderOrganizationClubEditForm(row) : type === "team" ? renderOrganizationTeamEditForm(row, data.clubs || []) : `${renderOrganizationAthleteEditForm(row, data.clubs || [], data.teams || [])}${renderAthletePositionFormHtml(row.id)}${renderAthleteLibraryAccessForm(row)}`}
       </section>
     </div>
@@ -2085,7 +2091,7 @@ function renderOrganizationAthleteEditForm(row, clubs, teams) {
     <form class="organization-form organization-dialog-part" data-organization-form="edit-athlete" data-organization-edit-id="${escapeAttr(row.id)}">
       <div><h4>Profile</h4><p class="muted">Name, external ID, picture, language, club and team. Saved with Save changes below.</p></div>
       <label class="search-field"><span>Athlete name</span><input name="fullName" required value="${escapeAttr(row.name || "")}"></label>
-      <label class="search-field"><span>External ID</span><input name="athleteId" value="${escapeAttr(row.athlete_id || row.source_external_id || "")}"></label>
+      <label class="search-field"><span>External ID</span><input name="athleteId" value="${escapeAttr(row.source_external_id || row.athlete_id || "")}"></label>
       <label class="search-field"><span>Image URL</span><input name="imageUrl" type="url" value="${escapeAttr(row.image_url || "")}"></label>
       ${renderAthleteContentLanguageField(row)}
       <div class="organization-form-row">

@@ -123,3 +123,129 @@
   .af .af-cell>.af-inline {align-items:start;}
   .af .af-cell .af-schedule+.af-pull {margin-top:40px;}
 }
+
+/* The roster is also reachable from the athlete switcher. */
+.sidebar .athlete-list .af-sidebar {
+  display:flex; align-items:center; justify-content:space-between; padding:12px 16px;
+  font-size:14px; font-weight:650; width:100%; min-height:44px; border:none; color:#fff;
+  background:#24262b; border-radius:10px; cursor:pointer; margin:4px 0 10px;
+}
+.sidebar .athlete-list .af-sidebar::after {content:"→";font-size:19px;}
+.af .af-top {gap:6px;}
+.af .af-top .af-primary {margin-left:auto;}
+.af .af-tabs,.af .af-jump {display:flex; flex-wrap:wrap; align-items:center; gap:4px; padding:5px;
+  border-radius:12px; background:#f4f5f7; margin:6px 0 12px;}
+.af .af-tabs button,.af .af-jump button {display:inline-flex;align-items:center;justify-content:center;
+  gap:6px; min-height:40px; flex:1 1 auto; background:transparent; color:#505461; border-radius:8px;
+  font-size:14px; letter-spacing:-.15px; padding:7px 11px;}
+.af .af-tabs button[aria-pressed=true],.af .af-tabs button[aria-pressed=true]:hover {
+  background:white; color:#16284b; box-shadow:0 1px 3px #1519291c;}
+.af .af-tabs svg {flex-shrink:0;}
+.af .af-hint {padding:12px 16px;background:#f5f6f8;border-radius:10px;font-size:14px;}
+.af .af-profile,.af .af-chooser {padding:14px 18px; background:#f7f8f9; border-radius:12px;}
+.af .af-choices {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:18px;}
+.af .af-choices strong {display:block;font-size:15px;margin:12px 0 4px;}
+.af .af-choices .af-check {font-size:14px;line-height:1.25;min-height:38px;}
+.af .af-choices input {flex:none;}
+.af .af-edit .af-profile h4 {margin:0;}
+.af .af-profile .af-fields {grid-template-columns:repeat(3,minmax(0,1fr));}
+.af .af-profile summary {font-size:14px;color:#434957;}
+.af .af-match {grid-template-columns:1fr 1fr;gap:18px;}
+.af .af-match label,.af .af-cell .af-schedule label,.af .af-cell .af-inline>.af-schedule label {min-height:0;justify-content:start;font-size:14px;}
+.af .af-duration {margin-top:4px;}
+.af .af-schedule .af-duration label,.af .af-cell .af-schedule .af-duration label {font-size:12px; color:#5a6068;display:flex;flex-direction:row;justify-content:start;align-items:center;flex-wrap:wrap;}
+.af .af-duration label input:not([type=checkbox]) {max-width:72px;padding:6px 9px;min-height:36px;}
+.af .af-schedule .af-link {font-size:12px; min-height:36px;padding:4px 0;white-space:normal;}
+.af .af-cell .af-schedule+.af-pull {margin-top:23px;}
+.af .af-group .af-grid {grid-template-columns:repeat(auto-fit,minmax(min(204px,100%),1fr));}
+.af .af-section {grid-column:1/-1;padding:0 0 8px;}
+.af .af-section h4 {font-size:14px;color:#4c5360;margin:2px 0 9px;}
+.af [data-af-row] {padding:18px 8px;}
+.af .af-cell>small:first-child {font-size:13px;line-height:1.3;color:#535967;}
+.af .af-inline {align-items:start;gap:5px;}
+.af .af-inline .af-pull {width:36px;padding:0;min-height:44px;}
+.af .af-scroll .af-link {font-size:14px;line-height:1.25;max-width:225px;white-space:normal;overflow-wrap:anywhere;}
+.af .af-scroll th .af-link {font-weight:650;color:#22252b;}
+.af .af-scroll td,.af .af-scroll th {padding:5px 9px;}
+.af .af-scroll thead th {white-space:normal;min-width:115px;}
+.af .af-scroll tbody td {font-variant-numeric:tabular-nums;}
+.af .af-scroll tbody tr:hover :is(td,th) {background:#f7f8fa;}
+.af .af-scroll td .af-link:hover,.af .af-scroll th .af-link:hover {color:#153f89;text-decoration:underline;}
+.af .af-foot {position:sticky;bottom:0;background:white;z-index:1;border-top:1px solid #e6e7ea;}
+.af .af-delta {overflow-wrap:anywhere;}
+@media(min-width:761px){
+  .af .af-scroll tr>th:first-child {position:sticky;left:0;z-index:1;min-width:175px;}
+  .af .af-scroll tr>th:first-child:after {content:"";position:absolute;right:0;inset-block:0;border-right:1px solid #eef0f4;}
+  .af .af-group [data-af-row]>.af-check {position:sticky;top:76px;align-self:start;}
+}
+@media(max-width:760px) {
+  .af .af-profile .af-fields {grid-template-columns:1fr;}
+  .af .af-tabs,.af .af-jump {gap:3px;padding:4px;}
+  .af .af-tabs button,.af .af-jump button {font-size:13px;padding:6px;gap:4px;min-height:44px;}
+  .af .af-tabs svg {width:15px;height:15px;}
+  .af .af-choices .af-check {min-height:44px;}
+  .af .af-match {gap:10px;}
+  .af .af-duration label input:not([type=checkbox]) {min-height:44px;}
+  .af .af-schedule .af-link {min-height:44px;}
+  .af .af-profile,.af .af-chooser {padding:12px;}
+  .af .af-scroll .af-check {flex:1;}
+  .af .af-scroll th .af-link {font-size:16px;}
+  .af .af-scroll td .af-link {max-width:55%;}
+  .af .af-scroll td:before {font-size:14px; flex:1 1 35%;}
+  .af .af-grid>.af-cell .af-schedule {flex:1 1 auto;}
+  .af .af-foot {bottom:var(--om-bottom-nav-space,0px);padding:6px 0;gap:4px;font-size:12px;}
+  .af .af-foot button {padding:6px 9px;font-size:13px;}
+  .af .af-foot span {margin-right:0;}
+  .af {padding-bottom:var(--om-bottom-nav-space,12px);}
+  .af :is(input,button,select) {scroll-margin-bottom:calc(var(--om-bottom-nav-space,0px) + 82px);}
+  .af .af-inline .af-pull {width:44px;}
+}
+
+.af .af-birthday {width:100%;}
+.af .af-birthday small {margin-top:4px;font-weight:400;color:#626773;}
+.af .af-pair {grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px;align-items:start;max-width:680px;}
+.af .af-pair h4 {grid-column:1/-1;margin:4px 0 10px;}
+.af .af-pair .af-cell:has(.af-schedule) {grid-column:auto;}
+.af .af-pair .af-cell>small:first-child {display:block;margin:0 0 6px;line-height:18px;color:#242429;font-size:14px;}
+.af .af-pair .af-schedule label {line-height:18px;gap:6px;}
+.af .af-pair .af-schedule + .af-pull {margin-top:24px;}
+.af .af-pair .af-duration input {width:64px;}
+.af .af-pair .af-duration label {gap:4px;}
+.af .af-pair .af-duration {margin-top:6px;}
+@media(max-width:760px) {
+  .af .af-pair {column-gap:10px;}
+  .af .af-pair .af-inline {gap:2px;}
+  .af .af-pair .af-inline .af-pull {width:44px;}
+  .af .af-pair .af-cell>small:first-child,.af .af-pair .af-schedule label {font-size:13px;}
+  .af .af-pair .af-cell>small:first-child {min-height:18px;}
+  .af .af-pair .af-pull:disabled {display:none;}
+  .af .af-filters[data-fixed=true] {grid-template-columns:1.2fr 1fr;gap:8px;}
+  .af .af-filters[data-fixed=true] label:first-child {grid-column:1/-1;font-size:0;}
+  .af .af-filters[data-fixed=true] label:first-child select {font-size:14px;min-height:26px;height:26px;background:none;padding:0;border:none;appearance:none;opacity:1;color:#555962;}
+  .af .af-filters input, .af .af-filters select {padding-inline:8px;}
+  .af .af-tabs {display:grid;grid-template-columns:repeat(3,1fr);}
+  .af .af-tabs button:last-child {grid-column:1/-1;}
+}
+
+.af .af-profile .af-fields {align-items:start;}
+.af .af-scroll td>button+button {margin-left:6px;}
+.af .af-scroll td>button:not(.af-link) {padding-inline:10px;}
+@media(min-width:761px) {
+  .af .af-scroll thead th {min-width:105px;}
+  .af .af-scroll tr>th:first-child {min-width:155px;}
+  .af .af-scroll th:not(:first-child) {font-size:13px;font-weight:600;vertical-align:bottom;}
+}
+
+.af .af-mobile-pick {display:none;}
+.af .af-foot .af-fix {color:#862b20;background:#fff1ee;margin-right:auto;}
+.af [data-af-row] [role=alert]:focus {outline:2px solid currentColor;outline-offset:3px;}
+.af .af-scroll [data-caption="Date of birth"] button {white-space:nowrap;}
+@media(max-width:760px) {
+  .af .af-group [data-af-row]:has(.af-section)>.af-check {
+    position:sticky;top:68px;align-self:start;width:100%;background:white;z-index:1;
+    padding:4px 6px;border-bottom:1px solid #e8e9ed;
+  }
+  .af .af-group [data-af-row]:has(.af-section) :is(input,select,button) {scroll-margin-top:144px;}
+  .af .af-mobile-pick {display:flex;position:sticky;bottom:var(--om-bottom-nav-space,0px);padding:8px 0;background:white;z-index:2;}
+  .af .af-mobile-pick button,.af .af-foot .af-fix {width:100%;}
+}

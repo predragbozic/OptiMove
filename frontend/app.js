@@ -4,6 +4,7 @@ import { beginAthleteEditor, athleteEditorProps, athleteManagerProps, returnFrom
 import { captureRecordedMetricsScroll, restoreRecordedMetricsScroll } from "./activity-recorded-metrics-scroll.js";
 import { disposeGpsSources, mountGpsSources } from "./gps-source-ui.js";
 import { syncFitnessRoster } from "./athlete-fitness.js";
+import { personalPatch, resolveDateConflict } from "./athlete-personal-patch.js";
 import { observeImportReviews, presentReviewLock } from "./gpexe-visibility.js";
 import { activityCalendarFocus, restoreActivityCalendarFocus, bindActivityCalendarSwipe, disposeActivityMetricsControls, mountActivityMetricsControls } from "./training-load-calendar-view.js";
 import { disposeDataConfigSearch, mountDataConfigSearch } from "./data-config-home-view.js";
@@ -14,7 +15,7 @@ import { captureChangedFields, restoreChangedFields } from "./form-keep.js";
 import { api } from "./api.js";
 import { openExerciseClassification } from "./exercise-classification.js";
 import { accessScopeLabel, currentUserWorkspaceContextParts, isAthleteMode, isViewWorkspace, roleLabel } from "./access.js";
-import { viewSettingsSections } from "./permission-nav.js";
+import { permissionTabAllowed, viewSettingsSections } from "./permission-nav.js";
 import { viewModuleOpen } from "./view-modules.js";
 import {
   renderInviteAccept as renderInviteAcceptAction,
@@ -1257,24 +1258,21 @@ async function handleContentSubmit(event) {
   const personalDataForm = event.target.closest("[data-account-form='personal-data']");
   if (personalDataForm) {
     event.preventDefault();
-    const formData = new FormData(personalDataForm);
     const error = personalDataForm.querySelector(".builder-error");
     const success = personalDataForm.querySelector(".builder-success");
     if (error) error.textContent = "";
     if (success) success.textContent = "";
     const button = personalDataForm.querySelector("button[type='submit']");
-    const firstName = String(formData.get("firstName") || "").trim();
-    const lastName = String(formData.get("lastName") || "").trim();
-    const birthDate = String(formData.get("birthDate") || "").trim();
-    const phone = String(formData.get("phone") || "").trim();
-    const country = String(formData.get("country") || "").trim();
-    const city = String(formData.get("city") || "").trim();
-    const imageUrl = String(formData.get("imageUrl") || "").trim();
+    const patch = personalPatch(personalDataForm);
+    if (!Object.keys(patch).length) {
+      if (success) success.textContent = "No changes to save.";
+      return;
+    }
     if (button) button.disabled = true;
     try {
       const updated = await api("/api/athlete-profile", {
         method: "PATCH",
-        body: JSON.stringify({ firstName, lastName, birthDate, phone, country, city, imageUrl }),
+        body: JSON.stringify(patch),
       });
       invalidateAthleteHomeCache();
       // Re-render in place with the server's own returned values (no extra
@@ -1292,6 +1290,10 @@ async function handleContentSubmit(event) {
         if (savedSuccess) savedSuccess.textContent = "Personal data saved.";
       }
     } catch (submitError) {
+      if (error && submitError.status === 409 && typeof submitError.data?.currentBirthDate === "string") {
+        resolveDateConflict(personalDataForm, error, submitError.data.currentBirthDate);
+        return;
+      }
       if (error) error.textContent = submitError.message || "Could not save your personal data.";
       if (button) button.disabled = false;
     }
@@ -4729,6 +4731,7 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     // (Not in a view workspace: positions are the Athletes module's, closed there; the panel shows none.)
     // Roles V-2: a view workspace with athletes.view reads them for its read-only athlete list (its club's positions).
     if (((state.organization.section === "presets" && !taxonomyReadOnly()) || (state.organizationEditor.open && state.organizationEditor.type === "athlete")
+        || ((state.organization.section === "athletes" || state.currentUser?.activeWorkspace?.type === "team") && ["team","club"].includes(state.currentUser?.activeWorkspace?.type))
         || (["athletes", "clubs", "teams"].includes(state.organization.section) && isViewWorkspace() && viewModuleOpen("athletes")))
         && !state.positions.loaded && !state.positions.loading && !state.positions.error) {
       void loadPositions().then(() => renderOrganizationPanel({ refresh: false }));
@@ -4795,7 +4798,22 @@ async function renderOrganizationPanel({ refresh = true } = {}) {
     restoreChangedFields(els.content, keptFields);
     void restoreNewAccountScope(els.content.querySelector("[data-new-account-scope]"), previousNewAccountScope);
     syncCalendarDefaults(els.content, previousCalendarDefaults);
-    syncFitnessRoster(els.content, previousFitness, data);
+    syncFitnessRoster(els.content, previousFitness, data, async () => {
+      if (!stillHere()) return;
+      const generation = workspaceRosterGeneration;
+      const fresh = await readOrganization();
+      if (context !== organizationContextKey() || generation !== workspaceRosterGeneration || state.workspaceConflict) return;
+      invalidateCacheEntry(ORGANIZATION_CACHE_NAMESPACE, context);
+      setCacheData(ORGANIZATION_CACHE_NAMESPACE, context, fresh);
+      state.organization.data = fresh;
+      invalidateCoachHomeCache();
+      invalidateCentralCalendarCache();
+      if (stillHere()) await renderOrganizationPanel({ refresh: false });
+      const roster = await api("/api/admin/athletes");
+      if (context !== organizationContextKey() || generation !== workspaceRosterGeneration || state.workspaceConflict) return;
+      state.athletes = roster.adminRows || [];
+      renderAthleteList();
+    });
     const clubAllocationHosts = [...els.content.querySelectorAll("[data-club-storage-allocations]")];
     if (clubAllocationHosts.length) {
       void import("./react-build/islands.js").then(({ mountIsland, ClubStorageAllocations }) => {
@@ -5024,6 +5042,21 @@ function renderAthleteList() {
   // Roles V-2: a view workspace's list is read only (no plans to open there), with no plan counts. Roles V-7: with Programs
   // open (programs.view) an athlete opens its Weekly plans and Specific programs, read only.
   els.athleteList.innerHTML = renderAthleteListHtml(athletes, state.selectedAthleteId, { searching: Boolean(search), pending: athleteRosterPending, readOnly: isViewWorkspace() && !viewModuleOpen("programs"), noCounts: isViewWorkspace() });
+
+  const canEditRoster = () => permissionTabAllowed("athletes") && !isViewWorkspace() && ["club","team","platform"].includes(state.currentUser?.activeWorkspace?.type);
+  if (canEditRoster()) {
+    const roster=document.createElement("button");
+    roster.type="button";
+    roster.className="af-sidebar";
+    roster.textContent="Edit roster";
+    roster.setAttribute("aria-label","Edit roster");
+    roster.addEventListener("click",()=> {
+      if (!canEditRoster()) return;
+      state.organization.rosterEntry=true;
+      detached(openLibraryTab({ libraryTab:"organization", organizationSection:"athletes" }),"open-tab");
+    });
+    els.athleteList.prepend(roster);
+  }
 
   renderAthleteListState();
 

@@ -29,7 +29,12 @@ export function scheduleText(s, key) {
 export function Schedule({ value:s, change, scope, disabled, paste, next }) {
   const box = (k,title,placeholder) => <label>{title}
     <input type="text" inputMode="numeric" aria-label={title+" · "+scope} value={s[k]} maxLength={5}
-      placeholder={placeholder} disabled={disabled} onPaste={k==="length"?undefined:paste} onKeyDown={next}
+      placeholder={placeholder} disabled={disabled} onPaste={e=>{
+        if(paste) return paste(e,k);
+        if(/[\r\n\t]/.test(e.clipboardData.getData("text/plain"))) {
+          e.preventDefault();e.target.setCustomValidity("Enter one number here. Paste a column in Group entry.");e.target.reportValidity();
+        }
+      }} onInput={e=>e.target.setCustomValidity("")} onKeyDown={next}
       onChange={event=>change({...s,[k]:event.target.value,...(k==="total"?{games:""}:{})},k)}/>
   </label>;
   const calc = scheduleInputs(s,"recentMax").recentMax;
@@ -38,15 +43,16 @@ export function Schedule({ value:s, change, scope, disabled, paste, next }) {
     else change({...s,direct:true,total:Number.isFinite(calc)?String(calc):s.total},"mode");
   }
   return <div className="af-schedule">
-    <div>{s.direct ? box("total","Total match minutes","e.g. 850") :
-      <>{box("games","Total matches","e.g. 10")}<span aria-hidden="true">×</span>{box("length","Minutes per match","—")}</>}</div>
+    <div>{s.direct ? box("total","Team minutes","e.g. 850") :
+      <>{box("games","Team matches","e.g. 10")}</>}</div>
+    {!s.direct&&<div className="af-duration">{box("length","Minutes per match","—")}</div>}
     <button type="button" className="af-link" disabled={disabled} onClick={toggle}
       aria-label={(s.direct?"Use match count":"Enter total minutes")+" · "+scope}>
-      {s.direct?"Use match count":"Enter total minutes"}</button>
+      {s.direct?"Use match count":"Mixed lengths? Enter team minutes"}</button>
   </div>;
 }
 export function share(played,total) {
-  if (total == null) return played == null ? "" : fmt(played)+" min entered. Add total matches to see the share played.";
+  if (total == null) return played == null ? "" : fmt(played)+" min entered. Add team matches to see the share played.";
   if (!total) return "No team matches in this period.";
   if (played == null) return fmt(total)+" team minutes";
   return fmt(played)+" of "+fmt(total)+" min · "+Math.round(1000*played/total)/10+"%";
@@ -64,7 +70,7 @@ export function MatchPeriod({period:p, schedule, update, played, onPlayed, input
     <div className="af-match" data-direct={schedule.direct}>
       <Schedule value={schedule} scope={period} change={update}/>
       <label data-entry={p}>Minutes played<input inputMode="numeric" maxLength={5} value={played??""}
-        aria-label={"Minutes played · "+period} onChange={onPlayed}/></label>
+        placeholder="e.g. 630" aria-label={"Minutes played · "+period} onChange={onPlayed}/></label>
     </div>
     {schedule.direct&&<small>Only the total is used. No match count is assumed.</small>}
     {!schedule.direct&&empty(schedule.games)&&!empty(schedule.total)&&<small>Enter a match count to replace the current total of {schedule.total} min.</small>}
