@@ -39,10 +39,12 @@ export function canConfirmDayPaste(draft, pending) {
     draft.blocks?.some(block => block.id === pending.targetDayId);
 }
 
-// Only ordinary programs and block templates are restricted to dated weekly sources.
+export const isProgramDraft = draft => draft?.plan?.planType === "program" && draft.plan.status === "draft";
+
+// Published programs keep the existing weekly-only import.
 export function pickerSourceLocked(state) {
   const draft = state.builder.draft;
-  return Boolean(draft?.plan?.planType) && draft.plan.planType !== "weekly" && !isWeeklyTemplateDraft(draft);
+  return Boolean(draft?.plan?.planType) && draft.plan.planType !== "weekly" && !isProgramDraft(draft) && !isWeeklyTemplateDraft(draft);
 }
 export const weekOfBlock = (block) => Math.floor((Number(block.index) - 1) / 7) + 1;
 // An empty day still occupies a position, including at either end of a week.

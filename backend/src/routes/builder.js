@@ -2331,7 +2331,7 @@ router.post("/blocks/:blockId/copy", withBatchReuseGuard(async (req, res, next) 
 // days, each with a date) takes content from any plan the caller may copy
 // from. A weekly template stores its seven-day weeks as program blocks.
 // Its draft can take a block or session from another template or specific
-// program too. Ordinary program blocks still only accept a weekly plan.
+// program too. Draft program blocks support the same imports.
 // Only content moves: sessions/nodes/items are
 // re-inserted under fresh ids (no logical_session_id is carried, so no RPE
 // result, activity link or metric event names a copy), and the day's own
@@ -2346,12 +2346,10 @@ async function pasteKindError(targetPlan, sourcePlan, noun, allowCrossPlan, runQ
       targetPlan.plan_type === "program" && targetPlan.is_template &&
       !targetPlan.athlete_uuid && isDraftPlanRow(targetPlan) &&
       await weeklyTemplateFacts(runQuery, targetPlan.id)) return null;
-  if (allowCrossPlan && targetPlan.plan_type === "program" && targetPlan.is_template &&
-      !targetPlan.athlete_uuid && isDraftPlanRow(targetPlan) &&
-      sourcePlan.id !== targetPlan.id && sourcePlan.id !== targetPlan.edit_source_plan_id &&
-      (sourcePlan.is_template || sourcePlan.athlete_id) &&
-      await weeklyTemplateFacts(runQuery, targetPlan.id)) return null;
-  return `${noun} paste into a program or template is only available from a weekly plan.`;
+  if (allowCrossPlan && targetPlan.plan_type === "program" && isDraftPlanRow(targetPlan) &&
+      sourcePlan.plan_type === "program" && (sourcePlan.is_template || sourcePlan.athlete_id) &&
+      sourcePlan.id !== targetPlan.id && sourcePlan.id !== targetPlan.edit_source_plan_id) return null;
+  return `${noun} paste requires a weekly source or a different program or template copied into a draft.`;
 }
 
 // Content-only paste into a weekly day - replaces the target day's
@@ -2423,8 +2421,8 @@ async function respondCopyIntoDay(req, res, next, source, target, { allowCrossPl
     await deleteDayContentWithClient(client, target.id);
     const copies = await copyDaySessions(client, source.id, target.id);
     // The source could have been emptied in a different tab since it was
-    // picked. Roll back the replacement rather than clearing a template day.
-    if (!copies.size && currentTarget.is_template && await weeklyTemplateFacts(client.query.bind(client), currentTarget.id)) {
+    // picked. Roll back the replacement rather than clearing a program block.
+    if (!copies.size && currentTarget.plan_type === "program") {
       throw refuseProgramEdit(400, "There are no sessions to copy. Choose a different source.");
     }
     if (recordRpeCopy) await recordBuilderRpeCopyIfTracked(client, { planId: target.plan.id, sourcePlanId: source.plan.id, copies });

@@ -21,7 +21,7 @@ import { builderFiltersToggleState, renderBuilderAddedPanelContent, renderBuilde
 import { ensureBuilderEvents } from "./builder-events-row.js";
 import { mountBuilderRpeReview } from "./builder-rpe-review.js";
 import { renderBuilderSessionsLockedHtml } from "./builder-sessions-locked.js";
-import { currentTemplateWeek, dayOfBlock, isWeeklyTemplateDraft, templateEditSwitch, weeklyTemplateOwnerLabel, renderTemplateWeekStripHtml, templateWeekBlocks } from "./builder-weekly-template-view.js";
+import { currentTemplateWeek, dayOfBlock, isProgramDraft, isWeeklyTemplateDraft, templateEditSwitch, weeklyTemplateOwnerLabel, renderTemplateWeekStripHtml, templateWeekBlocks } from "./builder-weekly-template-view.js";
 import { renderWeeklyAssignModalHtml } from "./builder-weekly-assign-view.js";
 import { renderSaveWeeksModalHtml } from "./builder-weekly-save-view.js";
 import { renderBuilderEventsAskHtml, renderBuilderEventsRowHtml, renderBuilderSessionEventHtml, renderBuilderSessionEventNoteHtml } from "./builder-events-row-view.js";
@@ -96,6 +96,7 @@ function builderStructureContext() {
     builderNodeMarker,
     canPasteNodeType,
     clipboard: state.builder.clipboard,
+    programDraft: isProgramDraft(state.builder.draft),
     editSwitch: templateEditSwitch(state.builder.draft, state.currentUser),
     exerciseNodeLabel,
     findBuilderSession: (id) => findBuilderSession(state.builder.draft, id),
@@ -960,19 +961,19 @@ function renderBuilderInner() {
           <div class="section-heading">
             <div><p class="eyebrow">Day and session structure</p><h3>${isWeekly ? "Seven-day plan" : isWeeklyTemplate ? `Week ${currentTemplateWeek(state)}` : "Blocks and sessions"}</h3></div>
             <div class="builder-outline-info-buttons">
-              ${isWeeklyTemplate ? "" : renderImportBlockIconButton()}${isWeekly ? "" : `<button class="plain-button icon-button builder-info-button" type="button" data-action="builder-open-info" data-info="program" aria-label="Program example"><span class="button-icon" aria-hidden="true">i</span><span class="builder-info-label">Program example</span></button>`}
+              ${isWeeklyTemplate || structureContext.programDraft ? "" : renderImportBlockIconButton()}${isWeekly ? "" : `<button class="plain-button icon-button builder-info-button" type="button" data-action="builder-open-info" data-info="program" aria-label="Program example"><span class="button-icon" aria-hidden="true">i</span><span class="builder-info-label">Program example</span></button>`}
               <button class="plain-button icon-button builder-info-button" type="button" data-action="builder-open-info" data-info="session" aria-label="Session example"><span class="button-icon" aria-hidden="true">i</span><span class="builder-info-label">Session example</span></button>
             </div>
           </div>
-          ${isWeeklyTemplate ? `
+          ${isWeeklyTemplate || structureContext.programDraft ? `
             <div class="builder-template-copy-row">
               ${structureContext.editSwitch || renderImportBlockIconButton(true)}
               ${structureContext.editSwitch ? '<span data-builder-workspace-hint>Switch workspaces to paste into this template.</span>'
-                : ["day", "cross-plan-block"].includes(state.builder.clipboard?.type) ? '<span>Choose a day to paste the copied sessions.</span>'
-                : state.builder.clipboard?.type === "cross-plan-session" ? '<span>Choose a day to add this session.</span>'
+                : ["day", "cross-plan-block"].includes(state.builder.clipboard?.type) ? `<span>Choose a ${isWeeklyTemplate ? "day" : "block"} to paste the copied sessions.</span>`
+                : state.builder.clipboard?.type === "cross-plan-session" ? `<span>Choose a ${isWeeklyTemplate ? "day" : "block"} to add this session.</span>`
                 : ["domain", "category", "section"].includes(state.builder.clipboard?.type) ? '<span>Use Paste beside a session, or add a session first.</span>' : ""}
             </div>
-            ${renderTemplateWeekStripHtml(state)}` : ""}
+            ${isWeeklyTemplate ? renderTemplateWeekStripHtml(state) : ""}` : ""}
           ${draft.blocks.length || !isWeekly ? `
             ${renderBuilderBlockNavigation(shownBlocks, { isWeekly, isWeeklyTemplate })}
             <div class="builder-block-grid">

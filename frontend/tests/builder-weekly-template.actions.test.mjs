@@ -223,3 +223,38 @@ test("a personal or system weekly template offers one explicit workspace switch 
     assert.equal(calls.length, 0);
   } finally { state.currentUser = saved; }
 });
+
+test("a program draft offers all sources and lets the coach paste a block or append a session", async () => {
+  const { handleBuilderWorkspaceAction } = await import("../builder-actions.js");
+  const draft = state.builder.draft;
+  Object.assign(draft.plan, { templateKind: "blocks", isTemplate: false, athleteId: "11", editSourcePlanId: "original" });
+  draft.blocks = [{ ...draft.blocks[0], type: "session", name: "Block A" }];
+  const click = (action, selector = "") => {
+    const el = content().querySelector(`[data-action="builder-${action}"]${selector}`);
+    assert.ok(el, action);
+    return handleBuilderWorkspaceAction(el, handlers);
+  };
+  renderBuilder();
+  assert.match(text(), /Copy from another plan/);
+  await click("open-block-picker");
+  for (const type of ["program", "weekly", "template"]) assert.ok(content().querySelector(`[data-source-type="${type}"]`));
+  await click("block-picker-choose-source-type", '[data-source-type="program"]');
+  answers.push({ status: 200, body: { plans: ["T1", "original", "other"].map(plan_id => ({ plan_id, plan_type: "program", plan_name: plan_id })) } });
+  await click("block-picker-choose-athlete");
+  assert.deepEqual(state.builder.blockPicker.athletePlans.map(p => p.plan_id), ["other"]);
+  answers.push({ status: 200, body: { blocks: [{ id: "src", name: "Strength", sessionCount: 1, itemCount: 1 }] } });
+  await click("block-picker-choose-plan");
+  answers.push({ status: 200, body: { sessions: [{ id: "session", name: "Main", itemCount: 1 }] } });
+  await click("block-picker-drill-block");
+  assert.match(text(), /Copy this whole block/);
+  await click("block-picker-copy-whole-block");
+  assert.match(text(), /Choose a block to paste/);
+  answers.push({ status: 200, body: draft });
+  await click("paste-day");
+  assert.equal(calls.at(-1).url, "/api/builder/blocks/src/copy-into/d1");
+  state.builder.clipboard = { type: "cross-plan-session", sourcePlanType: "template", sessionId: "session", name: "Main" };
+  renderBuilder();
+  answers.push({ status: 200, body: draft });
+  await click("paste-session");
+  assert.equal(calls.at(-1).url, "/api/builder/sessions/session/copy-into/d1");
+});

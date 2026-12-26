@@ -4,7 +4,7 @@
 //
 // The paste routes (POST /blocks/:id/copy-into/:dayId, /days/:id/copy-into/:dayId,
 // /sessions/:id/copy-into/:dayId) used to refuse every target but a weekly plan.
-// Now a program or block-template target takes content from a WEEKLY plan only;
+// Draft programs can also import from other programs and templates;
 // rights, workspace scope, the published-plan session guard (Task 5) and the
 // content-only rule are unchanged.
 //
@@ -352,23 +352,35 @@ test("6b. a target the caller can READ but may not EDIT (another coach's public,
   assert.equal(JSON.stringify(await blockTree(theirs.blockId)), treeBefore, "the template's tree is unchanged");
 });
 
-test("7. only a weekly plan may feed a program or template: a program or template source into a program target is refused, nothing written", async () => {
+test("7. draft programs and block templates import other programs and templates with independent sessions", async () => {
   const s = await squad("kinds");
+  const cookie = s.coach.cookie;
   const sourceProgram = await program(s, { items: 1, name: "Source program" });
-  const sourceTemplate = await program(s, { items: 1, template: true, name: "Source template" });
-  const target = await program(s);
-  const sessionOfTemplate = (await q(`select id from plans.plan_sessions where plan_day_id = $1`, [sourceTemplate.blockId]))[0].id;
-  for (const res of [
-    await paste(s.coach.cookie, sourceProgram.blockId, target.blockId),
-    await paste(s.coach.cookie, sourceTemplate.blockId, target.blockId),
-    await pasteSession(s.coach.cookie, sessionOfTemplate, target.blockId),
-    // the same-plan day route: both days are program blocks
-    await api(`/api/builder/days/${sourceProgram.blockId}/copy-into/${target.blockId}`, { method: "POST", cookie: s.coach.cookie, body: {} }),
-  ]) {
-    assert.equal(res.status, 400, res.text);
-    assert.match(res.body.error, /only available from a weekly plan/);
+  const sourceTemplate = await program(s, { items: 2, template: true, name: "Source template" });
+  const empty = await program(s);
+  const active = await program(s, { status: "active" });
+  const privateSource = await program(await squad("hidden"), { items: 1 });
+  for (const template of [false, true]) {
+    const target = await program(s, { template });
+    for (const source of [sourceProgram, sourceTemplate]) {
+      const original = await blockTree(source.blockId);
+      const draft = ok(await paste(cookie, source.blockId, target.blockId, { confirmOverwrite: true }));
+      assert.notEqual(draft.blocks[0].sessions[0].id, source.sessionId);
+      assert.deepEqual((await blockTree(target.blockId)).map(x => x.title), original.map(x => x.title));
+      assert.equal((await paste(cookie, source.blockId, target.blockId)).status, 409);
+      const added = ok(await pasteSession(cookie, source.sessionId, target.blockId));
+      assert.equal(added.blocks[0].sessions.length, 2);
+      assert.deepEqual(await blockTree(source.blockId), original);
+      assert.equal((await paste(cookie, source.blockId, active.blockId)).status, 400);
+    }
+    const before = await blockTree(target.blockId);
+    assert.equal((await paste(cookie, empty.blockId, target.blockId, { confirmOverwrite: true })).status, 400);
+    assert.equal((await paste(cookie, privateSource.blockId, target.blockId)).status, 404);
+    assert.equal((await pasteSession(cookie, privateSource.sessionId, target.blockId)).status, 404);
+    assert.equal((await pasteSession(cookie, sourceProgram.sessionId, sourceProgram.blockId)).status, 400);
+    assert.equal((await api(`/api/builder/days/${sourceProgram.blockId}/copy-into/${target.blockId}`, { method: "POST", cookie, body: {} })).status, 400);
+    assert.deepEqual(await blockTree(target.blockId), before);
   }
-  assert.deepEqual(await blockTree(target.blockId), []);
   // The old direction is as before: a program block into a weekly day still works.
   const weekly = await weeklyPlan(s);
   const emptyDay = (await q(`select id from plans.plan_days where plan_id = $1 order by day_order offset 1 limit 1`, [weekly.planId]))[0].id;

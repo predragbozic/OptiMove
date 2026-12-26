@@ -25,7 +25,7 @@ const handlers = () => ({ renderBuilder: () => {}, renderBuilderError: () => {},
 
 function viewState(planType, pickerOverrides = {}) {
   return {
-    builder: { ...emptyBuilderState(), draft: { plan: { planType } }, blockPicker: emptyBlockPicker({ open: true, ...pickerOverrides }) },
+    builder: { ...emptyBuilderState(), draft: { plan: { planType, status: "active" } }, blockPicker: emptyBlockPicker({ open: true, ...pickerOverrides }) },
     athletes: [{ athlete_id: "42", athlete: "Example Athlete" }],
   };
 }
@@ -35,7 +35,7 @@ beforeEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-test("1. a program or template target offers only the weekly source and no way back to the others; a weekly target keeps all three", () => {
+test("1. a published program or template target offers only the weekly source and no way back to the others; a weekly target keeps all three", () => {
   const weekly = renderBlockPickerModal(viewState("weekly"));
   for (const kind of ["template", "program", "weekly"]) assert.match(weekly, new RegExp(`data-source-type="${kind}"`));
   const program = renderBlockPickerModal(viewState("program"));
@@ -47,8 +47,8 @@ test("1. a program or template target offers only the weekly source and no way b
   assert.match(renderBlockPickerModal(viewState("weekly", { sourceType: "weekly" })), /builder-block-picker-back-to-source/);
 });
 
-test("2. opening the dialog on a program starts at the weekly source; on a weekly plan it starts empty", async () => {
-  state.builder.draft = { plan: { planType: "program" } };
+test("2. opening the dialog on a published program starts at the weekly source; on a weekly plan it starts empty", async () => {
+  state.builder.draft = { plan: { planType: "program", status: "active" } };
   await handleBuilderWorkspaceAction(fakeAction({ action: "builder-open-block-picker" }), handlers());
   assert.equal(state.builder.blockPicker.open, true);
   assert.equal(state.builder.blockPicker.sourceType, "weekly");
@@ -210,7 +210,7 @@ test("a late template response cannot populate a different source after Back", a
 test("3. a program block shows paste buttons for imported content only (a day or a session from another plan), never for a same-plan day", () => {
   assert.match(renderBuilderBlock(programBlock, "", "", false, ctx({ type: "cross-plan-block", sourcePlanType: "weekly", name: "Mon" })), /data-action="builder-paste-day" data-day-id="b1"/);
   assert.match(renderBuilderBlock(programBlock, "", "", false, ctx({ type: "cross-plan-session", sourcePlanType: "weekly", name: "Main" })), /data-action="builder-paste-session" data-day-id="b1"/);
-  // a clipboard copied from a template or a program is never offered here (the server answers 400)
+  // a clipboard copied from a template or a program is only offered for drafts
   for (const sourcePlanType of ["template", "program"]) {
     assert.doesNotMatch(renderBuilderBlock(programBlock, "", "", false, ctx({ type: "cross-plan-block", sourcePlanType, name: "x" })), /builder-paste-day/, sourcePlanType);
     assert.doesNotMatch(renderBuilderBlock(programBlock, "", "", false, ctx({ type: "cross-plan-session", sourcePlanType, name: "x" })), /builder-paste-session/, sourcePlanType);

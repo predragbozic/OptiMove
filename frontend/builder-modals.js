@@ -281,11 +281,11 @@ function renderBlockPickerBody(state, picker) {
   }
   if (picker.blockId) {
     if (picker.sessionsLoading) return `<p class="muted">Loading sessions...</p>`;
-    const weeklyTarget = isWeeklyTemplateDraft(state.builder.draft);
+    const programTarget = state.builder.draft?.plan?.planType === "program";
     const sourceTemplate = picker.templates?.find(t => t.plan_id === picker.planId);
-    const unit = weeklyTarget && picker.sourceType !== "weekly" && sourceTemplate?.template_kind !== "weekly" ? "block" : "day";
+    const unit = programTarget && picker.sourceType !== "weekly" && sourceTemplate?.template_kind !== "weekly" ? "block" : "day";
     return `
-      ${weeklyTarget && !picker.sessions.length ? "" : `<button class="plain-button builder-block-picker-copy-whole" type="button" data-action="builder-block-picker-copy-whole-block">${ICON_CHECK}<span>Copy this whole ${unit}</span></button>`}
+      ${programTarget && !picker.sessions.length ? "" : `<button class="plain-button builder-block-picker-copy-whole" type="button" data-action="builder-block-picker-copy-whole-block">${ICON_CHECK}<span>Copy this whole ${unit}</span></button>`}
       <div class="builder-block-picker-list">
         ${picker.sessions.length
           ? picker.sessions.map((session) => renderBlockPickerOption({
