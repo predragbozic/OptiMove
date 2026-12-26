@@ -423,3 +423,22 @@ test("15. a plain Copy never sends an assignmentRequestId - the idempotency mech
   assert.ok(duplicateCall, "the /duplicate call must have happened");
   assert.equal("assignmentRequestId" in duplicateCall.body, false, "a plain Copy's request body must not carry this field at all");
 });
+
+test("Assign never submits or duplicates a template with an invalid session name", async () => {
+  const { checkSessionName, pruneSessionNames } = await import("../builder-session-name.js");
+  const calls = installFetchMock(() => { throw new Error("Unexpected write"); });
+  state.builder.draft = templateDraft();
+  state.builder.copyPlanId = "template-1";
+  state.builder.copyIntent = "assign";
+  state.builder.copyAthleteIds = ["athlete-a"];
+  try {
+    checkSessionName({ dataset: { sessionId: "too-long" } }, { name: "x".repeat(121) });
+    for (const edit of [true, false]) {
+      state.builder.copyIsEditDraft = edit;
+      for (const action of ["builder-duplicate-plan", "builder-confirm-duplicate-plan"]) {
+        await assert.rejects(handleBuilderPlanAction(fakeAction({ action, intent: "assign" }), noopHandlers()), /121\/120/);
+      }
+    }
+    assert.equal(calls.length, 0);
+  } finally { pruneSessionNames(null); }
+});

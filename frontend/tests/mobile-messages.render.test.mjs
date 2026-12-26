@@ -102,15 +102,19 @@ test("app.js: handleAppBack() calls handleMessagesBack() first, right after the 
   assert.ok(mediaModalIdx >= 0 && messagesBackIdx > mediaModalIdx && exitConfirmIdx > messagesBackIdx, "handleMessagesBack() must run after the media-modal check and before athleteExitConfirmOpen");
 });
 
-test("app.js: the Escape keydown handler calls handleMessagesBack() first and returns early if it handled something", () => {
+test("app.js: Escape handles Messages after the media viewer and before the exit confirmation", () => {
   const appJsPath = fileURLToPath(new URL("../app.js", import.meta.url));
   const appJs = readFileSync(appJsPath, "utf8");
   const marker = 'document.addEventListener("keydown", (event) => {';
   const start = appJs.indexOf(marker);
-  const block = appJs.slice(start, start + 650);
+  const end = appJs.indexOf("\n  });", start);
+  assert.ok(start >= 0 && end > start, "find the complete Escape listener");
+  const block = appJs.slice(start, end);
   assert.match(block, /if \(handleMessagesBack\(\)\) return;/);
   const escapeCheckIdx = block.indexOf('event.key !== "Escape"');
-  const messagesBackIdx = block.indexOf("handleMessagesBack()");
+  const messagesBackIdx = block.indexOf("if (handleMessagesBack()) return;");
+  const mediaIdx = block.indexOf("closeMedia()");
+  assert.ok(mediaIdx > escapeCheckIdx && messagesBackIdx > mediaIdx);
   assert.ok(escapeCheckIdx >= 0 && messagesBackIdx > escapeCheckIdx && messagesBackIdx < block.indexOf("athleteExitConfirmOpen"), "handleMessagesBack() must be checked before the other Escape-closable overlays");
 });
 
@@ -198,22 +202,24 @@ test("submitMessageForm sets sending=true synchronously before the API call, so 
 });
 
 test("a failed send preserves the typed text in state.messages.draft, and restores it into the re-rendered input's value attribute", () => {
-  const submitBody = sliceFunction("submitMessageForm", 1300);
-  // `.` never matches CR in JS regex (ECMAScript's LineTerminator set - LF,
-  // CR, LS, PS - is excluded from the dot), so `.*\n` cannot cross this
-  // file's CRLF line endings inside the multi-line comment block between
-  // `catch (error) {` and the draft-preserving assignment. [^\r\n]* with an
-  // explicit \r? before each \n handles CRLF (and would still handle LF-only
-  // files, since \r? is optional).
-  assert.match(submitBody, /catch \(error\) \{\r?\n(\s*\/\/[^\r\n]*\r?\n)*\s*state\.messages\.draft = body;/);
+  // A pending request must not restore its old body over a new recipient
+  // or newer text. The behavior is exercised in inbox-refresh.test.mjs.
+  const submitBody = sliceFunction("submitMessageForm");
+  assert.ok(submitBody.indexOf("state.messages.draft = draft;") >= 0);
+  assert.ok(submitBody.indexOf("state.messages.draft = draft;") < submitBody.indexOf("await api("));
+  const failed = submitBody.slice(submitBody.indexOf("if (failure) {"), submitBody.indexOf("if (state.messages.draft === draft)"));
+  assert.match(failed, /state\.messages\.error = failure\.message/);
+  assert.match(submitBody, /if \(state\.messages\.open\) renderMessages\(\);/);
+  assert.doesNotMatch(failed, /state\.messages\.draft\s*=[^=]/);
   const conversationBody = sliceFunction("renderConversationHtml", 3800);
   assert.match(conversationBody, /const draft = escapeAttr\(state\.messages\.draft \|\| ""\);/);
   assert.match(conversationBody, /<input name="body" type="text" placeholder="Write a message\.\.\." autocomplete="off" value="\$\{draft\}">/);
 });
 
 test("a successful send clears both state.messages.draft and the live input's value", () => {
-  const body = sliceFunction("submitMessageForm", 900);
-  const successBlock = body.slice(0, body.indexOf("} catch"));
+  const body = sliceFunction("submitMessageForm");
+  assert.match(body, /if \(state\.messages\.draft === draft\)/);
+  const successBlock = body.slice(body.indexOf("if (state.messages.draft === draft)"), body.indexOf("await openConversation("));
   assert.match(successBlock, /state\.messages\.draft = "";/);
   assert.match(successBlock, /if \(input\) input\.value = "";/);
 });
@@ -256,7 +262,7 @@ test("going back to the list (message-back and the mobile Back/Escape path) clea
 // === Scroll-to-bottom / near-bottom realtime behavior ===
 
 test("renderMessages() scrolls to the bottom on a newly-opened conversation OR when the reader was already near the bottom - never forces scroll otherwise", () => {
-  const body = sliceFunction("renderMessages", 2000);
+  const body = sliceFunction("renderMessages").split("\n}")[0];
   assert.match(body, /const wasNearBottom = !previousThread\s*\n\s*\|\| previousThread\.scrollHeight - previousThread\.scrollTop - previousThread\.clientHeight <= NEAR_BOTTOM_THRESHOLD_PX;/);
   assert.match(body, /const isNewConversation = currentConversationId !== previousConversationId;/);
   assert.match(body, /if \(isNewConversation \|\| wasNearBottom\) \{\s*\n\s*newThread\.scrollTop = newThread\.scrollHeight;/);

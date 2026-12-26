@@ -12,6 +12,7 @@ function fixture(submit) {
   const context = vm.createContext({
     FormData: class { constructor(form) { return Object.entries(form.values); } },
     rememberBuilderItemEdit() {}, clearBuilderItemEdits() {},
+    flushSessionNames() {}, pruneSessionNames() {},
     submitBuilderFormAction: submit, loadBuilderExercises() {}, renderBuilder() {},
     renderBuilderSectionItems: () => true, renderBuilderAddFeedback() {},
     renderBuilderError: (error) => errors.push(error),

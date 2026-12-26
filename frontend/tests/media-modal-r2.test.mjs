@@ -109,6 +109,24 @@ test("1. an R2 video: the HTML5 player without an address, one request for the r
   playback.forgetMediaAccess();
 });
 
+test("a previous R2 video's delayed end cannot close the new player", async () => {
+  playback.forgetMediaAccess();
+  fakeFetch(slotAnswer(() => asset("vid-1", "https://r2.example/vid-1")));
+  modal.handleMediaAction(control(assetVideoRow));
+  await settle();
+  const old = body().querySelector("video");
+  modal.closeMedia();
+  modal.handleMediaAction(control(assetVideoRow));
+  await settle();
+  const next = body().querySelector("video");
+  old.dispatchEvent(new dom.window.Event("ended"));
+  assert.equal(els.mediaModal.hidden, false);
+  assert.equal(body().querySelector("video"), next);
+  next.dispatchEvent(new dom.window.Event("ended"));
+  assert.equal(els.mediaModal.hidden, true);
+  playback.forgetMediaAccess();
+});
+
 test("2. an address that fails to load is asked for once more, where the video was; a second failure is the error state, and Try again starts over", async () => {
   playback.forgetMediaAccess();
   let issued = 0;
@@ -685,6 +703,23 @@ test("12. app.js: Escape closes an open media viewer and stops there, before the
   for (const later of ["handleMessagesBack()", "closeSpecificProgramOverlay()", "closeAthleteExitConfirm()", "closeExerciseViewMenus("]) {
     assert.ok(block.indexOf(later) > viewer, `the viewer is closed alone, before ${later}`);
   }
-  const back = appJs.slice(appJs.indexOf("function handleAppBack() {"), appJs.indexOf("function handleAppBack() {") + 200);
+  const backStart = appJs.indexOf("function handleAppBack() {");
+  assert.ok(backStart >= 0);
+  const back = appJs.slice(backStart, appJs.indexOf("\n}", backStart));
   assert.match(back, /if \(!els\.mediaModal\?\.hidden\) \{\s*closeMedia\(\);\s*return true;/, "phone Back does the same");
+});
+
+test("R2 hides an unavailable full-screen action even after metadata arrives", async () => {
+  playback.forgetMediaAccess();
+  fakeFetch(slotAnswer(slot => slot === "video" ? asset("vid-1", "https://r2.example/clip") : null));
+  modal.handleMediaAction(control(assetVideoRow));
+  try {
+    await settle();
+    const video = body().querySelector("video");
+    video.dispatchEvent(new dom.window.Event("loadedmetadata"));
+    const bar = body().querySelector(".media-video-actions");
+    assert.equal(bar.hidden, true);
+    assert.equal(bar.querySelector("button").disabled, true);
+    assert.equal(video.controls, true);
+  } finally { modal.closeMedia(); playback.forgetMediaAccess(); }
 });

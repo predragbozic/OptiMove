@@ -78,3 +78,116 @@ test("7. a session with no amPm/bta set yet shows the selects on their own empty
   assert.doesNotMatch(formHtml, /<option value="AM" selected>/);
   assert.doesNotMatch(formHtml, /<option value="B" selected>/);
 });
+
+test("overlong names stay editable after redraw and block Save until corrected or discarded", async () => {
+  const { checkSessionName, pruneSessionNames, requireValidSessionNames, saveSessionFields, flushSessionNames } = await import("../builder-session-name.js");
+  const sessionId = "session-1";
+  const form = { dataset: { sessionId } };
+  const block = blockWithSession({ name: "Before" });
+  const draw = () => renderBuilderBlock(block, "", "", true, baseContext());
+  const name120 = "🏃".repeat(119) + "Č";
+  const over = name120 + "!";
+  const original = globalThis.document;
+  let focused = 0;
+  globalThis.document = { querySelectorAll: () => [{ dataset: { sessionId }, querySelector: () => ({ focus() { focused++; } }) }] };
+  try {
+    assert.ok(checkSessionName(form, { name: "a".repeat(119) }));
+    assert.ok(checkSessionName(form, { name: " " + name120 + " " }));
+    assert.equal(checkSessionName(form, { name: over, amPm: "PM", time: "14:00" }), false);
+    pruneSessionNames({ blocks: [block] });
+    assert.ok(draw().includes('value="' + over + '"'));
+    assert.match(draw(), /aria-invalid="true".*aria-describedby="session-name-error-session-1"/);
+    assert.match(draw(), /121\/120/);
+    assert.match(draw(), /value="14:00"/);
+    assert.equal(block.sessions[0].name, "Before");
+    assert.throws(requireValidSessionNames, /121\/120/);
+    assert.equal(focused, 1);
+    assert.equal(checkSessionName(form, { name: name120 }), true);
+    assert.throws(requireValidSessionNames, /Press Enter/);
+    const pending = Promise.withResolvers();
+    const saving = saveSessionFields(form, { name: name120 }, () => pending.promise);
+    checkSessionName(form, { name: "Correction" });
+    pending.resolve({});
+    await saving;
+    assert.ok(draw().includes('value="Correction"'));
+    await assert.rejects(saveSessionFields(form, { name: "Correction" }, async () => { throw new Error("offline"); }), /offline/);
+    assert.ok(draw().includes("Could not save this session name"));
+    await assert.rejects(flushSessionNames(), /retry/);
+    await saveSessionFields(form, { name: "Correction" }, async () => ({}));
+    requireValidSessionNames();
+    assert.doesNotMatch(draw(), /121\/120/);
+    checkSessionName(form, { name: over });
+    pruneSessionNames({ blocks: [] });
+    requireValidSessionNames();
+    assert.ok(draw().includes('value="Before"'));
+  } finally {
+    pruneSessionNames(null);
+    globalThis.document = original;
+  }
+});
+
+test("Enter followed by blur cannot queue an identical pending PATCH", async () => {
+  const { saveSessionFields, flushSessionNames } = await import("../builder-session-name.js");
+  const form = { dataset: { sessionId: "same" } };
+  const pending = Promise.withResolvers();
+  let count = 0;
+  const send = () => { count++; return pending.promise; };
+  const first = saveSessionFields(form, { name: "Monday", time: "12:00" }, send);
+  const repeated = saveSessionFields(form, { name: "Monday", time: "12:00" }, send);
+  pending.resolve({});
+  await Promise.all([first, repeated, flushSessionNames()]);
+  assert.equal(count, 1);
+});
+
+test("a week change waits for edits made while the previous session request was pending", async () => {
+  const { flushSessionNames, saveSessionFields, pruneSessionNames } = await import("../builder-session-name.js");
+  const original = globalThis.document;
+  globalThis.document = { querySelectorAll: () => [] };
+  try {
+    const form = { dataset: { sessionId: "A" } };
+    const first = Promise.withResolvers();
+    const next = Promise.withResolvers();
+    const saving = saveSessionFields(form, { name: "First" }, () => first.promise);
+    let changed = false;
+    const switching = flushSessionNames().then(() => { changed = true; });
+    const correction = saveSessionFields(form, { name: "Updated" }, () => next.promise);
+    first.resolve({});
+    await saving;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(changed, false);
+    const refused = assert.rejects(correction, /503/);
+    const blocked = assert.rejects(switching, /retry/);
+    next.reject(new Error("503"));
+    await Promise.all([refused, blocked]);
+    assert.equal(changed, false);
+    await saveSessionFields(form, { name: "Updated" }, async () => ({}));
+    await flushSessionNames();
+  } finally {
+    pruneSessionNames(null);
+    globalThis.document = original;
+  }
+});
+
+test("week structure updates pause changes to session fields until the selected week settles", () => {
+  const block = blockWithSession({ name: "Original" });
+  const form = busy => renderBuilderBlock(block, "", "", true, baseContext({ templateWeekBusy: busy }))
+    .match(/<form[^>]+data-builder-form="update-session"[^>]*>/)[0];
+  assert.match(form(true), /\binert\b/);
+  assert.doesNotMatch(form(false), /\binert\b/);
+});
+
+test("a failed save marks the current copy of the same form after redraw", async () => {
+  const { saveSessionFields, pruneSessionNames } = await import("../builder-session-name.js");
+  const original = globalThis.document;
+  const old = { dataset: { sessionId: "A" }, isConnected: false };
+  const notice = {};
+  const form = { dataset: { sessionId: "A" }, querySelector: selector => selector.includes("error") ? notice : { setAttribute() {} } };
+  globalThis.document = { querySelectorAll: () => [form] };
+  try {
+    await assert.rejects(saveSessionFields(old, { name: "Session" }, async () => { throw Error("503"); }), /503/);
+    assert.match(notice.textContent || "", /Press Enter/);
+  } finally {
+    pruneSessionNames(null);
+    globalThis.document = original;
+  }
+});

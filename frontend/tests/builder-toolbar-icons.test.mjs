@@ -8,14 +8,8 @@ import { fileURLToPath } from "node:url";
 // no text labels) - autosave stays fully automatic and invisible, so the
 // old passive "Saved" indicator is removed entirely rather than becoming a
 // fourth button. Exit uses a new door+arrow icon instead of a bare X.
-// The shared paste icon (used by every paste button in the app) is also
-// redesigned to read more clearly as "paste" (a clipboard with a page
-// peeking out) instead of a plain page-with-lines.
-//
-// builder-view.js/builder-structure.js touch `els`/`document` at module
-// scope through their import chains, so - same as every other builder-
-// view.js-adjacent test in this suite - checked via source-pattern-guard
-// tests over the raw file text, never imported directly.
+// The toolbar is checked at source level. For Paste, compare the actual
+// rendered buttons across day, session, block and node controls.
 
 function readSource(relativePath) {
   return readFileSync(fileURLToPath(new URL(relativePath, import.meta.url)), "utf8");
@@ -69,8 +63,36 @@ test("Assign to athlete keeps its own text label - it's not one of the three uni
   assert.match(toolbar, /<span>Assign to athlete<\/span>/);
 });
 
-test("ICON_PASTE is redesigned as a clipboard-with-a-page icon, still a single shared constant used by every paste button", () => {
-  assert.match(builderStructureSource, /const ICON_PASTE = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><rect x="4" y="5" width="12" height="16" rx="2">/);
+test("Paste controls share the accessible clipboard-and-arrow icon and differ from Copy", async () => {
+  const { JSDOM } = await import("jsdom");
+  const { renderBuilderBlock, renderBuilderAddBlockCard } = await import("../builder-structure.js");
+  const block = { id: "to", index: 1, name: "Target", date: "2026-09-07", sessions: [] };
+  const context = type => ({
+    clipboard: { type, name: "Source", dayId: "from" }, sessionQuickAdd: {},
+    sessionLabel: () => "Training", exerciseNodeLabel: type => type, canPasteNodeType: () => true,
+  });
+  const session = { id: "s", name: "Training", nodes: [] };
+  const day = renderBuilderBlock(block, "", "", true, context("day"));
+  const copy = JSDOM.fragment(day).querySelector('[data-action="builder-copy-day"] svg');
+  const buttons = [
+    ["day", day],
+    ["session", renderBuilderBlock(block, "", "", true, context("cross-plan-session"))],
+    ["day", renderBuilderBlock(block, "", "", false, { ...context("cross-plan-block"), programDraft: true })],
+    ["session", renderBuilderBlock(block, "", "", false, { ...context("cross-plan-session"), programDraft: true }), /^Add session/i],
+    ["block", renderBuilderAddBlockCard(context("block"))],
+    ["node", renderBuilderBlock({ ...block, sessions: [session] }, "", "", false, context("section"))],
+  ];
+  let paste;
+  for (const [type, html, label = /^Paste/i] of buttons) {
+    const button = JSDOM.fragment(html).querySelector('[data-action="builder-paste-' + type + '"]');
+    assert.match(button?.getAttribute("aria-label") || "", label, type);
+    const icon = button.querySelector('svg.builder-icon-svg[aria-hidden="true"]');
+    assert.ok(icon?.querySelector("rect") && icon.querySelector("path"), type);
+    assert.notEqual(icon.outerHTML, copy.outerHTML);
+    paste ??= icon.outerHTML;
+    assert.equal(icon.outerHTML, paste, type);
+  }
+  assert.equal((builderStructureSource.match(/const ICON_PASTE =/g) || []).length, 1);
 });
 
 test("styles.css no longer defines .builder-saved-indicator or .builder-cancel-button - both are dead now", () => {

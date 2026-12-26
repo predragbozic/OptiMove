@@ -14,7 +14,7 @@ const { state } = await import("../state.js");
 
 test("player enables hydration independently and recovery links open the right event before marking read", async () => {
   const id = "12345678-1234-4234-8234-123456789012";
-  state.currentUser = { id: "player" };
+  state.currentUser = { id: "player", activeWorkspace: { type: "athlete" } };
   state.notifications = { open: false, rows: [], unreadCount: 1 };
   const calls = [];
   globalThis.fetch = async (url, options = {}) => {
@@ -49,4 +49,53 @@ test("player enables hydration independently and recovery links open the right e
   } });
   assert.equal(state.notifications.open, false);
   assert.equal(calls.some(([url]) => url.endsWith("notice/read")), true);
+});
+
+test("staff do not request athlete preferences, including during a slow change of workspace", async () => {
+  const user = { id: "multi", activeWorkspace: { type: "club" } };
+  state.currentUser = user;
+  state.notifications = { open: false, rows: [], unreadCount: 0 };
+  const calls = [];
+  let finish;
+  globalThis.fetch = async (url, options = {}) => {
+    if (url.endsWith("calendar-weather-preferences")) {
+      calls.push(options.method || "GET");
+      if (user.activeWorkspace?.type === "athlete") return new Promise(resolve => { finish = resolve; });
+    }
+    return Response.json({ notifications: [], unreadCount: 0 });
+  };
+  const open = async () => {
+    state.notifications.open = false;
+    await handleNotificationAction({ dataset: { action: "notifications-toggle" } });
+  };
+  for (const type of ["platform", "private_coach", "team", "club", undefined]) {
+    user.activeWorkspace = { type };
+    await open();
+    assert.doesNotMatch(panel.innerHTML, /data-weather-preference/);
+  }
+  assert.deepEqual(calls, []);
+  user.activeWorkspace = { type: "athlete" };
+  await open();
+  user.activeWorkspace = { type: "club" };
+  await open();
+  finish(Response.json({ hydration: true, recovery: false }));
+  await new Promise(resolve => setImmediate(resolve));
+  await handleNotificationAction({ dataset: { action: "calendar-weather-preference", weatherPreference: "hydration" } });
+  assert.deepEqual(calls, ["GET"]);
+  assert.doesNotMatch(panel.innerHTML, /data-weather-preference/);
+});
+
+test("a late notification failure never overwrites a new user's inbox", async () => {
+  const { loadNotifications } = await import("../notifications.js");
+  let fail;
+  globalThis.fetch = () => new Promise((_, reject) => { fail = reject; });
+  state.currentUser = { id: "first" };
+  const old = loadNotifications();
+  state.currentUser = { id: "next" };
+  state.notifications = { open: false, error: "", loading: true, unreadCount: 3, rows: [] };
+  fail(new DOMException("Cancelled", "AbortError"));
+  await old;
+  assert.equal(state.notifications.error, "");
+  assert.equal(state.notifications.loading, true);
+  assert.equal(state.notifications.unreadCount, 3);
 });

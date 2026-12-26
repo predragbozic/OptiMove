@@ -131,6 +131,8 @@ test("X shows progress before waiting and ignores repeated clicks including a fr
 });
 
 test("failed X restores the button and draft so the coach can retry", async () => {
+  const { checkSessionName, requireValidSessionNames } = await import("../builder-session-name.js");
+  checkSessionName({ dataset: { sessionId: "session-1" } }, { name: "a".repeat(121) });
   const button = action("builder-discard-current-draft");
   const current = state.builder.draft;
   const progress = [];
@@ -140,6 +142,7 @@ test("failed X restores the button and draft so the coach can retry", async () =
     renderBuilderError: (error) => { failure = error; } });
   await handleBuilderDraftAction(button, activeHandlers);
   assert.equal(failure.message, "Delete failed");
+  assert.throws(requireValidSessionNames, /121\/120/);
   assert.deepEqual(progress, ["draft-1", ""]);
   assert.equal(button.disabled, false);
   assert.equal(state.builder.discardingDraftId, "");
@@ -148,6 +151,7 @@ test("failed X restores the button and draft so the coach can retry", async () =
   globalThis.fetch = async () => response({ deleted: true });
   await handleBuilderDraftAction(button, activeHandlers);
   assert.equal(state.builder.draft, null);
+  assert.doesNotThrow(requireValidSessionNames);
 });
 
 test("a response for another item preserves both locally edited dose fields", () => {

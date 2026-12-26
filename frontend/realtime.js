@@ -12,18 +12,21 @@ let realtimeSource = null;
 // once a retry succeeds, flipping the caller's indicator back). Optional -
 // callers that don't care about connection status can omit it entirely,
 // same as before this parameter existed.
-export function startRealtimeInbox(onConnectionChange, onExerciseLibraryChange) {
+export function startRealtimeInbox(onConnectionChange, onExerciseLibraryChange, realtimeSignal) {
   if (realtimeSource || !state.currentUser || typeof EventSource === "undefined") return;
   realtimeSource = new EventSource("/api/realtime");
   realtimeSource.addEventListener("messages_changed", async (event) => {
+    const signal = realtimeSignal?.();
+    if (realtimeSignal && !signal) return;
     const payload = parseRealtimePayload(event);
-    if (payload.conversationId && String(state.messages.selectedId || "") === String(payload.conversationId)) {
-      await refreshSelectedConversation({ silent: true });
+    if (state.messages.open && payload.conversationId && String(state.messages.selectedId || "") === String(payload.conversationId)) {
+      await refreshSelectedConversation({ silent: true, signal });
     }
-    await loadMessages({ silent: true });
+    await loadMessages({ silent: true, signal, realtime: true });
   });
   realtimeSource.addEventListener("notifications_changed", () => {
-    void loadNotifications({ silent: true });
+    const signal = realtimeSignal?.();
+    if (!realtimeSignal || signal) void loadNotifications({ silent: true, signal });
   });
   realtimeSource.onopen = () => {
     onConnectionChange?.(true);

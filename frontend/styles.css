@@ -677,13 +677,13 @@ body:not(.athlete-mode):not(.login-mode) .brand-mark {
      behind the fullscreen panel and locks background scroll, the same
      class-toggle convention .mobile-nav-open already uses for the nav
      drawer (see navigation.js's renderMobileNavState). */
-  body.messages-open:not(.login-mode) {
+  body.messages-open:not(.login-mode):not(.inbox-paused) {
     overflow: hidden;
   }
 
-  body.messages-open:not(.login-mode) .sidebar,
-  body.messages-open:not(.login-mode) .mobile-nav-toggle,
-  body.messages-open:not(.login-mode) .mobile-nav-backdrop {
+  body.messages-open:not(.login-mode):not(.inbox-paused) .sidebar,
+  body.messages-open:not(.login-mode):not(.inbox-paused) .mobile-nav-toggle,
+  body.messages-open:not(.login-mode):not(.inbox-paused) .mobile-nav-backdrop {
     display: none;
   }
 
@@ -693,11 +693,11 @@ body:not(.athlete-mode):not(.login-mode) .brand-mark {
      nested inside it. visibility:hidden lets .message-panel opt back in
      with visibility:visible (an inherited property, unlike display) while
      still pulling the topbar out of the accessibility tree/tab order. */
-  body.messages-open:not(.login-mode) .topbar {
+  body.messages-open:not(.login-mode):not(.inbox-paused) .topbar {
     visibility: hidden;
   }
 
-  body.messages-open:not(.login-mode) .message-panel {
+  body.messages-open:not(.login-mode):not(.inbox-paused) .message-panel {
     visibility: visible;
   }
 
@@ -8362,38 +8362,17 @@ img[data-media-id]:not([src]) {
     line-height: 1.45;
   }
 
-  /* A direct link's <video> plays in the phone's own full-screen player; the
-     small black box only waits for it. (An R2 video opens in the picture's
-     dialog instead, is-inline-video.) */
-  .media-modal.is-video:not(.is-frame-video) .media-dialog {
-    width: min(82vw, 320px);
-    height: 140px;
-    max-height: 140px;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-  }
-
-  .media-modal.is-video:not(.is-frame-video) .media-body::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: 3;
-    background: #000;
-  }
-
 }
 
-/* An embedded player (Google Drive, YouTube, any other link) on a phone held
-   upright (up to 640 px wide) or turned (up to 500 px high) is shown and
-   played inline across the screen: iPhone Safari cannot put an iframe in
-   full screen. The Close bar sits above the player so it covers none of the
-   player's own controls. */
+/* Direct and embedded videos remain usable when the phone cannot enter
+   full screen. Keep Close above the player, clear of its own controls. */
 @media (max-width: 640px), (max-height: 500px) {
 
-  .media-modal.is-video.is-frame-video {
+  .media-modal.is-video {
     padding: max(8px, env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
   }
 
-  .media-modal.is-video.is-frame-video .media-dialog {
+  .media-modal.is-video .media-dialog {
     display: flex;
     flex-direction: column;
     width: 100%;
@@ -8401,7 +8380,7 @@ img[data-media-id]:not([src]) {
     max-height: 100%;
   }
 
-  .media-modal.is-video.is-frame-video .media-header {
+  .media-modal.is-video .media-header {
     position: relative;
     inset: auto;
     flex: none;
@@ -8409,12 +8388,12 @@ img[data-media-id]:not([src]) {
     padding: 4px;
   }
 
-  .media-modal.is-video.is-frame-video .media-header .plain-button {
+  .media-modal.is-video .media-header .plain-button {
     width: 44px;
     min-height: 44px;
   }
 
-  .media-modal.is-video.is-frame-video .media-body {
+  .media-modal.is-video .media-body {
     flex: 1 1 0;
     min-height: 0;
     height: auto;
@@ -27223,6 +27202,14 @@ body:not(.athlete-mode):not(.login-mode) .builder-session-actions > .builder-ses
   gap: var(--om-space-2);
 }
 
+body:not(.athlete-mode):not(.login-mode) .builder-session-actions > .builder-session-time-inline:has([aria-invalid="true"]) {
+  grid-template-areas: "name ampm" "warning warning" "phase time";
+}
+body:not(.athlete-mode):not(.login-mode) .builder-session-time-inline > [data-session-name-error] {
+  grid-area: warning;
+  scroll-margin-block-end: calc(var(--om-bottom-nav-space, 64px) + 12px);
+}
+body:not(.athlete-mode):not(.login-mode) .builder-session-time-inline > [data-session-name-error]:empty { display: none; }
 body:not(.athlete-mode):not(.login-mode) .builder-session-time-inline > [name="name"] { grid-area: name; }
 body:not(.athlete-mode):not(.login-mode) .builder-session-time-inline > [name="amPm"] { grid-area: ampm; }
 body:not(.athlete-mode):not(.login-mode) .builder-session-time-inline > [name="bta"] { grid-area: phase; }
@@ -35624,4 +35611,18 @@ body:not(.login-mode) .content-section .calendar-grid[data-weekly-layout="vertic
   font-weight: 650;
   border: 0;
   border-radius: 8px;
+}
+
+/* Keep an unfinished message in the DOM but hide the inbox until the returning session is confirmed. */
+body.inbox-paused :is(#notificationPanel, #messagePanel, [data-notification-count], [data-message-count]) {
+  visibility: hidden;
+}
+.inbox-retry {
+  position: fixed;
+  min-height: 44px;
+  top: calc(env(safe-area-inset-top, 0px) + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1001;
+  max-width: calc(100% - 24px);
 }

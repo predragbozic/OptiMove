@@ -2703,6 +2703,7 @@ router.post("/blocks/:blockId/sessions", withBatchReuseGuard(async (req, res, ne
     if (!block) return res.status(404).json({ error: "Program block not found" });
     const finishWrite = timing.startPhase("write");
     const bta = phaseValue(req.body?.bta, ["B", "T", "A"]);
+    const name = sessionName(req.body?.name);
 
     // Correction round 4 hardening: block.plan.track_training_load_
     // default/request_rpe_default above were read by the UNLOCKED access
@@ -2777,7 +2778,7 @@ router.post("/blocks/:blockId/sessions", withBatchReuseGuard(async (req, res, ne
     const rpeEnabled = trackingEnabled && Boolean(plan.request_rpe_default);
     const { rows: [created] } = await client.query(
       `insert into plans.plan_sessions (plan_day_id, am_pm, bta, session_time, session_order, name, training_load_enabled, rpe_enabled) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
-      [block.id, phaseValue(req.body?.amPm, ["AM", "PM"]), bta, sessionTimeValue(req.body?.time), order, nullableText(req.body?.name), trackingEnabled, rpeEnabled],
+      [block.id, phaseValue(req.body?.amPm, ["AM", "PM"]), bta, sessionTimeValue(req.body?.time), order, name, trackingEnabled, rpeEnabled],
     );
     if (recordRpeOpening) await recordBuilderRpeSessionOpening(client, plan.id, created.id);
     const deferred = req.weeklySessionDeferred === true;
@@ -2802,6 +2803,7 @@ router.patch("/sessions/:sessionId", withBatchReuseGuard(async (req, res, next) 
     const session = await getEditableSession(req, req.params.sessionId);
     if (!session) return res.status(404).json({ error: "Program session not found" });
 
+    const nextName = req.body?.name === undefined ? undefined : sessionName(req.body.name);
     if (req.body?.trackingEnabled !== undefined && strictBoolean(req.body.trackingEnabled) === undefined) {
       return res.status(400).json({ error: "trackingEnabled must be true or false." });
     }
@@ -2829,7 +2831,7 @@ router.patch("/sessions/:sessionId", withBatchReuseGuard(async (req, res, next) 
       let locked;
       await withProgramChildEdit(req, session, getEditableSession, async (client, current) => {
         const sessionTime = req.body?.time !== undefined ? sessionTimeValue(req.body.time) : current.session_time;
-        const name = req.body?.name !== undefined ? nullableText(req.body.name) : current.name;
+        const name = nextName !== undefined ? nextName : current.name;
         const amPm = req.body?.amPm !== undefined ? phaseValue(req.body.amPm, ["AM", "PM"]) : current.am_pm;
         const bta = req.body?.bta !== undefined ? phaseValue(req.body.bta, ["B", "T", "A"]) : current.bta;
         const moves = (amPm ?? null) !== (current.am_pm ?? null) || (bta ?? null) !== (current.bta ?? null);
@@ -2876,7 +2878,7 @@ router.patch("/sessions/:sessionId", withBatchReuseGuard(async (req, res, next) 
     }
 
     const sessionTime = req.body?.time !== undefined ? sessionTimeValue(req.body.time) : freshSession.session_time;
-    const name = req.body?.name !== undefined ? nullableText(req.body.name) : freshSession.name;
+    const name = nextName !== undefined ? nextName : freshSession.name;
     // An included empty string ("", what the coach's own "Time of day"/
     // "Training phase" placeholder option submits) is still a real,
     // explicit clear - same as how an empty name is a real, explicit clear
@@ -6099,6 +6101,15 @@ function normalizedWeekStart(value) {
 
 function text(value) { return String(value || "").trim(); }
 function nullableText(value) { return text(value) || null; }
+
+// Match plans.plan_sessions.name varchar(120) after the usual trim and empty-to-null conversion.
+function sessionName(raw) {
+  const name = nullableText(raw);
+  if (name && [...name].length > 120) {
+    throw Object.assign(new Error("Session name can be at most 120 characters."), { status: 400 });
+  }
+  return name;
+}
 
 // plans.plan_items.sets / reps / load are varchar(80). A longer value used to reach the INSERT / UPDATE and end in
 // Postgres 22001 (a sanitized 500); it is now a 400 that names the field, before anything is written.

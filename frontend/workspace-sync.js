@@ -54,15 +54,14 @@ export function observeWorkspaceChanges(stop) {
     checkingWorkspaceIdentity(true);
   };
   const onReturn = () => {
-    if (document.hidden) return;
-    if (backgrounded) {
-      backgrounded = false;
-      if (!currentCheck()) checkingWorkspaceIdentity(false);
-    }
+    if (document.hidden || !backgrounded) return;
+    backgrounded = false;
+    if (!currentCheck()) checkingWorkspaceIdentity(false);
     if (state.activeTab !== "organization" || !state.currentUser?.id
         || state.workspaceSwitcher.pending || state.workspaceConflict) return;
     void verifyWorkspace().catch(() => {});
   };
+  window.addEventListener("blur", onHide);
   window.addEventListener("focus", onReturn);
   document.addEventListener?.("visibilitychange", () => document.hidden ? onHide() : onReturn());
   window.addEventListener("pagehide", onHide);

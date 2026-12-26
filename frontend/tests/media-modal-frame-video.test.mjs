@@ -189,6 +189,121 @@ test("4c. closing a direct link and opening a Drive video at once: the direct li
   modal.closeMedia();
 });
 
+test("a late end or full-screen exit cannot close a different direct video", () => {
+  phone({ fullscreen: true });
+  let current = null;
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => current });
+  try {
+    modal.openMedia("First", "", "https://cdn.example/a.mp4");
+    const first = current = body().querySelector("video");
+    modal.handleFullscreenChange();
+    modal.openMedia("Next", "", "https://cdn.example/b.mp4");
+    const next = body().querySelector("video");
+    first.dispatchEvent(new dom.window.Event("ended"));
+    assert.equal(els.mediaModal.hidden, false, "old end");
+    current = null;
+    modal.handleFullscreenChange();
+    assert.equal(els.mediaModal.hidden, false, "old exit");
+    current = next;
+    modal.handleFullscreenChange();
+    current = null;
+    modal.handleFullscreenChange();
+    assert.equal(els.mediaModal.hidden, true, "exit from this direct video still closes it");
+  } finally {
+    delete document.fullscreenElement;
+    modal.closeMedia();
+  }
+});
+
+test("a direct video's late ended event cannot close its fallback frame", () => {
+  phone();
+  modal.openMedia("Clip", "", "https://cdn.example/clip.mp4");
+  const video = body().querySelector("video");
+  video.dispatchEvent(new dom.window.Event("error"));
+  video.dispatchEvent(new dom.window.Event("ended"));
+  assert.ok(body().querySelector(".media-frame-video"));
+  modal.closeMedia();
+});
+
+test("automatic WebKit video full screen skips a cold video without blocking manual or standard requests", async (t) => {
+  phone();
+  const capture = await import("../app-errors-capture.js");
+  const proto = dom.window.HTMLVideoElement.prototype;
+  const reports = [];
+  const native = [];
+  t.mock.method(console, "error", () => {});
+  capture.setReporterForTests(capture.createReporter({ isSignedIn: () => true, dedupeMs: 0, send: b => reports.push(b) }));
+  proto.webkitEnterFullscreen = function () {
+    native.push(this);
+    if (!this.readyState) throw new dom.window.DOMException("test", "InvalidStateError");
+  };
+  try {
+    modal.openMedia("Cold", "", "https://cdn.example/cold.mp4");
+    const video = body().querySelector("video");
+    assert.equal(video.readyState, 0);
+    assert.equal(native.length, 0);
+    assert.deepEqual(reports, []);
+    assert.ok(video.controls);
+    modal.enterMediaFullscreen();
+    assert.deepEqual(native, [video], "the manual request is still made");
+    assert.deepEqual(reports.map(r => [r.action, r.reason]), [["enter-fullscreen", "invalidstateerror"]]);
+    Object.defineProperty(video, "readyState", { value: 1 });
+    modal.enterMediaFullscreen(true);
+    assert.equal(native.length, 2, "the native player is eligible once metadata is known");
+    const standard = phone({ fullscreen: true });
+    modal.openMedia("Standard", "", "https://cdn.example/other.mp4");
+    assert.deepEqual(standard, [body().querySelector("video")], "standard full screen still runs on open");
+    assert.equal(native.length, 2);
+    assert.equal(reports.length, 1);
+  } finally {
+    delete proto.webkitEnterFullscreen;
+    capture.setReporterForTests(null);
+    modal.closeMedia();
+  }
+});
+
+test("WebKit full screen supports void, throws and delayed rejection, including after replacement", async (t) => {
+  phone();
+  const capture = await import("../app-errors-capture.js");
+  const reports = [];
+  const proto = dom.window.HTMLVideoElement.prototype;
+  const abort = () => new dom.window.DOMException("test", "AbortError");
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  t.mock.method(console, "error", () => {});
+  capture.setReporterForTests(capture.createReporter({ isSignedIn: () => true, dedupeMs: 0, send: b => reports.push(b) }));
+  try {
+    let reject;
+    proto.webkitEnterFullscreen = () => new Promise((_, fail) => { reject = fail; });
+    const openReadyVideo = (title) => {
+      modal.openMedia(title, "", "https://cdn.example/clip.mp4");
+      Object.defineProperty(body().querySelector("video"), "readyState", { value: 1 });
+      modal.enterMediaFullscreen(true);
+    };
+    openReadyVideo("First");
+    const rejectFirst = reject;
+    openReadyVideo("Next");
+    rejectFirst(abort());
+    await tick();
+    assert.deepEqual(reports, [], "an interrupted old request is expected");
+    reject(abort());
+    await tick();
+    assert.equal(els.mediaModal.hidden, false);
+    assert.ok(body().querySelector("video[controls]"));
+    proto.webkitEnterFullscreen = () => {};
+    modal.enterMediaFullscreen();
+    proto.webkitEnterFullscreen = () => { throw new dom.window.DOMException("test", "InvalidStateError"); };
+    modal.enterMediaFullscreen();
+    assert.deepEqual(reports.map(r => [r.action, r.code, r.reason]), [
+      ["enter-fullscreen", "handler_error", "aborterror"],
+      ["enter-fullscreen", "handler_error", "invalidstateerror"],
+    ]);
+  } finally {
+    delete proto.webkitEnterFullscreen;
+    capture.setReporterForTests(null);
+    modal.closeMedia();
+  }
+});
+
 test("5. toDriveViewUrl: the file's view page for every Drive link form, nothing for anything else", () => {
   assert.equal(media.toDriveViewUrl("https://drive.google.com/file/d/FILE_1/view?usp=sharing"), "https://drive.google.com/file/d/FILE_1/view");
   assert.equal(media.toDriveViewUrl("https://drive.google.com/open?id=FILE_2"), "https://drive.google.com/file/d/FILE_2/view");
@@ -197,25 +312,16 @@ test("5. toDriveViewUrl: the file's view page for every Drive link form, nothing
   assert.equal(media.toDriveViewUrl(""), "");
 });
 
-test("6. styles.css: on a phone the black cover and the 140 px box are only for a <video>; a frame fills the screen, upright or turned, with the Close bar above it and 44 px targets", () => {
-  assert.equal(css.includes(".media-modal.is-video .media-body::after"), false, "no cover over every video any more");
-  assert.equal(/is-frame-video[^{]*::after/.test(css.replaceAll(":not(.is-frame-video)", "")), false, "nothing is drawn over a frame");
-  const native = phoneBlockOf(".media-modal.is-video:not(.is-frame-video) .media-dialog", "@media (max-width: 640px)");
-  for (const rule of native.slice(native.indexOf("{") + 1).matchAll(/([^{}]+)\{[^}]*\}/g)) {
-    const selector = rule[1].replace(/\/\*[\s\S]*?\*\//g, "").trim();
-    if (selector.startsWith(".media-modal") && /::after|height: 140px|bottom: 48px/.test(rule[0])) {
-      assert.ok(selector.includes(":not(.is-frame-video)"), `${selector} must leave a frame alone`);
-    }
-  }
-  const block = phoneBlockOf(".media-modal.is-video.is-frame-video .media-dialog", "@media (max-width: 640px), (max-height: 500px)");
-  assert.equal(block.includes(":not(.is-frame-video)"), false, "the turned-phone block holds the frame layout only, never the <video> box");
-  const dialog = ruleOf(block, ".media-modal.is-video.is-frame-video .media-dialog");
+test("6. phone video controls stay uncovered even when full screen is refused", () => {
+  assert.doesNotMatch(css, /\.media-modal\.is-video[^{]*\.media-body::after/);
+  const block = phoneBlockOf(".media-modal.is-video .media-dialog {\n    display: flex;", "@media (max-width: 640px), (max-height: 500px)");
+  const dialog = ruleOf(block, ".media-modal.is-video .media-dialog");
   assert.match(dialog, /width: 100%;/);
   assert.match(dialog, /height: 100%;/);
   assert.match(dialog, /max-height: 100%;/);
-  assert.match(ruleOf(block, ".media-modal.is-video.is-frame-video .media-header"), /position: relative;/);
-  assert.match(ruleOf(block, ".media-modal.is-video.is-frame-video .media-header .plain-button"), /min-height: 44px;/);
-  const padding = ruleOf(block, ".media-modal.is-video.is-frame-video");
+  assert.match(ruleOf(block, ".media-modal.is-video .media-header"), /position: relative;/);
+  assert.match(ruleOf(block, ".media-modal.is-video .media-header .plain-button"), /min-height: 44px;/);
+  const padding = ruleOf(block, ".media-modal.is-video");
   for (const side of ["top", "right", "bottom", "left"]) assert.match(padding, new RegExp(`env\\(safe-area-inset-${side}, 0px\\)`));
   assert.match(ruleOf(css, ".media-drive-link"), /min-height: 44px;/);
   assert.match(ruleOf(css, ".media-modal.is-frame-video .media-frame-video"), /flex: 1 1 0;/);
@@ -293,4 +399,17 @@ test("8. the Full screen button on a browser that refuses the request: the refus
     process.off("unhandledRejection", onUnhandled);
     modal.closeMedia();
   }
+});
+
+test("a policy-disabled iframe cannot trigger automatic or manual full screen", () => {
+  phone();
+  const proto = dom.window.Element.prototype;
+  let requests = 0;
+  proto.requestFullscreen = () => { requests++; };
+  try {
+    modal.openMedia("Drive", "", DRIVE_VIDEO);
+    assert.equal(body().querySelector("[data-action=enter-fullscreen]"), null);
+    modal.enterMediaFullscreen();
+    assert.equal(requests, 0);
+  } finally { modal.closeMedia(); delete proto.requestFullscreen; }
 });

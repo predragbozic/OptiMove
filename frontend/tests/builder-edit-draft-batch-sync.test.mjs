@@ -366,3 +366,125 @@ for (const calendar of [false, true]) {
     await keep;
   });
 }
+
+for (const change of ["draft", "user", "workspace"]) {
+  for (const timing of ["before", "success", "failure"]) {
+    test("health: a " + change + " change fences submit " + timing, async t => {
+      const oldUser = state.currentUser;
+      t.after(() => { state.currentUser = oldUser; });
+      state.currentUser = { id: "test", activeWorkspace: { type: "team", scopeId: "one" } };
+      const hold = Promise.withResolvers();
+      const started = Promise.withResolvers();
+      const errors = [];
+      const wait = () => { started.resolve(); return hold.promise; };
+      answer = wait;
+      const action = handleBuilderDraftAction(button("builder-submit-plan"), {
+        ...handlers, renderBuilderError: e => errors.push(e.message),
+        flushBuilderAutosaves: timing === "before" ? wait : async () => {},
+      });
+      await started.promise;
+      if (change === "draft") state.builder.draft = { ...freshDraft(), plan: { id: "changed" } };
+      if (change === "user") state.currentUser.id = "changed";
+      if (change === "workspace") state.currentUser.activeWorkspace.scopeId = "changed";
+      const selected = state.builder.draft;
+      if (timing === "failure") hold.reject(new TypeError("Lost response"));
+      else hold.resolve(Response.json({ plan: { ...freshDraft().plan, status: "active" } }));
+      await action;
+      assert.equal(posts().length, timing === "before" ? 0 : 1);
+      assert.equal(state.builder.draft === selected, true);
+      assert.equal(state.activeTab, "builder");
+      assert.deepEqual(errors, []);
+      assert.ok(!state.builder.submitOutcome);
+    });
+  }
+}
+
+test("health: interrupted submit only checks the current draft, and an unreadable plan never means saved", async t => {
+  const prior = state.currentUser;
+  t.after(() => { state.currentUser = prior; });
+  state.currentUser = { id: "coach", activeWorkspace: { type: "team", scopeId: "one" } };
+  answer = () => { throw new TypeError("Network"); };
+  await handleBuilderDraftAction(button("builder-submit-plan"), handlers);
+  assert.match(content().textContent, /Check result/);
+  await handleBuilderDraftAction(button("builder-submit-plan"), handlers);
+  await handleBuilderDraftAction(button("builder-check-submit"), handlers);
+  assert.equal(calls.at(-1).url, "/api/auth/me");
+  assert.match(content().textContent, /Check result/);
+  answer = url => url === "/api/auth/me" ? Response.json({ user: state.currentUser }) : Response.json({}, { status: 404 });
+  await handleBuilderDraftAction(button("builder-check-submit"), handlers);
+  assert.equal(posts().length, 1);
+  assert.match(content().textContent, /unavailable/i);
+  assert.doesNotMatch(content().textContent, /successfully|plan is active/i);
+});
+
+test("health: checking the result cannot update a different draft while the read is pending", async t => {
+  const prior = state.currentUser;
+  t.after(() => { state.currentUser = prior; });
+  state.currentUser = { id: "coach", activeWorkspace: { type: "team", scopeId: "one" } };
+  answer = () => { throw new TypeError("Network"); };
+  await handleBuilderDraftAction(button("builder-submit-plan"), handlers);
+  const started = Promise.withResolvers();
+  const result = Promise.withResolvers();
+  answer = url => {
+    if (url === "/api/auth/me") return Response.json({ user: state.currentUser });
+    started.resolve();
+    return result.promise;
+  };
+  const first = handleBuilderDraftAction(button("builder-check-submit"), handlers);
+  await started.promise;
+  setBuilderDraft({ ...freshDraft(), plan: { id: "B", status: "draft" } });
+  const before = renders;
+  result.resolve(Response.json({ plan: { id: "A", status: "active" } }));
+  await first;
+  assert.equal(posts().length, 1);
+  assert.equal(state.builder.draft.plan.id, "B");
+  assert.equal(state.builder.submitOutcome, null);
+  assert.equal(renders, before);
+});
+
+test("health: reviewing a draft uses the checked plan and fresh blocks, with no new write", async t => {
+  const prior = state.currentUser;
+  t.after(() => { state.currentUser = prior; });
+  state.currentUser = { id: "coach", activeWorkspace: { type: "team", scopeId: "one" } };
+  answer = () => { throw new TypeError("Network"); };
+  await handleBuilderDraftAction(button("builder-submit-plan"), handlers);
+  const checked = freshDraft();
+  checked.plan.name = "New plan from another tab";
+  checked.blocks = [{ id: "updated", sessions: [] }];
+  answer = url => Response.json(url === "/api/auth/me" ? { user: state.currentUser } : checked);
+  await handleBuilderDraftAction(button("builder-check-submit"), handlers);
+  await handleBuilderDraftAction(button("builder-review-submit"), handlers);
+  assert.equal(state.builder.draft.plan.name, checked.plan.name);
+  assert.deepEqual(state.builder.draft.blocks, checked.blocks);
+  assert.equal(posts().length, 1);
+});
+
+test("health: a return check still pending after autosave blocks the POST until a new click", async t => {
+  const prior = state.inboxPaused;
+  t.after(() => { state.inboxPaused = prior; });
+  const wait = Promise.withResolvers();
+  const save = button("builder-submit-plan");
+  const pending = handleBuilderDraftAction(save, { ...handlers, flushBuilderAutosaves: () => wait.promise });
+  state.inboxPaused = true;
+  wait.resolve();
+  await pending;
+  assert.equal(posts().length, 0);
+  assert.ok(!state.builder.submitOutcome);
+  assert.equal(save.disabled, false);
+  state.inboxPaused = false;
+  await handleBuilderDraftAction(save, handlers);
+  assert.equal(posts().length, 1);
+});
+
+test("health: check result cannot read a plan with another account's session", async t => {
+  const prior = state.currentUser;
+  t.after(() => { state.currentUser = prior; state.workspaceConflict = false; });
+  state.currentUser = { id: "coach", activeWorkspace: { type: "team", scopeId: "one" } };
+  answer = () => { throw new TypeError("Network"); };
+  await handleBuilderDraftAction(button("builder-submit-plan"), handlers);
+  answer = () => Response.json({ user: { ...state.currentUser, id: "another" } });
+  await handleBuilderDraftAction(button("builder-check-submit"), handlers);
+  assert.equal(state.workspaceConflict, true);
+  assert.equal(posts().length, 1);
+  assert.deepEqual(calls.map(c => c.url), ["/api/builder/plans/A/submit", "/api/auth/me"]);
+});

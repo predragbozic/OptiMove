@@ -1,3 +1,4 @@
+import { sessionFormValues, sessionNameIssue } from "./builder-session-name.js";
 import { builderIconGlyph } from "./builder-helpers.js";
 import { renderStoredIconHtml } from "./icon-render.js";
 import { renderExerciseThumb } from "./exercise-view-modes.js";
@@ -15,10 +16,7 @@ export const ICON_DOOR_EXIT = `<svg viewBox="0 0 24 24" class="builder-icon-svg"
 // Copy, ClipboardPaste, Eye and Trash2 follow the Lucide 1.17.0 Builder sketch.
 const ICON_COPY = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg>`;
 export const ICON_TRASH = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M3 6h18"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`;
-// A clipboard with a page peeking out from behind it - reads as "paste"
-// more clearly than a bare page-with-lines, matching the coach's reference
-// image. Single shared constant - every paste button in the app uses this
-// one icon, so this one change updates all of them at once.
+// Clipboard with an arrow, shared by the Builder's paste controls.
 const ICON_PASTE = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><path d="M11 14h10"></path><path d="M16 4h2a2 2 0 0 1 2 2v1.344"></path><path d="m17 18 4-4-4-4"></path><path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113"></path><rect x="8" y="2" width="8" height="4" rx="1"></rect></svg>`;
 const ICON_PENCIL = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><path d="M4 20l1-4.5L15.5 5 19 8.5 8.5 19 4 20z"></path><path d="M13 7l4 4"></path></svg>`;
 const ICON_IMPORT = `<svg viewBox="0 0 24 24" class="builder-icon-svg" aria-hidden="true"><path d="M12 3v11"></path><path d="M8 10l4 4 4-4"></path><path d="M5 17v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2"></path></svg>`;
@@ -392,6 +390,18 @@ export function renderBuilderTrainingLoadSettings(draft) {
   `;
 }
 
+function renderSessionForm(session, weekBusy) {
+  const values = sessionFormValues(session);
+  const issue = values.nameIssue || sessionNameIssue(values.name);
+  const errorId = `session-name-error-${escapeAttr(session.id)}`;
+  return `<form class="builder-session-time-inline" data-builder-form="update-session" data-builder-autosave data-session-id="${escapeAttr(session.id)}"${weekBusy ? " inert" : ""}>
+    <input type="text" name="name" class="builder-text-input builder-session-name-input" value="${escapeAttr(values.name || "")}" placeholder="Session name (optional)" aria-label="Session name (optional)" aria-invalid="${Boolean(issue)}" aria-describedby="${errorId}" title="Session name (optional) - up to 120 characters">
+    ${renderSessionEditPhaseSelects(values)}
+    <input type="time" name="time" class="builder-text-input builder-session-time-input" value="${escapeAttr(values.time || "")}" aria-label="Specific session time (optional)" title="Specific session time (optional)">
+    <span id="${errorId}" class="builder-error" data-session-name-error role="alert">${escapeHtml(issue)}</span>
+  </form>`;
+}
+
 export function renderBuilderBlock(block, selectedSessionId, selectedNodeId, isWeekly = false, context) {
   // A weekly program template's day (docs/ai/weekly-program-template-plan.md):
   // "Day N" of its template week, no rename and no single-day delete.
@@ -420,7 +430,7 @@ export function renderBuilderBlock(block, selectedSessionId, selectedNodeId, isW
           <div class="builder-session-row"><button class="builder-session ${session.id === selectedSessionId ? "is-active" : ""}" data-action="builder-select-session" data-session-id="${escapeAttr(session.id)}">
             ${session.name ? `<strong class="builder-session-name">${escapeHtml(session.name)}</strong>` : ""}
             <span class="builder-session-badge-row"><span>${escapeHtml(context.sessionLabel(session))}</span><span>${session.nodes.reduce((total, node) => total + node.items.length, 0)} exercises</span></span>
-          </button><div class="builder-session-actions"><form class="builder-session-time-inline" data-builder-form="update-session" data-builder-autosave data-session-id="${escapeAttr(session.id)}"><input type="text" name="name" class="builder-text-input builder-session-name-input" value="${escapeAttr(session.name || "")}" placeholder="Session name (optional)" aria-label="Session name (optional)" title="Session name (optional) - shown alongside the AM/PM and training-phase labels, not instead of them">${renderSessionEditPhaseSelects(session)}<input type="time" name="time" class="builder-text-input builder-session-time-input" value="${escapeAttr(session.time || "")}" aria-label="Specific session time (optional)" title="Specific session time (optional)"></form>${isWeekly ? renderSessionTrainingLoadControls(session, context.canEditRpeSettings) : ""}${renderBuilderAddTriggers(session, "", ALL_NODE_TYPES, context)}${renderDeleteIconButton("builder-delete-session", `data-session-id="${escapeAttr(session.id)}"`, "Delete session")}${renderNodePasteButton(session.id, "", "session", context)}</div>${isWeekly ? context.k3Session?.(block, session) || "" : ""}${isWeekly ? context.sessionEvent?.(block, session) || "" : ""}</div>
+          </button><div class="builder-session-actions">${renderSessionForm(session, context.templateWeekBusy)}${isWeekly ? renderSessionTrainingLoadControls(session, context.canEditRpeSettings) : ""}${renderBuilderAddTriggers(session, "", ALL_NODE_TYPES, context)}${renderDeleteIconButton("builder-delete-session", `data-session-id="${escapeAttr(session.id)}"`, "Delete session")}${renderNodePasteButton(session.id, "", "session", context)}</div>${isWeekly ? context.k3Session?.(block, session) || "" : ""}${isWeekly ? context.sessionEvent?.(block, session) || "" : ""}</div>
           ${isWeekly ? context.k3SessionNote?.(block, session) || "" : ""}
           ${isWeekly ? context.sessionEventNote?.(block, session) || "" : ""}
           ${isInlineAddHere(session, "", context) ? renderBuilderInlineAddForm(session, "", context) : ""}

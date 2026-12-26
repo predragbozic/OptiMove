@@ -102,7 +102,7 @@ test("other autosave forms (update-block, update-node, update-session, update-pl
 });
 
 test("handleContentInput ALSO re-arms the same per-item debounce on every keystroke (not just blur) for an update-item field - this is what closes the mid-typing rebuild gap", () => {
-  const body = sliceFunction(appJsSource, "handleContentInput", 1400);
+  const body = appJsSource.match(/^function handleContentInput\(event\) \{[\s\S]*?^\}/m)?.[0] ?? "";
   assert.match(body, /const updateItemForm = event\.target\.closest\('\[data-builder-form="update-item"\]\[data-builder-autosave\]'\);/);
   assert.match(body, /if \(updateItemForm && event\.target\.matches\("input, textarea"\)\) \{\s*scheduleBuilderItemAutosave\(updateItemForm\);\s*return;\s*\}/);
 });

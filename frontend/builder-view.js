@@ -101,6 +101,7 @@ function builderStructureContext() {
     exerciseNodeLabel,
     findBuilderSession: (id) => findBuilderSession(state.builder.draft, id),
     selectedSessionId: state.builder.selectedSessionId,
+    templateWeekBusy: Boolean(state.builder.templateWeekBusy),
     canEditRpeSettings: state.builder.draft?.plan?.canEditRpeSettings === true,
     sessionLabel,
     inlineAddOpen: state.builder.inlineAddOpen,
@@ -887,6 +888,26 @@ function renderBuilderInner() {
         ${state.builder.athletePickerOpen ? renderBuilderAthletePicker(state) : ""}
       </section>
     `;
+    return;
+  }
+
+  const outcome = state.builder.submitOutcome;
+  if (outcome && outcome.planId === draft.plan.id) {
+    const [message, action, label] = {
+      unknown: ["We didn't receive confirmation. Check the plan before saving again.", "builder-check-submit", "Check result"],
+      retry: ["We couldn't check the plan. Reconnect and check again.", "builder-check-submit", "Check result"],
+      draft: ["This plan is still a draft. Review your changes before saving again.", "builder-review-submit", "Review draft"],
+      active: ["This plan is active. Open your plans to review the saved version.", "builder-open-plans", "Open plans"],
+      unavailable: ["This draft is unavailable. Open your plans to see if the changes were saved.", "builder-open-plans", "Open plans"],
+    }[outcome.stage];
+    els.content.innerHTML = `<section class="content-section builder-workspace">
+      <div class="builder-batch-edit" role="status" aria-live="polite">
+        <p>${message}</p>
+        <div class="builder-batch-edit-actions">
+          <button class="plain-button builder-batch-edit-primary" type="button" data-action="${action}">${label}</button>
+        </div>
+      </div>
+    </section>`;
     return;
   }
 
