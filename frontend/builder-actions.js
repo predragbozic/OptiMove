@@ -1,4 +1,7 @@
+import { flushSessionNames, hasSessionNameEdits, pruneSessionNames, saveSessionFields } from "./builder-session-name.js";
 import { api } from "./api.js";
+import { currentUserWorkspaceContextParts } from "./access.js";
+import { conflict, sameWorkspace, workspaceRevision } from "./workspace-sync.js";
 import { canConfirmDayPaste, isWeeklyTemplateDraft, pickerSourceLocked } from "./builder-weekly-template-view.js";
 import { builderRpeReviewContext, closeBuilderRpeReview, currentBuilderRpeReview, matchesBuilderRpeReview, offerBuilderRpeReview } from "./builder-rpe-review.js";
 import { matchingAthletes } from "./athlete-list-tools.js";
@@ -126,7 +129,9 @@ function pasteTarget(hasDestination = () => true) {
 
 export function setBuilderDraft(nextDraft, options = {}) {
   if (!state.builder.copiedWeeks?.some(row => row.planId === nextDraft?.plan?.id)) state.builder.copiedWeeks = [];
+  pruneSessionNames(nextDraft);
   if (!nextDraft || state.builder.draft?.plan?.id !== nextDraft.plan?.id) {
+    state.builder.submitOutcome = null;
     pasteGeneration++;
     state.builder.overwriteDayConfirm = null;
     state.builder.blockPicker = emptyBlockPicker();
@@ -168,7 +173,7 @@ export function setBuilderDraft(nextDraft, options = {}) {
   // K3: the event's band stays with its own plans, another plan ends it, and
   // a plan of a remembered context gets it back (central-calendar-k3-actions.js).
   k3AdoptDraft(state.builder.draft);
-  if (state.builder.draft.batchSyncPending) scheduleBuilderExerciseSync(state.builder.draft.plan.id);
+  if (state.builder.draft.batchSyncPending && options.resumeExerciseSync !== false) scheduleBuilderExerciseSync(state.builder.draft.plan.id);
   return state.builder.draft;
 }
 
@@ -514,6 +519,7 @@ export async function handleBuilderPlanAction(action, handlers) {
   if (state.builder.weeklyCopySending && ["builder-duplicate-plan", "builder-close-copy-plan", "builder-select-copy-athlete", "builder-confirm-duplicate-plan"].includes(type)) return true;
   if (type === "builder-duplicate-plan") {
     const intent = action.dataset.intent === "assign" ? "assign" : "copy";
+    if (intent === "assign" && hasSessionNameEdits()) await flushSessionNames();
     state.builder.copyPlanId = action.dataset.planId || "";
     // "Assign to athlete" is only ever triggered from the open Builder, for
     // the plan currently being edited - use its own name directly rather
@@ -576,6 +582,7 @@ export async function handleBuilderPlanAction(action, handlers) {
       const athleteIds = state.builder.copyAthleteIds?.length
         ? state.builder.copyAthleteIds
         : (state.builder.copyAthleteId ? [state.builder.copyAthleteId] : []);
+      if (isAssign && hasSessionNameEdits()) await flushSessionNames();
       let duplicateSourceId = state.builder.copyPlanId;
       if (isAssign && state.builder.copyIsEditDraft) {
         // This template is currently open as an edit-draft (draft.plan.isEditDraft) -
@@ -1736,10 +1743,82 @@ function batchEditOutcomeUnknown(error) {
   return !error?.status || error.status >= 500;
 }
 
+// Autosaves can replace the draft object. Bind Save to the original plan,
+// actor and workspace, without rejecting fresh data for that same plan.
+function submitIdentity() {
+  return JSON.stringify([state.activeTab, state.builder.draft?.plan?.id,
+    ...currentUserWorkspaceContextParts(), workspaceRevision()]);
+}
+
+function stillEditing(builder, identity) {
+  return state.builder === builder && !state.workspaceConflict && !state.workspaceSwitcher?.pending
+    && identity === submitIdentity();
+}
+
+async function checkSubmit(action, handlers, outcome) {
+  const builder = state.builder;
+  const current = () => builder.submitOutcome === outcome && stillEditing(builder, outcome.identity);
+  if (action.disabled || !current()) return;
+  action.disabled = true;
+  const options = { cache: "no-store", signal: globalThis.AbortSignal?.timeout?.(15000) };
+  try {
+    const { user } = await api("/api/auth/me", options);
+    if (!current()) return;
+    if (!user?.id || user.id !== state.currentUser?.id || !sameWorkspace(user.activeWorkspace, state.currentUser.activeWorkspace)) {
+      conflict("unverified");
+      return;
+    }
+    // The edit draft or an empty plan may disappear. A 404 cannot tell
+    // us whether it was saved, discarded, or is no longer accessible.
+    const path = `/api/builder/plans/${encodeURIComponent(outcome.planId)}`;
+    const checked = await api(path, options);
+    if (!current()) return;
+    const plan = checked?.plan;
+    if (plan?.id !== outcome.planId) outcome.stage = "retry";
+    else if (plan.status === "active") outcome.stage = "active";
+    else if (plan.status === "draft" && Array.isArray(checked.blocks)) {
+      outcome.checkedDraft = checked;
+      outcome.stage = "draft";
+    } else outcome.stage = "retry";
+  } catch (error) {
+    if (!current()) return;
+    if ([401, 403].includes(error?.status)) {
+      conflict("unverified");
+      return;
+    }
+    outcome.stage = error?.status === 404 && error.path !== "/api/auth/me" ? "unavailable" : "retry";
+  }
+  if (current()) handlers.renderBuilder();
+}
+
 export async function handleBuilderDraftAction(action, handlers) {
   // A batch-edit choice ("All athletes", "Only {name}", "Apply to the
   // others") is the Save itself, with who gets the changes.
   const requested = action.dataset.action;
+  const outcome = state.builder.submitOutcome;
+  if (outcome && outcome.planId === state.builder.draft?.plan?.id) {
+    if (!stillEditing(state.builder, outcome.identity)) {
+      if (["builder-check-submit", "builder-review-submit", "builder-open-plans"].includes(requested)
+          && !state.workspaceSwitcher?.pending) conflict("unverified");
+      return true;
+    }
+    if (state.inboxPaused && ["builder-review-submit", "builder-open-plans"].includes(requested)) {
+      handlers.renderBuilderError(new Error("Reconnect to verify your account before opening the plan."));
+      return true;
+    }
+    if (requested === "builder-check-submit") await checkSubmit(action, handlers, outcome);
+    if (requested === "builder-review-submit" && outcome.stage === "draft") {
+      // Another tab may have changed the draft since the original click.
+      // Review the checked snapshot without scheduling any group update.
+      setBuilderDraft(outcome.checkedDraft, { preserveBatch: false, resumeExerciseSync: false });
+      state.builder.submitOutcome = null;
+      handlers.renderBuilder();
+    }
+    if (requested === "builder-open-plans" && ["active", "unavailable"].includes(outcome.stage)) {
+      await exitBuilderToPlanContext(state.builder.draft.plan, handlers);
+    }
+    return true;
+  }
   if (requested === "builder-keep-exercise-changes-local") {
     const draft = state.builder.draft;
     const planId = draft?.plan?.id;
@@ -1812,13 +1891,19 @@ export async function handleBuilderDraftAction(action, handlers) {
     // Save's COMMIT, so a draft that is gone was saved (or discarded elsewhere).
     const draft = state.builder.draft;
     if (!draft || action.disabled) return true;
+    const builder = state.builder;
+    const identity = submitIdentity();
+    const choice = builder.batchEditChoice;
+    const current = () => stillEditing(builder, identity) && builder.batchEditChoice === choice;
     action.disabled = true;
     try {
-      await api(`/api/builder/plans/${encodeURIComponent(draft.plan.id)}`);
+      await api(`/api/builder/plans/${encodeURIComponent(draft.plan.id)}`, { cache: "no-store" });
+      if (!current()) return true;
       // The draft is still open: nothing was saved.
       state.builder.batchEditChoice = { stage: "notSaved" };
       handlers.renderBuilder();
     } catch (error) {
+      if (!current()) return true;
       if (error?.status === 404) {
         invalidateBuilderDraftsCache();
         state.builder.batchEditChoice = { stage: "closed" };
@@ -1859,15 +1944,38 @@ export async function handleBuilderDraftAction(action, handlers) {
     // after a failed save - innerHTML round-trips the actual icon markup.
     const originalHTML = action.innerHTML;
     action.textContent = "Saving…";
+    const builder = state.builder;
+    const identity = submitIdentity();
+    const current = () => stillEditing(builder, identity);
+    const actor = state.currentUser?.id;
+    const requireVerifiedSession = () => {
+      if (state.inboxPaused) throw new Error("We need to verify your account before saving. Reconnect, then save again.");
+    };
+    let awaitingSubmit = false;
+    let acknowledged = false;
     let payload, context;
     if (confirming) {
       review.confirming = true;
       handlers.renderBuilder();
     }
     try {
+      requireVerifiedSession();
       await handlers.flushBuilderAutosaves?.();
-      await builderMutationQueue;
-      const currentDraft = state.builder.draft || draft;
+      if (current()) await builderMutationQueue;
+      if (!current()) {
+        if (confirming) {
+          closeBuilderRpeReview(review);
+          if (!state.workspaceConflict && !state.workspaceSwitcher?.pending && actor === state.currentUser?.id
+              && state.builder === builder && state.builder.draft === draft && state.activeTab === "builder") {
+            handlers.renderBuilderError(new Error("Save again to review the current Training Load settings."));
+          }
+        }
+        return true;
+      }
+      // A backgrounded tab can return with a different session cookie
+      // before the account check has updated the local workspace.
+      requireVerifiedSession();
+      const currentDraft = state.builder.draft;
       if (localExerciseResolutions.has(currentDraft.plan.id)) throw new Error("Wait for the group update to be resolved.");
       if (currentDraft.weeklyWorkingDraftUnavailable && !state.builder.k3 && state.builder.batchSync) {
         throw new Error("Another athlete's plan already has its own changes. Uncheck Apply changes to all athletes to save only this draft.");
@@ -1884,16 +1992,20 @@ export async function handleBuilderDraftAction(action, handlers) {
       payload = confirming ? review.payload : isWorkingGroupSave
         ? { responseMode: "summary", syncBatch: true, weeklyWorkingDraft: true }
         : withBatchSyncPayload({ responseMode: "summary", ...(batchExtra || {}) });
+      awaitingSubmit = true;
       const result = await api(`/api/builder/plans/${encodeURIComponent(currentDraft.plan.id)}/submit`, {
         method: "POST",
         body: JSON.stringify(confirming ? { ...payload, rpeReviewToken: review.token } : payload),
       });
+      awaitingSubmit = false;
+      acknowledged = true;
       // A successful Submit removed this draft, even if the user navigated meanwhile.
       invalidateBuilderDraftsCache();
       if (confirming) {
         closeBuilderRpeReview(review);
         if (!matchesBuilderRpeReview(context)) return true;
       }
+      if (!current()) return true;
       state.builder.sessionsLocked = null;
       if (result?.deleted && result?.empty) {
         await exitBuilderToPlanContext(draft.plan, handlers, { finishedId: currentDraft.plan.id });
@@ -1918,9 +2030,15 @@ export async function handleBuilderDraftAction(action, handlers) {
       state.builder.batchEditChoice = null;
       await exitBuilderToPlanContext(result?.plan || draft.plan, handlers, { finishedId: currentDraft.plan.id });
     } catch (error) {
-      if (confirming) {
-        closeBuilderRpeReview(review);
-        if (context && !matchesBuilderRpeReview(context)) return true;
+      // A failure while opening the next screen is not a failed Save.
+      if (acknowledged) throw error;
+      if (confirming) closeBuilderRpeReview(review);
+      if (!current() || (confirming && context && !matchesBuilderRpeReview(context))) return true;
+      if (awaitingSubmit && !batchExtra && !error?.status) {
+        invalidateBuilderDraftsCache();
+        builder.submitOutcome = { planId: draft.plan.id, identity, stage: "unknown" };
+        handlers.renderBuilder();
+        return true;
       }
       if (error?.status === 409 && error.data?.code === "rpe_recovery_required") {
         action.disabled = false;
@@ -1978,7 +2096,7 @@ export async function handleBuilderDraftAction(action, handlers) {
           handlers.renderBuilder();
           return true;
         }
-        if (batchEditOutcomeUnknown(error)) {
+        if (awaitingSubmit && batchEditOutcomeUnknown(error)) {
           state.builder.batchEditChoice = { stage: "unconfirmed" };
           handlers.renderBuilder();
           return true;
@@ -2028,6 +2146,7 @@ export async function handleBuilderDraftAction(action, handlers) {
       handlers.renderBuilderError(error);
       return true;
     }
+    pruneSessionNames(null);
     // Deletion succeeded: a subsequent navigation failure must never make
     // the deleted draft available for another discard attempt.
     await exitBuilderToPlanContext(plan, handlers);
@@ -2327,7 +2446,9 @@ export async function submitBuilderForm(form, handlers) {
       const input = form.querySelector?.('input[name="time"]');
       if (input) input.value = data.time;
     }
-    setBuilderDraft(await queuedBuilderApi(`/api/builder/sessions/${encodeURIComponent(form.dataset.sessionId)}`, { method: "PATCH", body: JSON.stringify(withBatchSyncPayload(data)) }));
+    const saved = await saveSessionFields(form, data, () => queuedBuilderApi(`/api/builder/sessions/${encodeURIComponent(form.dataset.sessionId)}`, { method: "PATCH", body: JSON.stringify(withBatchSyncPayload(data)) }));
+    if (!saved) return;
+    setBuilderDraft(saved);
   }
   if (mode === "add-node") {
     setBuilderDraft(await addBuilderWorkingStructure(`/api/builder/sessions/${encodeURIComponent(form.dataset.sessionId)}/nodes`, "weekly-node", form.dataset.sessionId, workingAdditionPayload(data) || withBatchSyncPayload(data)));

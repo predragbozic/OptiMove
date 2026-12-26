@@ -205,3 +205,18 @@ test("a stale confirmation asks to review the saved draft again", async () => {
   assert.equal(currentBuilderRpeReview(), null);
   assert.deepEqual(errors, ["The draft is still saved. Save again to review the current Training Load settings."]);
 });
+
+test("health: a conflict during RPE confirmation must not repaint the previous draft", async t => {
+  const prior = state.workspaceConflict;
+  t.after(() => { state.workspaceConflict = prior; });
+  respond(() => reviewResponse());
+  await activate("builder-batch-edit-only");
+  let repaints = 0;
+  handlers.renderBuilder = () => { if (state.workspaceConflict) repaints++; };
+  handlers.flushBuilderAutosaves = async () => { state.workspaceConflict = true; };
+  await activate("builder-rpe-review-confirm");
+  assert.equal(currentBuilderRpeReview(), null);
+  assert.equal(requests.length, 1);
+  assert.equal(repaints, 0);
+  assert.deepEqual(errors, []);
+});

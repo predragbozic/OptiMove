@@ -464,7 +464,13 @@ test("16c. regression guard: the reorder arrows stay vertical (up/down) at every
   const css = await readFile(path.join(frontendDir, "styles.css"), "utf8");
   assert.match(css, /\.builder-item-move-up \.builder-icon-svg \{ transform: rotate\(0deg\); \}/);
   assert.match(css, /\.builder-item-move-down \.builder-icon-svg \{ transform: rotate\(180deg\); \}/);
-  assert.doesNotMatch(css, /rotate\(-?90deg\)/, "no rule anywhere should rotate the reorder arrows onto their side");
+  // Other controls (e.g. disclosure chevrons) rotate sideways by design.
+  // Include overrides nested in media rules, and check the computed direction in Chrome too.
+  for (const [, selector, declarations] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (/\.builder-item-move-(?:up|down)\b/.test(selector)) {
+      assert.doesNotMatch(declarations, /rotate\(\s*[+-]?90deg\s*\)/i, selector.trim());
+    }
+  }
 });
 
 test("16d. the quick-dose fields (Sets/Reps/Load, shown before an exercise is added) use 'e.g.' placeholders, not bare numbers that could be mistaken for an entered value", async () => {

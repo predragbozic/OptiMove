@@ -260,6 +260,8 @@ test("6. copyDaySessions (Phase 1's day-to-day paste) carries the session's name
   );
   const planId = plan.rows[0].id;
   cleanupPlanIds.add(planId);
+  // Weekly plans require a matching owner for the day-copy route.
+  await query("insert into training_load.plan_workspace_ownership(plan_id,owner_scope,owner_user_id) values($1,'user',$2)", [planId, coach.id]);
   const sourceDay = await query(
     `insert into plans.plan_days (plan_id, date, day_order, block_index, block_order, block_type) values ($1, '2026-12-07', 1, 1, 1, 'session') returning id`,
     [planId],
@@ -278,4 +280,36 @@ test("6. copyDaySessions (Phase 1's day-to-day paste) carries the session's name
   assert.equal(res.status, 200, `expected 200, got ${res.status}: ${JSON.stringify(res.body)}`);
   const targetBlock = res.body.blocks.find((block) => block.id === targetDay.rows[0].id);
   assert.equal(targetBlock.sessions[0].name, "Named session", "the copied-in day's session must keep its custom name");
+});
+
+test("session name limit on create and edit counts trimmed code points without changing other fields", async () => {
+  const coach = await makeCoach("boundary");
+  const { blockId, sessionId } = await makeTemplateWithNamedSessionBlock(coach.id);
+  const name120 = "č".repeat(119) + "🏃";
+  const over = name120 + "!";
+  const call = (method, name, extra = {}) => api(method === "POST"
+    ? `/api/builder/blocks/${blockId}/sessions` : `/api/builder/sessions/${sessionId}`,
+    { method, cookie: coach.cookie, body: { name, ...extra } });
+  for (const method of ["POST", "PATCH"]) {
+    for (const name of ["a".repeat(119), name120]) {
+      const result = await call(method, " " + name + " ");
+      assert.equal(result.status, method === "POST" ? 201 : 200);
+      assert.ok(result.body.blocks[0].sessions.some(row => row.name === name));
+    }
+    const bad = await call(method, over, { amPm: "PM", time: "13:45" });
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error, /session name.*120/i);
+  }
+  const withTracking = await call("PATCH", over, { trackingEnabled: true, rpeEnabled: true });
+  assert.equal(withTracking.status, 400);
+  assert.match(withTracking.body.error, /session name.*120/i);
+  const { rows } = await query("select id, name, am_pm, session_time, rpe_enabled from plans.plan_sessions where plan_day_id = $1", [blockId]);
+  assert.equal(rows.length, 3);
+  const original = rows.find(row => row.id === sessionId);
+  assert.equal(original.name, name120);
+  assert.equal(original.am_pm, "AM");
+  assert.equal(original.session_time, null);
+  assert.equal(original.rpe_enabled, false);
+  assert.equal(findSession((await call("PATCH", undefined, { time: "11:00" })).body, sessionId).name, name120);
+  assert.equal(findSession((await call("PATCH", "  ")).body, sessionId).name, "");
 });

@@ -1,36 +1,43 @@
 import { isInstalledDisplay, phoneInstallBrowser } from "./phone-install-guide.js";
 import { api } from "./api.js";
 import { els } from "./dom.js";
-import { openMessageConversation } from "./messages.js";
+import { beginMessageNavigation, cancelMessageNavigation, openMessageConversation } from "./messages.js";
 import { fitPanelToViewport } from "./panel-fit.js";
 import { state } from "./state.js";
 import { beginRpeOpening } from "./rpe-opening.js";
 import { escapeAttr, escapeHtml } from "./utils.js";
 
 const weatherPreferencesPath = "/api/notifications/calendar-weather-preferences";
-let weatherPreferences;
-let weatherPreferencesAccount;
-let weatherPreferencesSaving = false;
-let weatherPreferencesError = "";
+let weatherPanel;
+
+function currentWeatherPanel() {
+  return state.notifications?.open && state.currentUser?.activeWorkspace?.type === "athlete" && !state.workspaceConflict
+    && !state.workspaceSwitcher?.pending && weatherPanel?.user === state.currentUser
+    && weatherPanel?.inbox === state.notifications ? weatherPanel : null;
+}
 
 async function readWeatherPreferences() {
-  const account = state.currentUser?.id;
-  if (!account) return;
-  weatherPreferences = null;
-  weatherPreferencesAccount = account;
-  weatherPreferencesError = "";
+  const user = state.currentUser;
+  if (!user?.id || user.activeWorkspace?.type !== "athlete" || state.workspaceConflict || state.workspaceSwitcher?.pending) {
+    weatherPanel = null;
+    return;
+  }
+  if (currentWeatherPanel()?.saving) return;
+  const panel = weatherPanel = { user, inbox: state.notifications };
   try {
-    const value = await api(weatherPreferencesPath);
-    if (state.currentUser?.id === account && weatherPreferencesAccount === account && !weatherPreferencesSaving) weatherPreferences = value;
-  } catch { /* Accounts without an athlete profile do not get these controls. */ }
-  renderNotifications();
+    const preferences = await api(weatherPreferencesPath);
+    if (panel !== currentWeatherPanel()) return;
+    panel.preferences = preferences;
+  } catch { /* The server decides whether this profile has active athlete access. */ }
+  if (panel === currentWeatherPanel()) renderNotifications();
 }
 
 const pushRoute = "/api/notifications/program-push";
 let pushKey;
 let pushSubscription;
 let pushEnabled = false;
-let pushBusy = false;
+let pushBusy = null;
+let refreshPushOnReturn = false;
 let pushStatus = "";
 const shownPushInvites = new Set();
 let dismissPushInvite;
@@ -175,6 +182,10 @@ export async function closeProgramPushAlerts() {
 
 export function resetProgramPushSession() {
   pushSession++;
+  permissionPrompt?.resolve?.(false);
+  permissionPrompt = null;
+  pushBusy = null;
+  refreshPushOnReturn = false;
   shownPushInvites.clear();
   clearInstallReminder();
   reminderAccount = undefined;
@@ -191,9 +202,12 @@ async function loadProgramPushControl() {
       || !navigator.serviceWorker) return;
   const session = pushSession;
   const account = state.currentUser?.id;
+  const current = notificationActionGuard();
+  if (!current()) return;
   const [config, registration] = await Promise.all([api(pushRoute), navigator.serviceWorker.getRegistration("/")]);
+  if (!current()) return;
   const subscription = await registration?.pushManager.getSubscription();
-  if (session !== pushSession || state.currentUser?.id !== account) return;
+  if (!current() || session !== pushSession || state.currentUser?.id !== account) return;
   pushKey = config.publicKey;
   pushSubscription = subscription;
   pushEnabled = Boolean(config.enabled && pushSubscription);
@@ -263,38 +277,41 @@ export async function offerPhoneOnboarding() {
 }
 
 async function toggleProgramPush() {
-  if (pushBusy) return;
-  const account = state.currentUser?.id;
+  const prompt = { current: notificationActionGuard() };
   const session = pushSession;
-  const isCurrent = () => session === pushSession && state.currentUser?.id === account;
-  pushBusy = true;
+  const isCurrent = () => session === pushSession && prompt.current();
+  if (pushBusy || !isCurrent()) return;
+  let finish;
+  pushBusy = new Promise(resolve => { finish = resolve; });
   pushStatus = "";
   try {
     const enabled = !pushEnabled;
     if (enabled) {
       const key = pushKey;
       if (!key) return;
+      permissionPrompt = prompt;
       const permission = await Notification.requestPermission();
+      if (prompt.verified && !await prompt.verified) return;
+      if (permissionPrompt === prompt) permissionPrompt = null;
       if (!isCurrent()) return;
       if (permission !== "granted") {
         pushStatus = "Allow notifications in your device settings to continue.";
         return;
       }
       await navigator.serviceWorker.register("/push-worker.js");
+      if (!isCurrent()) return;
       const registration = await navigator.serviceWorker.ready;
+      if (!isCurrent()) return;
       const staleSubscription = await registration.pushManager.getSubscription();
       if (!isCurrent()) return;
       if (staleSubscription) await staleSubscription.unsubscribe();
       if (!isCurrent()) return;
       const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-      if (!isCurrent()) {
-        await subscription.unsubscribe();
-        return;
-      }
+      if (!isCurrent()) return;
       try {
         await api(pushRoute, { method: "PUT", body: JSON.stringify({ ...subscription.toJSON(), enabled }) });
       } catch (error) {
-        if (error.status !== 409) await subscription.unsubscribe();
+        if (isCurrent() && error.status !== 409) await subscription.unsubscribe();
         throw error;
       }
       if (!isCurrent()) return;
@@ -312,15 +329,21 @@ async function toggleProgramPush() {
   } catch {
     if (isCurrent()) pushStatus = "Could not change program alerts on this device.";
   } finally {
-    pushBusy = false;
-    renderNotifications();
+    if (permissionPrompt === prompt) permissionPrompt = null;
+    if (session === pushSession) pushBusy = null;
+    finish();
+    if (isCurrent()) renderNotifications();
   }
 }
 
 export async function openProgramPushNotice(id) {
+  const current = notificationActionGuard();
+  if (!current()) return;
   try {
     const { notification } = await api(`${pushRoute}/${encodeURIComponent(id)}`);
+    if (!current()) return;
     await loadNotifications({ silent: true });
+    if (!current()) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("notification");
     window.history.replaceState(window.history.state, "", url);
@@ -329,6 +352,7 @@ export async function openProgramPushNotice(id) {
     renderNotifications();
     els.notificationPanel.querySelector(`[data-notification-id="${id}"]`)?.click();
   } catch {
+    if (!current()) return;
     state.notifications.open = true;
     renderNotifications();
   }
@@ -343,24 +367,91 @@ const requestIds = rows => (rows || []).filter(n =>
   || (["calendar_question_asked", "calendar_question_moved"].includes(n.type) && n.metadata?.kind === "rpe"))
   .map(n => [n.type, n.id, n.metadata?.questionId, n.body].join(":")).sort().join("|");
 
-export async function loadNotifications({ silent = false } = {}) {
-  if (!state.currentUser) return;
-  const user = state.currentUser;
+let notificationsRead;
+
+// A successful recheck reopens the panel, never a previous click.
+let actionRevision = 0;
+let permissionPrompt;
+
+export function notificationActionGuard() {
+  const revision = actionRevision;
   const inbox = state.notifications;
-  state.notifications.loading = !silent;
+  const user = state.currentUser;
+  const id = user?.id;
+  const { type, scopeId } = user?.activeWorkspace || {};
+  return () => revision === actionRevision && !state.inboxPaused && !state.workspaceConflict
+    && !state.workspaceSwitcher?.pending && state.notifications === inbox && user === state.currentUser
+    && user?.id === id && user?.activeWorkspace?.type === type && user?.activeWorkspace?.scopeId === scopeId;
+}
+
+export function finishNotificationCheck(verified) {
+  permissionPrompt?.resolve?.(verified);
+  if (verified && refreshPushOnReturn) {
+    refreshPushOnReturn = false;
+    // A PUT already on the wire may settle after verification. Read its
+    // result from the server for the current panel. Never repeat the PUT.
+    if (state.notifications?.open) {
+      const current = notificationActionGuard();
+      void Promise.resolve(pushBusy).then(() => {
+        if (current() && state.notifications.open) return loadProgramPushControl();
+      }).catch(() => { if (current() && state.notifications.open) renderNotifications(); });
+    }
+  }
+  // Re-read the two choices for an open panel. A pending PUT from the
+  // previous view must neither supply these values nor run a second time.
+  if (verified && state.notifications?.open && state.currentUser?.activeWorkspace?.type === "athlete") {
+    void readWeatherPreferences();
+  }
+}
+
+export function pauseNotificationReads({ permissionBlur = false } = {}) {
+  // A native permission prompt can blur a still-visible window. Only this
+  // prompt may continue, once, after the same account is verified. A real
+  // hide, offline transition, second pause or failed check cancels it.
+  if (pushBusy) refreshPushOnReturn = true;
+  const prompt = permissionPrompt;
+  const allow = permissionBlur && prompt && !prompt.verified && prompt.current();
+  actionRevision++;
+  if (allow) {
+    prompt.current = notificationActionGuard();
+    prompt.verified = new Promise(resolve => { prompt.resolve = resolve; });
+  } else prompt?.resolve?.(false);
+  notificationsRead = null;
+  weatherPanel = null;
+  if (state.notifications) state.notifications.loading = false;
+}
+
+export async function loadNotifications({ silent = false, signal, poll = false } = {}) {
+  if (!state.currentUser || signal?.aborted || state.inboxPaused) return;
+  if (poll && notificationsRead?.current()) return;
+  const user = state.currentUser;
+  const workspace = user.activeWorkspace;
+  const inbox = state.notifications;
+  const current = () => notificationsRead?.current === current && !signal?.aborted
+    && user === state.currentUser && workspace === user.activeWorkspace && inbox === state.notifications
+    && !state.workspaceConflict;
+  notificationsRead = { current };
+  inbox.loading = !silent;
   try {
-    const data = await api("/api/notifications");
-    if (user !== state.currentUser || inbox !== state.notifications) return;
+    const data = await api("/api/notifications", { signal });
+    if (!current()) return;
     const previous = requestIds(inbox.rows);
-    state.notifications.rows = data.notifications || [];
+    inbox.rows = data.notifications || [];
     if (previous !== requestIds(inbox.rows)) plannedRpeChanged?.();
-    state.notifications.unreadCount = data.unreadCount || 0;
-    state.notifications.error = "";
+    inbox.unreadCount = data.unreadCount || 0;
+    inbox.error = "";
+    return true;
   } catch (error) {
-    state.notifications.error = error.message || "Could not load notifications.";
+    if (current()) {
+      inbox.error = error.message || "Could not load notifications.";
+      if (!error.status) return false;
+    }
   } finally {
-    state.notifications.loading = false;
-    renderNotifications();
+    if (current()) {
+      inbox.loading = false;
+      renderNotifications();
+    }
+    if (notificationsRead?.current === current) notificationsRead = null;
   }
 }
 
@@ -402,6 +493,9 @@ const NAVIGATING_NOTIFICATION_ACTIONS = new Set([
 
 export async function handleNotificationAction(action, handlers = {}) {
   const type = action?.dataset?.action || "";
+  if (!/^(notifications?-|calendar-weather-preference|program-push-toggle|install-app)/.test(type)) return false;
+  const valid = notificationActionGuard();
+  if (!valid() && type !== "install-app") return true;
   if (type === "install-app") {
     await openInstallGuide();
     return true;
@@ -413,27 +507,37 @@ export async function handleNotificationAction(action, handlers = {}) {
   if (NAVIGATING_NOTIFICATION_ACTIONS.has(type) && handlers.confirmLeave && !handlers.confirmLeave()) return true;
   if (type === "calendar-weather-preference") {
     const key = action.dataset.weatherPreference;
-    const account = state.currentUser?.id;
-    if (!weatherPreferences || weatherPreferencesAccount !== account || weatherPreferencesSaving || !["hydration", "recovery"].includes(key)) return true;
-    weatherPreferencesSaving = true;
-    weatherPreferencesError = "";
+    const panel = currentWeatherPanel();
+    if (!panel?.preferences || panel.saving || !["hydration", "recovery"].includes(key)) return true;
+    panel.saving = true;
+    panel.error = "";
     renderNotifications();
     try {
-      const value = await api(weatherPreferencesPath, { method: "PUT", body: JSON.stringify({ ...weatherPreferences, [key]: !weatherPreferences[key] }) });
-      if (state.currentUser?.id === account) weatherPreferences = value;
-    } catch { weatherPreferencesError = "Could not save the notification preference."; }
-    finally { weatherPreferencesSaving = false; renderNotifications(); }
+      const preferences = await api(weatherPreferencesPath, { method: "PUT", body: JSON.stringify({ ...panel.preferences, [key]: !panel.preferences[key] }) });
+      if (valid()) panel.preferences = preferences;
+    } catch { if (valid()) panel.error = "Could not save the notification preference."; }
+    finally {
+      panel.saving = false;
+      if (valid() && panel === currentWeatherPanel()) renderNotifications();
+    }
     return true;
+  }
+  function leave() {
+    if (!valid()) return false;
+    handlers.discardLeave?.();
+    return valid();
   }
   if (type === "notification-open-event-weather") {
     const { eventId, notificationId, recovery } = action.dataset;
-    if (await handlers.openEventWeather?.(eventId, recovery === "true") === false) return true;
-    await markReadBeforeLeaving(notificationId, handlers);
+    if (await handlers.openEventWeather?.(eventId, recovery === "true") === false || !valid()) return true;
+    if (notificationId) await markNotificationRead(notificationId, valid);
+    if (!leave()) return true;
     state.notifications.open = false;
     renderNotifications();
     return true;
   }
   if (type === "notifications-toggle") {
+    cancelMessageNavigation();
     state.notifications.open = !state.notifications.open;
     if (state.notifications.open && state.messages) state.messages.open = false;
     if (state.notifications.open) {
@@ -446,6 +550,7 @@ export async function handleNotificationAction(action, handlers = {}) {
   }
   if (type === "notifications-read-all") {
     await api("/api/notifications/read-all", { method: "POST", body: JSON.stringify({}) });
+    if (!valid()) return true;
     state.notifications.rows = state.notifications.rows.map((row) => ({ ...row, read_at: row.read_at || new Date().toISOString() }));
     state.notifications.unreadCount = 0;
     renderNotifications();
@@ -454,13 +559,14 @@ export async function handleNotificationAction(action, handlers = {}) {
   if (type === "notification-read") {
     const id = action.dataset.notificationId;
     if (!id) return true;
-    await markNotificationRead(id);
-    renderNotifications();
+    await markNotificationRead(id, valid);
+    if (valid()) renderNotifications();
     return true;
   }
   if (type === "notification-open-program-requests") {
     const id = action.dataset.notificationId;
-    await markReadBeforeLeaving(id, handlers);
+    if (id) await markNotificationRead(id, valid);
+    if (!leave()) return true;
     state.notifications.open = false;
     renderNotifications();
     await handlers.openProgramRequests?.();
@@ -469,7 +575,9 @@ export async function handleNotificationAction(action, handlers = {}) {
   if (type === "notification-open-conversation") {
     const id = action.dataset.notificationId;
     const conversationId = action.dataset.conversationId;
-    if (id) await markNotificationRead(id);
+    const current = beginMessageNavigation();
+    if (id) await markNotificationRead(id, valid);
+    if (!valid() || !current() || !state.notifications.open) return true;
     state.notifications.open = false;
     renderNotifications();
     if (conversationId) await openMessageConversation(conversationId);
@@ -482,7 +590,8 @@ export async function handleNotificationAction(action, handlers = {}) {
   if (type === "notification-open-test-assignment") {
     const id = action.dataset.notificationId;
     const assignmentId = action.dataset.assignmentId;
-    await markReadBeforeLeaving(id, handlers);
+    if (id) await markNotificationRead(id, valid);
+    if (!leave()) return true;
     state.notifications.open = false;
     renderNotifications();
     if (assignmentId) await handlers.openTestAssignment?.(assignmentId);
@@ -499,9 +608,10 @@ export async function handleNotificationAction(action, handlers = {}) {
     // Order belongs to the click, even if marking a notification read is slow.
     const current = beginRpeOpening();
     const { notificationId, logicalSessionId, scheduledDate, assignmentId, questionId } = action.dataset;
-    if (notificationId) await markNotificationRead(notificationId);
-    if (!current()) return true;
+    if (notificationId) await markNotificationRead(notificationId, valid);
+    if (!valid() || !current()) return true;
     handlers.discardLeave?.();
+    if (!valid()) return true;
     state.notifications.open = false;
     renderNotifications();
     if (type === "notification-open-planned-rpe") {
@@ -518,7 +628,8 @@ export async function handleNotificationAction(action, handlers = {}) {
   if (type === "notification-open-training-load-results") {
     const id = action.dataset.notificationId;
     const scheduledDate = action.dataset.scheduledDate;
-    await markReadBeforeLeaving(id, handlers);
+    if (id) await markNotificationRead(id, valid);
+    if (!leave()) return true;
     state.notifications.open = false;
     renderNotifications();
     await handlers.openTrainingLoadResults?.(scheduledDate);
@@ -527,7 +638,8 @@ export async function handleNotificationAction(action, handlers = {}) {
   // Coach live digest - opens Tests -> Today (coach side).
   if (type === "notification-open-tests-today") {
     const id = action.dataset.notificationId;
-    await markReadBeforeLeaving(id, handlers);
+    if (id) await markNotificationRead(id, valid);
+    if (!leave()) return true;
     state.notifications.open = false;
     renderNotifications();
     await handlers.openTestsToday?.();
@@ -537,7 +649,8 @@ export async function handleNotificationAction(action, handlers = {}) {
   if (type === "notification-open-tests-results") {
     const id = action.dataset.notificationId;
     const scheduleId = action.dataset.scheduleId;
-    await markReadBeforeLeaving(id, handlers);
+    if (id) await markNotificationRead(id, valid);
+    if (!leave()) return true;
     state.notifications.open = false;
     renderNotifications();
     await handlers.openTestsResults?.(scheduleId);
@@ -550,10 +663,11 @@ export async function handleNotificationAction(action, handlers = {}) {
   if (type === "notification-open-weekly-plan") {
     const id = action.dataset.notificationId;
     const weekStart = action.dataset.weekStart;
-    await markReadBeforeLeaving(id, handlers);
+    if (id) await markNotificationRead(id, valid);
+    if (!leave()) return true;
     state.notifications.open = false;
     renderNotifications();
-    if (weekStart) await handlers.openWeeklyPlanFromNotification?.(weekStart);
+    if (weekStart) await handlers.openWeeklyPlanFromNotification?.(weekStart, valid);
     return true;
   }
   // Specific Program just published/assigned - opens the athlete's own
@@ -562,7 +676,8 @@ export async function handleNotificationAction(action, handlers = {}) {
   if (type === "notification-open-specific-program") {
     const id = action.dataset.notificationId;
     const planId = action.dataset.planId;
-    await markReadBeforeLeaving(id, handlers);
+    if (id) await markNotificationRead(id, valid);
+    if (!leave()) return true;
     state.notifications.open = false;
     renderNotifications();
     if (planId) await handlers.openSpecificProgramFromNotification?.(planId);
@@ -579,16 +694,19 @@ export async function handleNotificationAction(action, handlers = {}) {
         method: "PATCH",
         body: JSON.stringify({ status: "accepted" }),
       });
+      if (!valid()) return true;
       if (notificationId) {
         await api(`/api/notifications/${encodeURIComponent(notificationId)}/read`, { method: "POST", body: JSON.stringify({}) });
       }
+      if (!valid()) return true;
       await loadNotifications({ silent: true });
-      if (data.conversationId) await openMessageConversation(data.conversationId);
+      if (valid() && data.conversationId) await openMessageConversation(data.conversationId);
     } catch (error) {
+      if (!valid()) return true;
       state.notifications.error = error.message || "Could not accept contact request.";
       renderNotifications();
     } finally {
-      state.notifications.loading = false;
+      if (valid()) state.notifications.loading = false;
     }
     return true;
   }
@@ -603,6 +721,7 @@ export function closeNotificationsIfOutside(target) {
 }
 
 function renderNotificationPanelHtml() {
+  const weather = currentWeatherPanel();
   if (!state.currentUser) return "";
   const rows = state.notifications.rows || [];
   const content = state.notifications.loading
@@ -619,9 +738,9 @@ function renderNotificationPanelHtml() {
     </div>
     ${pushKey || pushEnabled ? `<button class="plain-button compact-button" data-action="program-push-toggle" type="button" ${pushBusy ? "disabled" : ""}>${pushEnabled ? "Disable" : "Enable"} program alerts on this device</button>` : ""}
     ${pushStatus ? `<p class="empty-note" role="status">${escapeHtml(pushStatus)}</p>` : ""}
-    ${weatherPreferences && weatherPreferencesAccount === state.currentUser?.id ? `<div aria-label="Training notification preferences">
-      ${[["hydration", "Hydration before training"], ["recovery", "Recovery after training"]].map(([key, label]) => `<button type="button" class="plain-button compact-button" data-action="calendar-weather-preference" data-weather-preference="${key}" aria-pressed="${weatherPreferences[key]}" ${weatherPreferencesSaving ? "disabled" : ""}>${label}</button>`).join("")}
-      ${weatherPreferencesError ? `<p role="status">${escapeHtml(weatherPreferencesError)}</p>` : ""}
+    ${weather?.preferences ? `<div aria-label="Training notification preferences">
+      ${[["hydration", "Hydration before training"], ["recovery", "Recovery after training"]].map(([key, label]) => `<button type="button" class="plain-button compact-button" data-action="calendar-weather-preference" data-weather-preference="${key}" aria-pressed="${weather.preferences[key]}" ${weather.saving ? "disabled" : ""}>${label}</button>`).join("")}
+      ${weather.error ? `<p role="status">${escapeHtml(weather.error)}</p>` : ""}
     </div>` : ""}
     <div class="notification-list">${content}</div>
   `;
@@ -708,13 +827,10 @@ function renderNotificationRow(row) {
   `;
 }
 
-async function markReadBeforeLeaving(id, handlers) {
-  if (id) await markNotificationRead(id);
-  handlers.discardLeave?.();
-}
-
-async function markNotificationRead(id) {
+async function markNotificationRead(id, valid) {
+  if (!valid()) return;
   await api(`/api/notifications/${encodeURIComponent(id)}/read`, { method: "POST", body: JSON.stringify({}) });
+  if (!valid()) return;
   const row = state.notifications.rows.find((item) => item.id === id);
   if (row && !row.read_at) {
     row.read_at = new Date().toISOString();

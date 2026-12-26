@@ -202,6 +202,7 @@ import {
 import {
   parseImageFallbacks,
 } from "./media.js";
+import { checkSessionName, flushSessionNames, hasSessionNameEdits, pruneSessionNames, requireValidSessionNames } from "./builder-session-name.js";
 import { closeMedia, handleFullscreenChange, handleMediaAction } from "./media-modal.js";
 import { startAppUpdateWatch } from "./app-update.js";
 import { CALENDAR_SETTINGS_ICON_HOST, calendarSettingsMayBeLeft, handleCalendarMapImage, handleCalendarSettingsAction, handleCalendarSettingsBeforeUnload, handleCalendarSettingsInput, submitCalendarSettingsForm } from "./calendar-settings-actions.js";
@@ -220,8 +221,6 @@ import {
   handleMessageAction,
   handleMessagesBack,
   handleMessagesPanelInput,
-  loadMessages,
-  pollMessagesInbox,
   openMessageConversation,
   renderMessages,
   resetMessagesState,
@@ -273,6 +272,7 @@ import {
   closeNotificationsIfOutside,
   closeProgramPushAlerts,
   handleNotificationAction,
+  notificationActionGuard,
   loadNotifications,
   onPlannedRpeChange,
   offerPhoneOnboarding,
@@ -374,6 +374,7 @@ import { handleWeeklyAction } from "./weekly-actions.js";
 import { loadWeekly as loadWeeklyData } from "./weekly-data.js";
 import { invalidateProgramsCache, loadPrograms as loadProgramsData } from "./programs-data.js";
 import { renderUserControls } from "./user-controls.js";
+import { startInboxRefresh } from "./inbox-refresh.js";
 import { startRealtimeInbox, stopRealtimeInbox } from "./realtime.js";
 import { closeWorkspaceSwitcherIfOutside, handleWorkspaceAction, renderWorkspaceSwitcher } from "./workspace-actions.js";
 import { buildContextKey, clearAllViewCache, dedupeRequest, getCacheRevision, invalidateCacheEntry, loadCachedView, setCacheData, setCacheError } from "./view-cache.js";
@@ -381,7 +382,7 @@ import { createContentSwipe } from "./content-swipe.js";
 import { installExerciseHeaderReveal } from "./exercise-header-reveal.js";
 import { markCurrentTab, revealActiveTab } from "./om-tabs.js";
 
-let inboxPollId = null;
+let inboxRefresh = null;
 // The plan "Open that draft" opens after a refused weekly create (weekly-open-existing.js); never read from the DOM.
 let weeklyExistingPlan = null;
 // The Exercise Library's top bar and search row brought back by a pull up
@@ -462,8 +463,7 @@ async function init() {
   window.__omEarlyMenuTaps = 0;
   applyDefaultInitialTab();
   ensureBackGuard();
-  void loadNotifications({ silent: true });
-  void loadMessages({ silent: true });
+  startInboxPolling();
   // Phase 4 correction: reported at authenticated app bootstrap, not only
   // when the athlete happens to manually open the Tests tab - the nav
   // badge fetch right below already calls GET /athlete/today, which can
@@ -475,8 +475,7 @@ async function init() {
   startRealtimeInbox((connected) => {
     state.realtimeOffline = !connected;
     renderConnectionIndicator();
-  }, refreshExerciseLibraryAccess);
-  startInboxPolling();
+  }, refreshExerciseLibraryAccess, () => inboxRefresh?.realtimeSignal());
   const noticeId = new URLSearchParams(window.location.search).get("notification");
   if (!noticeId) void offerPhoneOnboarding();
   await loadAthletes();
@@ -626,6 +625,7 @@ function bindEvents() {
   installInstructionTools(document);
   els.content.addEventListener("input", handleContentInput);
   els.content.addEventListener("keydown", handleBuilderSearchKeydown);
+  els.content.addEventListener("keydown", handleSessionNameKeydown);
   els.content.addEventListener("keydown", handleTemplateMetadataKeydown);
   // Central calendar (K2a-2): Enter in the event form's athlete search never submits it.
   els.content.addEventListener("keydown", (event) => handleCentralCalendarKeydown(event, { render: renderCentralCalendar }));
@@ -1151,13 +1151,11 @@ async function handleContentSubmit(event) {
       renderUserControls();
       renderNotifications();
       renderMessages();
-      void loadNotifications({ silent: true });
-      void loadMessages({ silent: true });
-      startInboxPolling();
       if (state.currentUser.activeWorkspace?.type === "athlete" && !document.body.classList.contains("athlete-mode")) {
         window.location.replace("/athlete");
         return;
       }
+      startInboxPolling();
       applyDefaultInitialTab();
       ensureBackGuard();
       void offerPhoneOnboarding();
@@ -1310,6 +1308,8 @@ async function handleContentSubmit(event) {
   try {
     await submitBuilderFormAction(builderForm, { loadBuilderExercises, ensureBuilderExercises: ensureBuilderExercisesQuietly, renderBuilder, renderBuilderSectionItems, renderBuilderAddFeedback });
   } catch (builderError) {
+    // Session fields keep their own retry prompt and any more recent input error.
+    if (builderForm.dataset.builderForm === "update-session") return;
     if (error) error.textContent = builderError.message || "Could not save this change.";
     else renderBuilderError(builderError);
   } finally {
@@ -1428,7 +1428,17 @@ function handleBuilderSearchKeydown(event) {
   event.target.blur();
 }
 
+function handleSessionNameKeydown(event) {
+  if (event.key !== "Enter" || event.isComposing || !event.target.matches?.(".builder-session-name-input")) return;
+  event.preventDefault();
+  if (!event.repeat) event.target.form.requestSubmit();
+}
+
 function handleContentInput(event) {
+  if (event.target.matches(".builder-session-name-input")) {
+    checkSessionName(event.target.form);
+    return;
+  }
   if (event.target.matches("[data-athlete-filter]")) {
     handleAthleteFilter(event.target);
     if (event.target.dataset.athleteFilter === USER_DIRECTORY_FILTER) {
@@ -1883,6 +1893,7 @@ function scheduleBuilderItemAutosave(form) {
 }
 
 async function flushBuilderAutosaves() {
+  await flushSessionNames();
   while (builderItemAutosaveTasks.size || builderItemAutosaveInFlight.size) {
     const requests = [...builderItemAutosaveInFlight];
     for (const [key, save] of [...builderItemAutosaveTasks]) {
@@ -2035,19 +2046,12 @@ function refreshHomeRatings() {
 }
 
 function startInboxPolling() {
-  if (inboxPollId || !state.currentUser) return;
-  inboxPollId = window.setInterval(() => {
-    if (!state.currentUser || document.hidden) return;
-    void loadNotifications({ silent: true });
-    void pollMessagesInbox();
-  }, 25000);
+  if (!inboxRefresh && state.currentUser) inboxRefresh = startInboxRefresh();
 }
 
 function stopInboxPolling() {
-  if (inboxPollId) {
-    window.clearInterval(inboxPollId);
-    inboxPollId = null;
-  }
+  inboxRefresh?.stop();
+  inboxRefresh = null;
   stopRealtimeInbox();
 }
 
@@ -2258,6 +2262,9 @@ async function handleGlobalClick(event) {
     closeWorkspaceSwitcherIfOutside(event.target);
     return;
   }
+  // The media dialog is outside #content. Keep the full-screen request
+  // in the original click, before any asynchronous workspace checks.
+  if (els.mediaModal?.contains(action)) return handleMediaAction(action);
   // A workspace switch resets the central calendar too: its event form asks first (K2a-2).
   if (await handleWorkspaceAction(action, { onWorkspaceChanged, beforeSwitch: boardBeforeSwitch, afterSwitchFailed: boardSwitchFailed, confirmLeave: (leave) => askLeaveTrainingLoad() && centralCalendarMayBeLeft({ final: leave?.reload ? "switch" : false }) && calendarSettingsMayBeLeft({ final: "switch" }) && rolesMayBeLeft({ final: "switch" }) })) {
     // This shortcut lives outside the workspace menu, so a failed switch
@@ -2277,7 +2284,6 @@ async function handleGlobalClick(event) {
     renderNotifications();
     return;
   }
-  if (action.dataset.action === "close-media") closeMedia();
   if (action.dataset.action === "home") goHome();
   if (action.dataset.action === "imports-back-to-calendar") {
     // K5-4 3.2: the band exists only on the step the mark pushed, so the app's Back returns to the calendar's place.
@@ -3216,12 +3222,14 @@ function athleteQuestionHandlers() {
 // The athlete's Calendar (K4a, docs/ai/central-calendar-k4a-contract.md section 2): her week by days. `weekStart`
 // (Home's See all) opens a given week; the rail opens the week last shown, this week at first.
 async function openEventWeatherFromNotification(eventId, recovery) {
+  const current = notificationActionGuard();
+  if (!current()) return false;
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(eventId)) return false;
   const account = state.currentUser?.id;
   try {
     const path = "/api/calendar/events/" + eventId + "/my-weather-place";
     const { event } = await api(recovery ? path + "?purpose=recovery" : path);
-    if (state.currentUser?.id !== account || state.currentUser?.activeWorkspace?.type !== "athlete") return false;
+    if (!current() || state.currentUser?.id !== account || state.currentUser?.activeWorkspace?.type !== "athlete") return false;
     const html = eventWeatherPanelHtml(event, { athlete: true, recovery });
     if (!html) return false;
     els.content.querySelector("[data-weather-notice-dialog]")?.remove();
@@ -3701,7 +3709,7 @@ async function openWeeklyPlanForAthleteOnDate(athleteId, date, { flow = null, sl
 // from Athlete Home's own "Open today's training" button and week-strip day
 // clicks, both of which need to land on a SPECIFIC date rather than
 // whatever week Calendar would otherwise default to.
-async function openWeeklyPlanOnDate(date) {
+async function openWeeklyPlanOnDate(date, stillRequested) {
   if (state.activeTab !== "weekly") pushAppHistory();
   state.selectedProgramId = null;
   state.selectedTemplateId = null;
@@ -3712,6 +3720,7 @@ async function openWeeklyPlanOnDate(date) {
   renderTabs();
   renderLibraryNav();
   const loaded = await loadWeekly();
+  if (stillRequested && (!stillRequested() || state.activeTab !== "weekly")) return false;
   // A lost answer with nothing to show: the screen's error line (renderError) stays; a blank week must not replace it.
   if (loaded?.outcome === "error") return false;
   const weeks = state.lastWeeklyData?.weeks || [];
@@ -3790,6 +3799,8 @@ async function openProgramRequests() {
 // (mirrors the click handling wireProgramToolbar/wireAthleteProgramsPanel
 // already use when a program card/chip is clicked directly).
 async function openSpecificProgramFromNotification(planId) {
+  const current = notificationActionGuard();
+  if (!current()) return;
   if (state.activeTab !== "programs") pushAppHistory();
   state.activeTab = "programs";
   state.selectedProgramId = planId;
@@ -3799,6 +3810,7 @@ async function openSpecificProgramFromNotification(planId) {
   renderTabs();
   renderLibraryNav();
   await loadPrograms();
+  if (!current() || state.activeTab !== "programs") return;
   const programs = state.lastProgramBundle?.programs || [];
   openSpecificProgramOverlay();
   renderProgramToolbar(programs);
@@ -5625,6 +5637,7 @@ function renderTemplatePreviewModal() {
 // explicit refreshBuilderDraft() (see builder-data.js), still called by the
 // small number of actions that already call it deliberately.
 async function loadBuilder() {
+  pruneSessionNames(state.builder.draft);
   state.navStack = [];
   els.context.textContent = "Program builder";
   els.title.textContent = "Build a program";
@@ -5652,11 +5665,22 @@ function renderCopyPlanSource() {
 async function handleBuilderAction(action) {
   if (state.builder.leaving || state.builder.batchSwitchPending || state.builder.openingDraftId) return;
   const leaving = ["builder-submit-plan", "builder-cancel", "builder-discard-current-draft", "builder-k3-save-link", "builder-batch-edit-all", "builder-batch-edit-only", "builder-batch-edit-others", "builder-batch-edit-done"].includes(action.dataset.action);
+  if (leaving && !["builder-cancel", "builder-discard-current-draft"].includes(action.dataset.action)) requireValidSessionNames();
+  if (action.dataset.action.startsWith("builder-tw-") && hasSessionNameEdits()) await flushSessionNames();
+  const builder = state.builder;
   if (leaving) {
-    state.builder.leaving = true;
+    builder.leaving = true;
     document.querySelector(".builder-workspace")?.setAttribute("inert", "");
   }
   try {
+    const draftHandlers = { renderBuilder, renderBuilderDiscardProgress, renderBuilderError, renderTabs, renderLibraryNav, loadWeekly, loadPrograms, loadTemplates, refreshBuilderDraft, flushBuilderAutosaves, cancelBuilderAutosaves };
+    // Capture the clicked plan before any unrelated async dispatch can yield.
+    if (["builder-submit-plan", "builder-batch-edit-all", "builder-batch-edit-only", "builder-batch-edit-others",
+      "builder-rpe-review-confirm", "builder-check-submit", "builder-review-submit", "builder-open-plans",
+      "builder-batch-edit-check"].includes(action.dataset.action)) {
+      await handleBuilderDraftAction(action, draftHandlers);
+      return;
+    }
     // K3: the event's band, its sessions and Save and link (central-calendar-k3-actions.js).
     if (await handleBuilderK3Action(action)) return;
     // K2c-3: the events row, Event: [▾], Create event → (builder-events-row.js).
@@ -5666,12 +5690,12 @@ async function handleBuilderAction(action) {
     if (await handleSaveWeeksAction(action, { renderBuilder, flushBuilderAutosaves })) return;
     if (await handleBuilderPlanAction(action, { renderBuilder, renderBuilderBatchSwitchProgress, renderBuilderDraftOpenProgress, flushBuilderAutosaves, renderCopyPlanSource, renderTabs, renderLibraryNav, loadBuilderExercises, loadBuilderDrafts })) return;
     if (await handleBuilderWorkspaceAction(action, { renderBuilder, renderBuilderExerciseViewChange, renderBuilderFiltersChange, renderBuilderSectionItems, renderBuilderError, showPasteResult, loadBuilderExercises, ensureBuilderExercises: ensureBuilderExercisesQuietly })) return;
-    if (await handleBuilderDraftAction(action, { renderBuilder, renderBuilderDiscardProgress, renderBuilderError, renderTabs, renderLibraryNav, loadWeekly, loadPrograms, loadTemplates, refreshBuilderDraft, flushBuilderAutosaves, cancelBuilderAutosaves })) return;
+    if (await handleBuilderDraftAction(action, draftHandlers)) return;
     if (await handleBuilderItemAction(action, { renderBuilder, renderBuilderSectionItems, renderBuilderAddFeedback, renderBuilderError, refreshBuilderDraft, cancelBuilderItemAutosave })) return;
   } finally {
     if (leaving) {
-      state.builder.leaving = false;
-      document.querySelector(".builder-workspace")?.removeAttribute("inert");
+      builder.leaving = false;
+      if (state.builder === builder) document.querySelector(".builder-workspace")?.removeAttribute("inert");
     }
   }
 }

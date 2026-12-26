@@ -22,6 +22,7 @@ import { escapeAttr, escapeHtml } from "./utils.js";
 let opening = 0;
 let playbackAbort = null;
 let retryPlayback = null;
+let fullscreenVideo = null;
 
 // `access` is the R2 part of the media (FE-1): `videoMediaId` /
 // `imageMediaId` name the objects and `accessContext` ({ type, id }) is what
@@ -111,10 +112,21 @@ function renderVideoFrame(src, { driveViewUrl = "" } = {}) {
   `;
 }
 
+// Some mobile browsers expose the element API even when policy disables it.
+// The native WebKit video player remains independent of element full screen.
+function fullscreenRequest(target) {
+  if (!target) return null;
+  if (document.fullscreenEnabled !== false && typeof target.requestFullscreen === "function") return target.requestFullscreen;
+  if (target.tagName === "VIDEO" && typeof target.webkitEnterFullscreen === "function") return target.webkitEnterFullscreen;
+  if ((document.webkitFullscreenEnabled ?? document.fullscreenEnabled) !== false
+      && typeof target.webkitRequestFullscreen === "function") return target.webkitRequestFullscreen;
+  if ((document.msFullscreenEnabled ?? document.fullscreenEnabled) !== false
+      && typeof target.msRequestFullscreen === "function") return target.msRequestFullscreen;
+  return null;
+}
+
 function canFullscreenFrame() {
-  const root = document.documentElement;
-  return Boolean(document.fullscreenEnabled || document.webkitFullscreenEnabled)
-    && typeof (root?.requestFullscreen || root?.webkitRequestFullscreen) === "function";
+  return Boolean(fullscreenRequest(document.documentElement));
 }
 
 function markFrameVideo() {
@@ -142,8 +154,12 @@ function renderAssetVideo(imageUrl) {
 }
 
 function setFullscreenReady(ready) {
-  const button = els.mediaBody?.querySelector('.media-video-actions [data-action="enter-fullscreen"]');
-  if (button) button.disabled = !ready;
+  const actions = els.mediaBody?.querySelector(".media-video-actions");
+  if (!actions) return;
+  const video = els.mediaBody.querySelector(".media-asset .media-video");
+  actions.hidden = !fullscreenRequest(video);
+  const button = actions.querySelector('[data-action="enter-fullscreen"]');
+  if (button) button.disabled = !ready || actions.hidden;
 }
 
 function mediaDialog() {
@@ -218,7 +234,7 @@ function wireAssetPlayback(session, { context, withPoster }) {
   if (!video) return;
   const live = () => session === opening && !els.mediaModal.hidden && video.isConnected;
   video.muted = true;
-  video.addEventListener("ended", closeMedia, { once: true });
+  closeOnEnd(video, session);
   let sized = false;
   video.addEventListener("loadedmetadata", () => {
     if (!live()) return;
@@ -275,7 +291,16 @@ function wireAssetPlayback(session, { context, withPoster }) {
   void load();
 }
 
+// An ended event can arrive after another opening, or after a direct
+// video has already been replaced by an embedded player in this opening.
+function closeOnEnd(video, session) {
+  video.addEventListener("ended", () => {
+    if (session === opening && els.mediaBody.contains(video)) closeMedia();
+  }, { once: true });
+}
+
 function stopPlayback() {
+  fullscreenVideo = null;
   playbackAbort?.abort();
   playbackAbort = null;
   retryPlayback = null;
@@ -288,7 +313,7 @@ function wireVideoFallback(videoUrl, session) {
   if (!video) return;
   let settled = false;
   const fallbackSrc = video.dataset.fallbackSrc || toDrivePreviewUrl(videoUrl);
-  video.addEventListener("ended", closeMedia, { once: true });
+  closeOnEnd(video, session);
   const showFallback = () => {
     if (settled || session !== opening || !fallbackSrc || !els.mediaBody || els.mediaModal.hidden) return;
     settled = true;
@@ -305,26 +330,21 @@ function wireVideoFallback(videoUrl, session) {
 export function enterMediaFullscreen(silent = false) {
   const target = els.mediaBody?.querySelector(".media-frame-video, .media-video") || els.mediaModal?.querySelector(".media-dialog");
   if (!target) return;
-  // iPhone Safari has no requestFullscreen on any element; a <video> enters
-  // its own full-screen player through webkitEnterFullscreen (metadata loaded).
-  if (target.tagName === "VIDEO" && typeof target.requestFullscreen !== "function" && typeof target.webkitEnterFullscreen === "function") {
-    try {
-      target.webkitEnterFullscreen();
-    } catch (error) {
-      if (!silent) console.warn(error);
-    }
-    return;
-  }
-  const request = target.requestFullscreen || target.webkitRequestFullscreen || target.msRequestFullscreen;
+  const request = fullscreenRequest(target);
   if (!request) return;
+  // A cold WebKit video cannot enter its native player yet.
+  if (silent && request === target.webkitEnterFullscreen && target.readyState === 0) return;
+  const session = opening;
+  const failed = (error) => {
+    if (error?.name === "AbortError" && (session !== opening || !els.mediaModal.contains(target))) return;
+    // Automatic full screen is optional. A denied gesture leaves inline controls.
+    if (silent && error?.name === "NotAllowedError") return;
+    reportHandlerError(error, "enter-fullscreen");
+  };
   try {
-    const result = request.call(target);
-    // The browser may refuse (no user gesture, a frame it will not enlarge): always caught, so it is never an
-    // unhandled rejection; said in the console and reported when the person asked for it.
-    // The person's own request is reported too (App health), so a browser that keeps refusing stays visible.
-    if (result?.catch) result.catch((error) => { if (!silent) reportHandlerError(error, "enter-fullscreen"); });
+    Promise.resolve(request.call(target)).catch(failed);
   } catch (error) {
-    if (!silent) reportHandlerError(error, "enter-fullscreen");
+    failed(error);
   }
 }
 
@@ -353,14 +373,14 @@ export function handleMediaAction(action) {
   return false;
 }
 
-// Leaving full screen closes a <video>'s small box, which shows nothing
-// inline; an embedded player stays, with its Drive link, inline, and so does
-// an R2 video in the picture's dialog (is-inline-video, never is-video).
+// Only the direct video that entered full screen closes on its own exit.
+// An exit from an older player or another element must leave this dialog alone.
 export function handleFullscreenChange() {
-  const fullscreenElement = document.fullscreenElement || document.webkitFullscreenElement;
-  if (!fullscreenElement && els.mediaModal?.classList.contains("is-video") && !els.mediaModal.classList.contains("is-frame-video") && !els.mediaModal.hidden) {
-    closeMedia();
-  }
+  const element = document.fullscreenElement || document.webkitFullscreenElement;
+  const direct = els.mediaModal?.classList.contains("is-video")
+    ? els.mediaBody?.querySelector("video.media-video") : null;
+  if (!element && fullscreenVideo && fullscreenVideo === direct) closeMedia();
+  fullscreenVideo = element && element === direct ? direct : null;
 }
 
 function isMobileViewport() {

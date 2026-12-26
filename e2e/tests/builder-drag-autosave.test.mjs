@@ -61,6 +61,21 @@ async function openDraft(page) {
   await page.locator(".builder-session-time-inline").first().waitFor();
 }
 
+async function checkMoveArrows(page) {
+  for (const [direction, sign] of [["up", -1], ["down", 1]]) {
+    const icon = page.locator(".builder-section-added .builder-item-move-" + direction + " svg").filter({ visible: true }).first();
+    await icon.waitFor({ timeout: 4000 });
+    const vector = await icon.evaluate(svg => {
+      const arrow = svg.querySelector("path");
+      const matrix = arrow.getScreenCTM();
+      const base = arrow.getPointAtLength(0).matrixTransform(matrix);
+      const tip = arrow.getPointAtLength(13).matrixTransform(matrix);
+      return { x: tip.x - base.x, y: tip.y - base.y };
+    });
+    assert.ok(Math.abs(vector.x) < 0.5 && sign * vector.y > 1, direction + " must point vertically");
+  }
+}
+
 async function openSection(page) {
   await page.locator('[data-action="builder-select-node"]', { hasText: "Lower body" }).first().click();
   await page.locator(".builder-section-added").first().waitFor({ state: "attached" });
@@ -82,6 +97,7 @@ test("(1280 px) an item field saves 500 ms after typing, a session field on chan
     assert.equal(state.blocks[0].sessions[0].name, "Main session A", "the session name was saved on change");
 
     await openSection(page);
+    await checkMoveArrows(page);
     const before = await sectionItems(context, ids);
     assert.deepEqual(before.map((i) => i.title), ["Back squat", "Romanian deadlift", "Split squat"]);
 
@@ -151,6 +167,7 @@ test("(390 px) a touch drag of the grip reorders the section", async () => {
     // On a phone the added exercises are behind Edit.
     const edit = page.getByRole("button", { name: "Edit", exact: true });
     if (await edit.isVisible().catch(() => false)) await edit.click();
+    await checkMoveArrows(page);
     const before = await sectionItems(context, ids);
     const grip = page.locator(`[data-builder-item-drag][data-item-id="${before[0].id}"]`).filter({ visible: true }).first();
     await grip.waitFor();
@@ -176,4 +193,180 @@ test("(390 px) a touch drag of the grip reorders the section", async () => {
     assert.deepEqual(after.map((i) => i.title), ["Romanian deadlift", "Back squat", "Split squat"], "the dragged item is now second");
     assert.deepEqual(pageErrors, []);
   } finally { await context.close(); }
+});
+
+test("session name keeps pasted text through redraw, blocks Save, and accepts a correction", async () => {
+  const { context, page, pageErrors } = await openAs(browser, world, "team_coach", 1280);
+  try {
+    const ids = await makeProgram(context, "Session name check");
+    await navTo(page, '[data-library-tab="builder"]');
+    await page.getByText("Continue where you left off").first().click();
+    await page.locator(".builder-draft-row", { hasText: "Session name check" }).getByRole("button", { name: "Continue", exact: true }).click();
+    const field = page.locator(".builder-session-name-input").first();
+    const notice = page.locator("[data-session-name-error]").first();
+    const writes = [];
+    page.on("request", request => {
+      if (request.method() !== "GET" && /\/api\/builder\/(sessions\/[^/]+$|plans\/[^/]+\/submit)/.test(request.url())) writes.push(request.url());
+    });
+    const limit = "š".repeat(118) + "🏃a";
+    for (const width of [1280, 390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await field.fill(limit);
+      await field.fill(limit + "!");
+      await field.press("Tab");
+      await notice.waitFor({ state: "visible" });
+      assert.match(await notice.textContent(), /121\/120/);
+      assert.equal(await field.inputValue(), limit + "!");
+      assert.ok(await notice.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return document.elementFromPoint(box.left + 3, box.bottom - 2) === el;
+      }), "the warning is visible above the fixed navigation");
+      const rect = await notice.boundingBox();
+      assert.ok(rect.x >= 0 && rect.x + rect.width <= width + 1);
+      if (process.env.HEALTH_PROOF) await page.screenshot({ path: process.env.HEALTH_PROOF + "/name-" + width + ".png" });
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.locator('[data-action="builder-select-session"]').first().click();
+    assert.equal(await field.inputValue(), limit + "!");
+    await page.locator('[data-action="builder-submit-plan"]').first().click();
+    assert.equal(await field.inputValue(), limit + "!");
+    assert.deepEqual(writes, []);
+    assert.ok(await field.evaluate(el => document.activeElement === el));
+    const sessionRoute = "**/api/builder/sessions/" + ids.sessionId;
+    await page.route(sessionRoute, route => route.fulfill({ status: 503, json: { error: "Test outage" } }), { times: 1 });
+    await field.fill("Corrected");
+    await field.press("Tab");
+    await page.locator("[data-session-name-error]", { hasText: "Press Enter" }).waitFor();
+    await page.locator('[data-action="builder-submit-plan"]').first().click();
+    assert.equal(await field.inputValue(), "Corrected");
+    assert.ok(!writes.some(path => path.endsWith("/submit")));
+    const retried = page.waitForResponse(r => r.url().endsWith("/sessions/" + ids.sessionId) && r.request().method() === "PATCH");
+    await field.press("Enter");
+    const retry = await retried;
+    assert.equal(retry.status(), 200);
+    assert.equal(retry.request().postDataJSON().name, "Corrected");
+    await notice.waitFor({ state: "hidden" });
+    assert.equal(writes.length, 2, "one refused change followed by one explicit retry");
+    await page.route(sessionRoute, route => route.fulfill({ status: 503, json: { error: "Test outage" } }), { times: 1 });
+    await field.fill("Revised");
+    await field.press("Enter");
+    await page.locator("[data-session-name-error]", { hasText: "Press Enter" }).waitFor({ timeout: 4500 });
+    const held = Promise.withResolvers();
+    const arrived = Promise.withResolvers();
+    await page.route(sessionRoute, async route => {
+      arrived.resolve();
+      await held.promise;
+      await route.fulfill({ status: 503, json: { error: "Outdated" } });
+    }, { times: 1 });
+    await field.press("Enter");
+    await arrived.promise;
+    await field.fill(limit + "!");
+    const rejected = page.waitForResponse(r => r.url().endsWith("/sessions/" + ids.sessionId) && r.status() === 503);
+    held.resolve();
+    await (await rejected).finished();
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.match(await notice.textContent(), /121\/120/);
+    const saved = page.waitForResponse(r => r.url().endsWith("/sessions/" + ids.sessionId) && r.request().method() === "PATCH");
+    await field.fill(limit);
+    await field.press("Tab");
+    assert.equal((await saved).status(), 200);
+    await notice.waitFor({ state: "hidden" });
+    const draft = await call(context, `/api/builder/plans/${ids.planId}`);
+    assert.equal(draft.blocks[0].sessions[0].name, limit);
+    assert.deepEqual(pageErrors, []);
+  } finally { await context.close(); }
+});
+
+for (const committed of [false, true]) {
+  test("health: lost finish response " + (committed ? "after commit" : "before delivery"), async () => {
+    const { context, page, pageErrors } = await openAs(browser, world, "team_coach", 1280);
+    try {
+      const name = committed ? "Lost reply" : "Not delivered";
+      const { planId } = await makeProgram(context, name);
+      const planPath = `/api/builder/plans/${planId}`;
+      await navTo(page, '[data-library-tab="builder"]');
+      await page.getByText("Continue where you left off").first().click();
+      await page.locator(".builder-draft-row", { hasText: name }).getByRole("button", { name: "Continue", exact: true }).click();
+      const save = page.locator('[data-action="builder-submit-plan"]').first();
+      await save.waitFor();
+      const sent = [];
+      const intercepted = Promise.withResolvers();
+      await page.route("**" + planPath + "/submit", async route => {
+        sent.push(route.request().method());
+        const status = committed ? (await route.fetch()).status() : null;
+        await route.abort("failed");
+        intercepted.resolve(status);
+      });
+      if (!committed) {
+        const identity = Promise.withResolvers();
+        const started = Promise.withResolvers();
+        await page.route("**/api/auth/me", async route => {
+          started.resolve();
+          await identity.promise;
+          await route.continue();
+        }, { times: 1 });
+        await page.evaluate(() => {
+          window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+          window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        });
+        await started.promise;
+        try {
+          await save.click();
+          await page.getByText(/verify your account before saving/i).waitFor({ timeout: 3000 });
+          assert.deepEqual(sent, []);
+        } finally { identity.resolve(); }
+        await page.locator("body.inbox-paused").waitFor({ state: "detached", timeout: 5000 });
+      }
+      await save.click();
+      assert.equal(await intercepted.promise, committed ? 200 : null);
+      const plan = await call(context, planPath);
+      assert.equal(plan.plan.status, committed ? "active" : "draft");
+      const check = page.getByRole("button", { name: "Check result", exact: true });
+      await check.waitFor({ timeout: 4000 });
+      assert.equal(await save.count(), 0);
+      for (const width of [360, 375, 390, 1280]) {
+        await page.setViewportSize({ width, height: 844 });
+        const box = await check.boundingBox();
+        assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= width, "visible check control at " + width);
+      }
+      await check.click();
+      const next = page.getByRole("button", { name: committed ? "Open plans" : "Review draft", exact: true });
+      await next.waitFor({ timeout: 6000 });
+      await next.click();
+      if (!committed) await save.waitFor({ timeout: 5000 });
+      assert.deepEqual(sent, ["POST"]);
+      assert.deepEqual(pageErrors, []);
+    } finally { await context.close(); }
+  });
+}
+
+test("health: Weekly resume verifies session after network loss and refuses 401 and 403", async () => {
+  for (const status of [0, 401, 403]) {
+    const { context, page, pageErrors } = await openAs(browser, world, "team_coach", 390);
+    try {
+      const athlete = page.locator('[data-action="coach-home-open-athlete"][data-mode="plan"]').first();
+      await athlete.click({ timeout: 7500 });
+      await page.locator('.tab[data-tab="weekly"].is-active').waitFor({ timeout: 8000 });
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+      await page.route("**/api/auth/me", route => status
+        ? route.fulfill({ status, json: { error: "Denied" } }) : route.abort("failed"), { times: 1 });
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+      if (status) {
+        await page.locator(".workspace-conflict").waitFor({ timeout: 5000 });
+      } else {
+        const retry = page.locator(".inbox-retry");
+        await retry.waitFor({ timeout: 5000 });
+        for (const width of [360, 375, 390]) {
+          await page.setViewportSize({ width, height: 844 });
+          const box = await retry.boundingBox();
+          assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= width,
+            "reconnect at " + width + " px, height " + box.height);
+        }
+        await retry.click({ timeout: 5000 });
+        await page.locator(".inbox-retry").waitFor({ state: "detached", timeout: 5000 });
+        assert.equal(await page.locator('.tab[data-tab="weekly"].is-active').count(), 1);
+      }
+      assert.deepEqual(pageErrors, []);
+    } finally { await context.close(); }
+  }
 });

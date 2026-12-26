@@ -20,7 +20,8 @@ export function isMobileMessagesViewport() {
   return !window.matchMedia("(min-width: 761px)").matches;
 }
 
-let inboxPollEnabled = false;
+let inboxPollEnabled; // Unknown until the first successful full read.
+let fullRead;
 let inboxPollRequest;
 let inboxRevision = 0;
 
@@ -28,58 +29,74 @@ function inboxContext() {
   return buildContextKey(currentUserWorkspaceContextParts());
 }
 
-export async function loadMessages({ silent = false } = {}) {
-  if (!state.currentUser) return;
+export async function loadMessages({ silent = false, signal, poll = false, realtime = false } = {}) {
+  if (!state.currentUser || state.inboxPaused || signal?.aborted || (poll && fullRead?.())) return;
   const revision = ++inboxRevision;
   const user = state.currentUser;
   const context = inboxContext();
-  const isCurrent = () => revision === inboxRevision && user === state.currentUser && context === inboxContext();
+  const isCurrent = () => revision === inboxRevision && user === state.currentUser && context === inboxContext()
+    && !signal?.aborted && !state.workspaceConflict && !state.inboxPaused;
+  fullRead = isCurrent;
   state.messages.loading = !silent;
   try {
-    const data = await api("/api/messages");
+    const data = await api("/api/messages", { signal });
     if (!isCurrent()) return;
     inboxPollEnabled = data.inboxPolling === true;
     state.messages.rows = data.conversations || [];
     state.messages.staffSend = data.staffSend ?? null;
     state.messages.unreadCount = data.unreadCount || 0;
     state.messages.error = "";
+    return true;
   } catch (error) {
-    if (isCurrent()) state.messages.error = error.message || "Could not load messages.";
+    if (isCurrent()) {
+      state.messages.error = error.message || "Could not load messages.";
+      if (!error.status) return false;
+    }
   } finally {
+    if (fullRead === isCurrent) fullRead = null;
     if (isCurrent()) {
       state.messages.loading = false;
-      renderMessages();
+      if ((poll || realtime) && state.messages.open && !els.messagePanel?.hidden) paintInboxCountsAndList();
+      else renderMessages();
     }
   }
 }
 
-export async function pollMessagesInbox() {
-  if (!inboxPollEnabled || inboxPollRequest || !state.currentUser || document.hidden || state.messages.loading) return;
-  const request = Symbol();
+function paintInboxCountsAndList() {
+  updateMessageCount(els.messageToggle?.querySelector("[data-message-count]"));
+  if (!state.messages.open) return;
+  updateMessageCount(els.messagePanel?.querySelector("[data-inbox-message-count]"));
+  const list = els.messagePanel?.querySelector(".message-list");
+  if (list && !list.contains(document.activeElement)) {
+    const html = renderMessageListHtml();
+    if (list.innerHTML !== html) list.innerHTML = html;
+  }
+}
+
+export async function pollMessagesInbox({ signal } = {}) {
+  if (!state.currentUser || state.inboxPaused || document.hidden || signal?.aborted || state.messages.loading || fullRead?.()) return;
+  if (inboxPollEnabled === undefined) return loadMessages({ silent: true, signal, poll: true });
+  if (!inboxPollEnabled || (inboxPollRequest && !inboxPollRequest.signal?.aborted)) return;
+  const request = { signal };
   inboxPollRequest = request;
   const revision = inboxRevision;
   const user = state.currentUser;
   const context = inboxContext();
   const selected = state.messages.selectedId;
   try {
-    const data = await api("/api/messages?refresh=inbox");
-    if (inboxPollRequest !== request || revision !== inboxRevision || user !== state.currentUser || context !== inboxContext()
+    const data = await api("/api/messages?refresh=inbox", { signal });
+    if (signal?.aborted || state.workspaceConflict || inboxPollRequest !== request || revision !== inboxRevision || user !== state.currentUser || context !== inboxContext()
         || selected !== state.messages.selectedId || document.hidden) return;
     inboxPollEnabled = data.inboxPolling === true;
     if (!inboxPollEnabled) return;
 
     state.messages.rows = data.conversations || [];
     state.messages.unreadCount = data.unreadCount || 0;
-    updateMessageCount(els.messageToggle?.querySelector("[data-message-count]"));
-    if (!state.messages.open) return;
-    updateMessageCount(els.messagePanel?.querySelector("[data-inbox-message-count]"));
-    const list = els.messagePanel?.querySelector(".message-list");
-    if (list && !list.contains(document.activeElement)) {
-      const html = renderMessageListHtml();
-      if (list.innerHTML !== html) list.innerHTML = html;
-    }
-  } catch {
+    paintInboxCountsAndList();
+    return true;
+  } catch (error) {
     // A background refresh does not replace the foreground view or its error.
+    if (!error.status && !signal?.aborted && revision === inboxRevision && inboxPollRequest === request) return false;
   } finally {
     if (inboxPollRequest === request) inboxPollRequest = undefined;
   }
@@ -120,6 +137,9 @@ export function renderMessages() {
   const wasNearBottom = !previousThread
     || previousThread.scrollHeight - previousThread.scrollTop - previousThread.clientHeight <= NEAR_BOTTOM_THRESHOLD_PX;
 
+  const editor = els.messagePanel.querySelector("[data-message-form] [name=body]");
+  const caret = editor && editor === document.activeElement && previousConversationId === String(state.messages.selectedId || "")
+    ? [editor.selectionStart, editor.selectionEnd] : null;
   const scopedFocus = scopedMessagesFocus();
   els.messagePanel.innerHTML = renderMessagePanelHtml();
   syncScopedMessages(els.messagePanel, panelOpen ? scopedMessagesView() : null, scopedFocus);
@@ -135,24 +155,33 @@ export function renderMessages() {
   }
   fitPanelToViewport(els.messagePanel);
   wireComposer();
+  if (caret && panelOpen && !state.inboxPaused) {
+    const current = els.messagePanel.querySelector("[data-message-form] [name=body]");
+    current?.focus({ preventScroll: true });
+    current?.setSelectionRange(...caret);
+  }
 }
 
 // The Send button's disabled state must react on every keystroke, but a
 // full renderMessages() per keystroke would replace the input's own DOM
-// node mid-typing (the same focus-loss problem solved for Specific
-// programs search) - so this only ever toggles one attribute directly,
-// never touches state, and is never itself the trigger for a re-render.
+// node mid-typing. Remember the draft without triggering a re-render.
+function updateSendButton() {
+  const form = els.messagePanel?.querySelector("[data-message-form]");
+  const input = form?.querySelector("[name='body']");
+  const button = form?.querySelector("button[type='submit']");
+  if (input && button) button.disabled = !input.value.trim() || state.messages.sending;
+}
+
 function wireComposer() {
   const form = els.messagePanel?.querySelector("[data-message-form]");
   if (!form) return;
   const input = form.querySelector("[name='body']");
-  const button = form.querySelector("button[type='submit']");
-  if (!input || !button) return;
-  const updateDisabled = () => {
-    button.disabled = !input.value.trim() || state.messages.sending;
-  };
-  updateDisabled();
-  input.addEventListener("input", updateDisabled);
+  if (!input) return;
+  updateSendButton();
+  input.addEventListener("input", () => {
+    state.messages.draft = input.value;
+    updateSendButton();
+  });
 }
 
 function scopedMessagesView() {
@@ -186,18 +215,62 @@ async function openSentThread({ conversationId }) {
   await loadMessages({ silent: true });
 }
 
+// A navigation intent starts before any notification/read or list request.
+// A background refresh of the same thread is not a new selection.
+let navigation = 0;
+let pendingSend;
+let deferredSend;
+let composerVersion = 0;
+
+// Only run a deferred result after the same identity and workspace return.
+export function resumeMessageSend() {
+  const apply = deferredSend;
+  deferredSend = null;
+  apply?.();
+}
+export function pauseMessageReads() {
+  cancelMessageNavigation({ preserveDetail: true });
+  inboxRevision++;
+  fullRead = null;
+  inboxPollRequest = undefined;
+  state.messages.loading = false;
+}
+
+export function cancelMessageNavigation({ preserveDetail = false } = {}) {
+  navigation++;
+  threadRevision++;
+  // The superseded detail request cannot release its spinner in finally.
+  // Hiding a tab, unlike closing a thread, retains the interrupted target.
+  if (state.messages?.pendingDetailId) {
+    state.messages.loading = false;
+    if (!preserveDetail) state.messages.pendingDetailId = "";
+  }
+}
+export function beginMessageNavigation() {
+  cancelMessageNavigation();
+  return messageTarget();
+}
+function messageTarget(forSend = false) {
+  const version = forSend ? composerVersion : navigation;
+  const box = state.messages;
+  const user = state.currentUser;
+  const context = inboxContext();
+  return () => version === (forSend ? composerVersion : navigation)
+    && box === state.messages && user === state.currentUser
+    && context === inboxContext() && !state.inboxPaused && !state.workspaceConflict;
+}
+
 export async function handleMessageAction(action) {
   const type = action?.dataset?.action || "";
+  if ((state.inboxPaused || state.workspaceConflict) && /^messages?-/.test(type)) return true;
+  if (["messages-toggle", "messages-close", "message-new-scoped", "message-back"].includes(type)) cancelMessageNavigation();
   if (type === "messages-toggle") {
     const opening = !state.messages.open;
     state.messages.open = opening;
     state.messages.scopedStart = false;
     if (opening) {
       if (state.notifications) state.notifications.open = false;
-      // A generic open (topbar icon) always lands on the list on mobile -
-      // never silently restores whatever conversation was open before.
-      // Coaches -> Message keeps opening straight to a thread via the
-      // separate openMessageConversation() path below, unchanged.
+      // A generic mobile open starts on the list. Coaches can open a thread directly.
       if (isMobileMessagesViewport()) {
         state.messages.selectedId = "";
         state.messages.detail = null;
@@ -224,6 +297,7 @@ export async function handleMessageAction(action) {
     if (!state.messages.staffSend) return true;
     state.messages.scopedStart = true;
     state.messages.selectedId = "";
+    state.messages.loading = false;
     state.messages.detail = null;
     state.messages.error = "";
     renderMessages();
@@ -238,6 +312,7 @@ export async function handleMessageAction(action) {
   if (type === "message-back") {
     state.messages.scopedStart = false;
     state.messages.selectedId = "";
+    state.messages.loading = false;
     state.messages.detail = null;
     state.messages.menuOpen = false;
     // A stale thread-load/send error must never bleed into the list view
@@ -256,12 +331,15 @@ export async function handleMessageAction(action) {
     const id = state.messages.selectedId;
     if (!id) return true;
     state.messages.menuOpen = false;
+    const current = messageTarget();
     await api(`/api/messages/${encodeURIComponent(id)}/block`, {
       method: "POST",
       body: JSON.stringify({ blocked: type === "message-block" }),
     });
-    await openConversation(id);
-    await loadMessages({ silent: true });
+    if (current() && state.messages.open && state.messages.selectedId === id) {
+      await openConversation(id, { silent: true });
+      if (current()) await loadMessages({ silent: true });
+    }
     return true;
   }
   // security/mobile-messages-fullscreen note: Hide now goes through a
@@ -287,9 +365,13 @@ export async function handleMessageAction(action) {
       renderMessages();
       return true;
     }
+    const current = messageTarget();
     await api(`/api/messages/${encodeURIComponent(id)}/hide`, { method: "POST" });
+    if (!current() || !state.messages.open || state.messages.selectedId !== id) return true;
+    cancelMessageNavigation();
     state.messages.rows = (state.messages.rows || []).filter((row) => String(row.id) !== String(id));
     state.messages.selectedId = "";
+    state.messages.loading = false;
     state.messages.detail = null;
     await loadMessages({ silent: true });
     return true;
@@ -318,9 +400,11 @@ export function handleMessagesBack() {
     return true;
   }
   if (!isMobileMessagesViewport() || !state.messages.open) return false;
+  cancelMessageNavigation();
   if (state.messages.selectedId || state.messages.scopedStart) {
     state.messages.scopedStart = false;
     state.messages.selectedId = "";
+    state.messages.loading = false;
     state.messages.detail = null;
     state.messages.error = "";
     renderMessages();
@@ -332,51 +416,72 @@ export function handleMessagesBack() {
 }
 
 export async function openMessageConversation(id) {
-  if (!id) return;
+  if (!id || state.inboxPaused || state.workspaceConflict) return;
+  const current = beginMessageNavigation();
   state.messages.open = true;
   if (state.notifications) state.notifications.open = false;
   await loadMessages({ silent: true });
-  await openConversation(id);
+  if (current() && state.messages.open) await openConversation(id);
 }
 
-export async function refreshSelectedConversation({ silent = false } = {}) {
+export async function refreshSelectedConversation({ silent = false, signal } = {}) {
   const id = state.messages.selectedId;
-  if (!id) return;
-  await openConversation(id, { silent });
+  if (!id || !state.messages.open || document.hidden || state.messages.loading || state.messages.sending) return;
+  await openConversation(id, { silent, signal });
 }
 
 export async function submitMessageForm(form) {
   const id = state.messages.selectedId;
   if (!id || state.messages.sending) return;
+  if (!state.messages.open || state.inboxPaused || state.workspaceConflict || state.messages.detail?.conversation?.id !== id) return;
   const input = form.querySelector("[name='body']");
   const body = String(input?.value || "").trim();
   if (!body) return;
+  const current = messageTarget(true);
+  const draft = input.value;
+  state.messages.draft = draft;
+  pendingSend = current;
   state.messages.sending = true;
   const button = form.querySelector("button[type='submit']");
   if (button) button.disabled = true;
+  let failure;
   try {
     await api(`/api/messages/${encodeURIComponent(id)}/messages`, {
       method: "POST",
       body: JSON.stringify({ body }),
     });
-    state.messages.draft = "";
-    if (input) input.value = "";
-    await openConversation(id);
-    await loadMessages({ silent: true });
-    els.messagePanel?.querySelector("[name='body']")?.focus();
   } catch (error) {
-    // The typed text must survive a failed send - openConversation()/
-    // loadMessages() above are skipped on this path, but renderMessages()
-    // still fully replaces the panel's innerHTML to show the error, which
-    // would otherwise silently drop whatever was typed (see this branch's
-    // ONLY other write to `draft` above, which clears it - so a lost
-    // draft was previously indistinguishable from a successful send).
-    state.messages.draft = body;
-    state.messages.error = error.message || "Could not send message.";
-    renderMessages();
+    failure = error;
   } finally {
-    state.messages.sending = false;
+    if (pendingSend === current) {
+      pendingSend = null;
+      state.messages.sending = false;
+      updateSendButton();
+    }
   }
+  // A successful POST can arrive while the page is hidden. Reconcile it
+  // only after identity verification, without ever resending the message.
+  const apply = () => {
+    if (!current() || state.messages.selectedId !== id) return false;
+    if (failure) {
+      state.messages.error = failure.message || "Could not send message.";
+    } else {
+      state.messages.pendingDetailId = id;
+      if (state.messages.draft === draft) {
+        state.messages.draft = "";
+        if (input) input.value = "";
+      }
+    }
+    if (state.messages.open) renderMessages();
+    return !failure && state.messages.open;
+  };
+  if (state.inboxPaused) {
+    if (!state.workspaceConflict) deferredSend = apply;
+    return;
+  }
+  if (!apply()) return;
+  await openConversation(id, { silent: true });
+  if (current() && state.messages.open) await loadMessages({ silent: true, poll: true });
 }
 
 export function closeMessagesIfOutside(target) {
@@ -386,33 +491,54 @@ export function closeMessagesIfOutside(target) {
   }
   if (!state.messages.open) return;
   if (target.closest(".message-menu")) return;
+  cancelMessageNavigation();
   state.messages.open = false;
   state.messages.menuOpen = false;
   state.messages.hideConfirmOpen = false;
   renderMessages();
 }
 
-async function openConversation(id, { silent = false } = {}) {
-  state.messages.scopedStart = false;
-  state.messages.selectedId = id;
-  state.messages.loading = !silent;
-  state.messages.draft = "";
+let threadRevision = 0;
+
+async function openConversation(id, { silent = false, signal } = {}) {
+  if (state.inboxPaused || state.workspaceConflict || signal?.aborted) return;
+  if (!silent) cancelMessageNavigation();
+  const revision = ++threadRevision;
+  const user = state.currentUser;
+  const context = inboxContext();
+  const box = state.messages;
+  const current = () => revision === threadRevision && user === state.currentUser && context === inboxContext()
+    && box === state.messages && box.selectedId === id && !state.workspaceConflict && !state.inboxPaused
+    && !signal?.aborted && (!signal || (box.open && !document.hidden));
+  box.scopedStart = false;
+  if (!silent || box.selectedId !== id) {
+    composerVersion++;
+    state.messages.draft = "";
+  }
+  if (box.selectedId !== id) box.detail = null;
+  box.selectedId = id;
+  box.pendingDetailId = id;
+  box.loading = !silent;
   if (!silent) renderMessages();
   try {
-    const data = await api(`/api/messages/${encodeURIComponent(id)}`);
-    state.messages.detail = data;
-    state.messages.error = "";
-    const row = state.messages.rows.find((item) => item.id === id);
+    const data = await api(`/api/messages/${encodeURIComponent(id)}`, { signal });
+    if (!current()) return;
+    box.pendingDetailId = "";
+    box.detail = data;
+    box.error = "";
+    const row = box.rows.find(item => item.id === id);
     if (row) {
       const previousUnread = Number(row.unread_count || 0);
       row.unread_count = 0;
-      state.messages.unreadCount = Math.max(0, Number(state.messages.unreadCount || 0) - previousUnread);
+      box.unreadCount = Math.max(0, Number(box.unreadCount || 0) - previousUnread);
     }
   } catch (error) {
-    state.messages.error = error.message || "Could not load conversation.";
+    if (current()) box.error = error.message || "Could not load conversation.";
   } finally {
-    state.messages.loading = false;
-    renderMessages();
+    if (current()) {
+      box.loading = false;
+      renderMessages();
+    }
   }
 }
 
@@ -463,7 +589,14 @@ export function handleMessagesPanelInput(event) {
 // login (before the next session's data loads), so a search typed by one
 // user can never survive into the next session's Messages panel.
 export function resetMessagesState() {
-  inboxPollEnabled = false;
+  cancelMessageNavigation();
+  pendingSend = null;
+  deferredSend = null;
+  composerVersion++;
+  state.messages.sending = false;
+  state.messages.pendingDetailId = "";
+  inboxPollEnabled = undefined;
+  fullRead = null;
   inboxPollRequest = undefined;
   inboxRevision += 1;
   state.messages.search = "";
@@ -607,7 +740,7 @@ function renderConversationHtml() {
     </div>
     <div class="message-thread">${body}</div>
     ${state.messages.error && messages.length ? `<p class="form-error message-thread-error">${escapeHtml(state.messages.error)}</p>` : ""}
-    ${blocked
+    ${!conversation || conversation.id !== state.messages.selectedId ? "" : blocked
       ? `<p class="message-blocked-note">${blockedByMe ? "You blocked this conversation." : "This conversation is blocked by the other participant."}</p>`
       : conversation?.scoped
         ? `<div data-scoped-messages-slot></div>`
