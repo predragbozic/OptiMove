@@ -1529,7 +1529,7 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
       const draft = state.builder.draft;
       const plan = draft?.plan;
       await loadPickerStep(handlers, "templates", "/api/templates?scope=my_programs", "Could not load templates.", result =>
-        (result.templates || []).filter(t => !isWeeklyTemplateDraft(draft) || (t.plan_id !== plan.id && t.plan_id !== plan.editSourcePlanId)));
+        (result.templates || []).filter(t => plan?.planType !== "program" || (t.plan_id !== plan.id && t.plan_id !== plan.editSourcePlanId)));
       return true;
     }
     handlers.renderBuilder();
@@ -1540,8 +1540,10 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
     if (!athleteId) return true;
     state.builder.blockPicker = { ...state.builder.blockPicker, athleteId, error: "" };
     const weekly = state.builder.blockPicker.sourceType === "weekly";
+    const target = state.builder.draft?.plan;
     await loadPickerStep(handlers, "athletePlans", `/api/athletes/${encodeURIComponent(athleteId)}/plans`, "Could not load this athlete's plans.", result =>
-      (result.plans || []).filter(plan => weekly ? plan.plan_type === "weekly" : plan.plan_type === "program" && !plan.is_template));
+      (result.plans || []).filter(plan => weekly ? plan.plan_type === "weekly" : plan.plan_type === "program" && !plan.is_template &&
+        plan.plan_id !== target?.id && plan.plan_id !== target?.editSourcePlanId));
     return true;
   }
   if (type === "builder-block-picker-choose-plan") {
@@ -1567,7 +1569,6 @@ export async function handleBuilderWorkspaceAction(action, handlers) {
   if (type === "builder-block-picker-copy-whole-block") {
     const { blockId, blockName, planId, sourceType } = state.builder.blockPicker;
     if (!blockId) return true;
-    // sourcePlanType: a program or template block shows Paste only for a weekly source.
     state.builder.clipboard = { type: "cross-plan-block", sourcePlanId: planId, sourcePlanType: sourceType || "", blockId, name: blockName || "Block" };
     state.builder.blockPicker = emptyBlockPicker();
     handlers.renderBuilder();

@@ -64,9 +64,9 @@ export function renderImportBlockIconButton(showLabel = false) {
   return `<button class="plain-button builder-icon-action builder-copy-icon" type="button" data-action="builder-open-block-picker" aria-label="Copy from another plan" title="Copy from another plan">${ICON_IMPORT}</button>`;
 }
 
-function renderTemplateDayPaste(block, context) {
+function renderProgramPaste(block, context, allowDay = false) {
   const samePlan = context.clipboard?.type === "day";
-  if (samePlan && block.id === context.clipboard.dayId) return "";
+  if (samePlan && (!allowDay || block.id === context.clipboard.dayId)) return "";
   const session = context.clipboard?.type === "cross-plan-session";
   if (!samePlan && !session && context.clipboard?.type !== "cross-plan-block") return "";
   if (context.editSwitch) return "";
@@ -81,7 +81,7 @@ function renderTemplateDayPaste(block, context) {
 // meaningless, and the backend already rejects it) - a cross-plan-block
 // clipboard has no such self-collision (its id belongs to a different
 // plan entirely), so it shows on every weekly day.
-// `crossPlanOnly`: ordinary programs and block templates accept only weekly imports.
+// `crossPlanOnly`: published programs accept only weekly imports.
 function renderPasteDayIconButton(dayId, context, { crossPlanOnly = false } = {}) {
   const clipboard = context.clipboard;
   if (clipboard?.type === "day" && !crossPlanOnly) {
@@ -89,7 +89,6 @@ function renderPasteDayIconButton(dayId, context, { crossPlanOnly = false } = {}
   } else if (clipboard?.type !== "cross-plan-block") {
     return "";
   }
-  // The server refuses a program or template source for a program or template block.
   if (crossPlanOnly && clipboard.sourcePlanType !== "weekly") return "";
   const title = `Paste "${clipboard.name || "day"}"`;
   return `<button class="plain-button builder-icon-action builder-paste-icon" type="button" data-action="builder-paste-day" data-day-id="${escapeAttr(dayId)}" aria-label="${escapeAttr(title)}" title="${escapeAttr(title)}">${ICON_PASTE}</button>`;
@@ -410,9 +409,9 @@ export function renderBuilderBlock(block, selectedSessionId, selectedNodeId, isW
           ${templateDay ? "" : `<form class="builder-day-label-inline" data-builder-form="update-block" data-builder-autosave data-block-id="${escapeAttr(block.id)}"><input name="name" class="builder-block-title-input" value="${escapeAttr(block.name || "")}" placeholder="${escapeAttr(namePlaceholder)}" aria-label="${escapeAttr(nameLabel)}"></form>`}
           ${secondary ? `<span class="builder-block-secondary">${escapeHtml(secondary)}</span>` : ""}
         </div>
-        ${templateDay ? `<div class="builder-block-head-actions">${block.sessions.length ? renderCopyDayIconButton(block.id) : ""}${renderTemplateDayPaste(block, context)}</div>` : isWeekly
+        ${templateDay ? `<div class="builder-block-head-actions">${block.sessions.length ? renderCopyDayIconButton(block.id) : ""}${renderProgramPaste(block, context, true)}</div>` : isWeekly
           ? `<div class="builder-block-head-actions">${renderCopyDayIconButton(block.id)}${renderPasteDayIconButton(block.id, context)}${renderPasteSessionIconButton(block.id, context)}</div>`
-          : `<div class="builder-block-head-actions">${renderCopyBlockIconButton(block.id)}${renderPasteDayIconButton(block.id, context, { crossPlanOnly: true })}${renderPasteSessionIconButton(block.id, context, { weeklySourceOnly: true })}${renderDeleteIconButton("builder-delete-block", `data-block-id="${escapeAttr(block.id)}"`, "Delete block")}</div>`}
+          : `<div class="builder-block-head-actions">${renderCopyBlockIconButton(block.id)}${context.programDraft ? renderProgramPaste(block, context) : renderPasteDayIconButton(block.id, context, { crossPlanOnly: true }) + renderPasteSessionIconButton(block.id, context, { weeklySourceOnly: true })}${renderDeleteIconButton("builder-delete-block", `data-block-id="${escapeAttr(block.id)}"`, "Delete block")}</div>`}
       </div>
       ${templateDay ? `<span role="status" data-builder-paste-result="${escapeAttr(block.id)}" hidden></span>` : ""}
       ${isWeekly ? context.eventsRow?.(block) || "" : ""}
